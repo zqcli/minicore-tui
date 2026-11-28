@@ -48,6 +48,18 @@ pub struct Palette {
     pub card_rail: Color,
     pub card_success_rail: Color,
     pub card_failure_rail: Color,
+    /// Usage view thresholds, message segments and heatmap tile colors.
+    pub ctx_low: Color,
+    pub ctx_mid: Color,
+    pub ctx_high: Color,
+    pub msg_user: Color,
+    pub msg_assistant: Color,
+    pub msg_tool: Color,
+    pub msg_err: Color,
+    /// Subtle tile fill for out-of-range / future calendar cells (never left blank).
+    pub heatmap_future: Color,
+    /// Heatmap ramp: level 0 (quiet date) through level 4 (peak activity).
+    pub heatmap: [Color; 5],
 }
 
 impl Palette {
@@ -89,6 +101,21 @@ impl Palette {
             card_rail: Color::Rgb(88, 91, 112),
             card_success_rail: Color::Rgb(88, 91, 112),
             card_failure_rail: Color::Rgb(188, 120, 136),
+            ctx_low: Color::Rgb(0x38, 0xBD, 0xF8),
+            ctx_mid: Color::Rgb(0xFB, 0xBF, 0x24),
+            ctx_high: Color::Rgb(0xF8, 0x71, 0x71),
+            msg_user: Color::Rgb(0x38, 0xBD, 0xF8),
+            msg_assistant: Color::Rgb(0xA7, 0x8B, 0xFA),
+            msg_tool: Color::Rgb(0x34, 0xD3, 0x99),
+            msg_err: Color::Rgb(0xF8, 0x71, 0x71),
+            heatmap_future: Color::Rgb(0x1E, 0x24, 0x33),
+            heatmap: [
+                Color::Rgb(0x32, 0x3B, 0x52),
+                Color::Rgb(0x0E, 0x44, 0x29),
+                Color::Rgb(0x00, 0x6D, 0x32),
+                Color::Rgb(0x26, 0xA6, 0x41),
+                Color::Rgb(0x39, 0xD3, 0x53),
+            ],
         }
     }
 
@@ -127,6 +154,21 @@ impl Palette {
             card_rail: Color::Rgb(0xac, 0xb0, 0xbe),
             card_success_rail: Color::Rgb(0xac, 0xb0, 0xbe),
             card_failure_rail: Color::Rgb(0xd2, 0x0f, 0x39),
+            ctx_low: Color::Rgb(0x02, 0x84, 0xc7),
+            ctx_mid: Color::Rgb(0xd9, 0x77, 0x06),
+            ctx_high: Color::Rgb(0xdc, 0x26, 0x26),
+            msg_user: Color::Rgb(0x02, 0x84, 0xc7),
+            msg_assistant: Color::Rgb(0x7c, 0x3a, 0xed),
+            msg_tool: Color::Rgb(0x05, 0x96, 0x69),
+            msg_err: Color::Rgb(0xdc, 0x26, 0x26),
+            heatmap_future: Color::Rgb(0xE8, 0xED, 0xF5),
+            heatmap: [
+                Color::Rgb(0xCB, 0xD5, 0xE1),
+                Color::Rgb(0x9B, 0xE9, 0xA8),
+                Color::Rgb(0x40, 0xC4, 0x63),
+                Color::Rgb(0x30, 0xA1, 0x4E),
+                Color::Rgb(0x21, 0x6E, 0x39),
+            ],
         }
     }
 
@@ -338,6 +380,40 @@ impl Styles {
             Some('@') => self.dim(),
             _ => self.text(),
         }
+    }
+
+    pub fn is_plain(&self) -> bool {
+        self.palette.text == Color::Reset
+    }
+
+    pub fn ctx_bar(&self, pct: f64) -> Style {
+        let color = if pct >= 90.0 {
+            self.palette.ctx_high
+        } else if pct >= 70.0 {
+            self.palette.ctx_mid
+        } else {
+            self.palette.ctx_low
+        };
+        fg(color)
+    }
+
+    pub fn msg_segment(&self, index: usize) -> Style {
+        let color = match index {
+            0 => self.palette.msg_user,
+            1 => self.palette.msg_assistant,
+            2 => self.palette.msg_tool,
+            _ => self.palette.msg_err,
+        };
+        fg(color)
+    }
+
+    pub fn heatmap_future(&self) -> Style {
+        fg(self.palette.heatmap_future)
+    }
+
+    pub fn heatmap_level(&self, level: u8) -> Style {
+        let idx = usize::from(level).min(4);
+        fg(self.palette.heatmap[idx])
     }
 }
 

@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.13.5 — 2026-11-28
+
+- Redesign the footer bar: preserve hyphens in configured model IDs
+  (`gpt-6-luna/max`), move model and compact lowercase single-word state badges
+  (`web`, `auto`/`ask`, `remote`, `paused`, folding overflow into `+N`) to the
+  left, and restore cumulative Session token totals (`↑in ↓out Rcache`) at the
+  bottom right.
+- Add an `ACTIVE FEATURES │ ENABLED TOOLS (N)` section to the `/usage`
+  `Session` tab detailing model API, reasoning, web search mode (`live`/`cached`/
+  `off`), approval policy, remote listener status, storage, compaction and all
+  bound Session tools (included in `c` clipboard export).
+- Embed MiniCore Host 0.13.5:
+  - Support optional `default_model` in `host.json` and automatic 3-level
+    default-model fallback (Agent default → Host `default_model` → first
+    configured model) on startup/reload for open Sessions whose saved model was
+    renamed or removed, while leaving valid and closed Sessions untouched.
+
+## 0.13.4 — 2026-11-28
+
+- Upgrade `/usage` (`Overall` tab) to query MiniCore Host's native `usage.query`
+  RPC instead of scanning every Session from the frontend, backed by Host's
+  incremental derived index (`data_root/usage/index.json`) and durable
+  ephemeral memory-task ledger (`data_root/usage/ephemeral.jsonl`).
+- Add `BY KEY · PROVIDER` (displaying `provider · API_KEY_ENV` profile names
+  only, never secret values) and `TOP SESSIONS` (with `Enter` jump-to-session
+  navigation) breakdown views (`k`), direct range shortcuts `1`–`5`
+  (`7d`/`30d`/`90d`/`1y`/`All-Time`), `d` to toggle delegated task inclusion,
+  and `r` to refresh.
+- Embed MiniCore Host 0.13.4:
+  - Upgrade `agent` tool orchestration (`F1`): add `target: { kind: "parent" }`
+    and strict delegation scope routing isolation (`H7`), add batch
+    `inspect(target: { kind: "children" })` (`H3`), retain bounded terminal
+    receipts for released `memory` children (`lifecycle: "closed"`,
+    `ephemeral_released: true`) instead of returning `AGENT_SESSION_NOT_FOUND`
+    (`H2`), add root-scope active child cap (`MAX_SCOPE_ACTIVE_CHILDREN = 12`,
+    `H4`), and add `wait(mode: "any" | "all", targets)` while keeping user
+    `Steer` wake-up priority (`H10`).
+  - Add read-only `usage.query` protocol method, Host aggregation engine, and
+    `HostClient::usage_query`.
+
+## 0.13.3 — 2026-11-28
+
+- Add `/usage` (`/usage overall`) full-screen view (matching `/tasks` and
+  `/diff` chrome) with `Session` and `Overall` tabs, card-surfaced token/cache
+  KPIs, active & 60s-peak RPM/TPM, LLM success rate, average TTFT, generation
+  speed, last-request context bar, `dsh`-style message breakdown bar, per-model
+  and top-tools breakdowns, solid-tile activity heatmap (distinct shaded tiles
+  for no-date/future, quiet dates and 4 active levels, zero blank holes),
+  today's local active-hours bars, responsive layouts and clipboard summary
+  export (`c`).
+- Embed MiniCore Host 0.13.3 exposing per-response `model` and latency `timing`
+  (`first_token_ms`, `duration_ms`) on `ModelResponseData`.
+
 ## 0.13.2 — 2026-11-28
 
 - Embed Host 0.13.2.

@@ -53,6 +53,11 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Show native context facts and past response usage",
     },
     Command {
+        name: "usage",
+        args: "[overall]",
+        description: "Show session and overall token usage, rates and activity heatmap",
+    },
+    Command {
         name: "diff",
         args: "",
         description: "Show Git working-tree changes, including untracked files",
@@ -265,6 +270,11 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         "compact" => Executed::Action(Action::Compact),
         "diff" => Executed::Panel(super::Panel::Diff),
         "context" => Executed::Panel(super::Panel::Context),
+        "usage" => match arg {
+            "" | "session" => Executed::Action(Action::OpenUsage(crate::usage::UsageTab::Session)),
+            "overall" => Executed::Action(Action::OpenUsage(crate::usage::UsageTab::Overall)),
+            _ => Executed::Noop,
+        },
         "copy" => Executed::Action(Action::CopyLastAnswer),
         "export" => Executed::Action(Action::Export((!arg.is_empty()).then(|| arg.to_owned()))),
         // Like every enumerated command, no argument offers the choices; F4
@@ -537,6 +547,23 @@ mod tests {
             .find(|command| command.name == "diff")
             .unwrap();
         assert!(command.args.is_empty());
+    }
+
+    #[test]
+    fn usage_defaults_to_session_accepts_overall_and_rejects_unknown_args() {
+        assert_eq!(
+            execute("usage", ""),
+            Some(Executed::Action(Action::OpenUsage(
+                crate::usage::UsageTab::Session
+            )))
+        );
+        assert_eq!(
+            execute("usage", "overall"),
+            Some(Executed::Action(Action::OpenUsage(
+                crate::usage::UsageTab::Overall
+            )))
+        );
+        assert_eq!(execute("usage", "unknown"), Some(Executed::Noop));
     }
 
     #[test]

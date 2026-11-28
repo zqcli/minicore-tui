@@ -38,6 +38,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     let area = frame.area();
     app.composer_area = Rect::default();
     app.sheet_hit = panel::SheetHitArea::default();
+    app.usage_hit = views::usage::UsageHitAreas::default();
     if let Some(fatal) = &app.fatal
         && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
     {

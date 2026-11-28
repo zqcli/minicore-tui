@@ -614,9 +614,11 @@ fn notice_spans(notice: &Notice, styles: Styles) -> Vec<Span<'static>> {
     spans
 }
 
-/// Where you are on the left — `▸ dir@branch · session · 1 running` — and
-/// what runs it on the right — `model · reasoning · approval`. Short of
-/// room, the session title goes first, then the directory; the right stays.
+/// Left-to-right footer: `▸ dir@branch · model/reasoning · web · auto/ask ·
+/// title · 1 running`, with cumulative session token usage (`↑in ↓out Rcache`)
+/// pinned on the right. Short of room: title goes first, then `dir@branch`
+/// shrinks, then secondary single-word badges fold into `+N`; model and usage
+/// stay visible.
 fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
     let width = usize::from(width);
     let session = app.resident.current();
@@ -642,78 +644,250 @@ fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
         .filter(|session| session.info.config.workspace.is_some())
         .and_then(|session| session.branch.as_deref());
 
-    let mut right_groups = Vec::new();
-    if let Some(id) = app.model_id() {
-        right_groups.push(vec![Span::styled(
-            wrap::truncate(&model_label(id), 24),
-            styles.text(),
-        )]);
-    }
-    if let Some(level) = app.reasoning() {
-        right_groups.push(vec![Span::styled(
-            sheets::reasoning_label(level),
-            styles.meta(),
-        )]);
-    }
-    if let Some(label) = match app.web_search() {
-        Some(minicore_host_protocol::WebSearchMode::Live) => Some("SEARCH LIVE"),
-        Some(minicore_host_protocol::WebSearchMode::Cached) => Some("SEARCH CACHED"),
-        _ => None,
-    } {
-        right_groups.push(vec![Span::styled(label, styles.meta())]);
-    }
-    if let Some(session) = session {
-        right_groups.push(vec![Span::styled(
-            format!(
-                "approval {}",
-                crate::app::overlay::approval_label(session.info.config.execution.approval)
-            ),
-            styles.meta(),
-        )]);
-    }
-    let right = join(&right_groups, styles);
+    // Right side: cumulative session token totals (`↑in ↓out Rcache`).
+    let right = session.map_or_else(Vec::new, |session| session_usage_spans(session, styles));
     let right_width = spans_width(&right);
-    if right_width + 2 >= width {
+    if right_width > 0 && right_width + 2 >= width {
         return Line::from(fit(right, width));
     }
-    let room = width - right_width - 2;
+    let room = if right_width == 0 {
+        width
+    } else {
+        width.saturating_sub(right_width + 2)
+    };
 
-    let title = session.map(|session| {
-        let label = session
-            .info
-            .title
-            .clone()
-            .unwrap_or_else(|| session.info.id.as_str().chars().take(6).collect());
-        vec![Span::styled(
-            wrap::sanitize(&label).into_owned(),
-            styles.meta(),
-        )]
+    // P0: `model/reasoning` (preserves hyphens verbatim).
+    let model_group = app.model_id().map_or_else(Vec::new, |id| {
+        let label = wrap::truncate(&footer_model_label(app, id), 28);
+        let mut spans = vec![Span::styled(label, styles.text())];
+        if let Some(level) = app.reasoning() {
+            spans.push(Span::styled(
+                format!("/{}", sheets::reasoning_label(level)),
+                styles.meta(),
+            ));
+        }
+        spans
     });
-    let mut groups = vec![Vec::new(), title.unwrap_or_default(), others(app, styles)];
-    let rest = spans_width(&join(&groups[1..], styles));
-    groups[0] = identity(
+
+    // Single-word lowercase feature/state badges with priority (`true` = foldable into `+N`).
+    let mut badges: Vec<(bool, Vec<Span<'static>>)> = Vec::new();
+    if matches!(
+        app.web_search(),
+        Some(
+            minicore_host_protocol::WebSearchMode::Live
+                | minicore_host_protocol::WebSearchMode::Cached
+        )
+    ) {
+        badges.push((true, vec![Span::styled("web", styles.meta())]));
+    }
+    if let Some(session) = session {
+        let approval = session.info.config.execution.approval;
+        let is_auto = approval == minicore_host_protocol::ApprovalMode::Auto;
+        badges.push((
+            !is_auto,
+            vec![Span::styled(
+                crate::app::overlay::approval_label(approval),
+                if is_auto {
+                    styles.warning()
+                } else {
+                    styles.meta()
+                },
+            )],
+        ));
+        if session.paused() {
+            badges.push((false, vec![Span::styled("paused", styles.warning())]));
+        }
+    }
+    if app.remote.is_some() {
+        badges.push((true, vec![Span::styled("remote", styles.accent())]));
+    }
+
+    let mut title = session
+        .map(|session| {
+            let label = session
+                .info
+                .title
+                .clone()
+                .unwrap_or_else(|| session.info.id.as_str().chars().take(6).collect());
+            vec![Span::styled(
+                wrap::sanitize(&label).into_owned(),
+                styles.meta(),
+            )]
+        })
+        .unwrap_or_default();
+    let background = others(app, styles);
+
+    let assemble = |ident: &[Span<'static>],
+                    model: &[Span<'static>],
+                    badges: &[(bool, Vec<Span<'static>>)],
+                    folded: usize,
+                    title: &[Span<'static>],
+                    bg: &[Span<'static>]|
+     -> Vec<Span<'static>> {
+        let mut groups: Vec<Vec<Span<'static>>> = Vec::with_capacity(badges.len() + 5);
+        if !ident.is_empty() {
+            groups.push(ident.to_vec());
+        }
+        if !model.is_empty() {
+            groups.push(model.to_vec());
+        }
+        for (_, b) in badges {
+            groups.push(b.clone());
+        }
+        if folded > 0 {
+            groups.push(vec![Span::styled(format!("+{folded}"), styles.faint())]);
+        }
+        if !title.is_empty() {
+            groups.push(title.to_vec());
+        }
+        if !bg.is_empty() {
+            groups.push(bg.to_vec());
+        }
+        join(&groups, styles)
+    };
+
+    let mut folded = 0usize;
+    let fixed_without_ident = spans_width(&assemble(
+        &[],
+        &model_group,
+        &badges,
+        folded,
+        &title,
+        &background,
+    ));
+    let mut ident = identity(
         &workspace,
         branch,
-        room.saturating_sub(rest + 3).max(8),
+        room.saturating_sub(fixed_without_ident + 3).max(8),
         styles,
     );
-    for index in [1, 0] {
-        let over = spans_width(&join(&groups, styles)).saturating_sub(room);
-        if over == 0 {
-            break;
-        }
-        let own = spans_width(&groups[index]);
-        groups[index] = if own < over + 2 {
+
+    // 1. Cut or drop the session title first.
+    let over = spans_width(&assemble(
+        &ident,
+        &model_group,
+        &badges,
+        folded,
+        &title,
+        &background,
+    ))
+    .saturating_sub(room);
+    if over > 0 && !title.is_empty() {
+        let own = spans_width(&title);
+        title = if own < over + 2 {
             Vec::new()
         } else {
-            fit(std::mem::take(&mut groups[index]), own - over)
+            fit(title, own - over)
         };
     }
-    let mut spans = fit(join(&groups, styles), room);
-    let gap = width - right_width - spans_width(&spans);
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.extend(right);
+
+    // 2. Shrink or drop `dir@branch` next.
+    let over = spans_width(&assemble(
+        &ident,
+        &model_group,
+        &badges,
+        folded,
+        &title,
+        &background,
+    ))
+    .saturating_sub(room);
+    if over > 0 && !ident.is_empty() {
+        let own = spans_width(&ident);
+        ident = if own <= over + 4 {
+            Vec::new()
+        } else {
+            identity(&workspace, branch, own - over, styles)
+        };
+    }
+
+    // 3. Fold secondary single-word badges from the back into a single `+N` chip.
+    while spans_width(&assemble(
+        &ident,
+        &model_group,
+        &badges,
+        folded,
+        &title,
+        &background,
+    )) > room
+    {
+        if let Some(pos) = badges.iter().rposition(|(foldable, _)| *foldable) {
+            badges.remove(pos);
+            folded += 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut spans = fit(
+        assemble(&ident, &model_group, &badges, folded, &title, &background),
+        room,
+    );
+    if right_width > 0 {
+        let gap = width.saturating_sub(right_width + spans_width(&spans));
+        if gap > 0 {
+            spans.push(Span::raw(" ".repeat(gap)));
+        }
+        spans.extend(right);
+    }
     Line::from(spans)
+}
+
+/// Cumulative session token totals (`↑in ↓out Rcache`) for the footer right edge.
+/// Falls back to latest-response usage only when transcript totals have no counts yet.
+fn session_usage_spans(session: &Session, styles: Styles) -> Vec<Span<'static>> {
+    let counts = session.transcript.token_totals().counts();
+    let (input, output, cache_read) = if counts.iter().any(|(v, _)| v.is_some()) {
+        (counts[0].0, counts[1].0, counts[2].0)
+    } else if let Some(usage) = session
+        .context
+        .as_ref()
+        .and_then(|ctx| ctx.data.history.as_ref())
+        .and_then(|hist| hist.latest_response.as_ref())
+        .map(|resp| resp.usage)
+    {
+        let out = usage.output_tokens().or(usage.reasoning_tokens()).map(|_| {
+            usage
+                .output_tokens()
+                .unwrap_or(0)
+                .saturating_add(usage.reasoning_tokens().unwrap_or(0))
+        });
+        (usage.input_tokens(), out, usage.cache_read_tokens())
+    } else {
+        return Vec::new();
+    };
+    if input.is_none() && output.is_none() && cache_read.is_none() {
+        return Vec::new();
+    }
+    let fmt = |v: Option<u64>| v.map_or_else(|| "—".to_owned(), super::format_tokens);
+    let mut spans = vec![Span::styled(
+        format!("↑{} ↓{}", fmt(input), fmt(output)),
+        styles.meta(),
+    )];
+    if let Some(cached) = cache_read.filter(|&v| v > 0) {
+        spans.push(Span::styled(
+            format!(" R{}", super::format_tokens(cached)),
+            styles.dim(),
+        ));
+    }
+    spans
+}
+
+/// Preserves hyphens and suffixes in the configured model ID verbatim (`gpt-6-luna`
+/// stays `gpt-6-luna`). Strips `provider/` only when the leaf name is unique across
+/// configured models.
+fn footer_model_label(app: &App, id: &str) -> String {
+    let leaf = id.rsplit('/').next().unwrap_or(id);
+    let duplicate_leaf = app
+        .models
+        .iter()
+        .filter(|m| m.model.as_str().rsplit('/').next() == Some(leaf))
+        .count()
+        > 1;
+    if duplicate_leaf {
+        wrap::sanitize(id).into_owned()
+    } else {
+        model_label(id)
+    }
 }
 
 /// `2 running · 1 needs input` over the background sessions, only the
@@ -777,28 +951,10 @@ pub(super) fn minutes(elapsed: Duration) -> String {
     }
 }
 
-/// A model id as people say it: `gpt-6-luna` is `gpt 6 luna`, and date,
-/// `-latest` and `-preview` suffixes go.
+/// Keeps a configured model ID intact without rewriting hyphens to spaces or
+/// stripping suffixes.
 fn model_label(id: &str) -> String {
-    let mut name = id;
-    while let Some(rest) = name
-        .strip_suffix("-latest")
-        .or_else(|| name.strip_suffix("-preview"))
-    {
-        name = rest;
-    }
-    if let Some((head, date)) = name.rsplit_once('-')
-        && date.len() == 8
-        && date.starts_with("20")
-        && date.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        name = head;
-    }
-    let words: Vec<&str> = name
-        .split(['-', ' '])
-        .filter(|word| !word.is_empty())
-        .collect();
-    wrap::sanitize(&words.join(" ")).into_owned()
+    wrap::sanitize(id.rsplit('/').next().unwrap_or(id)).into_owned()
 }
 
 /// The non-empty groups joined by a meta separator.
@@ -844,11 +1000,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_ids_read_like_names() {
-        assert_eq!(model_label("gpt-6-luna"), "gpt 6 luna");
-        assert_eq!(model_label("claude-sonnet-4-20250514"), "claude sonnet 4");
-        assert_eq!(model_label("gemini-2.5-pro-preview"), "gemini 2.5 pro");
-        assert_eq!(model_label("deepseek-v4-pro-latest"), "deepseek v4 pro");
+    fn model_ids_preserve_hyphens_and_suffixes() {
+        assert_eq!(model_label("gpt-6-luna"), "gpt-6-luna");
+        assert_eq!(model_label("cus-resp/gpt-6-luna"), "gpt-6-luna");
+        assert_eq!(
+            model_label("claude-sonnet-4-20250514"),
+            "claude-sonnet-4-20250514"
+        );
+        assert_eq!(
+            model_label("gemini-2.5-pro-preview"),
+            "gemini-2.5-pro-preview"
+        );
+        assert_eq!(
+            model_label("deepseek-v4-pro-latest"),
+            "deepseek-v4-pro-latest"
+        );
     }
 
     #[test]

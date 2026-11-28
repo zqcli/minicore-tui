@@ -42,6 +42,9 @@ impl App {
         self.pump_subscription(epoch, opened.subscription);
         self.refresh_session_details_for(epoch);
         self.refresh_workspace_for(epoch);
+        if select {
+            self.load_inspector_usage(&target);
+        }
         epoch
     }
     pub(super) fn on_op(&mut self, epoch: u64, op: SessionOp) {

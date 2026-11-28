@@ -1,7 +1,7 @@
 # Architecture
 
 The executable owns one persistent MiniCore Host and one terminal application.
-It links Host 0.13.2 at the immutable revision in `Cargo.toml`; all native
+It links Host 0.13.5 at the immutable revision in `Cargo.toml`; all native
 components come from that revision. The frontend calls `HostClient::in_process`
 and the typed `SessionClient` APIs. There is no frontend protocol model, child
 Agent, transport adapter, Webpage service or remote view layer.
@@ -25,6 +25,7 @@ Agent, transport adapter, Webpage service or remote view layer.
 | `app/files.rs` | On-demand `workspace.list` browsing and quoted path references; no local filesystem traversal |
 | `app/local_files.rs` | Serialized/coalesced preference and accepted-input history writes |
 | `history.rs`, `transcript/` | Native pagination/export, positioned records, tool cards, revisions and layout caching |
+| `usage.rs`, `app/usage.rs`, `ui/views/usage.rs` | Pure telemetry projection, native `HostClient::usage_query` overall snapshots, per-session rollups and full-screen `/usage` view rendering |
 | `ui/` | Terminal rendering, sheets and views; no execution owner |
 | `terminal.rs`, `terminal/` | Terminal restoration, platform input decoding and frame batching |
 | `testing.rs`, `app/tests/` | Real in-process Host reducer harness with named model/resource test doubles |

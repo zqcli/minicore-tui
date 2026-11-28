@@ -84,6 +84,9 @@ impl App {
         self.select_session(Some(epoch));
         self.refresh_session_details_for(epoch);
         self.refresh_workspace_for(epoch);
+        if let Some(target) = self.resident.get(epoch).map(Session::address) {
+            self.load_inspector_usage(&target);
+        }
     }
     fn cancel_navigation(&mut self) {
         self.open_generation += 1;

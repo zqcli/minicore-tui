@@ -1,0 +1,28 @@
+ ← Usage · Overall · All-Time                 Session  [Overall]
+ ───────────────────────────────────────────────────────────────
+ ▎ TOTAL TOK          INPUT              OUTPUT                ┃
+ ▎ 9.25M              1.87M              916.4k                ┃
+ ▎                                                             ┃
+ ▎ CACHE READ         CACHE WRITE        COST                  ┃
+ ▎ 5.55M              920.4k             —                     ┃
+ ▎                                                             ┃
+ ▎ PEAK RPM           PEAK TPM           SUCCESS               ┃
+ ▎ 5 / min            183.7k / m         99.3%                 ┃
+ ▎                                                             ┃
+ ▎ AVG TTFT           SPEED              CACHE HIT             ┃
+ ▎ 1.22s              612.8 tok/s        74.8%                 ┃
+
+ ACTIVITY HEATMAP (19 WEEKS)           2 sessions · 12d streak
+      Jul   Aug            Sep         Oct         Nov
+ Mon  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
+      ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
+ Wed  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
+      ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
+ Fri  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
+ tab tab · 1-5 range · m metric · k view · d tasks · c copy
+
+ ▎
+ ▎view open · esc back
+ ▎
+ ▎
+ ▸ minic… · gpt-6-luna/max · web · ask · Cach…  ↑10.4k ↓800 R50k

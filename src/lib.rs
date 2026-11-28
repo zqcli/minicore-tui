@@ -14,6 +14,7 @@ pub mod testing;
 pub mod title;
 pub mod transcript;
 pub mod ui;
+pub mod usage;
 pub mod wrap;
 
 pub use app::App;

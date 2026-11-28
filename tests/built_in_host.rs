@@ -503,6 +503,7 @@ fn fixture(root: &Path, endpoint: &str, api: OpenAiModelApi) -> ConfigDirectory 
     let model = "fixture/native".parse().unwrap();
     let config = HostConfig {
         name: "Embedded integration fixture".into(),
+        default_model: None,
         models: vec![OpenAiModelSettings {
             model,
             api,
@@ -653,10 +654,12 @@ async fn reload_frontend(root: &Path) {
             .config,
         defaults
     );
-    assert_eq!(
-        session.info(CallOptions::default()).await.unwrap().config,
-        existing_session
-    );
+    let reloaded_session = session.info(CallOptions::default()).await.unwrap().config;
+    // Declared role/agent instructions never rewrite existing Sessions, while a
+    // model removed from host.json safely falls back to the resolved default.
+    let mut expected_session = existing_session.clone();
+    expected_session.model = candidate.models[0].model.clone();
+    assert_eq!(reloaded_session, expected_session);
     assert_eq!(app.templates[0].name, "review-fixture");
     while app.models.is_empty() {
         app.on_msg(messages.recv().await.unwrap());
@@ -758,10 +761,12 @@ async fn reload_frontend(root: &Path) {
             .config,
         defaults
     );
-    assert_eq!(
-        session.info(CallOptions::default()).await.unwrap().config,
-        existing_session
-    );
+    let reloaded_session = session.info(CallOptions::default()).await.unwrap().config;
+    // Declared role/agent instructions never rewrite existing Sessions, while a
+    // model removed from host.json safely falls back to the resolved default.
+    let mut expected_session = existing_session.clone();
+    expected_session.model = candidate.models[0].model.clone();
+    assert_eq!(reloaded_session, expected_session);
     assert!(
         app.notices
             .iter()

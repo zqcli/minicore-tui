@@ -200,6 +200,10 @@ const KEYS: &[KeyRow] = &[
         keys: "remote: /remote",
         action: "expose this Host over WSS/WS for minicore-web; c copy key · u copy url · s hide · r rotate · esc/q stop",
     },
+    KeyRow {
+        keys: "usage: /usage [overall]",
+        action: "full-screen usage & activity view; tab/←/→ switch tab · 1-5/t range · m metric · k models/keys/sessions · d tasks · enter open session · r refresh · c copy · ↑/↓ scroll · esc/q back",
+    },
 ];
 
 /// Width of the key column; a description wraps in what is left.

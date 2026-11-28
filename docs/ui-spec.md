@@ -68,8 +68,12 @@ keeps both columns: the rail takes the glyph's place and the title the name's.
 | Footer | 1 | Where you are (left) and what runs (right) |
 
 Pickers replace the dock and editor as a bottom sheet. Full-screen views
-(Help, Diff, Error details, Context, Session) replace the transcript and dim
-the editor, whose text row says `view open · esc back`.
+(Help, Diff, Error details, Context, Session, Async Tasks, Usage) replace the
+transcript and dim the editor, whose text row says `view open · esc back`.
+`/usage` uses the same `← Title` top chrome, scrollable body and bottom key
+hints as `/tasks`, expanding across the full terminal viewport width and
+filling every calendar cell in the activity heatmap with shaded solid tiles
+(distinct shades for no-date/future, quiet dates and 4 active levels).
 
 ### Welcome card
 
@@ -128,15 +132,20 @@ spinner; there is no per-second timer and no timer when idle.
 ### Footer
 
 ```
- ▸ project@main · Fix the parser · 1 running        gpt 6 luna · medium · approval auto
+ ▸ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   ↑24.8k ↓8.4k R148.6k
 ```
 
-- Left: workspace folder, `@branch` when known, the Session title, then
-  background work (`N running`, `N needs input`).
-- Right: model, reasoning, `approval <mode>`.
-- No telemetry: token usage lives in `/context` and `/session`. No elapsed time.
-- On a narrow terminal the Session title is cut first, then the workspace;
-  the right side stays whole.
+- Left (left-to-right): workspace folder (`@branch` when known), configured
+  model with hyphens preserved and `/reasoning` (`gpt-6-luna/max`), compact
+  lowercase single-word status badges (`web` when live/cached, `auto`/`ask`
+  always shown with `auto` in `warning`, `remote` when active, `paused` when
+  paused), the Session title, then background work (`N running`, `N needs input`).
+- Right: cumulative Session token usage in compact symbol form
+  (`↑<in> ↓<out> R<cache_read>`). Exact context window facts and enabled feature
+  / tool details live in `/usage` (`Session` tab) and `/context`. No elapsed time.
+- On a narrow terminal the Session title is cut first, then `dir@branch`
+  shrinks, then secondary single-word badges fold into `+N`; the model and
+  right-edge usage stay visible.
 
 ### Editor
 

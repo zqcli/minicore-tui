@@ -1,0 +1,34 @@
+ ← Usage · Cache the parser                                                                           [Session]  Overall
+ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▎ TOTAL TOK          INPUT                 OUTPUT           CACHE READ         CACHE WRITE         COST
+ ▎ 194.2k             24.8k                 8.4k             148.6k             12.4k               —
+ ▎
+ ▎ RPM (A/P)          TPM (A/P)             SUCCESS          AVG TTFT           SPEED               CACHE HIT
+ ▎ 3.3 / 5            65k / 100k            96.4%            1.12s              67.9 tok/s          85.7%
+
+ CONTEXT WINDOW (LAST REQ)                                                                          68.4k / 200k (34.2%)
+ █████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+
+ MESSAGES                                                                                                      142 total
+ ███████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+ ● User 18 (13%)   ● Assistant 34 (24%)   ● Tool 86 (61%)   ● Err 4 (3%)
+ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ BY MODEL                                                     │  TOP TOOLS
+ sonnet-4-5      ██████████████████████  180.4k   93%      —  │  read_file      █████████████████████████    32  100% ok
+ haiku-4-5       ██░░░░░░░░░░░░░░░░░░░░   13.8k    7%      —  │  bash           ██████████████████████░░░    28   89% ok
+                                                              │  edit_file      ██████████████░░░░░░░░░░░    18  100% ok
+                                                              │  grep           ██████░░░░░░░░░░░░░░░░░░░     8  100% ok
+ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ACTIVE FEATURES                                              │  ENABLED TOOLS (6)
+ Model       gpt-6-luna (responses) · max                     │  read · write · edit · apply_patch · bash · agent
+ Web Search  live (hosted) · Approval ask                     │
+ Remote      off                                              │  Storage memory · Compaction on (target 50%)
+
+
+ tab switch · c copy · ↑/↓ scroll · esc back
+
+ ▎
+ ▎view open · esc back
+ ▎
+ ▎
+ ▸ minicore-tui · gpt-6-luna/max · web · ask · Cache the parser                                         ↑10.4k ↓800 R50k

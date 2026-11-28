@@ -1,8 +1,8 @@
 # minicore-tui
 
 `minicore-tui` is a fullscreen terminal frontend for
-[minicore-host](https://github.com/zqcli/minicore-host). Version 0.13.2 embeds
-Host 0.13.2 in the same executable and uses its typed Rust client through
+[minicore-host](https://github.com/zqcli/minicore-host). Version 0.13.5 embeds
+Host 0.13.5 in the same executable and uses its typed Rust client through
 `HostClient::in_process`. Host owns Agents, Sessions, execution, tools,
 credentials, history and persistence; the TUI owns terminal interaction and
 presentation.
@@ -100,8 +100,9 @@ edits; Ctrl+Z and Ctrl+Y restore or replay them.
   and preserves the setting.
 - **Web search:** `/search` toggles upstream search for the current Responses
   session. Use `/search live`, `/search cached` or `/search off` to select a
-  mode. The footer shows `SEARCH LIVE` or `SEARCH CACHED` and hides the marker
-  when disabled. Changes apply to subsequent turns. Cached mode asks the
+  mode. The footer shows the compact `web` badge when enabled (hiding it when
+  disabled); `/usage` (`Session` tab) shows the exact `live`/`cached` mode and
+  all enabled Session tools. Changes apply to subsequent turns. Cached mode asks the
   provider not to access the live web. Search is available to the model rather
   than forced on every request. Without an override, use the
   [model's configured default](docs/configuration.md#hosted-web-search).

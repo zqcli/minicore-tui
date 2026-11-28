@@ -10,6 +10,7 @@ pub mod page;
 pub mod remote;
 pub mod split;
 pub mod tasks;
+pub mod usage;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -103,6 +104,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
         } => error::render(frame, area, styles, text, scroll, visible_rows),
         Overlay::Context { scroll } => {
             context::render(frame, area, styles, app.resident.current(), scroll);
+        }
+        Overlay::Usage(_) => {
+            app.draw_usage_view(frame, area, styles);
         }
         _ => return false,
     }

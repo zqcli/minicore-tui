@@ -108,6 +108,8 @@ pub enum Overlay {
         matches: Vec<find::FindMatch>,
         current: usize,
     },
+    /// `/usage` full-screen usage and activity view.
+    Usage(super::usage::UsageOverlay),
 }
 
 impl Overlay {
@@ -126,6 +128,7 @@ impl Overlay {
                 | Self::Context { .. }
                 | Self::SessionInfo { .. }
                 | Self::Remote { .. }
+                | Self::Usage(_)
         )
     }
 }

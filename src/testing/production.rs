@@ -175,6 +175,7 @@ async fn configured_host(
 ) -> NativeHost {
     let model = "fixture/interaction".parse().unwrap();
     let config = HostConfig {
+        default_model: None,
         models: vec![OpenAiModelSettings {
             model,
             api: OpenAiModelApi::ChatCompletions,

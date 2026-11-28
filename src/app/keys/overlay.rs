@@ -67,6 +67,10 @@ impl App {
     }
 
     pub(super) fn on_overlay_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if matches!(self.overlay, Overlay::Usage(_)) {
+            self.on_usage_key(key);
+            return None;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // Typing in help narrows it, like every other list that can be searched.
         if let Overlay::Help { scroll, filter } = &mut self.overlay {
@@ -315,7 +319,7 @@ impl App {
             | Overlay::Remote { scroll, .. } => *scroll = scroll.saturating_add_signed(delta * 3),
             Overlay::Find { .. } => self.find_step(delta > 0),
             Overlay::Unconfirmed { .. } => self.move_local_input(delta),
-            Overlay::Confirm { .. } | Overlay::None => {}
+            Overlay::Confirm { .. } | Overlay::Usage(_) | Overlay::None => {}
         }
     }
 
@@ -771,6 +775,7 @@ impl App {
             | Overlay::Error { .. }
             | Overlay::Remote { .. }
             | Overlay::Diff(_)
+            | Overlay::Usage(_)
             | Overlay::None => None,
         }
     }

@@ -761,3 +761,80 @@ async fn cancellation_keeps_its_original_turn_and_preserves_accepted_follow_up()
     assert!(h.app.resident.find(&original).unwrap().unseen);
     h.finish().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
+    use minicore_host_runtime::model::Usage;
+    use std::time::Duration;
+
+    let mut h = Harness::opened().await;
+    let target = h.native.target.clone();
+    submit(&mut h, "measure native telemetry", false);
+    let call = h.next_call().await;
+    tokio::time::advance(Duration::from_millis(450)).await;
+    call.text("measured reply");
+    tokio::time::advance(Duration::from_millis(1_000)).await;
+    call.usage(
+        Usage::new(1_200, 100, 0)
+            .with_cache_read_tokens(Some(3_600))
+            .with_cache_write_tokens(Some(200)),
+    );
+    call.finish();
+    h.until(|app| terminal_count(app, &target) == 1 && !app.is_busy())
+        .await;
+
+    h.app
+        .on_action(Action::OpenUsage(crate::usage::UsageTab::Session));
+    h.until(|app| {
+        !app.usage_cache.session_loading
+            && app
+                .usage_cache
+                .rollups
+                .get(&target)
+                .is_some_and(|(_, r)| r.requests.len() == 1)
+    })
+    .await;
+
+    let (_, rollup) = h.app.usage_cache.rollups.get(&target).unwrap();
+    let req = &rollup.requests[0];
+    assert_eq!(req.model, "fixture/gated");
+    assert_eq!(req.input_tokens, Some(1_200));
+    assert_eq!(req.output_tokens, Some(100));
+    assert_eq!(req.cache_read_tokens, Some(3_600));
+    assert_eq!(req.cache_write_tokens, Some(200));
+    assert!(
+        req.first_token_ms.is_some_and(|ms| ms >= 450),
+        "expected TTFT >= 450ms, got {:?}",
+        req.first_token_ms
+    );
+    assert!(
+        req.duration_ms.is_some_and(|ms| ms >= 1_450),
+        "expected duration >= 1450ms, got {:?}",
+        req.duration_ms
+    );
+
+    h.app.close_usage();
+    assert!(h.app.overlay.is_none());
+
+    // Opening Overall triggers a single native HostClient::usage_query call.
+    h.app
+        .on_action(Action::OpenUsage(crate::usage::UsageTab::Overall));
+    h.until(|app| !app.usage_cache.overall_loading && app.usage_cache.overall_host.is_some())
+        .await;
+    let host_usage = h.app.usage_cache.overall_host.as_ref().unwrap();
+    assert_eq!(host_usage.tokens.input, Some(1_200));
+    assert_eq!(host_usage.tokens.output, Some(100));
+    assert_eq!(host_usage.tokens.cache_read, Some(3_600));
+    assert_eq!(host_usage.tokens.cache_write, Some(200));
+    assert_eq!(host_usage.tokens.total, Some(5_100));
+    assert_eq!(host_usage.sessions_total, 1);
+    assert_eq!(host_usage.by_model.len(), 1);
+    assert_eq!(host_usage.by_model[0].model, "fixture/gated");
+    assert_eq!(host_usage.by_key.len(), 1);
+    assert_eq!(host_usage.top_sessions.len(), 1);
+    assert_eq!(host_usage.top_sessions[0].session_id, target.session_id);
+
+    h.app.close_usage();
+    assert!(h.app.overlay.is_none());
+    h.finish().await;
+}

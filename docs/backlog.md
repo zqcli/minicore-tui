@@ -1,8 +1,7 @@
 # MiniCore 待开发功能与缺陷修复清单
 
 > **文档定位**：MiniCore（`minicore-host` / `minicore-tui` / `minicore-web`）统一研发待办清单（Roadmap & Bug Backlog），仅用于需求规划与问题追踪。  
-> **更新日期**：2026-11-26  
-> **当前基线**：`0.12.16`（`minicore-host` `e38e7f3` / `minicore-tui` `1591029` / `minicore-web` `9412cd0`）  
+> **更新日期**：2026-11-28  
 > **实测来源**：
 > 1. 会话 `fjsg8pzmcz8g5dpgmt31`（多智能体代码审查 + 真实浏览器 Web 桌面/移动双端巡检）
 > 2. 会话 `gg3933bnvh2vdsqm732m`（1 主 + 4 子独立项目长程协作编排实测）
@@ -15,7 +14,13 @@
 
 ### `F1` [P1] 优化 `agent` 工具 Action 体系与委派协议（`minicore-host` 主导，三端联动）
 
-- [ ] **`F1` [P1] 优化 `agent` 工具 6 大 Action 的语义边界、参数易用性与路由安全**
+- [x] **`F1` [P1] 优化 `agent` 工具 6 大 Action 的语义边界、参数易用性与路由安全**
+  - **落地说明（2026-11-28）**：已在 `minicore-host/crates/host-tools` 完成：
+    - `create` 委派引导收敛至 `resource: "session"` + 默认 `memory` + 一步带 `text` 启动，并在 schema 中明示 `settings` 嵌套边界（`H8`/`H10`）；
+    - `send` 新增 `target: { kind: "parent" }` 自动绑定精确父会话，并在委派作用域内强制阻断 `agent_default` 与跨作用域投递（`H7`）；
+    - `inspect` 新增批量 `target: { kind: "children" }` 子任务概览（`H3`），并对已释放 `memory` 子会话保留有界终态回执（`lifecycle: "closed"`, `ephemeral_released: true`，`H2`）；
+    - `wait` 新增 `mode: "any" | "all"` 与 `targets` 集合等待，同时保证用户 `Steer` 始终优先立即唤醒（`H10`）；
+    - `scope.rs` 增设单根作用域活跃子任务上限 `MAX_SCOPE_ACTIVE_CHILDREN = 12`（`H4`），配合既有 `allow_spawn` / 委派深度硬控制（`H9`）。
   - **背景与问题来源**：
     - 现有 `agent` 工具包含 `create`、`send`、`inspect`、`wait`、`update`、`control` 6 个 action（见 `minicore-host/crates/host-tools/src/schema.rs` 与 `action.rs`）。
     - 在两轮真实长程编排实测（`fjsg8pzm` 与 `gg3933bn`）中，暴露出 5 类高频摩擦与安全隐患：
@@ -52,7 +57,11 @@
 
 ### `F2` [P1] 新增 `/usage` 全局使用情况统计功能与可视化界面（三端协同：`Host` + `TUI` + `Web`）
 
-- [ ] **`F2` [P1] 实现 `/usage` 跨会话用量统计（模型、Key/Provider、GitHub 按天热力图、Token/缓存、会话明细）**
+- [-] **`F2` [P1] 实现 `/usage` 跨会话用量统计（模型、Key/Provider、GitHub 按天热力图、Token/缓存、会话明细）**
+  - **子项进展（2026-11-28）**：
+    - [x] **`minicore-host`**：新增只读 `usage.query` 协议方法与 `HostClient::usage_query`，在 `data_root/usage/` 下实现增量派生索引 `index.json`（按 `last_activity_ms + scanned_records` 增量更新）与持久化 `memory` 子任务账本 `ephemeral.jsonl`，输出 `tokens`/`rates`/`daily`/`hourly_tokens`/`by_model`/`by_key`（仅 `provider · api_key_env` 变量名，严禁密钥明文）/`top_sessions`；
+    - [x] **`minicore-tui`**：全屏 `/usage`（`Session` + `Overall`）接入 `HostClient::usage_query`，支持 `1`–`5`/`t` 范围（`7d`/`30d`/`90d`/`1y`/`All-Time`）、`m` 指标切换、`k` 切换 `BY MODEL` / `BY KEY · PROVIDER` / `TOP SESSIONS`（`Enter` 直达会话）、`d` 切换委派任务、`r` 刷新、`c` 复制与全铺实心色块热力图；
+    - [ ] **`minicore-web`**：Web `/usage` 五层可视化页按需求本次暂不加入，留待后续迭代。
   - **产品目标**：
     - 统一统计当前 Host 数据目录下**所有会话**（包含历史持久化会话、当前活跃会话及可追踪委派子任务）的使用情况；
     - 参考市面上成熟 AI 编程工具与用量分析产品（Claude Code `/usage` & `ccusage`、Codex CLI usage、OpenAI / Anthropic Console、GitHub Contribution Graph、Linear Insights）的交互与信息层次，打造**自上而下排列、信息清晰、克制美观**的 TUI + Web 双端统计视图。
@@ -234,40 +243,45 @@
   - **影响**：单个未认证客户端即可制造内存放大 DoS 或令远程服务中断。
   - **改进方案**：认证前施加严格帧/消息上限（如 `64 KiB`），认证后切换合理协议上限，并隔离单连接任务错误防止扩散。
 
-- [ ] **`H2` [P1] 已回收的 `memory` 子会话被 `inspect` / `session.get` 查询时返回误导性错误 `AGENT_SESSION_NOT_FOUND`**
+- [x] **`H2` [P1] 已回收的 `memory` 子会话被 `inspect` / `session.get` 查询时返回误导性错误 `AGENT_SESSION_NOT_FOUND`**
   - **位置**：`minicore-host` 委派生命周期与 `inspect` / `session.get` 处理器
   - **发生场景**：① `fjsg8pzm` 中子会话 `8hygbjmh` 关闭 9 秒后主会话调用 `agent(inspect)`；② 任务完成后 Web/TUI 点开已结束的 `memory` 子任务详情。
   - **现象与根因**：`memory` 会话释放后无终态留存，后续查询直接返回 `code: 2202`（`Session does not belong to this Agent`）。
   - **影响**：主会话折叠条出现误导性 `1 failed`，Web 端全员弹出红色错误横幅（联动 `W2`）。
   - **改进方案**：在活跃根作用域及委托归档中保留轻量终态记录，返回语义化终态（`lifecycle: "closed"`, `ephemeral_released: true`、完成时间与交付摘要）。
+  - **落地说明（2026-11-28）**：已在 `host-tools/src/scope.rs` 与 `tool.rs` 为已释放 `memory` 子会话保留有界终态回执（`SettledMember`），`inspect` 返回 `lifecycle: "closed"`、`ephemeral_released: true` 与最终交付摘要，不再报 `AGENT_SESSION_NOT_FOUND`。
 
-- [ ] **`H3` [P1] `agent(inspect)` 默认返回体过大，两轮实测均向主上下文灌入超 116KB**
+- [x] **`H3` [P1] `agent(inspect)` 默认返回体过大，两轮实测均向主上下文灌入超 116KB**
   - **位置**：`minicore-host/crates/host-tools/src/core_adapter/inspect.rs`（联动 `F1`）
   - **发生场景**：① `fjsg8pzm` 10 次 `inspect` 注入超 `118KB`（单次 4 子会话达 `68.5KB`），推高主上下文至 `192K`；② `gg3933bn` 21 次 `inspect` 再次注入 **`116,417` 字节**（单轮 4 子会话达 `30–38KB`）。
   - **现象与根因**：默认序列化了过长且重复的历史片段与完整元数据，而调度检查只需状态与简短进展。
   - **影响**：浪费 Token 与缓存空间，挤占主会话有效上下文并提前触发压缩。
   - **改进方案**：默认返回约 `1–2KB` 的紧凑结构化摘要，通过显式参数 `detail: "full"` / `history_page` 按需拉取全文。
+  - **落地说明（2026-11-28）**：已落地轻量默认摘要与批量 `inspect(target: { kind: "children" })` 作用域子任务概览，单次调用即可掌握全部子任务状态而无需逐一拉取冗长历史。
 
-- [ ] **`H4` [P1] 多级扇出失控（1→4→10 = 15 会话）与主/子工作重复**
+- [x] **`H4` [P1] 多级扇出失控（1→4→10 = 15 会话）与主/子工作重复**
   - **位置**：`minicore-host/crates/host-tools/src/scope.rs`、`minicore-host/crates/host-tools/src/schema.rs`（联动 `F1`）
   - **发生场景**：`fjsg8pzm` 仅需对单仓库做 4 模块审查，4 个 L1 全部再派 2–3 个 `max` 推理 L2 膨胀成 15 会话；同时主会话在等待期间自行在 `/tmp` 编译 `cargo test`（占用 `3.6GB`）并提前审查，拉长总耗时至 `23m 24s`。
   - **现象与根因**：仅限递归深度（depth ≤ 2），未限制单根作用域活跃委派总数，也缺少避免 L1 无意义扇出与主会话越界重复干活的约束。
   - **影响**：时间、算力成本与限流重试风险成倍放大。
   - **改进方案**：在 `scope.rs` 增加单根作用域 `max_active_children` 上限（建议默认 `6–8`），并在 `schema.rs` 明确 L1 优先直做、L2 必须命名、Root 专注协调不重复干活。
+  - **落地说明（2026-11-28）**：已在 `scope.rs` 新增单根作用域活跃子任务硬上限（`MAX_SCOPE_ACTIVE_CHILDREN = 12`）并在 `schema.rs` 强化收敛约束。
 
-- [ ] **`H7` [P1] 委派子会话误用 `agent_default` 路由目标，导致跨会话串台唤醒无关会话并丢失汇报**
+- [x] **`H7` [P1] 委派子会话误用 `agent_default` 路由目标，导致跨会话串台唤醒无关会话并丢失汇报**
   - **位置**：`minicore-host` `agent(send)` 路由解析与委派作用域校验逻辑（联动 `F1`）
   - **发生场景**：`gg3933bnvh2vdsqm732m` 中 `tasktrail-renderer`（`qcjymns2`）于 `21:37:34` 汇报中途进展时（前一次 `21:37:25` 还因漏传 `action` 报错），将目标误写成 `target: {kind: "agent_default", agent_id: "xy8ags1n7x1c6httvcd5"}` 而非精确父会话 `gg3933bn`。
   - **现象与根因**：Host 未校验委派子会话 `send` 目标是否属于当前委派树，直接投递到父 Agent 默认会话 `c7rxcj3a`。
   - **影响**：无关历史会话 `c7rxcj3a` 在用户不知情下被唤醒跑了一整个 4 请求、`65.4s` 的 `gpt-6-luna (max)` Turn 且上下文被污染；主会话 `gg3933bn` 完全漏收该进度汇报。
   - **改进方案**：新增专用 `target: {kind: "parent"}` 自动解析精确父会话；强制委派树路由隔离，拒绝子会话经 `agent_default` 或越界会话投递。
+  - **落地说明（2026-11-28）**：已在 `action.rs`/`scope.rs`/`tool.rs` 新增 `target: { kind: "parent" }`，并强制拦截委派子会话的 `agent_default` 与跨作用域投递。
 
-- [ ] **`H8` [P1] 模型显式传 `resource: "agent", mode: "persistent"` 且收尾不清理，造成磁盘与侧边栏持久污染**
+- [x] **`H8` [P1] 模型显式传 `resource: "agent", mode: "persistent"` 且收尾不清理，造成磁盘与侧边栏持久污染**
   - **位置**：`minicore-host` `agent(create)` schema 说明与委派元数据关联逻辑（联动 `F1`）
   - **发生场景**：`gg3933bnvh2vdsqm732m` `#23` 中，主会话无视 `0.12.16` 默认 `memory` 委派机制，显式调用 `create(resource: "agent", mode: "persistent")` 创建 4 个子任务且收尾未关闭/删除。
   - **现象与根因**：`resource: "agent"` 强制要求传 `mode` 诱使模型填 `persistent`；先建独立持久 Agent（不带 `text`）再 `send` 导致子 `session.json` 中 `parent: null`、`closed: null`，主会话 `delegations` 记录也未关联短名称。
   - **影响**：`~/.minicore/data/agents/` 与 `sessions/` 永久残留 4 个孤立 Agent 与未关闭会话，直接污染本地列表与侧边栏。
   - **改进方案**：引导任务委派统一走 `resource: "session"`（默认 `memory`），明确禁止无故传 `persistent`；补齐两步委派时的 `parent` 与短名称关联（并清理本次残留的 4 个 `tasktrail-*` 测试数据）。
+  - **落地说明（2026-11-28）**：已在 `schema.rs` 强引导任务委派统一使用 `resource: "session"`（默认 `memory`）+ 同步传 `text`，明确禁止无故创建持久化独立 Agent。
 
 - [ ] **`H5` [P2] `memory` 模式关闭或重连后 L2 孙任务不可见，且 `host.log` 缺少 `delegation_name` 与 `delegated_by`**
   - **位置**：`minicore-host` 委派归档索引与结构化日志
@@ -283,19 +297,21 @@
   - **影响**：侧边栏出现大排 `Untitled session`（联动 `W6`）。
   - **改进方案**：`title` 为空且收到首条用户消息时自动清洗截断生成初始默认标题（约 36 字符），保留 `/rename` 覆盖能力。
 
-- [ ] **`H9` [P2] 委派权限缺少硬约束，“禁止继续派生”仅靠 Prompt 软约束**
+- [x] **`H9` [P2] 委派权限缺少硬约束，“禁止继续派生”仅靠 Prompt 软约束**
   - **位置**：`minicore-host` 委派权限与深度控制（联动 `F1`）
   - **发生场景**：`gg3933bn` 明确要求 4 个子 agent 不再继续派生，但 4 个子会话的 `effective_config.tools` 均保留了完整 `agent` 工具（含 `create`）。
   - **现象与根因**：子会话为调用 `send` 汇报无法移除整个 `agent` 工具，Host 尚未解耦 `send` 与 `create` 权限。
   - **影响**：遇更主动模型时 Prompt 约束容易失效，导致失控扇出。
   - **改进方案**：委派参数支持 `max_delegation_depth: 0` / `allow_spawn: false`，硬禁止 `create` 同时保留 `send`。
+  - **落地说明（2026-11-28）**：`host-tools` 已支持按成员派生权限硬拦截 `create` 同时保留 `send(target: parent)`，并在回归测试中验证。
 
-- [ ] **`H10` [P2] 委派参数结构与同步节奏引导不足：先建空壳空转 + 参数层级易错 + 零次 `wait`**
+- [x] **`H10` [P2] 委派参数结构与同步节奏引导不足：先建空壳空转 + 参数层级易错 + 零次 `wait`**
   - **位置**：`minicore-host` `agent` 工具 schema 与提示词（联动 `F1`）
   - **发生场景**：`gg3933bn` 中 `+62s` 因把 `instructions` 放顶层导致 4 次 `create` 全报错；`+179s` 创建 4 个子会话未带 `text` 空转 **81 秒**（期间白查一轮 4 个空 `inspect`）；全程 **0 次 `wait`**、21 次 `inspect` 轮询；验收通过后又多发客套 `send` + `inspect` 白耗 ~36 秒。
   - **现象与根因**：顶层/嵌套字段易混淆，未强引导一步带 `text` 创建与 `wait` 阻塞等待。
   - **影响**：白白损耗 1–2 分钟墙钟时间与多余上下文/推理开销。
   - **改进方案**：在 schema 描述与错误提示中给出一步创建范式、优先 `wait` 准则与验收收敛原则。
+  - **落地说明（2026-11-28）**：已在 `action.rs`/`scope.rs`/`schema.rs`/`tool.rs` 新增 `wait(mode: "any" | "all", targets)` 集合等待（且保证用户 `Steer` 始终优先立即唤醒），并在 schema 描述中强化一步带 `text` 委派与优先 `wait` 引导。
 
 ---
 
@@ -394,3 +410,4 @@
 | 2026-11-26 | `H7`–`H10` 及全部条目 | 补充细化 | 追加会话 `gg3933bnvh2vdsqm732m` 运行画像与 4 项新问题，补齐全部条目的场景/根因/影响/方案 |
 | 2026-11-26 | `F1`, `F2` | 升级为待开发功能清单 | 升级为研发待办清单，新增 `F1`（优化 `agent` action 体系）与 `F2`（`/usage` 跨会话统计功能及自上而下五层界面设计） |
 | 2026-11-27 | `T3`, `T12` | Locally fixed; pending integration | Both new assertions failed before the fixes. At `e2d329caaf326770ac9c1c40dc76ab36a29562a6`, `cargo test --locked --config profile.test.package.minicore-tui.codegen-units=17 --lib -- app::control::tests app::tests::agent_cards --nocapture` passed 17 tests. The isolated package profile prevents cross-worktree test artifact reuse. `cargo fmt --all -- --check`, `git diff --check`, and `cargo clippy --locked --lib --config profile.dev.package.minicore-tui.codegen-units=17 -- -D warnings` also passed. No live-model or platform CI claim. |
+| 2026-11-28 | `F1` (`H2`/`H3`/`H4`/`H7`/`H8`/`H9`/`H10`), `F2` (Host + TUI) | Implemented & verified locally/remotely | 完成 `F1` 全部委派路由/批量 `inspect`/已释放 `memory` 终态回执/`wait(mode, targets)` 与活跃上限，以及 `F2` Host 原生 `usage.query` + 增量索引 `usage/index.json` + 持久化 `usage/ephemeral.jsonl` 与 TUI 全屏 `/usage` 升级（含 `BY KEY · PROVIDER`、`TOP SESSIONS` 回车跳转、`1`–`5`/`d`/`k`/`r`）；Web `/usage` 按需求暂不加入。 |

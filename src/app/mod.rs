@@ -27,6 +27,7 @@ pub mod templates;
 #[cfg(test)]
 mod tests;
 pub mod unconfirmed;
+pub mod usage;
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -115,6 +116,20 @@ pub enum Msg {
     RemoteStarted(Result<Box<crate::host::RemoteServer>, String>),
     RemoteStatus(minicore_host_core::NetworkStatus),
     RemoteFailed(String),
+    UsageRollup {
+        generation: u64,
+        target: SessionRef,
+        last_activity: Timestamp,
+        rollup: Box<crate::usage::SessionRollup>,
+        progress: Option<(usize, usize)>,
+    },
+    UsageOverallLoaded {
+        generation: u64,
+        result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
+    },
+    UsageScanDone {
+        generation: u64,
+    },
 }
 
 pub struct Ready {
@@ -203,6 +218,8 @@ pub struct App {
     pub sheet_hit: crate::ui::panel::SheetHitArea,
     /// Last clicked row in a bottom sheet or completion popup, for double-click confirm.
     pub sheet_click: Option<(usize, tokio::time::Instant)>,
+    pub usage_hit: crate::ui::views::usage::UsageHitAreas,
+    pub usage_cache: usage::UsageCache,
     pub notices: VecDeque<Notice>,
     pub last_error: Option<String>,
     pub scroll: Scroll,
@@ -282,6 +299,8 @@ impl App {
             composer_dragging: false,
             sheet_hit: crate::ui::panel::SheetHitArea::default(),
             sheet_click: None,
+            usage_hit: crate::ui::views::usage::UsageHitAreas::default(),
+            usage_cache: usage::UsageCache::default(),
             notices: VecDeque::new(),
             last_error: None,
             scroll: Scroll::Follow,
@@ -531,6 +550,17 @@ impl App {
                 }
             }
             Msg::RemoteFailed(error) => self.on_remote_failed(error),
+            Msg::UsageRollup {
+                generation,
+                target,
+                last_activity,
+                rollup,
+                progress,
+            } => self.on_usage_rollup(generation, target, last_activity, *rollup, progress),
+            Msg::UsageOverallLoaded { generation, result } => {
+                self.on_usage_overall_loaded(generation, result)
+            }
+            Msg::UsageScanDone { generation } => self.on_usage_scan_done(generation),
         }
         self.retire_removed_sessions();
         self.retire_agent_observers();
@@ -578,6 +608,9 @@ impl App {
         });
         self.flash = self.flash.take().filter(|(_, at)| at.elapsed() < FLASH_TTL);
         self.scrolled_at = self.scrolled_at.filter(|at| at.elapsed() < FLASH_TTL);
+        if let Overlay::Usage(u) = &mut self.overlay {
+            u.copied_at = u.copied_at.filter(|at| at.elapsed() < usage::COPIED_TTL);
+        }
     }
     pub fn animating(&self) -> bool {
         self.status_label().is_some()
@@ -588,12 +621,17 @@ impl App {
                 .any(overlay::AsyncTaskItem::is_running)
     }
     pub fn next_expiry(&self) -> Option<tokio::time::Instant> {
+        let usage_copied = match &self.overlay {
+            Overlay::Usage(u) => u.copied_at.map(|at| at + usage::COPIED_TTL),
+            _ => None,
+        };
         self.notices
             .iter()
             .filter(|n| n.level == NoticeLevel::Info)
             .map(|n| n.at + NOTICE_TTL)
             .chain(self.flash.iter().map(|(_, at)| *at + FLASH_TTL))
             .chain(self.scrolled_at.map(|at| at + FLASH_TTL))
+            .chain(usage_copied)
             .min()
     }
     pub fn scrollbar_shown(&self) -> bool {

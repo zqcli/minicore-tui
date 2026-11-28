@@ -328,9 +328,11 @@ mod tests {
                     history_position: 4,
                     recorded_at: Timestamp::from_unix_milliseconds(0).unwrap(),
                     result: ModelResponseData {
+                        model: None,
                         content: Vec::new(),
                         finish_reason: ModelFinishReason::Stop,
                         usage: Usage::default(),
+                        timing: None,
                     },
                     output_positions: vec![ChannelPosition {
                         channel: "text".into(),

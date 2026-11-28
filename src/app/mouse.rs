@@ -13,6 +13,14 @@ impl App {
     /// have changed; plain pointer motion elsewhere does not.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
         let cell = (mouse.column, mouse.row);
+        if matches!(self.overlay, Overlay::Usage(_)) {
+            return match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => self.on_usage_mouse(cell, true, 0),
+                MouseEventKind::ScrollUp => self.on_usage_mouse(cell, false, -1),
+                MouseEventKind::ScrollDown => self.on_usage_mouse(cell, false, 1),
+                _ => false,
+            };
+        }
         // Single-click selects and double-click confirms on any bottom sheet
         // (Sessions, Models, Agents, Reasoning, Approval, Unconfirmed) and on
         // the floating `/` command and `@` file semi-popups.

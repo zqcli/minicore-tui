@@ -1083,17 +1083,17 @@ async fn search_slash_command_updates_only_the_selected_session_and_footer() {
     h.press(KeyCode::Enter);
     h.until(|app| app.web_search() == Some(WebSearchMode::Cached))
         .await;
-    assert!(h.render_text(100, 12).contains("SEARCH CACHED"));
+    assert!(h.render_text(100, 12).contains(" · web · "));
     let first = h.native.target.clone();
     let second = h.another_session().await;
     h.open(&second).await;
-    assert!(!h.render_text(100, 12).contains("SEARCH "));
+    assert!(!h.render_text(100, 12).contains(" · web · "));
     h.open(&first).await;
-    assert!(h.render_text(100, 12).contains("SEARCH CACHED"));
+    assert!(h.render_text(100, 12).contains(" · web · "));
     h.type_text("/search");
     h.press(KeyCode::Enter);
     h.until(|app| app.web_search() == Some(WebSearchMode::Off))
         .await;
-    assert!(!h.render_text(100, 12).contains("SEARCH "));
+    assert!(!h.render_text(100, 12).contains(" · web · "));
     h.finish().await;
 }

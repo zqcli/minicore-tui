@@ -382,8 +382,8 @@ fn the_footer_reports_model_and_reasoning_without_duplicate_status() {
     let footer = rendered.lines().last().unwrap_or_default();
     assert!(footer.starts_with(" ▸ minicore-tui"), "{footer}");
     assert!(
-        footer.ends_with("gpt 6 luna · max · approval ask"),
-        "where on the left, what runs on the right: {footer}"
+        footer.contains("gpt-6-luna/max · ask"),
+        "model/reasoning and approval live on the left preserving hyphens: {footer}"
     );
     assert!(
         !footer.contains('@'),
@@ -400,10 +400,22 @@ fn the_footer_reports_model_and_reasoning_without_duplicate_status() {
 }
 
 #[test]
-fn the_footer_leaves_response_usage_to_the_context_view() {
+fn the_footer_shows_cumulative_session_usage_on_the_right_and_folds_overflow_badges() {
     let mut app = app();
+    app.models.push(
+        serde_json::from_value(json!({
+            "model": "gpt-6-luna",
+            "api": "responses",
+            "context_window": 200_000,
+            "supported_reasoning": ["auto", "max"],
+            "supports_tools": true
+        }))
+        .unwrap(),
+    );
     let session = app.resident.current_mut().unwrap();
     session.branch = Some("main".into());
+    session.info.config.web_search = Some(minicore_host_protocol::WebSearchMode::Live);
+    session.info.config.execution.approval = minicore_host_protocol::ApprovalMode::Auto;
     session.context = Some(context(
         session,
         json!({"input_tokens":50500,"output_tokens":1800,"cache_read_tokens":33800}),
@@ -411,8 +423,27 @@ fn the_footer_leaves_response_usage_to_the_context_view() {
     let rendered = render(&mut app, 110, 12);
     let footer = rendered.lines().last().unwrap();
     assert!(footer.contains("minicore-tui@main"), "{footer}");
-    assert!(!footer.contains('↑'), "usage lives in /context: {footer}");
+    assert!(footer.contains("gpt-6-luna/max · web · auto"), "{footer}");
+    assert!(
+        footer.ends_with("↑50.5k ↓1.8k R33.8k"),
+        "cumulative session usage pinned at bottom-right: {footer}"
+    );
     assert!(!footer.contains("ctx") && !footer.contains('%'), "{footer}");
+
+    // On a tight 48-col terminal, title and secondary `web` badge fold into `+1`
+    // while `gpt-6-luna/max`, `auto`, and right-edge usage stay readable.
+    let narrow = render(&mut app, 48, 12);
+    let narrow_footer = narrow.lines().last().unwrap();
+    assert!(narrow_footer.contains("gpt-6-luna/max"), "{narrow_footer}");
+    assert!(narrow_footer.contains("auto"), "{narrow_footer}");
+    assert!(
+        narrow_footer.contains("+1"),
+        "overflow badge should fold into +1: {narrow_footer}"
+    );
+    assert!(
+        narrow_footer.ends_with("↑50.5k ↓1.8k R33.8k"),
+        "{narrow_footer}"
+    );
     assert_eq!(crate::wrap::width(footer), 110);
     for columns in [60, 50, 30] {
         let narrow = render(&mut app, columns, 12);
@@ -1961,4 +1992,804 @@ fn slash_popup_floats_above_composer_and_double_click_confirms_sheets() {
         &app.overlay,
         Overlay::Diff(d) if d.focus == crate::ui::views::split::PaneFocus::Detail
     ));
+}
+
+fn usage_fixture() -> Fixture {
+    use jiff::ToSpan;
+    use minicore_host_core::{
+        ContextBoundModel, ContextHistory, ContextHistorySave, ContextQueuedInputs,
+        ContextResponseUsage, ContextTurnBinding, SessionContextData, SessionContextSnapshot,
+    };
+    use minicore_host_protocol::{CompactionSettings, Residency};
+    use minicore_host_runtime::model::Usage;
+
+    let mut fixture = app();
+    conversation(&mut fixture);
+    let now = "2026-11-28T10:30:00Z".parse::<jiff::Timestamp>().unwrap();
+    let tz = jiff::tz::TimeZone::UTC;
+    fixture.usage_cache.clock_override = Some((now, tz.clone()));
+
+    let target = fixture.resident.current().unwrap().address();
+    let base_ts = "2026-11-28T09:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond();
+
+    let mut session_rollup = crate::usage::SessionRollup::default();
+    session_rollup.messages = crate::usage::MessageCounts {
+        user: 18,
+        assistant: 34,
+        tool: 86,
+        err: 4,
+    };
+    session_rollup.llm_ok = 27;
+    session_rollup.llm_failed = 1;
+    session_rollup.tools.insert(
+        "read_file".into(),
+        crate::usage::ToolStat { calls: 32, ok: 32 },
+    );
+    session_rollup
+        .tools
+        .insert("bash".into(), crate::usage::ToolStat { calls: 28, ok: 25 });
+    session_rollup.tools.insert(
+        "edit_file".into(),
+        crate::usage::ToolStat { calls: 18, ok: 18 },
+    );
+    session_rollup
+        .tools
+        .insert("grep".into(), crate::usage::ToolStat { calls: 8, ok: 8 });
+
+    // 10 requests across 3 active minutes (peak burst of 5 in one 60s window).
+    for i in 0..10u64 {
+        let ts_ms = if i < 5 {
+            base_ts + (i as i64) * 8_000
+        } else if i < 8 {
+            base_ts + 5 * 60_000 + ((i - 5) as i64) * 10_000
+        } else {
+            base_ts + 12 * 60_000 + ((i - 8) as i64) * 10_000
+        };
+        let (model, inp, out, cr, cw) = if i < 9 {
+            ("anthropic/sonnet-4-5", 2_500, 850, 15_400, 1_300)
+        } else {
+            ("anthropic/haiku-4-5", 2_300, 750, 10_000, 700)
+        };
+        session_rollup.requests.push(crate::usage::RequestSample {
+            position: i,
+            recorded_at_ms: ts_ms,
+            model: model.into(),
+            input_tokens: Some(inp),
+            output_tokens: Some(out),
+            cache_read_tokens: Some(cr),
+            cache_write_tokens: Some(cw),
+            first_token_ms: Some(1_120),
+            duration_ms: Some(13_500),
+            aborted: false,
+        });
+        session_rollup.activity_timestamps_ms.push(ts_ms);
+    }
+
+    // Populate context snapshot for CONTEXT WINDOW (LAST REQ): 68.4k / 200k (34.2%).
+    let session = fixture.resident.current_mut().unwrap();
+    session.context = Some(SessionContextSnapshot {
+        source: minicore_host_protocol::SessionIdentity {
+            host_id: native_id(1).parse().unwrap(),
+            host_incarnation: native_id(1).parse().unwrap(),
+            agent_id: target.agent_id.clone(),
+            session_id: target.session_id.clone(),
+        },
+        data: SessionContextData {
+            controller_revision: 1,
+            residency: Residency::Loaded,
+            load_id: Some(native_id(1).parse().unwrap()),
+            history_loaded: true,
+            config_revision: 0,
+            model: "anthropic/sonnet-4-5".parse().unwrap(),
+            compaction_settings: CompactionSettings::default(),
+            active_turn: Some(ContextTurnBinding {
+                turn_id: turn_id(1),
+                load_id: native_id(1).parse().unwrap(),
+                config_revision: 0,
+                model: ContextBoundModel {
+                    model: "anthropic/sonnet-4-5".parse().unwrap(),
+                    context_window: 200_000,
+                },
+                compaction_settings: CompactionSettings::default(),
+            }),
+            queued_inputs: ContextQueuedInputs {
+                next_step: 0,
+                next_turn: 0,
+            },
+            history: Some(ContextHistory {
+                position: 40,
+                raw_items: 40,
+                effective_items: 40,
+                projection: None,
+                latest_response: Some(ContextResponseUsage {
+                    raw_item_index: 39,
+                    model: "anthropic/sonnet-4-5".parse().unwrap(),
+                    covered_by_compaction: false,
+                    usage: Usage::new(10_400, 800, 0)
+                        .with_cache_read_tokens(Some(50_000))
+                        .with_cache_write_tokens(Some(8_000)),
+                }),
+            }),
+            compaction: None,
+            history_save: ContextHistorySave {
+                pending: false,
+                running: false,
+                fault: None,
+            },
+            block_reason: None,
+        },
+    });
+
+    let ts_now = Timestamp::from_unix_milliseconds(now.as_millisecond()).unwrap();
+    if let Some(session) = fixture.resident.current_mut() {
+        session.info.config.web_search = Some(minicore_host_protocol::WebSearchMode::Live);
+        session.info.config.tools = ["read", "write", "edit", "apply_patch", "bash", "agent"]
+            .into_iter()
+            .map(|name| minicore_host_protocol::ToolBinding {
+                name: name.to_owned(),
+            })
+            .collect();
+    }
+    fixture.models.push(
+        serde_json::from_value(json!({
+            "model": "gpt-6-luna",
+            "api": "responses",
+            "context_window": 200_000,
+            "supported_reasoning": ["auto", "low", "medium", "high", "max"],
+            "supports_tools": true
+        }))
+        .unwrap(),
+    );
+    fixture
+        .usage_cache
+        .rollups
+        .insert(target, (ts_now, session_rollup));
+
+    // Add deterministic historical sessions spanning 24 weeks for Overall heatmap & hourly bars.
+    let today = now.to_zoned(tz.clone()).date();
+    let mut history_rollup = crate::usage::SessionRollup::default();
+    let mut pos = 0u64;
+    for days_ago in 0..150i64 {
+        if days_ago >= 12 && days_ago % 3 == 0 {
+            continue;
+        }
+        let day = today.checked_sub(days_ago.days()).unwrap();
+        let hour: i8 = if days_ago == 0 {
+            8
+        } else {
+            ((days_ago * 7) % 18 + 4) as i8
+        };
+        let ts_ms = day
+            .at(hour, 15, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap()
+            .timestamp()
+            .as_millisecond();
+        let scale = ((days_ago as u64 * 37 + 13) % 10 + 1) * 15_000;
+        let model = match days_ago % 4 {
+            0 => "anthropic/opus-4-5",
+            1 => "anthropic/haiku-4-5",
+            2 => "openai/gpt-6-luna",
+            _ => "anthropic/sonnet-4-5",
+        };
+        history_rollup.requests.push(crate::usage::RequestSample {
+            position: pos,
+            recorded_at_ms: ts_ms,
+            model: model.into(),
+            input_tokens: Some(scale / 5),
+            output_tokens: Some(scale / 10),
+            cache_read_tokens: Some((scale * 3) / 5),
+            cache_write_tokens: Some(scale / 10),
+            first_token_ms: Some(1_240),
+            duration_ms: Some(14_000),
+            aborted: false,
+        });
+        history_rollup.activity_timestamps_ms.push(ts_ms);
+        history_rollup.llm_ok += 1;
+        pos += 1;
+    }
+    // Add hourly peaks for today (06..=10).
+    for (h, tok) in [
+        (6i8, 40_000u64),
+        (7, 90_000),
+        (8, 160_000),
+        (9, 130_000),
+        (10, 80_000),
+    ] {
+        let ts_ms = today
+            .at(h, 5, 0, 0)
+            .to_zoned(tz.clone())
+            .unwrap()
+            .timestamp()
+            .as_millisecond();
+        history_rollup.requests.push(crate::usage::RequestSample {
+            position: pos,
+            recorded_at_ms: ts_ms,
+            model: "anthropic/sonnet-4-5".into(),
+            input_tokens: Some(tok / 4),
+            output_tokens: Some(tok / 10),
+            cache_read_tokens: Some(tok / 2),
+            cache_write_tokens: Some(tok / 10),
+            first_token_ms: Some(1_100),
+            duration_ms: Some(10_000),
+            aborted: false,
+        });
+        history_rollup.activity_timestamps_ms.push(ts_ms);
+        history_rollup.llm_ok += 1;
+        pos += 1;
+    }
+    fixture.usage_cache.rollups.insert(
+        SessionRef {
+            agent_id: native_id(1).parse().unwrap(),
+            session_id: native_id(2).parse().unwrap(),
+        },
+        (ts_now, history_rollup),
+    );
+    fixture
+}
+
+#[test]
+fn usage_session_view_120x34() {
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+    snapshot("usage-session-120x34", render(&mut app, 120, 34));
+}
+
+#[test]
+fn usage_overall_view_120x34() {
+    let mut app = usage_fixture();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Overall,
+    ));
+    snapshot("usage-overall-120x34", render(&mut app, 120, 34));
+}
+
+#[test]
+fn usage_session_view_80x28() {
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+    snapshot("usage-session-80x28", render(&mut app, 80, 28));
+}
+
+#[test]
+fn usage_overall_view_80x28() {
+    let mut app = usage_fixture();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Overall,
+    ));
+    snapshot("usage-overall-80x28", render(&mut app, 80, 28));
+}
+
+#[test]
+fn usage_session_view_64x28() {
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+    snapshot("usage-session-64x28", render(&mut app, 64, 28));
+}
+
+#[test]
+fn usage_overall_view_64x28() {
+    let mut app = usage_fixture();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Overall,
+    ));
+    snapshot("usage-overall-64x28", render(&mut app, 64, 28));
+}
+
+#[test]
+fn usage_view_narrow_no_color_and_interactions() {
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+
+    // Full-screen view hides the composer caret and dims the editor with the standard view notice.
+    let backend = TestBackend::new(80, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut caret = None;
+    terminal
+        .draw(|frame| {
+            caret = crate::ui::draw(frame, &mut app);
+        })
+        .unwrap();
+    assert!(caret.is_none(), "usage view must hide composer caret");
+    let rendered_80 = render(&mut app, 80, 28);
+    assert!(
+        rendered_80.contains("view open · esc back"),
+        "full-screen usage view must show standard composer view hint:\n{rendered_80}"
+    );
+    assert!(
+        rendered_80.contains("← Usage"),
+        "full-screen usage view must show back title:\n{rendered_80}"
+    );
+
+    // Narrow <60 cols stacks bottom columns and wraps KPIs to 3x4 without panicking.
+    let narrow_session = render(&mut app, 52, 56);
+    assert!(narrow_session.contains("Usage"), "{narrow_session}");
+    assert!(narrow_session.contains("BY MODEL"), "{narrow_session}");
+    assert!(narrow_session.contains("TOP TOOLS"), "{narrow_session}");
+    assert!(
+        narrow_session.contains("ACTIVE FEATURES"),
+        "{narrow_session}"
+    );
+    assert!(
+        narrow_session.contains("ENABLED TOOLS (6)"),
+        "{narrow_session}"
+    );
+    // On shorter 52x28 terminals, Down/PageDown scrolls cleanly to the stacked panes.
+    app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    let narrow_scrolled = render(&mut app, 52, 28);
+    assert!(narrow_scrolled.contains("TOP TOOLS"), "{narrow_scrolled}");
+
+    // Tab switches to Overall, `m` cycles Metric, `t` cycles Range, `c` shows Copied badge.
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.tab == crate::usage::UsageTab::Overall
+    ));
+    let overall_80 = render(&mut app, 80, 28);
+    assert!(overall_80.contains("ACTIVITY HEATMAP"), "{overall_80}");
+    // Heatmap Sunday row must have no blank tail — future cells use solid blocks too.
+    let sun_line = overall_80
+        .lines()
+        .find(|line| line.trim_start().starts_with("Sun"))
+        .expect("heatmap Sunday row");
+    assert_eq!(
+        sun_line.matches("██").count(),
+        24,
+        "all 24 weeks including future Sunday cell must be filled with solid blocks: {sun_line:?}"
+    );
+
+    app.on_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.metric == crate::usage::UsageMetric::Cost
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Days90
+    ));
+    // Direct range shortcuts 1..5 select 7d/30d/90d/1y/All-Time.
+    app.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Days7
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Year1
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::AllTime
+    ));
+    // `d` toggles include_delegated and reflects `Main only` in top subtitle.
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    let main_only = render(&mut app, 80, 28);
+    assert!(
+        main_only.contains("Main only"),
+        "toggling d should show Main only in header:\n{main_only}"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    // `k` cycles Models -> Keys -> Sessions -> Models.
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let keys_view = render(&mut app, 80, 28);
+    assert!(keys_view.contains("BY KEY · PROVIDER"), "{keys_view}");
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let sessions_view = render(&mut app, 80, 28);
+    assert!(sessions_view.contains("TOP SESSIONS"), "{sessions_view}");
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+    let with_copied = render(&mut app, 80, 28);
+    assert!(with_copied.contains("✓ Copied"), "{with_copied}");
+
+    // Wide 180x42 terminal fills the full viewport width without a narrow cap.
+    let wide_overall = render(&mut app, 180, 42);
+    let top_rule = wide_overall.lines().nth(1).expect("top rule row");
+    assert_eq!(
+        top_rule.matches('─').count(),
+        179,
+        "full-screen usage header rule must span full width right of gutter: {top_rule:?}"
+    );
+    let wide_sun = wide_overall
+        .lines()
+        .find(|line| line.trim_start().starts_with("Sun"))
+        .expect("wide heatmap Sunday row");
+    assert_eq!(
+        wide_sun.matches("██").count(),
+        58,
+        "wide 180-col heatmap must fill full width (58 weeks): {wide_sun:?}"
+    );
+
+    // NO_COLOR plain palette renders cleanly without colors using shade blocks.
+    app.styles = Styles::of(Palette::plain());
+    let plain = render(&mut app, 80, 28);
+    assert!(plain.contains("ACTIVITY HEATMAP"), "{plain}");
+    assert!(plain.contains("░░"), "plain mode uses shade tiles: {plain}");
+
+    // Clicking the `← Usage` back header closes the view.
+    let back = app.usage_hit.back_btn;
+    assert!(!back.is_empty(), "back button hit rect must be populated");
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: back.x,
+        row: back.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+#[ignore = "dumps true-color Ratatui buffers to JSON for visual QA screenshots"]
+fn dump_usage_frames_for_visual_qa() {
+    use ratatui::style::{Color, Modifier};
+    let out_dir = std::env::var("USAGE_DUMP_DIR").expect("set USAGE_DUMP_DIR");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    fn color_json(c: Color) -> String {
+        match c {
+            Color::Rgb(r, g, b) => format!("[{r},{g},{b}]"),
+            _ => "null".to_string(),
+        }
+    }
+
+    let cases: &[(&str, crate::usage::UsageTab, u16, u16, bool)] = &[
+        (
+            "session_180x42_dark",
+            crate::usage::UsageTab::Session,
+            180,
+            42,
+            true,
+        ),
+        (
+            "overall_180x42_dark",
+            crate::usage::UsageTab::Overall,
+            180,
+            42,
+            true,
+        ),
+        (
+            "overall_180x42_light",
+            crate::usage::UsageTab::Overall,
+            180,
+            42,
+            false,
+        ),
+        (
+            "session_120x34_dark",
+            crate::usage::UsageTab::Session,
+            120,
+            34,
+            true,
+        ),
+        (
+            "overall_120x34_dark",
+            crate::usage::UsageTab::Overall,
+            120,
+            34,
+            true,
+        ),
+        (
+            "session_120x34_light",
+            crate::usage::UsageTab::Session,
+            120,
+            34,
+            false,
+        ),
+        (
+            "overall_120x34_light",
+            crate::usage::UsageTab::Overall,
+            120,
+            34,
+            false,
+        ),
+        (
+            "session_80x28_dark",
+            crate::usage::UsageTab::Session,
+            80,
+            28,
+            true,
+        ),
+        (
+            "overall_80x28_dark",
+            crate::usage::UsageTab::Overall,
+            80,
+            28,
+            true,
+        ),
+        (
+            "overall_64x28_dark",
+            crate::usage::UsageTab::Overall,
+            64,
+            28,
+            true,
+        ),
+    ];
+
+    for &(name, tab, w, h, dark) in cases {
+        let mut app = usage_fixture();
+        let _rt = app._runtime.enter();
+        app.styles = Styles::of(if dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        });
+        app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(tab));
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::ui::draw(frame, &mut app);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut rows = Vec::with_capacity(h as usize);
+        for y in 0..h {
+            let mut cells = Vec::with_capacity(w as usize);
+            for x in 0..w {
+                let c = &buf[(x, y)];
+                let sym = serde_json::to_string(c.symbol()).unwrap();
+                let bold = c.modifier.contains(Modifier::BOLD);
+                let dim = c.modifier.contains(Modifier::DIM);
+                let italic = c.modifier.contains(Modifier::ITALIC);
+                cells.push(format!(
+                    "{{\"s\":{sym},\"fg\":{},\"bg\":{},\"b\":{bold},\"d\":{dim},\"i\":{italic}}}",
+                    color_json(c.fg),
+                    color_json(c.bg),
+                ));
+            }
+            rows.push(format!("[{}]", cells.join(",")));
+        }
+        let json = format!(
+            "{{\"width\":{w},\"height\":{h},\"dark\":{dark},\"rows\":[{}]}}",
+            rows.join(",")
+        );
+        std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
+    }
+
+    // Also dump the new 0.13.4 Host-backed Overall `BY KEY · PROVIDER` and `TOP SESSIONS` panes.
+    let mut host_app = usage_fixture();
+    let _rt = host_app._runtime.enter();
+    host_app.usage_cache.overall_host = Some(minicore_host_core::UsageQueryResult {
+        tokens: minicore_host_core::UsageTokenTotals {
+            total: Some(14_820_000),
+            input: Some(1_900_000),
+            output: Some(412_000),
+            reasoning: Some(408_000),
+            cache_read: Some(12_100_000),
+            cache_write: Some(400_000),
+            cache_hit_pct: Some(84.6),
+        },
+        rates: minicore_host_core::UsageRateTotals {
+            active_rpm: Some(3.8),
+            peak_rpm: Some(14),
+            active_tpm: Some(128_000.0),
+            peak_tpm: Some(612_000),
+            success_pct: Some(99.2),
+            avg_ttft_ms: Some(1_120.0),
+            speed_tok_s: Some(64.5),
+        },
+        sessions_total: 110,
+        main_sessions: 42,
+        delegated_sessions: 68,
+        requests_total: 618,
+        active_days: 18,
+        current_streak: 7,
+        longest_streak: 14,
+        peak_day_tokens: 3_980_000,
+        daily: vec![
+            minicore_host_core::DailyUsageRow {
+                date: "2026-11-28".into(),
+                input: 320_000,
+                output: 60_000,
+                reasoning: 40_000,
+                cache_read: 1_900_000,
+                cache_write: 80_000,
+                total: 2_400_000,
+                requests: 42,
+                sessions: 5,
+                top_model: Some("cus-resp/gpt-6.1-sol".into()),
+            },
+            minicore_host_core::DailyUsageRow {
+                date: "2026-11-27".into(),
+                input: 450_000,
+                output: 80_000,
+                reasoning: 50_000,
+                cache_read: 3_300_000,
+                cache_write: 100_000,
+                total: 3_980_000,
+                requests: 64,
+                sessions: 8,
+                top_model: Some("cus-resp/gpt-6.1-sol".into()),
+            },
+            minicore_host_core::DailyUsageRow {
+                date: "2026-11-26".into(),
+                input: 210_000,
+                output: 40_000,
+                reasoning: 30_000,
+                cache_read: 900_000,
+                cache_write: 20_000,
+                total: 1_200_000,
+                requests: 28,
+                sessions: 4,
+                top_model: Some("anthropic/sonnet-4-5".into()),
+            },
+        ],
+        today_date: "2026-11-28".into(),
+        today_label: "Nov 28".into(),
+        now_hour: 14,
+        hourly_tokens: [
+            0, 0, 0, 0, 0, 0, 0, 0, 180_000, 520_000, 910_000, 420_000, 120_000, 190_000, 60_000,
+            0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+        today_tokens: Some(2_400_000),
+        by_model: vec![
+            minicore_host_core::ModelUsageRow {
+                model: "cus-resp/gpt-6.1-sol".into(),
+                requests: 242,
+                input: 900_000,
+                output: 210_000,
+                reasoning: 200_000,
+                cache_read: 7_100_000,
+                cache_write: 190_000,
+                total: 8_600_000,
+                cache_hit_pct: Some(88.7),
+                sessions: 38,
+            },
+            minicore_host_core::ModelUsageRow {
+                model: "anthropic/sonnet-4-5".into(),
+                requests: 210,
+                input: 600_000,
+                output: 120_000,
+                reasoning: 140_000,
+                cache_read: 3_600_000,
+                cache_write: 140_000,
+                total: 4_600_000,
+                cache_hit_pct: Some(85.7),
+                sessions: 48,
+            },
+            minicore_host_core::ModelUsageRow {
+                model: "openai/gpt-5.4".into(),
+                requests: 166,
+                input: 400_000,
+                output: 82_000,
+                reasoning: 68_000,
+                cache_read: 1_400_000,
+                cache_write: 70_000,
+                total: 1_620_000,
+                cache_hit_pct: Some(77.7),
+                sessions: 24,
+            },
+        ],
+        by_key: vec![
+            minicore_host_core::KeyUsageRow {
+                key_profile: "cus-resp · CUS_RESP_API_KEY".into(),
+                provider: "cus-resp".into(),
+                api_key_env: Some("CUS_RESP_API_KEY".into()),
+                requests: 412,
+                total: 11_300_000,
+                models: vec!["cus-resp/gpt-6.1-sol".into()],
+                sessions: 68,
+                last_used_ms: 1_795_852_800_000,
+            },
+            minicore_host_core::KeyUsageRow {
+                key_profile: "openai · OPENAI_API_KEY".into(),
+                provider: "openai".into(),
+                api_key_env: Some("OPENAI_API_KEY".into()),
+                requests: 206,
+                total: 3_520_000,
+                models: vec!["openai/gpt-5.4".into()],
+                sessions: 42,
+                last_used_ms: 1_795_840_000_000,
+            },
+        ],
+        top_sessions: vec![
+            minicore_host_core::SessionUsageRow {
+                agent_id: native_id(1).parse().unwrap(),
+                session_id: native_id(1).parse().unwrap(),
+                title: Some("Code Review 0.13.4".into()),
+                preview: None,
+                model: "cus-resp/gpt-6.1-sol".into(),
+                is_delegated: false,
+                delegated_tasks: 14,
+                requests: 64,
+                total: 3_980_000,
+                cache_hit_pct: Some(92.4),
+                last_activity_ms: 1_795_852_800_000,
+                ephemeral: false,
+            },
+            minicore_host_core::SessionUsageRow {
+                agent_id: native_id(1).parse().unwrap(),
+                session_id: native_id(2).parse().unwrap(),
+                title: Some("review-delegation".into()),
+                preview: None,
+                model: "anthropic/sonnet-4-5".into(),
+                is_delegated: true,
+                delegated_tasks: 0,
+                requests: 22,
+                total: 1_310_000,
+                cache_hit_pct: Some(84.0),
+                last_activity_ms: 1_795_842_000_000,
+                ephemeral: true,
+            },
+            minicore_host_core::SessionUsageRow {
+                agent_id: native_id(1).parse().unwrap(),
+                session_id: native_id(3).parse().unwrap(),
+                title: Some("Usage Dashboard".into()),
+                preview: None,
+                model: "openai/gpt-5.4".into(),
+                is_delegated: false,
+                delegated_tasks: 2,
+                requests: 18,
+                total: 890_000,
+                cache_hit_pct: Some(80.1),
+                last_activity_ms: 1_795_830_000_000,
+                ephemeral: false,
+            },
+        ],
+        available_models: vec!["cus-resp/gpt-6.1-sol".into()],
+        available_keys: vec!["cus-resp · CUS_RESP_API_KEY".into()],
+    });
+    for (name, pane) in [
+        ("overall_120x34_keys_dark", crate::usage::OverallPane::Keys),
+        (
+            "overall_120x34_sessions_dark",
+            crate::usage::OverallPane::Sessions,
+        ),
+    ] {
+        let mut ov = crate::app::usage::UsageOverlay::new(crate::usage::UsageTab::Overall);
+        ov.pane = pane;
+        host_app.overlay = Overlay::Usage(ov);
+        let backend = TestBackend::new(120, 34);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::ui::draw(frame, &mut host_app);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut rows = Vec::with_capacity(34);
+        for y in 0..34u16 {
+            let mut cells = Vec::with_capacity(120);
+            for x in 0..120u16 {
+                let c = &buf[(x, y)];
+                let sym = serde_json::to_string(c.symbol()).unwrap();
+                let bold = c.modifier.contains(Modifier::BOLD);
+                let dim = c.modifier.contains(Modifier::DIM);
+                let italic = c.modifier.contains(Modifier::ITALIC);
+                cells.push(format!(
+                    "{{\"s\":{sym},\"fg\":{},\"bg\":{},\"b\":{bold},\"d\":{dim},\"i\":{italic}}}",
+                    color_json(c.fg),
+                    color_json(c.bg),
+                ));
+            }
+            rows.push(format!("[{}]", cells.join(",")));
+        }
+        let json = format!(
+            "{{\"width\":120,\"height\":34,\"dark\":true,\"rows\":[{}]}}",
+            rows.join(",")
+        );
+        std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
+    }
 }

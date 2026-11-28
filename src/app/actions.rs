@@ -67,6 +67,7 @@ pub enum Action {
     },
     SetDefaultSession,
     SetApproval(ApprovalMode),
+    OpenUsage(crate::usage::UsageTab),
     Quit,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,6 +249,7 @@ impl App {
                     };
                 }
             }
+            Action::OpenUsage(tab) => self.open_usage(tab),
             Action::Quit => self.request_quit(),
         }
     }

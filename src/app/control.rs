@@ -782,6 +782,7 @@ impl App {
             self.set_scroll_for(epoch, Scroll::Anchor { block, offset });
         }
         self.install_delegation_records(epoch, records);
+        self.ingest_usage_records(epoch, records);
         self.advance_outputs(epoch);
     }
 
@@ -1261,9 +1262,11 @@ mod tests {
                     history_position: 0,
                     recorded_at: stamp(),
                     result: ModelResponseData {
+                        model: None,
                         content: vec![AssistantPart::Text("αβ🙂".into())],
                         finish_reason: ModelFinishReason::Stop,
                         usage: Usage::default(),
+                        timing: None,
                     },
                     output_positions: vec![ChannelPosition {
                         channel: "text".into(),

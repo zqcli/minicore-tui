@@ -82,9 +82,11 @@ impl Transcript {
             delegations: Vec::new(),
             item: HistoryItemData::Assistant {
                 response: ModelResponseData {
+                    model: data.result.model.clone(),
                     content: Vec::new(),
                     finish_reason: data.result.finish_reason,
                     usage: data.result.usage,
+                    timing: data.result.timing,
                 },
             },
         };

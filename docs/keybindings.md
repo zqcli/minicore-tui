@@ -302,6 +302,7 @@ Session filter clears its pending delete confirmation.
 | Async Tasks (`Ctrl+B`, `/tasks`) | Full-screen two-pane inspector (`≥96` cols) or single-pane list ↔ detail (`<96` cols). Ordered by urgency (`needs input` → `running` → `failed` → settled). Type or paste to fuzzy-filter by task, kind, Agent, Session ID or status; `Ctrl+U` clears the filter. `↑`/`↓` selects, `PgUp`/`PgDn`/wheel scrolls the full Markdown detail pane, `Ctrl+Y` copies result text, `Ctrl+G` jumps to the origin dispatch call, and `Enter` opens the child Session (`Esc` returns). |
 | Session (`/session`) | A full-screen view. Show Agent and Session IDs, title, workspace, storage, lifecycle, residency, scheduling, approval mode, model, reasoning, raw history count and latest response usage. Enter or `c` copies the Session ID. |
 | Context (`/context`) | A full-screen view. Show configured and active model facts, native history/projection counts, queue counts, compaction and save state. `r` refreshes; `c` copies. |
+| Usage (`/usage [overall]`) | A full-screen view (same chrome as `/tasks`) with `Session` and `Overall` tabs (tokens, active/peak RPM & TPM, success rate, TTFT, throughput, last-request context bar, message breakdown, models, top tools, solid-tile activity heatmap and today's hourly bars). `Tab`/`←`/`→` switch tabs, `m` cycles heatmap metric, `t` cycles range, `c` copies a plain-text summary, `↑`/`↓`/wheel scrolls, `Esc`/`q` or clicking `← Usage` returns. |
 | Models | Filter model references; Enter selects one. The declared context window is model metadata. |
 | Reasoning | Enter applies the selected native preference. |
 | Files (`@`) | [Browse directories or jump to an absolute path](#file-references-and-clipboard). A failed lookup leaves the current folder and filter intact. |
@@ -355,6 +356,7 @@ expose the hidden conversation draft for mouse editing.
 | Git diff | Up/Down selects a file. PageUp/PageDown, Home/End and wheel scroll; `c` copies the diff. Native workspace failures and stale-version notices are shown. |
 | Help | Type to filter rows by key or action; Backspace edits the filter. Up/Down scrolls three rows; PageUp/PageDown scrolls thirty. |
 | Context, Session | Full-screen reports; `c` copies, `r` refreshes Context. |
+| Usage | Full-screen Session & Overall usage view; `Tab`/`←`/`→` switches tab, `1`–`5`/`t` selects range (`7d`/`30d`/`90d`/`1y`/`All-Time`), `m` cycles heatmap metric, `k` cycles `By Model` / `By Key · Provider` / `Top Sessions`, `d` toggles delegated tasks, `Enter` opens selected session, `r` refreshes, `c` copies summary, `↑`/`↓`/`PgUp`/`PgDn` scrolls, `Esc`/`q` closes. |
 | Error details | Up/Down scrolls three rows; PageUp/PageDown, Home/End and wheel scroll. `c` copies the complete message, including content outside the viewport. |
 
 Esc returns to the transcript with its scroll position intact. The dimmed
@@ -378,12 +380,13 @@ composer says `view open · esc back`; unbound view keys do not edit it.
 | `/pause` | Pause input consumption in the current Session. |
 | `/continue` | Resume the current Session. |
 | `/model [reference]` | Select an exact model reference or unique fuzzy match; with no argument, open the picker. |
-| `/search [live\|cached\|off]` | Set hosted search for the current Responses Session's subsequent Turns. With no argument, turn Live or Cached off, or turn Off on as Live. The footer labels enabled modes `SEARCH LIVE` or `SEARCH CACHED`. |
+| `/search [live\|cached\|off]` | Set hosted search for the current Responses Session's subsequent Turns. With no argument, turn Live or Cached off, or turn Off on as Live. The footer shows the compact `web` badge when enabled; `/usage` (`Session` tab) shows the exact `live`/`cached` mode. |
 | `/command`, `/cmd [name] [args]` | Browse prompt templates or submit the expanded prompt. Selecting a template fills the draft without sending. |
 | `/reasoning [level]` | Apply a native reasoning preference; omit the argument to open the picker. Invalid values show the supported levels without changing the current value. |
 | `/approval [ask\|auto]` | Update the current Session's approval policy (`ask` prompts on mutating and outside-workspace calls; `auto` runs without asking) for subsequent Turns; without an argument, list the choices with the current one marked. |
 | `/compact` | Request manual context compaction; acceptance is not completion. A terminal failure shows its native fault once in a conversation notice; `/context` retains the details. |
 | `/context` | Read native context facts and past response usage. |
+| `/usage [overall]` | Open the full-screen `/usage` telemetry and activity dashboard (`Session` and Host-backed `Overall` tabs). |
 | `/diff` | Read live Git changes, including untracked files, from the Session's Host workspace. |
 | `/copy` | Copy the last assistant answer as Markdown. |
 | `/export [path]` | Export native history to Markdown; the default is `./minicore-<session>-<date>.md`. |
