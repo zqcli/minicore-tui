@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.6 — 2026-11-28
+
+- Keep `/diff` for Git working-tree changes and add `/diff session` for
+  captured file edits from the active Session, grouped by file. Use the
+  All / Inside / Outside tabs to filter against the current workspace.
+- Reuse wrapped diff rows while scrolling; rebuild when the content,
+  detail width, or theme changes.
+- Embed MiniCore Host 0.13.6 for captured writes outside the workspace and
+  faster pagination of unloaded Session history.
+
 ## 0.13.5 — 2026-11-28
 
 - Redesign the footer bar: preserve hyphens in configured model IDs
