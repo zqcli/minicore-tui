@@ -110,7 +110,7 @@ async fn diff_end_and_home_reach_wrapped_content_in_a_narrow_viewport() {
         gutter: "  1 ".into(),
         text: format!("{}TAIL_MARKER", "long text ".repeat(100)),
     }]);
-    h.app.overlay = Overlay::Diff(diff);
+    h.app.overlay = Overlay::Diff(Box::new(diff));
     h.press(KeyCode::Tab);
     let top = h.render_text(48, 16);
     assert!(!top.contains("TAIL_MARKER"));
@@ -181,7 +181,7 @@ async fn session_diff_tabs_filter_files_without_stealing_tab_detail_navigation()
         file(root.join("a.rs")),
         file(root.with_file_name("diff-other").join("b.rs")),
     ]);
-    h.app.overlay = Overlay::Diff(diff);
+    h.app.overlay = Overlay::Diff(Box::new(diff));
     h.ctrl(KeyCode::Right);
     assert!(
         matches!(&h.app.overlay, Overlay::Diff(diff) if diff.location == DiffLocation::Inside && diff.matching_indices() == [0])

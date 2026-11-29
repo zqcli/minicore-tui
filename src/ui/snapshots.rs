@@ -1976,7 +1976,7 @@ fn slash_popup_floats_above_composer_and_double_click_confirms_sheets() {
             change_refs: Vec::new(),
         },
     ]);
-    app.overlay = Overlay::Diff(diff);
+    app.overlay = Overlay::Diff(Box::new(diff));
     let wide = render(&mut app, 110, 20);
     assert!(wide.contains("Git diff · 2 files · +162 −18"), "{wide}");
     for ch in "diff".chars() {

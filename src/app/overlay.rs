@@ -101,7 +101,7 @@ pub enum Overlay {
         show_key: bool,
         scroll: usize,
     },
-    Diff(DiffState),
+    Diff(Box<DiffState>),
     /// Find in the transcript.
     Find {
         query: String,
@@ -684,7 +684,7 @@ impl App {
                 scroll: 0,
                 visible_rows: 0,
             },
-            Panel::Diff(mode) => Overlay::Diff(self.open_diff(mode)),
+            Panel::Diff(mode) => Overlay::Diff(Box::new(self.open_diff(mode))),
             Panel::Find => Overlay::Find {
                 query: String::new(),
                 matches: Vec::new(),
