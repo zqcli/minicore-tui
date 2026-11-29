@@ -109,13 +109,21 @@ impl App {
         if matches!(self.overlay, Overlay::Confirm { .. }) {
             match key.code {
                 KeyCode::Char('y') if key.modifiers.is_empty() => {
-                    if let Overlay::Confirm { action, .. } =
-                        std::mem::replace(&mut self.overlay, Overlay::None)
+                    if let Overlay::Confirm {
+                        action, return_to, ..
+                    } = std::mem::replace(&mut self.overlay, Overlay::None)
                     {
+                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
                         return Some(action);
                     }
                 }
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => self.overlay = Overlay::None,
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {
+                    if let Overlay::Confirm { return_to, .. } =
+                        std::mem::replace(&mut self.overlay, Overlay::None)
+                    {
+                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
+                    }
+                }
                 _ => {}
             }
             return None;
@@ -124,16 +132,26 @@ impl App {
             match key.code {
                 KeyCode::Char('y') if key.modifiers.is_empty() => {
                     if let Overlay::AgentDelete {
-                        agent_id, sessions, ..
+                        agent_id,
+                        sessions,
+                        return_to,
+                        ..
                     } = std::mem::replace(&mut self.overlay, Overlay::None)
                     {
+                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
                         return Some(Action::DeleteAgent {
                             agent_id,
                             session_ids: sessions.into_iter().map(|(id, _)| id).collect(),
                         });
                     }
                 }
-                KeyCode::Esc | KeyCode::Char('n') => self.overlay = Overlay::None,
+                KeyCode::Esc | KeyCode::Char('n') => {
+                    if let Overlay::AgentDelete { return_to, .. } =
+                        std::mem::replace(&mut self.overlay, Overlay::None)
+                    {
+                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
+                    }
+                }
                 KeyCode::Up => self.overlay_move(-1),
                 KeyCode::Down => self.overlay_move(1),
                 KeyCode::PageUp => self.overlay_move(-10),
@@ -264,6 +282,8 @@ impl App {
         };
         let target = session_target(info);
         let label = session_label(info).to_owned();
+        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+        let return_to = (!parent.is_none()).then(|| Box::new(parent));
         self.overlay = Overlay::Confirm {
             title: "Delete Session".into(),
             lines: vec![
@@ -271,6 +291,7 @@ impl App {
                 "Its stored history is deleted permanently.".into(),
             ],
             action: Action::DeleteSession(target),
+            return_to,
         };
     }
 
@@ -577,7 +598,7 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') if !ctrl => self.inspector_scroll_by(3),
                 KeyCode::PageUp => self.inspector_scroll_by(-page),
                 KeyCode::PageDown => self.inspector_scroll_by(page),
-                KeyCode::Home => self.inspector_scroll_by(isize::MIN),
+                KeyCode::Home => self.inspector_jump_to_top(),
                 KeyCode::End => self.inspector_scroll_by(isize::MAX),
                 KeyCode::Char('o') if ctrl => {
                     self.tools_expanded = !self.tools_expanded;
@@ -654,7 +675,7 @@ impl App {
                 }
                 KeyCode::PageUp => self.inspector_scroll_by(-page),
                 KeyCode::PageDown => self.inspector_scroll_by(page),
-                KeyCode::Home => self.inspector_scroll_by(isize::MIN),
+                KeyCode::Home => self.inspector_jump_to_top(),
                 KeyCode::End => self.inspector_scroll_by(isize::MAX),
                 KeyCode::Char('u') if ctrl => {
                     if let Overlay::Delegations {

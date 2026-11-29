@@ -1435,3 +1435,161 @@ async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
     parent.finish();
     settle(&mut h).await;
 }
+
+#[tokio::test]
+async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
+    use crate::app::Scroll;
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let mut h = Harness::opened().await;
+    for prompt in ["First question", "Second question", "Third question"] {
+        h.app.composer.set_text(prompt);
+        h.app.on_action(Action::Submit { follow: false });
+        let call = h.next_call().await;
+        let reply = format!("Answer to {prompt}");
+        call.text(&reply);
+        call.finish();
+        h.until(|app| !app.is_busy()).await;
+    }
+
+    let target = h.native.target.clone();
+    let client = h.native.client.session(target);
+    let mut window = crate::history::HistoryWindow::tail(&client, 1)
+        .await
+        .unwrap();
+    assert!(window.has_more());
+    let records = std::mem::take(&mut window.items);
+    let session = h.app.resident.current_mut().unwrap();
+    session.transcript = crate::transcript::Transcript::default();
+    session.transcript.install_history_records(&records);
+    session.history = Some(window);
+    assert!(session.hidden_items() > 0);
+
+    let before = h.render_text(100, 20);
+    assert!(
+        before.contains("earlier items"),
+        "expected earlier-history banner before Home:\n{before}"
+    );
+
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    h.until(|app| {
+        app.resident.current().is_some_and(|s| {
+            !s.loading_older
+                && s.history
+                    .as_ref()
+                    .is_some_and(|history| !history.has_more())
+        })
+    })
+    .await;
+
+    let session = h.app.resident.current().unwrap();
+    assert!(!session.jump_to_top);
+    assert_eq!(
+        h.app.scroll,
+        Scroll::Anchor {
+            block: 0,
+            offset: 0
+        }
+    );
+    let has_first =
+        session.transcript.blocks().iter().any(
+            |block| matches!(block, Block::User { text, .. } if text.contains("First question")),
+        );
+    assert!(has_first, "expected earliest turn after pressing Home");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
+    use crate::app::{Overlay, Panel, Scroll, overlay::TaskFocus};
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let child = h.another_session().await;
+
+    h.app.composer.set_text("Delegate paged child check");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (parent, working) = launch(&mut h, root, &child, "paged-child", "Initial child task").await;
+    working.text("Initial child reply");
+    working.finish();
+    parent.text("Parent finished launch.");
+    parent.finish();
+    real_bounded(async {
+        loop {
+            let parent = h.app.resident.current().unwrap();
+            let has_delegated = parent.transcript.blocks().iter().any(|b| {
+                matches!(
+                    b,
+                    Block::User {
+                        kind: crate::transcript::UserKind::Delegated,
+                        ..
+                    }
+                )
+            });
+            if has_delegated && !parent.is_busy() {
+                break;
+            }
+            tokio::select! {
+                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(call) = h.native.calls.recv() => {
+                    call.text("Acknowledged");
+                    call.finish();
+                }
+            }
+        }
+    })
+    .await;
+
+    h.app.open_panel(Panel::Delegations);
+    h.until(|app| app.inspected_session().is_some()).await;
+
+    let child_client = h.native.client.session(child);
+    let mut window = crate::history::HistoryWindow::tail(&child_client, 1)
+        .await
+        .unwrap();
+    assert!(window.has_more());
+    let records = std::mem::take(&mut window.items);
+    let session = h.app.inspected_session_mut().unwrap();
+    session.transcript = crate::transcript::Transcript::default();
+    session.transcript.install_history_records(&records);
+    session.history = Some(window);
+    assert!(session.hidden_items() > 0);
+
+    let before = h.render_text(110, 24);
+    assert!(
+        before.contains("earlier items"),
+        "expected child earlier-history banner:\n{before}"
+    );
+
+    if let Overlay::Delegations { focus, .. } = &mut h.app.overlay {
+        *focus = TaskFocus::Detail;
+    }
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    h.until(|app| {
+        app.inspected_session().is_some_and(|s| {
+            !s.loading_older
+                && s.history
+                    .as_ref()
+                    .is_some_and(|history| !history.has_more())
+        })
+    })
+    .await;
+
+    let session = h.app.inspected_session().unwrap();
+    assert!(!session.jump_to_top);
+    assert_eq!(
+        h.app.task_inspector.scroll,
+        Scroll::Anchor {
+            block: 0,
+            offset: 0
+        }
+    );
+    let has_initial = session.transcript.blocks().iter().any(
+        |block| matches!(block, Block::User { text, .. } if text.contains("Initial child task")),
+    );
+    assert!(has_initial, "expected earliest child turn after Home");
+    h.finish().await;
+}

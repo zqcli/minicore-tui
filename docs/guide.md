@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -69,7 +69,7 @@ time.
     "bell": true
   },
   "remote": {
-    "listen": "[::]:8443",
+    "listen": "ws://0.0.0.0:8443",
     "public_url": "wss://mini.example.com/",
     "tls_cert": "/path/to/fullchain.pem",
     "tls_key": "/path/to/privkey.pem"
@@ -84,11 +84,16 @@ time.
 - **`ui.editor`**: executable + args vector for `Ctrl+G`; falls back to
   `$VISUAL`, then `$EDITOR`. Failures preserve the original draft and report
   the recovery path.
-- **`remote`**: configures on-demand `/remote` for `minicore-web` over direct
-  TLS (`wss://` when `tls_cert` + `tls_key` are set) or authenticated local WS
-  (`ws://` behind a reverse proxy / Cloudflare Tunnel, with `public_url`
-  displaying the external `wss://` address). Access keys are one-time in-memory
-  CSPRNG tokens.
+- **`remote`**: configures on-demand `/remote` for `minicore-web`.
+  `remote.listen` accepts `ws://ip:port`, `wss://ip:port`, or bare `ip:port`
+  for IPv4 (including `0.0.0.0:port` for external access) and IPv6 (including
+  `[::]:port` and `[::1]:port`). Explicit `ws://` forces plain WS even if TLS
+  paths exist; explicit `wss://` requires `tls_cert` + `tls_key`; bare
+  `ip:port` enables TLS iff both `tls_cert` and `tls_key` are set. Passing an
+  endpoint to `/remote on <ws(s)://ip:port>` (or `/remote <ws(s)://ip:port>`)
+  overrides `remote.listen` for that run and smoothly restarts an active
+  listener. Access keys are one-time in-memory CSPRNG tokens required on every
+  connection.
 
 ## Host resources, Roles, Agents & Reload
 
@@ -245,5 +250,5 @@ queues a follow-up (`↳ next turn`).
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |
 | `/theme [dark\|light]`, `/reload` | Switch/save theme (`F4`) or reload bound Host config directory |
-| `/remote [on\|off\|key] [addr]` | Expose embedded Host over WSS/WS for `minicore-web` (`c`, `u`, `s`, `r`, `Esc`/`q`) |
+| `/remote [on\|off\|key] [ws(s)://ip:port]` | Expose embedded Host over WSS/WS (IPv4/IPv6, overrides `tui.json` `remote.listen`; `c`, `u`, `s`, `r`, `Esc`/`q`) |
 | `/unconfirmed` (`F8`), `/error`, `/help` (`F1`), `/quit` | Review uncertain sends, full last error, help, or graceful shutdown |

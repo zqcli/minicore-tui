@@ -242,6 +242,8 @@ impl App {
                         Some(title) => format!("{title} · {}", session.info.id),
                         None => session.info.id.to_string(),
                     };
+                    let parent = std::mem::replace(&mut self.overlay, super::Overlay::None);
+                    let return_to = (!parent.is_none()).then(|| Box::new(parent));
                     self.overlay = super::Overlay::Confirm {
                         title: "Close Session".into(),
                         lines: vec![
@@ -250,6 +252,7 @@ impl App {
                             "/new starts a new session.".into(),
                         ],
                         action: Action::CloseSession,
+                        return_to,
                     };
                 }
             }
@@ -911,7 +914,17 @@ impl App {
         });
     }
     pub fn load_older(&mut self) {
-        let Some(session) = self.resident.current_mut() else {
+        if let Some(epoch) = self.resident.current().map(|session| session.epoch) {
+            self.load_older_for(epoch);
+        }
+    }
+    pub fn load_older_inspected(&mut self) {
+        if let Some(epoch) = self.inspected_session().map(|session| session.epoch) {
+            self.load_older_for(epoch);
+        }
+    }
+    pub(super) fn load_older_for(&mut self, epoch: u64) {
+        let Some(session) = self.resident.get_mut(epoch) else {
             return;
         };
         if session.loading_older {
@@ -922,10 +935,11 @@ impl App {
         };
         if window.next_cursor.is_none() {
             session.history = Some(window);
+            session.jump_to_top = false;
             return;
         }
         session.loading_older = true;
-        let epoch = session.epoch;
+        session.transcript.bump_first();
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
             let result = window.older(&client, 60).await.map_err(|e| e.to_string());
@@ -1004,17 +1018,36 @@ impl App {
     }
     fn start_remote(&mut self, listen_override: Option<String>) {
         if self.remote.is_some() {
-            if listen_override.is_some() {
-                self.notice(
-                    NoticeLevel::Info,
-                    "Remote access is already running; press Esc or run /remote off first",
-                );
-            }
-            self.overlay = super::Overlay::Remote {
-                show_key: true,
-                scroll: 0,
+            let Some(override_addr) = listen_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+            else {
+                self.overlay = super::Overlay::Remote {
+                    show_key: true,
+                    scroll: 0,
+                };
+                return;
             };
-            return;
+            if let Err(error) = crate::host::remote::parse_remote_endpoint(&override_addr) {
+                self.notice(NoticeLevel::Error, error);
+                return;
+            }
+            if let Some(old) = self.remote.take() {
+                old.stop();
+            }
+            if let Err(error) = self.client.reclaim_operator() {
+                self.notice(
+                    NoticeLevel::Error,
+                    format!("Cannot restart remote listener: {error}"),
+                );
+                return;
+            }
+            if matches!(self.overlay, super::Overlay::Remote { .. }) {
+                self.overlay = super::Overlay::None;
+            }
+            return self.start_remote(Some(override_addr));
         }
         if self.remote_start != RemoteStartup::Idle {
             if self.remote_start == RemoteStartup::Cancelling {

@@ -112,6 +112,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             agent_id,
             sessions,
             selected,
+            ..
         } => Sheet::new(
             format!("Delete Agent: {name}"),
             "↑↓ review sessions · y delete captured scope · esc cancel",

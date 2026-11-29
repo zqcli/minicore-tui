@@ -96,7 +96,13 @@ impl DiffRow {
     }
 }
 
-pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffState) {
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    diff: &mut DiffState,
+    feedback: Option<&super::ViewFeedback>,
+) {
     diff.hit.reset(1);
     diff.mode_tabs.clear();
     diff.tabs.clear();
@@ -154,7 +160,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffStat
     if diff.has_location_tabs() {
         hints.insert(1, ("ctrl+←/→", "scope"));
     }
-    draw_chrome(frame, area, styles, &title, &hints);
+    draw_chrome(frame, area, styles, &title, &hints, feedback);
 
     let top = super::top_chrome_rows(area.height);
     let mut body = Rect {
@@ -753,7 +759,7 @@ mod tests {
         let mut view = view();
         view.set_rows(hunk_rows(&page()));
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view),
+            |frame| render(frame, frame.area(), styles, &mut view, None),
             110,
             20,
         );
@@ -794,7 +800,7 @@ mod tests {
         let mut view = view();
         view.files[1].lines = None;
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view),
+            |frame| render(frame, frame.area(), styles, &mut view, None),
             110,
             20,
         );
@@ -811,7 +817,7 @@ mod tests {
         let mut view = view();
         view.set_rows(hunk_rows(&page()));
         let list_only = capture(
-            |frame| render(frame, frame.area(), styles, &mut view),
+            |frame| render(frame, frame.area(), styles, &mut view, None),
             60,
             16,
         );
@@ -826,7 +832,7 @@ mod tests {
 
         view.detail_open = true;
         let hunks_only = capture(
-            |frame| render(frame, frame.area(), styles, &mut view),
+            |frame| render(frame, frame.area(), styles, &mut view, None),
             60,
             16,
         );
@@ -856,7 +862,7 @@ mod tests {
             text: "x".repeat(120),
         }]);
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view),
+            |frame| render(frame, frame.area(), styles, &mut view, None),
             60,
             12,
         );
@@ -878,28 +884,44 @@ mod tests {
         );
         let dark = Styles::of(Palette::dark());
         let light = Styles::of(Palette::light());
-        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 16);
+        capture(
+            |frame| render(frame, frame.area(), dark, &mut view, None),
+            60,
+            16,
+        );
         assert_eq!(view.layout.builds, 1);
         view.scroll = 20;
-        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 16);
+        capture(
+            |frame| render(frame, frame.area(), dark, &mut view, None),
+            60,
+            16,
+        );
         assert_eq!((view.layout.builds, view.scroll), (1, 20));
-        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 18);
+        capture(
+            |frame| render(frame, frame.area(), dark, &mut view, None),
+            60,
+            18,
+        );
         assert_eq!(
             (view.layout.builds, view.scroll),
             (1, 20),
             "height alone does not rewrap"
         );
-        capture(|frame| render(frame, frame.area(), dark, &mut view), 70, 18);
+        capture(
+            |frame| render(frame, frame.area(), dark, &mut view, None),
+            70,
+            18,
+        );
         assert_eq!((view.layout.builds, view.scroll), (2, 20));
         capture(
-            |frame| render(frame, frame.area(), light, &mut view),
+            |frame| render(frame, frame.area(), light, &mut view, None),
             70,
             18,
         );
         assert_eq!(view.layout.builds, 3);
         view.set_rows(vec![DiffRow::Note("fresh diff".into())]);
         let text = capture(
-            |frame| render(frame, frame.area(), light, &mut view),
+            |frame| render(frame, frame.area(), light, &mut view, None),
             70,
             18,
         );
@@ -919,7 +941,7 @@ mod tests {
         view.workspace = Some(std::env::temp_dir());
         let styles = Styles::of(Palette::dark());
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view),
+            |frame| render(frame, frame.area(), styles, &mut view, None),
             45,
             16,
         );
@@ -932,7 +954,7 @@ mod tests {
         assert_eq!(view.tabs.len(), 3);
         view.workspace = None;
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view),
+            |frame| render(frame, frame.area(), styles, &mut view, None),
             65,
             16,
         );

@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Team engineering standards, verification commands, real-Host test rules, snapshots & Visual QA workflow, Windows rules, CI, and paired Host-TUI release process.
-> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
 > - **Update when**: Team workflow standards, quality gates, snapshot/Visual QA procedures, CI pipelines, or release/packaging rules change.
 
 ## Table of Contents

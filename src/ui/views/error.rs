@@ -3,7 +3,7 @@
 
 use ratatui::{Frame, layout::Rect};
 
-use super::page;
+use super::{ViewFeedback, page};
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 use crate::wrap;
@@ -15,6 +15,7 @@ pub fn render(
     text: &str,
     scroll: &mut usize,
     visible_rows: &mut usize,
+    feedback: Option<&ViewFeedback>,
 ) {
     let wrap_w = usize::from(area.width.saturating_sub(2)).max(1);
     let lines: Vec<_> = wrap::wrap(&wrap::sanitize(text), wrap_w)
@@ -36,6 +37,7 @@ pub fn render(
             filter: None,
             lines: &lines,
             scroll: *scroll,
+            feedback,
         },
     );
     *scroll = clamped;

@@ -218,7 +218,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             h
         }
     };
-    draw_chrome(frame, area, styles, &title, &hints);
+    let fb = super::feedback(app, styles);
+    draw_chrome(frame, area, styles, &title, &hints, fb.as_ref());
 
     let panes = split::layout_panes(
         frame,
@@ -373,6 +374,28 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         && !unavailable
         && let Some(session) = app.resident.find(target)
     {
+        let earlier = if session.loading_older {
+            Some("↑ Loading earlier history…".to_owned())
+        } else {
+            let hidden = session.hidden_items();
+            (hidden > 0)
+                .then(|| format!("↑ {hidden} earlier items · scroll up or press Home to load"))
+        };
+        if let Some(note) = earlier
+            && transcript_area.height > 1
+        {
+            frame.buffer_mut().set_line(
+                transcript_area.x,
+                transcript_area.y,
+                &chrome::styled(&note, styles.meta()),
+                transcript_area.width,
+            );
+            transcript_area = Rect {
+                y: transcript_area.y + 1,
+                height: transcript_area.height.saturating_sub(1),
+                ..transcript_area
+            };
+        }
         let transcript = &session.transcript;
         if transcript.blocks().is_empty() {
             frame.buffer_mut().set_line(
@@ -420,6 +443,22 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             })
     {
         if !card.transcript.blocks().is_empty() {
+            if card.truncated && transcript_area.height > 1 {
+                frame.buffer_mut().set_line(
+                    transcript_area.x,
+                    transcript_area.y,
+                    &chrome::styled(
+                        "↑ Earlier steps omitted (temporary task history unavailable)",
+                        styles.meta(),
+                    ),
+                    transcript_area.width,
+                );
+                transcript_area = Rect {
+                    y: transcript_area.y + 1,
+                    height: transcript_area.height.saturating_sub(1),
+                    ..transcript_area
+                };
+            }
             crate::ui::transcript::Pane {
                 transcript: &card.transcript,
                 layout: &mut app.task_inspector.layout,

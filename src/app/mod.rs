@@ -598,14 +598,23 @@ impl App {
             self.project_catalog_state(&snapshot);
         }
         if matches!(self.overlay, Overlay::Sessions { .. }) {
-            let order = self
+            let order: Vec<_> = self
                 .session_order()
                 .into_iter()
                 .map(overlay::session_target)
                 .collect();
-            if let Overlay::Sessions { rows, .. } = &mut self.overlay {
+            let filter = match &self.overlay {
+                Overlay::Sessions { filter, .. } => filter.clone(),
+                _ => String::new(),
+            };
+            let visible = self.picker_sessions(&order, &filter).len();
+            if let Overlay::Sessions { rows, selected, .. } = &mut self.overlay {
                 *rows = order;
+                *selected = (*selected).min(visible.saturating_sub(1));
             }
+        } else if let Overlay::Agents { filter, selected } = &mut self.overlay {
+            let visible = overlay::matching_agents(&self.agents, filter).len();
+            *selected = (*selected).min(visible.saturating_sub(1));
         }
         self.refresh_agent_names();
     }
@@ -615,9 +624,6 @@ impl App {
         });
         self.flash = self.flash.take().filter(|(_, at)| at.elapsed() < FLASH_TTL);
         self.scrolled_at = self.scrolled_at.filter(|at| at.elapsed() < FLASH_TTL);
-        if let Overlay::Usage(u) = &mut self.overlay {
-            u.copied_at = u.copied_at.filter(|at| at.elapsed() < usage::COPIED_TTL);
-        }
     }
     pub fn animating(&self) -> bool {
         self.status_label().is_some()
@@ -628,17 +634,12 @@ impl App {
                 .any(overlay::AsyncTaskItem::is_running)
     }
     pub fn next_expiry(&self) -> Option<tokio::time::Instant> {
-        let usage_copied = match &self.overlay {
-            Overlay::Usage(u) => u.copied_at.map(|at| at + usage::COPIED_TTL),
-            _ => None,
-        };
         self.notices
             .iter()
             .filter(|n| n.level == NoticeLevel::Info)
             .map(|n| n.at + NOTICE_TTL)
             .chain(self.flash.iter().map(|(_, at)| *at + FLASH_TTL))
             .chain(self.scrolled_at.map(|at| at + FLASH_TTL))
-            .chain(usage_copied)
             .min()
     }
     pub fn scrollbar_shown(&self) -> bool {
@@ -920,6 +921,11 @@ impl App {
 
     /// Scrolls the `Ctrl+B` right-hand child conversation pane by `delta` rows.
     pub fn inspector_scroll_by(&mut self, delta: isize) {
+        if delta > 0
+            && let Some(session) = self.inspected_session_mut()
+        {
+            session.jump_to_top = false;
+        }
         let layout = &self.task_inspector.layout;
         let total = layout.total_rows();
         let height = layout.viewport.height;
@@ -931,6 +937,9 @@ impl App {
             return;
         }
         if total <= height {
+            if delta < 0 {
+                self.load_older_inspected();
+            }
             return;
         }
         let max_top = total - height;
@@ -944,6 +953,9 @@ impl App {
     /// Jumps the `Ctrl+B` right-hand child conversation pane to row `top`.
     pub fn inspector_scroll_to(&mut self, top: usize) {
         self.task_inspector.held = false;
+        if let Some(session) = self.inspected_session_mut() {
+            session.jump_to_top = false;
+        }
         let layout = &self.task_inspector.layout;
         let max_top = layout.total_rows().saturating_sub(layout.viewport.height);
         self.scrolled_at = Some(tokio::time::Instant::now());
@@ -951,8 +963,32 @@ impl App {
             self.task_inspector.scroll = Scroll::Follow;
             return;
         }
+        let upwards = top <= layout.viewport.top;
+        let near_top = top <= layout.viewport.height.max(1);
         let (block, offset) = layout.anchor(top);
         self.task_inspector.scroll = Scroll::Anchor { block, offset };
+        if upwards && (near_top || block <= 1) {
+            self.load_older_inspected();
+        }
+    }
+
+    /// Jumps the `Ctrl+B` child conversation to the very top, loading earlier pages if needed.
+    pub fn inspector_jump_to_top(&mut self) {
+        self.task_inspector.held = false;
+        self.task_inspector.fallback_scroll = 0;
+        self.task_inspector.scroll = Scroll::Anchor {
+            block: 0,
+            offset: 0,
+        };
+        if let Some(session) = self.inspected_session_mut()
+            && session
+                .history
+                .as_ref()
+                .is_some_and(crate::history::HistoryWindow::has_more)
+        {
+            session.jump_to_top = true;
+            self.load_older_inspected();
+        }
     }
 
     /// Pins the `Ctrl+B` right-hand pane while toggling a fold in place.
@@ -1071,6 +1107,11 @@ impl App {
     /// Moves the transcript view by `delta` rows, switching to an anchored
     /// position so new output cannot move what is being read.
     pub fn scroll_by(&mut self, delta: isize) {
+        if delta > 0
+            && let Some(session) = self.resident.current_mut()
+        {
+            session.jump_to_top = false;
+        }
         let layout = &self.layout;
         let total = layout.total_rows();
         let height = layout.viewport.height;
@@ -1100,9 +1141,30 @@ impl App {
         self.held = true;
     }
 
+    /// Jumps the foreground transcript to the very top, loading earlier pages if needed.
+    pub fn jump_to_top(&mut self) {
+        self.held = false;
+        self.scroll = Scroll::Anchor {
+            block: 0,
+            offset: 0,
+        };
+        if let Some(session) = self.resident.current_mut()
+            && session
+                .history
+                .as_ref()
+                .is_some_and(crate::history::HistoryWindow::has_more)
+        {
+            session.jump_to_top = true;
+            self.load_older();
+        }
+    }
+
     /// Puts transcript row `top` at the top of the view; the bottom follows.
     pub fn scroll_to(&mut self, top: usize) {
         self.held = false;
+        if let Some(session) = self.resident.current_mut() {
+            session.jump_to_top = false;
+        }
         let layout = &self.layout;
         let max_top = layout.total_rows().saturating_sub(layout.viewport.height);
         self.scrolled_at = Some(tokio::time::Instant::now());
@@ -1111,11 +1173,12 @@ impl App {
             return;
         }
         let upwards = top <= layout.viewport.top;
+        let near_top = top <= layout.viewport.height.max(1);
         let (block, offset) = layout.anchor(top);
         self.scroll = Scroll::Anchor { block, offset };
-        // Reaching the first block asks for the next page; a request in flight
-        // makes holding the key harmless.
-        if upwards && block <= 1 {
+        // Reaching the top screenful asks for the next page regardless of
+        // whether leading blocks are folded or absorbed.
+        if upwards && (near_top || block <= 1) {
             self.load_older();
         }
     }

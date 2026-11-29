@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use minicore_host_core::{
     AgentSummary, Host, ResourceFuture, ResourceResolver, SessionInfo, SessionSnapshot,
@@ -1034,7 +1035,11 @@ fn a_card_opens_downward_from_its_header_by_click_or_ctrl_o() {
         let folded = render(app, 70, 20);
         let header = |screen: &str| {
             let rows: Vec<&str> = screen.lines().collect();
-            rows.iter().rposition(|row| row.starts_with(" ● bash"))
+            rows.iter().rposition(|row| {
+                [" ⠐ ", " ⠰ ", " ⠴ ", " ⠶ ", " ⠦ ", " ⠆ ", " ⠂ ", " ⠒ "]
+                    .iter()
+                    .any(|prefix| row.starts_with(&format!("{prefix}bash")))
+            })
         };
         let before = header(&folded).expect("running card");
         if by_click {
@@ -1444,6 +1449,83 @@ fn running_bash(app: &mut App) {
     session.state.data.active_turn_id = Some(live.turn_id.clone());
     session.live = Some(live);
     app.started = std::time::Instant::now();
+}
+
+#[test]
+fn worked_group_row_omits_failed_count() {
+    let summary = crate::transcript::GroupSummary {
+        live: false,
+        thinking: false,
+        duration: Some(Duration::from_secs(75)),
+        tools: 4,
+        failed: 2,
+        changes: None,
+        latest: None,
+    };
+    let line = crate::ui::blocks::group_row(&summary, false, Styles::of(Palette::dark()), 80);
+    let text = line.to_string();
+    assert!(text.contains("Worked 1m15s · 4 tools"), "{text:?}");
+    assert!(!text.contains("failed"), "{text:?}");
+}
+
+#[test]
+fn editor_working_line_omits_tool_rounds_and_keeps_flash_visible() {
+    let mut fixture = app();
+    let app = &mut fixture.app;
+    running_bash(app);
+    app.resident
+        .current_mut()
+        .unwrap()
+        .live
+        .as_mut()
+        .unwrap()
+        .state
+        .tool_rounds = 7;
+    app.flash = Some(("Copied!".into(), tokio::time::Instant::now()));
+    let screen = render(app, 90, 18);
+    assert!(screen.contains("Working"), "{screen}");
+    assert!(!screen.contains("tool round"), "{screen}");
+    assert!(screen.contains("✓ Copied!"), "{screen}");
+}
+
+#[test]
+fn transcript_pulse_is_distinct_from_editor_spinner() {
+    let frames: Vec<&str> = (0..8)
+        .map(|step| crate::ui::status::pulse(Duration::from_millis(step * 80)))
+        .collect();
+    assert_eq!(frames, vec!["⠐", "⠰", "⠴", "⠶", "⠦", "⠆", "⠂", "⠒"]);
+    assert_eq!(
+        crate::ui::status::pulse(Duration::from_millis(640)),
+        crate::ui::status::pulse(Duration::ZERO)
+    );
+    assert_ne!(
+        crate::ui::status::pulse(Duration::ZERO),
+        crate::ui::status::spinner(Duration::ZERO)
+    );
+}
+
+#[test]
+fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
+    let mut fixture = app();
+    let app = &mut fixture.app;
+    app.overlay = Overlay::SessionInfo { scroll: 0 };
+    app.flash = Some(("Session ID copied".into(), tokio::time::Instant::now()));
+    let screen = render(app, 90, 18);
+    assert!(screen.contains("✓ Session ID copied"), "{screen}");
+
+    app.overlay = Overlay::Remote {
+        show_key: true,
+        scroll: 0,
+    };
+    app.flash = Some(("Access key copied".into(), tokio::time::Instant::now()));
+    let screen = render(app, 90, 18);
+    assert!(screen.contains("✓ Access key copied"), "{screen}");
+
+    app.overlay = Overlay::Context { scroll: 0 };
+    app.flash = None;
+    app.notice(crate::app::NoticeLevel::Error, "Clipboard unavailable");
+    let screen = render(app, 90, 18);
+    assert!(screen.contains("✗ Clipboard unavailable"), "{screen}");
 }
 
 mod overlays;

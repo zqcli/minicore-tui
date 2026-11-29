@@ -369,10 +369,12 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     assert!(
         matches!(&h.app.overlay, Overlay::Confirm { action: Action::DeleteSession(confirmed), .. } if *confirmed == target)
     );
-    // Only y deletes; n leaves the session in place.
+    // Only y deletes; n leaves the session in place and returns to Sessions.
     h.press(KeyCode::Char('n'));
-    assert!(matches!(h.app.overlay, Overlay::None));
-    h.ctrl(KeyCode::Char('r'));
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions { selected: 1, .. }
+    ));
     h.app.on_paste("\u{1b}[2J\u{feff}");
     assert_eq!(query_state(&h.app.overlay).0, "");
 
@@ -924,4 +926,65 @@ async fn template_follow_up_keys_expand_before_sending() {
         call.finish();
         h.finish().await;
     }
+}
+
+#[tokio::test]
+async fn confirm_and_delete_dialogs_return_to_their_parent_list_or_view() {
+    let mut h = Harness::opened().await;
+    let extra = h.another_session().await;
+    h.app.refresh_catalogs();
+    h.until(|app| app.sessions().count() == 2).await;
+
+    // 1. Sessions picker: Ctrl+D -> y deletes the selected session and returns to Sessions
+    //    with the deleted row removed and selection clamped.
+    h.ctrl(KeyCode::Char('r'));
+    h.press(KeyCode::Down);
+    let target = crate::app::overlay::session_target(h.app.selected_session().unwrap());
+    assert_eq!(target, extra);
+    h.ctrl(KeyCode::Char('d'));
+    assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
+    h.press(KeyCode::Char('y'));
+    assert!(
+        matches!(h.app.overlay, Overlay::Sessions { .. }),
+        "confirming session deletion must return to Sessions list, got {:?}",
+        h.app.overlay
+    );
+    h.until(|app| app.sessions().count() == 1).await;
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions {
+            selected: 0,
+            ref rows,
+            ..
+        } if rows.len() == 1
+    ));
+
+    // 2. Agents picker: Ctrl+D -> n/Esc returns to Agents list without closing it.
+    h.press(KeyCode::Esc);
+    h.app.open_panel(crate::app::Panel::Agents);
+    assert!(matches!(h.app.overlay, Overlay::Agents { .. }));
+    h.ctrl(KeyCode::Char('d'));
+    assert!(matches!(h.app.overlay, Overlay::AgentDelete { .. }));
+    h.press(KeyCode::Char('n'));
+    assert!(matches!(h.app.overlay, Overlay::Agents { .. }));
+    h.ctrl(KeyCode::Char('d'));
+    assert!(matches!(h.app.overlay, Overlay::AgentDelete { .. }));
+    h.press(KeyCode::Esc);
+    assert!(matches!(h.app.overlay, Overlay::Agents { .. }));
+
+    // 3. /session view: x -> n returns to /session; /close from main composer -> n returns to None.
+    h.press(KeyCode::Esc);
+    h.app.open_panel(crate::app::Panel::SessionInfo);
+    h.press(KeyCode::Char('x'));
+    assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
+    h.press(KeyCode::Char('n'));
+    assert!(matches!(h.app.overlay, Overlay::SessionInfo { .. }));
+
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    h.app.on_action(Action::ConfirmClose);
+    assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
+    h.press(KeyCode::Char('n'));
+    assert!(h.app.overlay.is_none());
+    h.finish().await;
 }

@@ -12,7 +12,7 @@ use crate::ui::chrome;
 use crate::ui::format_tokens;
 use crate::ui::theme::Styles;
 
-use super::styled;
+use super::{ViewFeedback, styled};
 
 pub fn lines(session: Option<&Session>, styles: Styles) -> Vec<Line<'static>> {
     report(session.and_then(|session| session.context.as_ref()), styles)
@@ -24,6 +24,7 @@ pub fn render(
     styles: Styles,
     session: Option<&Session>,
     scroll: &mut usize,
+    feedback: Option<&ViewFeedback>,
 ) {
     let width = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = report_width(session.and_then(|s| s.context.as_ref()), styles, width);
@@ -37,6 +38,7 @@ pub fn render(
             filter: None,
             lines: &lines,
             scroll: *scroll,
+            feedback,
         },
     );
     *scroll = clamped;

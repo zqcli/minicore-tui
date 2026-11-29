@@ -199,15 +199,12 @@ impl App {
             // Home and End move in a draft; with no draft Home and always End
             // also scroll, so the jump label's `End` works mid-draft too.
             KeyCode::Home if ctrl || self.composer.is_empty() => {
-                self.held = false;
-                self.scroll = Scroll::Anchor {
-                    block: 0,
-                    offset: 0,
-                };
-                // The top of the loaded window is also where the next page begins.
-                self.load_older();
+                self.jump_to_top();
             }
             KeyCode::End => {
+                if let Some(session) = self.resident.current_mut() {
+                    session.jump_to_top = false;
+                }
                 self.composer.move_end();
                 self.scroll = Scroll::Follow;
             }

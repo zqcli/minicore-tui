@@ -168,3 +168,113 @@ async fn remote_off_cancels_pending_start_before_handoff_and_key_replacement() {
     h.another_session().await;
     h.finish().await;
 }
+
+#[tokio::test]
+async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and_restart() {
+    let mut harness = Harness::opened().await;
+    // Config specifies ws:// with public_url and TLS cert paths; explicit ws://
+    // in config must stay plain WS and display public_url when no CLI override is given.
+    harness.app.remote_config.listen = Some("ws://127.0.0.1:0".into());
+    harness.app.remote_config.public_url = Some("wss://proxy.example.com/".into());
+    harness.app.remote_config.tls_cert = Some("/nonexistent/cert.pem".into());
+    harness.app.remote_config.tls_key = Some("/nonexistent/key.pem".into());
+
+    harness.app.on_action(Action::RemoteStart(None));
+    harness.until(|app| app.remote.is_some()).await;
+    let first_key = {
+        let remote = harness.app.remote.as_ref().unwrap();
+        assert!(!remote.tls);
+        assert_eq!(remote.display_url, "wss://proxy.example.com/");
+        assert!(remote.used_public_url);
+        remote.access_key.clone()
+    };
+
+    // Invalid protocol override while running reports an error without dropping the live server.
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("http://0.0.0.0:0".into())));
+    assert!(
+        harness
+            .notices()
+            .iter()
+            .any(|msg| msg.contains("unsupported remote protocol")),
+        "{:?}",
+        harness.notices()
+    );
+    assert_eq!(
+        harness.app.remote.as_ref().unwrap().access_key,
+        first_key,
+        "invalid override must keep existing remote listener intact"
+    );
+
+    // Command override with ws://0.0.0.0:0 hot-restarts onto IPv4 all-interfaces external bind
+    // and derives display_url from the overridden endpoint rather than stale config public_url.
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("ws://0.0.0.0:0".into())));
+    harness
+        .until(|app| {
+            app.remote
+                .as_ref()
+                .is_some_and(|r| r.listen_addr.ip().is_unspecified() && r.listen_addr.is_ipv4())
+        })
+        .await;
+    let second_key = {
+        let remote = harness.app.remote.as_ref().unwrap();
+        assert!(!remote.tls);
+        assert!(remote.is_external());
+        assert!(remote.is_wildcard());
+        assert!(!remote.used_public_url);
+        assert!(remote.display_url.starts_with("ws://0.0.0.0:"));
+        assert_ne!(remote.access_key, first_key);
+        remote.access_key.clone()
+    };
+    let screen_v4 = render_screen(&mut harness, 100, 30);
+    assert!(screen_v4.contains("external · all IPv4"), "{screen_v4}");
+    assert!(
+        screen_v4.contains("Exposed on non-loopback interface over plain WS"),
+        "{screen_v4}"
+    );
+    assert!(
+        screen_v4.contains("listening on all IPv4 interfaces"),
+        "{screen_v4}"
+    );
+
+    // Command override with IPv6 loopback hot-restarts cleanly onto [::1].
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("ws://[::1]:0".into())));
+    harness
+        .until(|app| app.remote.as_ref().is_some_and(|r| r.listen_addr.is_ipv6()))
+        .await;
+    {
+        let remote = harness.app.remote.as_ref().unwrap();
+        assert!(remote.listen_addr.is_ipv6());
+        assert!(!remote.is_external());
+        assert!(remote.display_url.starts_with("ws://[::1]:"));
+        assert_ne!(remote.access_key, second_key);
+    }
+
+    // Explicit wss:// without TLS cert/key fails clearly after stopping.
+    harness.press(KeyCode::Esc);
+    assert!(harness.app.remote.is_none());
+    harness.app.remote_config.tls_cert = None;
+    harness.app.remote_config.tls_key = None;
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("wss://[::1]:0".into())));
+    harness
+        .until(|app| app.remote_start == RemoteStartup::Idle)
+        .await;
+    assert!(harness.app.remote.is_none());
+    assert!(harness.app.can_operate());
+    assert!(
+        harness
+            .notices()
+            .iter()
+            .any(|msg| msg.contains("wss:// requires remote.tls_cert and remote.tls_key")),
+        "{:?}",
+        harness.notices()
+    );
+    harness.finish().await;
+}

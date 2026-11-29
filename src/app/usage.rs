@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use minicore_host_core::{HistoryRecordData, UsageQueryRequest, UsageQueryResult};
@@ -24,7 +23,6 @@ use crate::usage::{
     format_overall_summary_text, format_session_summary_text, overall_stats_from_host,
 };
 
-pub const COPIED_TTL: Duration = Duration::from_secs(2);
 const SCAN_PAGE_SIZE: u64 = 200;
 
 /// State owned by `Overlay::Usage`.
@@ -37,7 +35,6 @@ pub struct UsageOverlay {
     pub include_delegated: bool,
     pub selected_session: usize,
     pub scroll: usize,
-    pub copied_at: Option<tokio::time::Instant>,
 }
 
 impl UsageOverlay {
@@ -50,12 +47,7 @@ impl UsageOverlay {
             include_delegated: true,
             selected_session: 0,
             scroll: 0,
-            copied_at: None,
         }
-    }
-
-    pub fn copied_active(&self) -> bool {
-        self.copied_at.is_some_and(|at| at.elapsed() < COPIED_TTL)
     }
 }
 
@@ -515,9 +507,6 @@ impl App {
             self.notice(NoticeLevel::Error, error);
             return;
         }
-        if let Overlay::Usage(u) = &mut self.overlay {
-            u.copied_at = Some(tokio::time::Instant::now());
-        }
         self.copy_with_label(text, "Copied usage summary");
     }
 
@@ -531,7 +520,6 @@ impl App {
         let pane = state.pane;
         let include_delegated = state.include_delegated;
         let selected_session = state.selected_session;
-        let copied = state.copied_active();
         let scroll = state.scroll;
         let has_session = self.resident.current().is_some();
         let session_title = self.resident.current().map(|s| {
@@ -548,6 +536,7 @@ impl App {
             UsageTab::Overall if self.usage_cache.overall_loading => Some("Loading…"),
             _ => None,
         };
+        let fb = crate::ui::views::feedback(self, styles);
         let chrome = UsageChrome {
             tab,
             range,
@@ -555,7 +544,7 @@ impl App {
             include_delegated,
             session_title: session_title.as_deref(),
             loading_label,
-            copied,
+            feedback: fb.as_ref(),
             scroll,
         };
 

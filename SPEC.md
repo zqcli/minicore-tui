@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -130,11 +130,13 @@ again. Filters match both the real title and preview, as well as Session IDs.
 One row directly above the editor, present only with content.
 
 - **Left, what is happening:** the spinner in the rail column, then
-  `Working 3m · running bash · request 4 · 2 tool rounds`, or
-  `Waiting for approval`, `Interrupting…`, a compaction phase. Otherwise the
-  newest flash, otherwise the latest notice (errors add ` · /error`), in the
-  content column.
+  `Working 3m · running bash · request 4`, or
+  `Waiting for approval`, `Interrupting…`, a compaction phase. Tool counts live
+  on the transcript's `Working`/`Worked` group row rather than repeating tool
+  rounds here. Otherwise the newest flash (`✓ <message>` in success colour),
+  otherwise the latest notice (errors add ` · /error`), in the content column.
 - **Right, keys that work now**, separated by two spaces, in this order:
+  active flash (`✓ <message>` while busy so shortcut confirmations stay visible);
   `↰ esc back`; one of `paused · enter resumes`,
   `enter steer · alt+enter follow-up`, `ctrl+b · stop in Tasks` (when a child is busy) or
   `esc interrupt`; `N queued · alt+↑ edit`; `N agent results` (when child
@@ -225,7 +227,7 @@ is not a user message and never splits a run:
 
 ```
 ▎ go
-▸ Worked 12s · 5 tools · 1 failed
+▸ Worked 12s · 5 tools
 ▎ also check the tests          (a steer)
 ▸ Working · 3 tools
   │ ● bash node --test
@@ -235,10 +237,10 @@ is not a user message and never splits a run:
   which changes as the work moves on. Once finished, a closed `Worked` group
   collapses to its single summary row without the latest-step preview line.
 - While a run goes on, everything in it folds from the very first step:
-  thinking, tool calls (failed ones too, counted as `N failed` in the failure
-  colour), Agent cards (counted as `N agents`) and text. The newest-step row
-  shows the newest of them, updating continuously from initial thinking through
-  tool calls and streaming text.
+  thinking, tool calls (individual failures still render `✗` when expanded,
+  without adding a failure count to the group summary), Agent cards (counted as
+  `N agents`) and text. The newest-step row shows the newest of them, updating
+  continuously from initial thinking through tool calls and streaming text.
 - Once the run is done, only the final assistant answer text stays outside
   `Worked`; all earlier notes, tool calls, Agent cards and thinking (including
   thinking attached to that final response, or a thinking-only Turn with no
@@ -250,8 +252,10 @@ is not a user message and never splits a run:
   reads as part of its group. Click the summary (or the newest-step row while
   `Working` is closed) to toggle; Ctrl+O opens every group along with
   everything else.
-- Thinking that is still going shows the spinner in place of `∴`, in the
-  newest-step row and in an open group; it settles back to `∴`.
+- Live thinking and running tool steps inside the transcript animate with a
+  compact centered 2×2 clockwise Braille fill-and-drain (`⠐ ⠰ ⠴ ⠶ ⠦ ⠆ ⠂ ⠒`,
+  80 ms/frame) in place of `∴` / static `●`, visually smaller and calmer than
+  the tall editor activity-line spinner; settled thinking returns to `∴`.
 - The summary says `Working` while the run goes on and `Worked` with its
   duration after: the Turn's time for a single run, otherwise from the message
   that opened the run to the one that closed it.
@@ -347,9 +351,10 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 | Glyph | Meaning | Where |
 |---|---|---|
 | `▎` | Rail | User messages, editor, expanded cards, open thinking and summaries |
+| `⠐ ⠰ ⠴ ⠶ ⠦ ⠆ ⠂ ⠒` | Compact 2×2 Braille fill-and-drain (80 ms) | Live thinking and running tool steps in transcript |
 | `●` `✓` `✗` `⊘` | Running · done · failed · denied or cancelled | Step rows, Agent cards, delegations sheet |
 | `○` | No longer observable | Agent cards |
-| `∴` | Thinking | Folded thinking row, a group's newest step; the spinner while it goes on |
+| `∴` | Thinking | Folded thinking row, a group's newest step; fills `⠐ ⠰ ⠴ ⠶ ⠦ ⠆ ⠂ ⠒` while live |
 | `›` | Note | A group's or an Agent card's newest step when it is text |
 | `▸` `▾` | Folded · open group; footer identity | Turn groups, footer start |
 | `│` | Live output or quote | Under a running step, failure message |

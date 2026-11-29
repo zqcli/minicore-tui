@@ -164,7 +164,7 @@ pub const COMMANDS: &[Command<'static>] = &[
     },
     Command {
         name: "remote",
-        args: "[on|off|key] [addr]",
+        args: "[on|off|key] [ws(s)://ip:port]",
         description: "Expose this Host over WSS/WS for minicore-web and show connection info",
     },
     Command {
@@ -323,7 +323,9 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
                     Executed::Action(Action::RemoteStart(
                         (!addr.is_empty()).then(|| addr.to_owned()),
                     ))
-                } else if other.parse::<std::net::SocketAddr>().is_ok() {
+                } else if crate::host::remote::parse_remote_endpoint(other).is_ok()
+                    || other.contains("://")
+                {
                     Executed::Action(Action::RemoteStart(Some(other.to_owned())))
                 } else {
                     Executed::Noop
@@ -699,6 +701,24 @@ mod tests {
             execute("remote", "on [::1]:8443"),
             Some(Executed::Action(Action::RemoteStart(Some(
                 "[::1]:8443".into()
+            ))))
+        );
+        assert_eq!(
+            execute("remote", "on ws://0.0.0.0:8443"),
+            Some(Executed::Action(Action::RemoteStart(Some(
+                "ws://0.0.0.0:8443".into()
+            ))))
+        );
+        assert_eq!(
+            execute("remote", "on wss://[::]:8443"),
+            Some(Executed::Action(Action::RemoteStart(Some(
+                "wss://[::]:8443".into()
+            ))))
+        );
+        assert_eq!(
+            execute("remote", "ws://[::1]:8443"),
+            Some(Executed::Action(Action::RemoteStart(Some(
+                "ws://[::1]:8443".into()
             ))))
         );
         assert_eq!(

@@ -1,8 +1,30 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.13.9 — 2026-11-30
+
+- Fix transcript upward scroll and `Home` pagination so cold earlier history
+  pages load on demand beyond the initial 120-record window, with an inline
+  `↑ N earlier items` / `↑ Loading earlier history…` header indicator.
+- Return `Confirm` (`Ctrl+D` Session deletion) and `AgentDelete` confirmation
+  overlays to their parent `Sessions` / `Agents` picker instead of closing all
+  overlays back to the Composer.
+- Refine live transcript indicators and view feedback:
+  - Replace static live step markers with a compact 2×2 Braille circular pulse
+    (`⠐ ⠰ ⠴ ⠶ ⠦ ⠆ ⠂ ⠒`) distinct from the Composer status spinner.
+  - Omit `tool rounds` from the Composer `Working` status line and `N failed`
+    from `Worked` group summary rows.
+  - Surface transient `✓` flash and `✗` error feedback consistently on
+    full-screen view bottom bars (`ViewFeedback`).
+- Upgrade `/remote` listener configuration and status UX: accept
+  `[ws(s)://]ip:port` (defaulting to `wss://` self-signed TLS or explicit
+  `ws://` plaintext), persist `remote_addr` in `tui.json`, resolve connectable
+  LAN URLs when bound to `0.0.0.0`, and keep `/remote` open across start/stop.
+- Embed MiniCore Host 0.13.9 (`dd2db3b`: two-tier temporary delegated child
+  Session retention across scope cascade and a 64-entry global LRU).
 
 ## 0.13.8 — 2026-11-29
 

@@ -407,6 +407,9 @@ fn usage_view_narrow_no_color_and_interactions() {
     assert!(sessions_view.contains("TOP SESSIONS"), "{sessions_view}");
     app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
     app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+    // `c` dispatches an async clipboard write that completes with `Msg::Flash`;
+    // deliver the completion synchronously in this pure rendering test.
+    app.on_msg(Msg::Flash("Copied usage summary".into()));
     let with_copied = render(&mut app, 80, 28);
     assert!(with_copied.contains("✓ Copied"), "{with_copied}");
 

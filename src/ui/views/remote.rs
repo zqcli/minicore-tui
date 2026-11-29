@@ -8,7 +8,7 @@ use crate::app::{App, overlay};
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 
-use super::styled;
+use super::{ViewFeedback, styled};
 
 pub fn render(
     frame: &mut Frame,
@@ -17,6 +17,7 @@ pub fn render(
     app: &App,
     show_key: bool,
     scroll: usize,
+    feedback: Option<&ViewFeedback>,
 ) -> usize {
     let Some(remote) = &app.remote else {
         let lines = vec![styled("Remote access is not running", styles.dim())];
@@ -30,6 +31,7 @@ pub fn render(
                 filter: None,
                 lines: &lines,
                 scroll,
+                feedback,
             },
         )
         .0;
@@ -73,6 +75,7 @@ pub fn render(
             filter: None,
             lines: &lines,
             scroll,
+            feedback,
         },
     )
     .0
@@ -118,10 +121,23 @@ fn build_lines(
     lines.push(Line::default());
     lines.push(chrome::section_header("Connection", styles));
 
-    let listening = if remote.tls {
-        format!("{} · TLS", remote.listen_addr)
+    let scope_note = if remote.is_wildcard() {
+        if remote.listen_addr.is_ipv6() {
+            "external · all IPv6"
+        } else {
+            "external · all IPv4"
+        }
+    } else if remote.is_external() {
+        "external"
+    } else if remote.tls {
+        "loopback"
     } else {
-        format!("{} · WS (reverse proxy / CF -> WSS)", remote.listen_addr)
+        "loopback · reverse proxy / CF -> WSS"
+    };
+    let listening = if remote.tls {
+        format!("{} · TLS ({scope_note})", remote.listen_addr)
+    } else {
+        format!("{} · WS ({scope_note})", remote.listen_addr)
     };
     let key_display = if show_key {
         remote.access_key.clone()
@@ -204,6 +220,25 @@ fn build_lines(
         ("async tasks", tasks_label, None),
     ];
     lines.extend(chrome::kv_lines(&host_facts, styles, width));
+
+    if remote.is_external() && !remote.tls {
+        lines.push(Line::default());
+        lines.extend(crate::wrap::wrapped(
+            "⚠ Exposed on non-loopback interface over plain WS · use a trusted LAN or TLS reverse proxy (access key still required).",
+            width,
+            styles.warning(),
+        ));
+    }
+
+    if remote.is_wildcard() && !remote.used_public_url {
+        lines.push(Line::default());
+        let hint = if remote.listen_addr.is_ipv6() {
+            "Note: listening on all IPv6 interfaces; connect using this machine's IPv6/IPv4 address or set remote.public_url in tui.json."
+        } else {
+            "Note: listening on all IPv4 interfaces; connect using this machine's LAN/public IP or set remote.public_url in tui.json."
+        };
+        lines.extend(crate::wrap::wrapped(hint, width, styles.dim()));
+    }
 
     if remote.workspace_roots_empty {
         lines.push(Line::default());

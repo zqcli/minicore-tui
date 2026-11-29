@@ -132,6 +132,11 @@ impl App {
     pub(super) fn scroll_for(&self, epoch: u64) -> Scroll {
         if self.resident.is_current(epoch) {
             self.scroll
+        } else if self
+            .inspected_session()
+            .is_some_and(|session| session.epoch == epoch)
+        {
+            self.task_inspector.scroll
         } else {
             self.resident.get(epoch).expect("resident scroll").scroll
         }
@@ -139,6 +144,11 @@ impl App {
     pub(super) fn set_scroll_for(&mut self, epoch: u64, scroll: Scroll) {
         if self.resident.is_current(epoch) {
             self.scroll = scroll;
+        } else if self
+            .inspected_session()
+            .is_some_and(|session| session.epoch == epoch)
+        {
+            self.task_inspector.scroll = scroll;
         } else {
             self.session_mut(epoch).scroll = scroll;
         }

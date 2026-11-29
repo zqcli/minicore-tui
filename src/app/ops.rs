@@ -231,11 +231,34 @@ impl App {
                 if !self.session_mut(epoch).identity_matches(&window.source) {
                     return;
                 }
-                self.session_mut(epoch).loading_older = false;
-                self.session_mut(epoch).history = Some(window);
+                let has_more = window.has_more();
+                {
+                    let session = self.session_mut(epoch);
+                    session.loading_older = false;
+                    session.history = Some(window);
+                    session.transcript.bump_first();
+                }
                 match result {
-                    Ok(records) => self.install_records(epoch, &records),
+                    Ok(records) => {
+                        let jump_to_top = self.session_mut(epoch).jump_to_top;
+                        self.install_records(epoch, &records);
+                        if jump_to_top {
+                            self.set_scroll_for(
+                                epoch,
+                                super::Scroll::Anchor {
+                                    block: 0,
+                                    offset: 0,
+                                },
+                            );
+                            if has_more {
+                                self.load_older_for(epoch);
+                            } else {
+                                self.session_mut(epoch).jump_to_top = false;
+                            }
+                        }
+                    }
                     Err(error) => {
+                        self.session_mut(epoch).jump_to_top = false;
                         self.agent_location = None;
                         self.error(error);
                     }

@@ -371,6 +371,7 @@ pub fn render(
     commands: &[Command<'static>],
     scroll: &mut usize,
     filter: &str,
+    feedback: Option<&super::ViewFeedback>,
 ) {
     let content_w = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = lines(commands, styles, content_w, filter);
@@ -408,6 +409,7 @@ pub fn render(
             filter: Some((filter, "type to filter keys & commands…")),
             lines: &lines,
             scroll: *scroll,
+            feedback,
         },
     );
     *scroll = clamped;
@@ -447,7 +449,17 @@ mod tests {
         let total = lines(COMMANDS, styles(), 78, "").len();
         let shot = |mut scroll| {
             capture(
-                |frame| render(frame, frame.area(), styles(), COMMANDS, &mut scroll, ""),
+                |frame| {
+                    render(
+                        frame,
+                        frame.area(),
+                        styles(),
+                        COMMANDS,
+                        &mut scroll,
+                        "",
+                        None,
+                    )
+                },
                 80,
                 12,
             )

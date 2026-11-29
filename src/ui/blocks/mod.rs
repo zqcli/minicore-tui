@@ -162,7 +162,7 @@ fn member(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Line<'st
 /// How far an open group's steps sit in from its summary row.
 pub(super) const GROUP_INDENT: usize = 2;
 
-/// `▸ Worked 2m 14s · 18 tools · 3 files changed (+142 −37) · 1 failed`, or
+/// `▸ Worked 2m 14s · 18 tools · 3 files changed (+142 −37)`, or
 /// `▸ Working · 6 tools` while the run goes on.
 pub(super) fn group_row(
     summary: &GroupSummary,
@@ -185,23 +185,16 @@ pub(super) fn group_row(
             None => files,
         });
     }
-    let mut spans = vec![
+    let spans = vec![
         chrome_span(Span::styled(
             if open { "▾ " } else { "▸ " },
             styles.accent(),
         )),
         Span::styled(
-            wrap::truncate(&parts.join(" · "), width.saturating_sub(16)),
+            wrap::truncate(&parts.join(" · "), width.saturating_sub(4)),
             styles.meta(),
         ),
     ];
-    if summary.failed > 0 {
-        spans.push(Span::styled(" · ", styles.meta()));
-        spans.push(Span::styled(
-            format!("{} failed", summary.failed),
-            styles.failure(),
-        ));
-    }
     Line::from(spans)
 }
 

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::composer::Editor;
@@ -168,6 +168,21 @@ pub const SPINNER_FRAME: Duration = Duration::from_millis(80);
 pub fn spinner(elapsed: Duration) -> &'static str {
     let frame = elapsed.as_millis() / SPINNER_FRAME.as_millis();
     SPINNER[(frame % SPINNER.len() as u128) as usize]
+}
+
+/// Compact 8-frame centered 2x2 Braille clockwise fill-and-drain (rows 2–3 only:
+/// `d2/d3/d5/d6`, 80 ms/frame). Smaller and gentler than the tall 4-row editor
+/// spinner so it never upstages the editor status bar.
+const PULSE: [&str; 8] = ["⠐", "⠰", "⠴", "⠶", "⠦", "⠆", "⠂", "⠒"];
+
+/// How long each in-transcript compact Braille fill-and-drain frame shows (matches `SPINNER_FRAME`).
+pub const PULSE_FRAME: Duration = SPINNER_FRAME;
+
+/// Smooth compact clockwise Braille fill-and-drain for the latest live step
+/// inside the transcript, lighter than the editor status bar's [`spinner`].
+pub fn pulse(elapsed: Duration) -> &'static str {
+    let frame = elapsed.as_millis() / PULSE_FRAME.as_millis();
+    PULSE[(frame % PULSE.len() as u128) as usize]
 }
 
 /// A dim row with one cell of padding on each side, cut to one line.
@@ -389,20 +404,44 @@ fn right_keys(app: &App, styles: Styles) -> Vec<Vec<Span<'static>>> {
 const LEFT_ROOM: usize = 28;
 
 /// The one row above the editor: what is running, else a fresh flash or the
-/// latest notice, with [`right_keys`] at the right edge.
+/// latest notice, with [`right_keys`] at the right edge. When a turn is busy,
+/// transient flash confirmations stay visible beside the right-edge hints.
 fn activity_line(app: &App, styles: Styles, width: u16) -> Line<'static> {
-    let flash = app
-        .flash
-        .as_ref()
-        .map(|(text, _)| vec![Span::raw("  "), Span::styled(text.clone(), styles.text())]);
+    let flash_text = app.flash.as_ref().map(|(text, _)| text.as_str());
+    let flash_left = flash_text.map(|text| {
+        vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("✓ {text}"),
+                styles.success().add_modifier(Modifier::BOLD),
+            ),
+        ]
+    });
+    let mut right_flash: Option<Vec<Span<'static>>> = None;
     let left = if matches!(app.overlay, crate::app::Overlay::Delegations { .. }) {
-        inspector_activity_left(app, styles).or(flash).or_else(|| {
-            app.notices
-                .back()
-                .map(|notice| notice_spans(notice, styles))
-        })
+        let error_notice = app
+            .notices
+            .back()
+            .filter(|notice| notice.level == NoticeLevel::Error)
+            .map(|notice| notice_spans(notice, styles));
+        error_notice
+            .or_else(|| inspector_activity_left(app, styles))
+            .or(flash_left)
+            .or_else(|| {
+                app.notices
+                    .back()
+                    .map(|notice| notice_spans(notice, styles))
+            })
+    } else if let Some(working) = working_line(app, styles) {
+        if let Some(text) = flash_text {
+            right_flash = Some(vec![Span::styled(
+                format!("✓ {text}"),
+                styles.success().add_modifier(Modifier::BOLD),
+            )]);
+        }
+        Some(working)
     } else {
-        working_line(app, styles).or(flash).or_else(|| {
+        flash_left.or_else(|| {
             app.notices
                 .back()
                 .map(|notice| notice_spans(notice, styles))
@@ -414,6 +453,9 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> Line<'static> {
     // the earliest (the mode hint) before the counts.
     let wanted = spans_width(&left).min(LEFT_ROOM);
     let mut keys = right_keys(app, styles);
+    if let Some(badge) = right_flash {
+        keys.push(badge);
+    }
     let keys_width = |keys: &[Vec<Span<'static>>]| {
         keys.iter()
             .map(|group| spans_width(group) + 2)
@@ -589,9 +631,6 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
         }
         if live.state.requests > 1 {
             extras.push(format!("request {}", live.state.requests));
-        }
-        if live.state.tool_rounds > 0 {
-            extras.push(super::blocks::plural(live.state.tool_rounds, "tool round"));
         }
     }
     // The spinner in the glyph column, its text in the content column.

@@ -8,7 +8,7 @@ use ratatui::text::Line;
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 
-use super::chrome as draw_chrome;
+use super::{ViewFeedback, chrome as draw_chrome};
 
 /// Content and chrome inputs for [`render`].
 pub struct Page<'a> {
@@ -17,13 +17,14 @@ pub struct Page<'a> {
     pub filter: Option<(&'a str, &'a str)>,
     pub lines: &'a [Line<'static>],
     pub scroll: usize,
+    pub feedback: Option<&'a ViewFeedback>,
 }
 
 /// Renders a full-screen single-pane view with `← Title`, optional top
 /// `/ filter▌` bar, scrollable content with right-edge scrollbar, and bottom
 /// key hints. Returns `(clamped_scroll, visible_rows)`.
 pub fn render(frame: &mut Frame, area: Rect, styles: Styles, page: Page<'_>) -> (usize, usize) {
-    draw_chrome(frame, area, styles, page.title, page.hints);
+    draw_chrome(frame, area, styles, page.title, page.hints, page.feedback);
     let top = super::top_chrome_rows(area.height);
     let body = Rect {
         y: area.y + top,

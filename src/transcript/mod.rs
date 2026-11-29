@@ -693,6 +693,14 @@ impl Transcript {
         self.metadata[index].revision = next_revision();
     }
 
+    /// Invalidates block 0's cached rows when header chrome (e.g. earlier-history
+    /// status above block 0) changes without modifying the block itself.
+    pub fn bump_first(&mut self) {
+        if !self.metadata.is_empty() {
+            self.bump(0);
+        }
+    }
+
     pub fn push(&mut self, block: Block) -> usize {
         self.blocks.push(block);
         self.metadata.push(BlockMeta::default());

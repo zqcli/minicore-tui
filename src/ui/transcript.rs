@@ -180,7 +180,33 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
             .map(|workspace| Path::new(&workspace.path)),
         None => Some(app.workspace.as_path()),
     };
-    let welcome = || header(styles, area.width, workspace);
+    let earlier = app.resident.current().and_then(|session| {
+        if session.loading_older {
+            Some(super::rails::chrome(super::rails::indent(
+                Line::styled("↑ Loading earlier history…", styles.meta()),
+                blocks::INSET,
+            )))
+        } else {
+            let hidden = session.hidden_items();
+            (hidden > 0).then(|| {
+                super::rails::chrome(super::rails::indent(
+                    Line::styled(
+                        format!("↑ {hidden} earlier items · scroll up or press Home to load"),
+                        styles.meta(),
+                    ),
+                    blocks::INSET,
+                ))
+            })
+        }
+    });
+    let welcome = || {
+        let mut lines = header(styles, area.width, workspace);
+        if let Some(row) = &earlier {
+            lines.push(row.clone());
+            lines.push(super::rails::chrome(Line::default()));
+        }
+        lines
+    };
     let Some(session) = app.resident.current() else {
         // A draft shows the header; only waiting gets a line under it.
         let status = if !app.ready {
@@ -382,7 +408,7 @@ impl Pane<'_> {
                 .collect()
         };
         if !blocks.is_empty() {
-            animate_thinking(&mut rows, transcript, layout, fold, elapsed);
+            animate_live_steps(&mut rows, transcript, layout, fold, styles, elapsed);
         }
         highlight_selection(&mut rows, area, *selection);
         if let Some(query) = find {
@@ -420,37 +446,54 @@ impl Pane<'_> {
     }
 }
 
-// The cached rows keep the static glyph; only visible, live markers animate.
-fn animate_thinking(
+// The cached rows keep static glyphs; only visible live markers pulse with a
+// calm breathing dot distinct from the editor status line's Braille spinner.
+fn animate_live_steps(
     rows: &mut [Cow<'_, Line<'static>>],
     transcript: &Transcript,
     layout: &Layout<RenderState>,
     fold: Fold,
+    styles: Styles,
     elapsed: std::time::Duration,
 ) {
+    let glyph = format!("{} ", super::status::pulse(elapsed));
     for (index, row) in rows.iter_mut().enumerate() {
-        let Some(at) = row.spans.iter().position(|span| span.content == "∴ ") else {
-            continue;
-        };
         let (block, _) = layout.anchor(layout.viewport.top + index);
-        let thinking = match (transcript.grouping(block), transcript.blocks().get(block)) {
-            (Grouping::Head { summary, open, .. }, _) if !open && !fold.expanded => {
-                summary.live
-                    && summary.thinking
-                    && matches!(summary.latest, Some((StepKind::Thinking, _)))
+        if let Some(at) = row.spans.iter().position(|span| span.content == "∴ ") {
+            let thinking = match (transcript.grouping(block), transcript.blocks().get(block)) {
+                (Grouping::Head { summary, open, .. }, _) if !open && !fold.expanded => {
+                    summary.live
+                        && summary.thinking
+                        && matches!(summary.latest, Some((StepKind::Thinking, _)))
+                }
+                (
+                    _,
+                    Some(Block::Assistant {
+                        text,
+                        streaming: true,
+                        ..
+                    }),
+                ) => text.trim().is_empty(),
+                _ => false,
+            };
+            if thinking {
+                let span = &mut row.to_mut().spans[at];
+                span.content = glyph.clone().into();
+                span.style = styles.accent();
             }
-            (
-                _,
-                Some(Block::Assistant {
-                    text,
-                    streaming: true,
-                    ..
-                }),
-            ) => text.trim().is_empty(),
-            _ => false,
-        };
-        if thinking {
-            row.to_mut().spans[at].content = format!("{} ", super::status::spinner(elapsed)).into();
+            continue;
+        }
+        if let Some(at) = row.spans.iter().position(|span| span.content == "● ") {
+            let running = match (transcript.grouping(block), transcript.blocks().get(block)) {
+                (Grouping::Head { summary, open, .. }, _) if !open && !fold.expanded => {
+                    summary.live && matches!(summary.latest, Some((StepKind::Running, _)))
+                }
+                (_, Some(Block::Tool(call))) => call.is_running(),
+                _ => false,
+            };
+            if running {
+                row.to_mut().spans[at].content = glyph.clone().into();
+            }
         }
     }
 }

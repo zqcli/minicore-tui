@@ -65,16 +65,17 @@ impl Default for Ui {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Remote {
-    /// TCP bind address for `/remote` (IPv4 or IPv6, e.g. `127.0.0.1:8443`, `[::1]:8443`, `[::]:8443`).
+    /// Bind endpoint for `/remote` (`[ws(s)://]ip:port`, IPv4 or IPv6, e.g.
+    /// `ws://127.0.0.1:8443`, `ws://0.0.0.0:8443`, `wss://[::]:8443`, or bare `[::1]:8443`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listen: Option<String>,
     /// Public URL displayed in the `/remote` overlay (e.g. a Cloudflare-proxied `wss://...`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
-    /// PEM certificate chain path for direct WSS; omit with `tls_key` for plain local WS.
+    /// PEM certificate chain path for WSS; omit with `tls_key` for plain WS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_cert: Option<String>,
-    /// PEM private key path for direct WSS; omit with `tls_cert` for plain local WS.
+    /// PEM private key path for WSS; omit with `tls_cert` for plain WS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_key: Option<String>,
 }

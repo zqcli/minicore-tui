@@ -15,24 +15,119 @@ pub mod usage;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::commands::COMMANDS;
-use crate::app::{App, Overlay};
+use crate::app::{App, NoticeLevel, Overlay};
 
 use super::chrome as ui_chrome;
 use super::theme::Styles;
 
 pub use ui_chrome::{key_hints, styled};
 
+/// Right-aligned transient flash or latest notice shown on a full-screen view's
+/// bottom bar, shared by every view so shortcut feedback is never swallowed.
+#[derive(Clone, Debug)]
+pub struct ViewFeedback {
+    pub text: String,
+    pub style: Style,
+    pub prefix: &'static str,
+}
+
+/// Extracts the highest-priority transient feedback (flash first, else latest
+/// notice) for a full-screen view bottom bar.
+pub fn feedback(app: &App, styles: Styles) -> Option<ViewFeedback> {
+    if let Some((text, _)) = &app.flash {
+        return Some(ViewFeedback {
+            text: text.clone(),
+            style: styles.success().add_modifier(Modifier::BOLD),
+            prefix: "✓ ",
+        });
+    }
+    let notice = app.notices.back()?;
+    let (style, prefix) = match notice.level {
+        NoticeLevel::Error => (styles.failure().add_modifier(Modifier::BOLD), "✗ "),
+        NoticeLevel::Usage => (styles.warning(), "⚠ "),
+        NoticeLevel::Info => (styles.dim(), ""),
+    };
+    Some(ViewFeedback {
+        text: notice.text.clone(),
+        style,
+        prefix,
+    })
+}
+
+/// Paints a view's bottom row with whole-item-fitted `hints` on the left and an
+/// optional right-aligned [`ViewFeedback`] badge that stays visible even when
+/// hints would otherwise fill the row.
+pub(super) fn draw_bottom_bar(
+    frame: &mut Frame,
+    area: Rect,
+    hints: &[(&str, &str)],
+    feedback: Option<&ViewFeedback>,
+    styles: Styles,
+) {
+    if area.height <= 1 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let badge = feedback.map(|fb| {
+        let clean = crate::wrap::sanitize(&fb.text.replace('\n', " ")).into_owned();
+        let full = format!("{}{clean}", fb.prefix);
+        let text = if crate::wrap::width(&full) > width {
+            crate::wrap::truncate(&full, width)
+        } else {
+            full
+        };
+        (text, fb.style)
+    });
+    let badge_w = badge
+        .as_ref()
+        .map_or(0, |(text, _)| crate::wrap::width(text));
+    let max_left = if badge_w > 0 {
+        width.saturating_sub(badge_w + 2)
+    } else {
+        width
+    };
+    let mut visible_hints: Vec<(&str, &str)> = Vec::with_capacity(hints.len());
+    for &item in hints {
+        visible_hints.push(item);
+        let probe = key_hints(&visible_hints, styles);
+        let w: usize = probe
+            .iter()
+            .map(|span| crate::wrap::width(&span.content))
+            .sum();
+        if w > max_left {
+            visible_hints.pop();
+            break;
+        }
+    }
+    let mut spans = key_hints(&visible_hints, styles);
+    if let Some((text, style)) = badge {
+        let left_w: usize = spans
+            .iter()
+            .map(|span| crate::wrap::width(&span.content))
+            .sum();
+        if width > left_w + badge_w {
+            spans.push(Span::raw(" ".repeat(width - left_w - badge_w)));
+        }
+        spans.push(Span::styled(text, style));
+    }
+    frame
+        .buffer_mut()
+        .set_line(area.x, area.bottom() - 1, &Line::from(spans), area.width);
+}
+
 /// The title row with its context in meta colour, a subtle divider rule below
-/// it when room allows, and the bottom key hints.
+/// it when room allows, and the bottom key hints + transient feedback badge.
 pub(super) fn chrome(
     frame: &mut Frame,
     area: Rect,
     styles: Styles,
     title: &str,
     hints: &[(&str, &str)],
+    feedback: Option<&ViewFeedback>,
 ) {
     let (name, context) = title.split_once(" · ").unwrap_or((title, ""));
     let mut spans = vec![
@@ -47,14 +142,7 @@ pub(super) fn chrome(
     if area.height >= 4 {
         ui_chrome::draw_rule(buffer, area.x, area.y + 1, area.width, false, styles);
     }
-    if area.height > 1 {
-        buffer.set_line(
-            area.x,
-            area.bottom() - 1,
-            &Line::from(key_hints(hints, styles)),
-            area.width,
-        );
-    }
+    draw_bottom_bar(frame, area, hints, feedback, styles);
 }
 
 /// Number of header chrome rows painted at the top of a full-screen view.
@@ -65,6 +153,7 @@ pub(super) fn top_chrome_rows(height: u16) -> u16 {
 /// Draws whichever view owns the transcript area; false when none is open.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> bool {
     let area = super::gutter(area);
+    let fb = feedback(app, styles);
     if let Overlay::SessionInfo { scroll } = app.overlay {
         let lines = session_info_lines(
             app,
@@ -87,6 +176,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
                 filter: None,
                 lines: &lines,
                 scroll,
+                feedback: fb.as_ref(),
             },
         );
         if let Overlay::SessionInfo { scroll } = &mut app.overlay {
@@ -95,16 +185,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
         return true;
     }
     if let Overlay::Remote { show_key, scroll } = app.overlay {
-        let clamped = remote::render(frame, area, styles, app, show_key, scroll);
+        let clamped = remote::render(frame, area, styles, app, show_key, scroll, fb.as_ref());
         if let Overlay::Remote { scroll, .. } = &mut app.overlay {
             *scroll = clamped;
         }
         return true;
     }
     match &mut app.overlay {
-        Overlay::Diff(diff) => diff::render(frame, area, styles, diff),
+        Overlay::Diff(diff) => diff::render(frame, area, styles, diff, fb.as_ref()),
         Overlay::Help { scroll, filter } => {
-            help::render(frame, area, styles, COMMANDS, scroll, filter)
+            help::render(frame, area, styles, COMMANDS, scroll, filter, fb.as_ref())
         }
         Overlay::Delegations { .. } => {
             tasks::render(frame, area, styles, app);
@@ -113,9 +203,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
             text,
             scroll,
             visible_rows,
-        } => error::render(frame, area, styles, text, scroll, visible_rows),
+        } => error::render(frame, area, styles, text, scroll, visible_rows, fb.as_ref()),
         Overlay::Context { scroll } => {
-            context::render(frame, area, styles, app.resident.current(), scroll);
+            context::render(
+                frame,
+                area,
+                styles,
+                app.resident.current(),
+                scroll,
+                fb.as_ref(),
+            );
         }
         Overlay::Usage(_) => {
             app.draw_usage_view(frame, area, styles);

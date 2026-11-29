@@ -366,7 +366,7 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(confirmed(&app), original);
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    app.open_panel(crate::app::Panel::Sessions);
+    assert!(matches!(app.overlay, Overlay::Sessions { .. }));
     if let Overlay::Sessions { selected, .. } = &mut app.overlay {
         *selected = 1;
     }

@@ -193,23 +193,27 @@ impl App {
             for agent in &mut self.agents {
                 agent.sessions.retain(keep);
             }
-            if let Overlay::Sessions {
-                rows,
-                selected,
-                renaming,
-                ..
-            } = &mut self.overlay
-            {
-                rows.retain(|row| {
-                    row.agent_id != snapshot.agent_id || row.session_id != snapshot.session_id
-                });
-                *selected = (*selected).min(rows.len().saturating_sub(1));
+            if matches!(self.overlay, Overlay::Sessions { .. }) {
                 let target = SessionRef {
                     agent_id: snapshot.agent_id.clone(),
                     session_id: snapshot.session_id.clone(),
                 };
-                if renaming.as_ref().is_some_and(|(known, _)| known == &target) {
-                    *renaming = None;
+                if let Overlay::Sessions { rows, renaming, .. } = &mut self.overlay {
+                    rows.retain(|row| {
+                        row.agent_id != snapshot.agent_id || row.session_id != snapshot.session_id
+                    });
+                    if renaming.as_ref().is_some_and(|(known, _)| known == &target) {
+                        *renaming = None;
+                    }
+                }
+                let visible = match &self.overlay {
+                    Overlay::Sessions { rows, filter, .. } => {
+                        self.picker_sessions(rows, filter).len()
+                    }
+                    _ => 0,
+                };
+                if let Overlay::Sessions { selected, .. } = &mut self.overlay {
+                    *selected = (*selected).min(visible.saturating_sub(1));
                 }
             }
             return;

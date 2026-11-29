@@ -30,6 +30,8 @@ pub enum Overlay {
         title: String,
         lines: Vec<String>,
         action: super::Action,
+        /// Parent picker/view to restore after confirming or cancelling.
+        return_to: Option<Box<Overlay>>,
     },
     Unconfirmed {
         selected: usize,
@@ -56,6 +58,8 @@ pub enum Overlay {
         name: String,
         sessions: Vec<(SessionId, String)>,
         selected: usize,
+        /// Parent picker/view to restore after confirming or cancelling.
+        return_to: Option<Box<Overlay>>,
     },
     Models {
         filter: String,
@@ -842,23 +846,28 @@ impl App {
             self.notice(NoticeLevel::Error, "Agent is no longer in the catalog");
             return;
         };
+        let name = agent.name.clone();
+        let sessions = agent
+            .sessions
+            .iter()
+            .map(|session| {
+                (
+                    session.id.clone(),
+                    session
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| short_session_id(session.id.as_str()).to_owned()),
+                )
+            })
+            .collect();
+        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+        let return_to = (!parent.is_none()).then(|| Box::new(parent));
         self.overlay = Overlay::AgentDelete {
             agent_id,
-            name: agent.name.clone(),
-            sessions: agent
-                .sessions
-                .iter()
-                .map(|session| {
-                    (
-                        session.id.clone(),
-                        session
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| short_session_id(session.id.as_str()).to_owned()),
-                    )
-                })
-                .collect(),
+            name,
+            sessions,
             selected: 0,
+            return_to,
         };
     }
 
@@ -1035,7 +1044,7 @@ impl App {
     pub(super) fn copy_session_id(&mut self) {
         if let Some(session) = self.resident.current() {
             let id = session.info.id.to_string();
-            self.copy(id);
+            self.copy_with_label(id, "Session ID copied");
         }
     }
 

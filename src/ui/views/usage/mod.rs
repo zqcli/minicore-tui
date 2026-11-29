@@ -8,14 +8,14 @@ mod session;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 use crate::usage::{OverallPane, OverallStats, UsageMetric, UsageRange, UsageTab};
 
-use super::key_hints;
+use super::ViewFeedback;
 
 pub use overall::build_overall_lines;
 pub use session::build_session_lines;
@@ -36,7 +36,7 @@ pub struct UsageChrome<'a> {
     pub include_delegated: bool,
     pub session_title: Option<&'a str>,
     pub loading_label: Option<&'a str>,
-    pub copied: bool,
+    pub feedback: Option<&'a ViewFeedback>,
     pub scroll: usize,
 }
 
@@ -250,7 +250,7 @@ pub fn render_lines(
             ("esc", "back"),
         ],
     };
-    draw_bottom_bar(frame, area, chrome_w, hints, chrome.copied, styles);
+    super::draw_bottom_bar(frame, area, hints, chrome.feedback, styles);
 
     let body = Rect {
         x: area.x,
@@ -332,51 +332,6 @@ fn draw_top_bar(
         session_tab,
         overall_tab,
     )
-}
-
-fn draw_bottom_bar(
-    frame: &mut Frame,
-    area: Rect,
-    chrome_w: usize,
-    hints: &[(&str, &str)],
-    copied: bool,
-    styles: Styles,
-) {
-    if area.height < 2 {
-        return;
-    }
-    let y = area.bottom() - 1;
-    let badge = "✓ Copied";
-    let badge_w = crate::wrap::width(badge);
-    let max_left = if copied {
-        chrome_w.saturating_sub(badge_w + 2)
-    } else {
-        chrome_w
-    };
-    let mut visible_hints: Vec<(&str, &str)> = Vec::with_capacity(hints.len());
-    for &item in hints {
-        visible_hints.push(item);
-        let probe = key_hints(&visible_hints, styles);
-        let w: usize = probe.iter().map(|s| crate::wrap::width(&s.content)).sum();
-        if w > max_left {
-            visible_hints.pop();
-            break;
-        }
-    }
-    let mut spans = key_hints(&visible_hints, styles);
-    if copied {
-        let left_w: usize = spans.iter().map(|s| crate::wrap::width(&s.content)).sum();
-        if chrome_w > left_w + badge_w {
-            spans.push(Span::raw(" ".repeat(chrome_w - left_w - badge_w)));
-        }
-        spans.push(Span::styled(
-            badge,
-            styles.success().add_modifier(Modifier::BOLD),
-        ));
-    }
-    frame
-        .buffer_mut()
-        .set_line(area.x, y, &Line::from(spans), area.width);
 }
 
 /// Renders the 2×6 (or 4×3 narrow) KPI matrix on a quiet `card` surface with
