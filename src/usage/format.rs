@@ -1,0 +1,303 @@
+//! Compact numeric formatting, stacked bar widths, and plain-text `/usage` export.
+
+use super::{OverallStats, RateSummary, SessionStats, UsageMetric, UsageRange};
+
+/// Allocates `width` columns across 4 segments (`dsh` style): every non-zero segment gets
+/// at least 1 cell (when `width >= non_zero`), and the sum equals `width` exactly.
+pub fn segment_widths(counts: [u64; 4], width: usize) -> [usize; 4] {
+    if width == 0 {
+        return [0; 4];
+    }
+    let total: u64 = counts.iter().copied().sum();
+    if total == 0 {
+        return [0; 4];
+    }
+    let active: Vec<usize> = counts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &c)| (c > 0).then_some(i))
+        .collect();
+    let mut out = [0usize; 4];
+    if width <= active.len() {
+        // Extremely narrow fallback: give 1 cell to the largest active segments.
+        let mut ranked = active;
+        ranked.sort_by(|&a, &b| counts[b].cmp(&counts[a]).then_with(|| a.cmp(&b)));
+        for idx in ranked.into_iter().take(width) {
+            out[idx] = 1;
+        }
+        return out;
+    }
+    for &idx in &active {
+        out[idx] = 1;
+    }
+    let remaining = width - active.len();
+    let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(active.len());
+    let mut assigned = 0usize;
+    for &idx in &active {
+        let exact = (counts[idx] as f64 / total as f64) * remaining as f64;
+        let floor = exact.floor() as usize;
+        out[idx] += floor;
+        assigned += floor;
+        remainders.push((idx, exact - floor as f64));
+    }
+    let mut leftover = remaining.saturating_sub(assigned);
+    remainders.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| counts[b.0].cmp(&counts[a.0]))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (idx, _) in remainders {
+        if leftover == 0 {
+            break;
+        }
+        out[idx] += 1;
+        leftover -= 1;
+    }
+    out
+}
+
+/// Formats compact token counts matching the `/usage` wireframe (`194.2k`, `24.82M`, `840`).
+pub fn format_compact_tokens(value: Option<u64>) -> String {
+    let Some(v) = value else {
+        return "—".to_owned();
+    };
+    if v < 1_000 {
+        v.to_string()
+    } else if v < 1_000_000 {
+        let scaled = v as f64 / 1_000.0;
+        trim_decimal(format!("{scaled:.1}"), "k")
+    } else if v < 1_000_000_000 {
+        let scaled = v as f64 / 1_000_000.0;
+        format!("{scaled:.2}M")
+    } else {
+        let scaled = v as f64 / 1_000_000_000.0;
+        format!("{scaled:.2}B")
+    }
+}
+
+pub fn format_cost(cost: Option<f64>) -> String {
+    match cost {
+        Some(c) => format!("${c:.2}"),
+        None => "—".to_owned(),
+    }
+}
+
+pub fn format_pct(value: Option<f64>) -> String {
+    match value {
+        Some(v) => format!("{v:.1}%"),
+        None => "—".to_owned(),
+    }
+}
+
+pub fn format_ttft(ms: Option<f64>) -> String {
+    match ms {
+        Some(v) if v >= 1_000.0 => format!("{:.2}s", v / 1_000.0),
+        Some(v) => format!("{}ms", v.round() as u64),
+        None => "—".to_owned(),
+    }
+}
+
+pub fn format_speed(tok_s: Option<f64>) -> String {
+    match tok_s {
+        Some(v) => format!("{v:.1} tok/s"),
+        None => "—".to_owned(),
+    }
+}
+
+pub fn format_session_rpm(rates: RateSummary) -> String {
+    match (rates.active_rpm, rates.peak_rpm) {
+        (Some(active), Some(peak)) => format!("{active:.1} / {peak}"),
+        _ => "—".to_owned(),
+    }
+}
+
+pub fn format_session_tpm(rates: RateSummary) -> String {
+    match (rates.active_tpm, rates.peak_tpm) {
+        (Some(active), Some(peak)) => format!(
+            "{} / {}",
+            format_rate_tokens(active.round() as u64),
+            format_rate_tokens(peak)
+        ),
+        _ => "—".to_owned(),
+    }
+}
+
+pub fn format_overall_peak_rpm(peak: Option<u64>) -> String {
+    match peak {
+        Some(v) => format!("{v} / min"),
+        None => "—".to_owned(),
+    }
+}
+
+pub fn format_overall_peak_tpm(peak: Option<u64>) -> String {
+    match peak {
+        Some(v) => format!("{} / m", format_compact_tokens(Some(v))),
+        None => "—".to_owned(),
+    }
+}
+
+/// Plain-text summary copied to the clipboard when pressing `c`.
+pub fn format_session_summary_text(stats: &SessionStats) -> String {
+    let mut lines = vec![
+        "Usage (Session)".to_owned(),
+        format!(
+            "Tokens: total {} | input {} | output {} | cache read {} | cache write {} | cost {}",
+            format_compact_tokens(stats.tokens.total),
+            format_compact_tokens(stats.tokens.input),
+            format_compact_tokens(stats.tokens.output),
+            format_compact_tokens(stats.tokens.cache_read),
+            format_compact_tokens(stats.tokens.cache_write),
+            format_cost(stats.tokens.cost),
+        ),
+        format!(
+            "Rates: RPM (A/P) {} | TPM (A/P) {} | success {} | avg TTFT {} | speed {} | cache hit {}",
+            format_session_rpm(stats.rates),
+            format_session_tpm(stats.rates),
+            format_pct(stats.rates.success_pct),
+            format_ttft(stats.rates.avg_ttft_ms),
+            format_speed(stats.rates.speed_tok_s),
+            format_pct(stats.tokens.cache_hit_pct()),
+        ),
+        format!(
+            "Context Window (Last Req): {} / {} ({})",
+            format_compact_tokens(stats.context.used),
+            format_compact_tokens(stats.context.limit),
+            format_pct(stats.context.pct),
+        ),
+        format!(
+            "Messages: {} total (User {}, Assistant {}, Tool {}, Err {})",
+            stats.messages.total(),
+            stats.messages.user,
+            stats.messages.assistant,
+            stats.messages.tool,
+            stats.messages.err,
+        ),
+    ];
+    if !stats.models.is_empty() {
+        lines.push("By Model:".to_owned());
+        for m in &stats.models {
+            lines.push(format!(
+                "  {}  {}  {}",
+                m.label,
+                format_compact_tokens(Some(m.tokens)),
+                format_cost(m.cost)
+            ));
+        }
+    }
+    if !stats.tools.is_empty() {
+        lines.push("Top Tools:".to_owned());
+        for t in &stats.tools {
+            lines.push(format!("  {}  {}  {}% ok", t.name, t.calls, t.ok_pct));
+        }
+    }
+    if let Some(f) = &stats.features {
+        let model_desc = match f.model_api {
+            Some(api) => format!("{} ({api})", f.model),
+            None => f.model.clone(),
+        };
+        lines.push(format!(
+            "Features: model {model_desc} | reasoning {} | web search {} | approval {} | remote {} | storage {} | compaction {}",
+            f.reasoning,
+            f.web_search,
+            f.approval,
+            f.remote.as_deref().unwrap_or("off"),
+            f.storage,
+            f.compaction,
+        ));
+        let tools_list = if f.tools.is_empty() {
+            "none".to_owned()
+        } else {
+            f.tools.join(", ")
+        };
+        lines.push(format!("Enabled Tools ({}): {tools_list}", f.tools.len()));
+    }
+    lines.join("\n")
+}
+
+/// Plain-text summary for the `Overall` tab copied when pressing `c`.
+pub fn format_overall_summary_text(
+    stats: &OverallStats,
+    metric: UsageMetric,
+    range: UsageRange,
+) -> String {
+    let mut lines = vec![
+        format!(
+            "Usage (Overall · {} · Metric: {})",
+            range.label(),
+            metric.label()
+        ),
+        format!(
+            "Tokens: total {} | input {} | output {} | cache read {} | cache write {} | cost {}",
+            format_compact_tokens(stats.tokens.total),
+            format_compact_tokens(stats.tokens.input),
+            format_compact_tokens(stats.tokens.output),
+            format_compact_tokens(stats.tokens.cache_read),
+            format_compact_tokens(stats.tokens.cache_write),
+            format_cost(stats.tokens.cost),
+        ),
+        format!(
+            "Rates: peak RPM {} | peak TPM {} | success {} | avg TTFT {} | speed {} | cache hit {}",
+            format_overall_peak_rpm(stats.rates.peak_rpm),
+            format_overall_peak_tpm(stats.rates.peak_tpm),
+            format_pct(stats.rates.success_pct),
+            format_ttft(stats.rates.avg_ttft_ms),
+            format_speed(stats.rates.speed_tok_s),
+            format_pct(stats.tokens.cache_hit_pct()),
+        ),
+        format!(
+            "Activity: {} sessions · {}d streak · Today ({}): {} tok · {}",
+            stats.sessions_count,
+            stats.streak_days,
+            stats.active_hours.today_label,
+            format_compact_tokens(stats.active_hours.today_tokens),
+            format_cost(stats.active_hours.today_cost),
+        ),
+    ];
+    if !stats.models.is_empty() {
+        lines.push("By Model:".to_owned());
+        for m in &stats.models {
+            lines.push(format!(
+                "  {}  {}  {}",
+                m.label,
+                format_compact_tokens(Some(m.tokens)),
+                format_cost(m.cost)
+            ));
+        }
+    }
+    if !stats.keys.is_empty() {
+        lines.push("By Key / Provider:".to_owned());
+        for k in &stats.keys {
+            lines.push(format!(
+                "  {}  {}  ({} reqs, {} sessions)",
+                k.label,
+                format_compact_tokens(Some(k.tokens)),
+                k.requests,
+                k.sessions
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_rate_tokens(v: u64) -> String {
+    if v < 1_000 {
+        v.to_string()
+    } else if v < 1_000_000 {
+        let k = v as f64 / 1_000.0;
+        if k >= 10.0 {
+            format!("{}k", k.round() as u64)
+        } else {
+            trim_decimal(format!("{k:.1}"), "k")
+        }
+    } else {
+        format!("{:.1}M", v as f64 / 1_000_000.0)
+    }
+}
+
+fn trim_decimal(formatted: String, suffix: &str) -> String {
+    format!(
+        "{}{suffix}",
+        formatted.strip_suffix(".0").unwrap_or(&formatted)
+    )
+}

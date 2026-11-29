@@ -31,11 +31,13 @@ pub fn render(
         frame,
         area,
         styles,
-        "Context",
-        &[("r", "refresh"), ("c", "copy"), ("esc", "back")],
-        None,
-        &lines,
-        *scroll,
+        super::page::Page {
+            title: "Context",
+            hints: &[("r", "refresh"), ("c", "copy"), ("esc", "back")],
+            filter: None,
+            lines: &lines,
+            scroll: *scroll,
+        },
     );
     *scroll = clamped;
 }
@@ -133,6 +135,7 @@ fn report_width(
         Some(styles.dim()),
     ));
     let mut lines = vec![
+        chrome::section_header("Model & History", styles),
         styled(
             "Exact context token usage and percentage are not reported.",
             styles.dim(),
@@ -140,9 +143,10 @@ fn report_width(
         Line::default(),
     ];
     lines.extend(chrome::kv_lines(&rows, styles, width));
-    compaction_lines(data, styles, &mut lines);
+    let mut status_lines = Vec::new();
+    compaction_lines(data, styles, &mut status_lines);
     if data.history_save.pending {
-        lines.push(styled(
+        status_lines.push(styled(
             if data.history_save.running {
                 "History save is running."
             } else {
@@ -152,16 +156,21 @@ fn report_width(
         ));
     }
     if let Some(fault) = &data.history_save.fault {
-        lines.push(styled(
+        status_lines.push(styled(
             &format!("History save: {}", fault.message()),
             styles.failure(),
         ));
     }
     if let Some(fault) = &data.block_reason {
-        lines.push(styled(
+        status_lines.push(styled(
             &format!("Blocked: {}", fault.message()),
             styles.failure(),
         ));
+    }
+    if !status_lines.is_empty() {
+        lines.push(Line::default());
+        lines.push(chrome::section_header("Compaction & Status", styles));
+        lines.extend(status_lines);
     }
     lines
 }

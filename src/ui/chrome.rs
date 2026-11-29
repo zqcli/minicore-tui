@@ -4,7 +4,7 @@
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::scrollbar;
@@ -17,19 +17,67 @@ pub fn styled(text: &str, style: Style) -> Line<'static> {
     Line::from(Span::styled(text.to_owned(), style))
 }
 
-/// Key hints: key in faint, verb in dim, ` · ` between pairs.
+/// Unified uppercase section header shared across full-screen views (`/usage`,
+/// `/session`, `/context`, `/remote`, `F1` Help).
+pub fn section_header(title: &str, styles: Styles) -> Line<'static> {
+    Line::from(Span::styled(
+        title.to_uppercase(),
+        styles.meta().add_modifier(Modifier::BOLD),
+    ))
+}
+
+/// Key hints: scannable bold-dim key, quiet faint verb, two spaces between pairs.
 pub fn key_hints(hints: &[(&str, &str)], styles: Styles) -> Vec<Span<'static>> {
+    let key_style = styles.dim().add_modifier(Modifier::BOLD);
     let mut spans = Vec::with_capacity(hints.len() * 3);
     for (index, (key, action)) in hints.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::styled(" · ", styles.dim()));
+            spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled((*key).to_owned(), styles.faint()));
+        spans.push(Span::styled((*key).to_owned(), key_style));
         if !action.is_empty() {
-            spans.push(Span::styled(format!(" {action}"), styles.dim()));
+            spans.push(Span::styled(format!(" {action}"), styles.faint()));
         }
     }
     spans
+}
+
+/// Unified input/filter prompt (`prefix` + `query▌` or faint placeholder).
+pub fn prompt_line(
+    prefix: &str,
+    query: &str,
+    placeholder: &str,
+    focused: bool,
+    width: usize,
+    styles: Styles,
+) -> Line<'static> {
+    let lead_style = if focused {
+        styles.accent()
+    } else {
+        styles.meta()
+    };
+    let lead_w = wrap::width(prefix);
+    if query.is_empty() {
+        Line::from(vec![
+            Span::styled(prefix.to_owned(), lead_style),
+            Span::styled(
+                truncate(placeholder, width.saturating_sub(lead_w)),
+                styles.faint(),
+            ),
+        ])
+    } else {
+        let mut spans = vec![
+            Span::styled(prefix.to_owned(), lead_style),
+            Span::styled(
+                truncate(query, width.saturating_sub(lead_w + usize::from(focused))),
+                styles.text(),
+            ),
+        ];
+        if focused {
+            spans.push(Span::styled("▌", styles.accent()));
+        }
+        Line::from(spans)
+    }
 }
 
 /// Unified `/ query▌` filter prompt used across sheets, split workspaces and Help.
@@ -40,32 +88,7 @@ pub fn filter_line(
     width: usize,
     styles: Styles,
 ) -> Line<'static> {
-    let slash_style = if focused {
-        styles.accent()
-    } else {
-        styles.meta()
-    };
-    if query.is_empty() {
-        Line::from(vec![
-            Span::styled("/ ", slash_style),
-            Span::styled(
-                truncate(placeholder, width.saturating_sub(2)),
-                styles.faint(),
-            ),
-        ])
-    } else {
-        let mut spans = vec![
-            Span::styled("/ ", slash_style),
-            Span::styled(
-                truncate(query, width.saturating_sub(if focused { 3 } else { 2 })),
-                styles.text(),
-            ),
-        ];
-        if focused {
-            spans.push(Span::styled("▌", styles.accent()));
-        }
-        Line::from(spans)
-    }
+    prompt_line("/ ", query, placeholder, focused, width, styles)
 }
 
 /// Full-width horizontal divider rule, accented when its owning pane has focus.
@@ -117,6 +140,70 @@ pub fn paint_highlight_band(buf: &mut Buffer, area: Rect, styles: Styles) {
     }
 }
 
+/// Paints the unified right-edge tracked scrollbar (`┃` thumb over `│` track).
+pub fn draw_scrollbar(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    height: usize,
+    (thumb_start, thumb_len): (usize, usize),
+    styles: Styles,
+) {
+    if x >= buf.area.right() {
+        return;
+    }
+    for row in 0..height {
+        let (glyph, style) = if (thumb_start..thumb_start + thumb_len).contains(&row) {
+            ("┃", styles.dim())
+        } else {
+            ("│", styles.faint())
+        };
+        buf.set_string(x, y + row as u16, glyph, style);
+    }
+}
+
+/// Cell width of a tab strip rendered by [`render_tabs`] (`[Active]` / ` Inactive `).
+pub fn tabs_width(labels: &[&str]) -> u16 {
+    labels
+        .iter()
+        .map(|label| (wrap::width(label) + 2) as u16)
+        .sum()
+}
+
+/// Renders a unified clickable `[Active]` / ` Inactive ` tab strip starting at
+/// `(x, y)` up to `max_x`. Returns `(next_x, hit_rects)`.
+pub fn render_tabs<T: Copy + Eq>(
+    buf: &mut Buffer,
+    mut x: u16,
+    y: u16,
+    max_x: u16,
+    items: &[(T, &str)],
+    active: T,
+    styles: Styles,
+) -> (u16, Vec<(Rect, T)>) {
+    let mut hits = Vec::with_capacity(items.len());
+    for &(value, label) in items {
+        let text = if value == active {
+            format!("[{label}]")
+        } else {
+            format!(" {label} ")
+        };
+        let w = (wrap::width(&text) as u16).min(max_x.saturating_sub(x));
+        if w == 0 {
+            break;
+        }
+        let style = if value == active {
+            styles.accent().add_modifier(Modifier::BOLD)
+        } else {
+            styles.dim()
+        };
+        buf.set_line(x, y, &styled(&text, style), w);
+        hits.push((Rect::new(x, y, w, 1), value));
+        x += w;
+    }
+    (x, hits)
+}
+
 /// Renders scrollable `lines` into `area` with an automatic right-edge scrollbar
 /// thumb whenever content exceeds the viewport. Returns the clamped scroll top.
 pub fn render_scrollable_lines(
@@ -141,11 +228,15 @@ pub fn render_scrollable_lines(
     for (offset, line) in lines.iter().skip(start).take(visible).enumerate() {
         buf.set_line(area.x, area.y + offset as u16, line, content_width);
     }
-    if let Some((thumb_start, thumb_len)) = thumb {
-        let bar_x = area.right().saturating_sub(1);
-        for row in thumb_start..(thumb_start + thumb_len).min(visible) {
-            buf.set_string(bar_x, area.y + row as u16, "┃", styles.dim());
-        }
+    if let Some(thumb) = thumb {
+        draw_scrollbar(
+            buf,
+            area.right().saturating_sub(1),
+            area.y,
+            visible,
+            thumb,
+            styles,
+        );
     }
     start
 }

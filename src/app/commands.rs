@@ -74,8 +74,8 @@ pub const COMMANDS: &[Command<'static>] = &[
     },
     Command {
         name: "diff",
-        args: "[session]",
-        description: "Show Git working-tree changes, or this Session's tool snapshots",
+        args: "",
+        description: "Show Git working-tree and Session tool changes (Tab switches)",
     },
     Command {
         name: "copy",
@@ -292,11 +292,8 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
             _ => Executed::Noop,
         },
         "compact" => Executed::Action(Action::Compact),
-        "diff" => match arg {
-            "" => Executed::Panel(super::Panel::Diff(super::diff::DiffMode::Workspace)),
-            "session" => Executed::Panel(super::Panel::Diff(super::diff::DiffMode::Session)),
-            _ => Executed::Noop,
-        },
+        "diff" if arg.is_empty() => Executed::Panel(super::Panel::Diff),
+        "diff" => Executed::Noop,
         "context" => Executed::Panel(super::Panel::Context),
         "usage" => match arg {
             "" | "session" => Executed::Action(Action::OpenUsage(crate::usage::UsageTab::Session)),
@@ -563,19 +560,17 @@ mod tests {
     }
 
     #[test]
-    fn diff_defaults_to_git_and_accepts_session_snapshots() {
-        use crate::app::diff::DiffMode;
-        for (arg, mode) in [("", DiffMode::Workspace), ("session", DiffMode::Session)] {
-            assert_eq!(
-                execute("diff", arg),
-                Some(Executed::Panel(crate::app::Panel::Diff(mode)))
-            );
-        }
+    fn diff_opens_without_arguments_and_rejects_extra_text() {
+        assert_eq!(
+            execute("diff", ""),
+            Some(Executed::Panel(crate::app::Panel::Diff))
+        );
         let command = COMMANDS
             .iter()
             .find(|command| command.name == "diff")
             .unwrap();
-        assert_eq!(command.args, "[session]");
+        assert_eq!(command.args, "");
+        assert_eq!(execute("diff", "session"), Some(Executed::Noop));
         assert_eq!(execute("diff", "other text"), Some(Executed::Noop));
     }
 

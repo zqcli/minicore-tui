@@ -19,7 +19,7 @@ async fn editor_click_drag_shift_replace_and_undo_work_through_real_layout() {
     let area = h.app.composer_area;
     assert_eq!(area.height, 4);
     let y = area.y + 1;
-    let x = area.x + 1; // skip the rail
+    let x = area.x + 2; // skip the rail and 1-cell inner pad
     mouse(&mut h, MouseEventKind::Down(MouseButton::Left), x + 2, y);
     mouse(&mut h, MouseEventKind::Up(MouseButton::Left), x + 2, y);
     assert_eq!(h.app.composer.cursor(), 2);
@@ -773,7 +773,7 @@ async fn a_drag_in_the_editor_copies_on_release_and_stays_selected() {
     h.app.composer.set_text("copy me");
     h.screen(60, 24);
     let area = h.app.composer_area;
-    let (x, y) = (area.x + 1, area.y + 1);
+    let (x, y) = (area.x + 2, area.y + 1);
     mouse(&mut h, MouseEventKind::Down(MouseButton::Left), x, y);
     mouse(&mut h, MouseEventKind::Drag(MouseButton::Left), x + 3, y);
     assert!(h.app.flash.is_none(), "nothing is copied mid-drag");

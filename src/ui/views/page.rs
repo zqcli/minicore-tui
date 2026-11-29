@@ -10,42 +10,38 @@ use crate::ui::theme::Styles;
 
 use super::chrome as draw_chrome;
 
+/// Content and chrome inputs for [`render`].
+pub struct Page<'a> {
+    pub title: &'a str,
+    pub hints: &'a [(&'a str, &'a str)],
+    pub filter: Option<(&'a str, &'a str)>,
+    pub lines: &'a [Line<'static>],
+    pub scroll: usize,
+}
+
 /// Renders a full-screen single-pane view with `← Title`, optional top
 /// `/ filter▌` bar, scrollable content with right-edge scrollbar, and bottom
 /// key hints. Returns `(clamped_scroll, visible_rows)`.
-#[allow(clippy::too_many_arguments)]
-pub fn render(
-    frame: &mut Frame,
-    area: Rect,
-    styles: Styles,
-    title: &str,
-    hints: &[(&str, &str)],
-    filter: Option<(&str, &str)>,
-    lines: &[Line<'static>],
-    scroll: usize,
-) -> (usize, usize) {
-    draw_chrome(frame, area, styles, title, hints);
+pub fn render(frame: &mut Frame, area: Rect, styles: Styles, page: Page<'_>) -> (usize, usize) {
+    draw_chrome(frame, area, styles, page.title, page.hints);
+    let top = super::top_chrome_rows(area.height);
     let body = Rect {
-        y: area.y + 1,
-        height: area.height.saturating_sub(2),
+        y: area.y + top,
+        height: area.height.saturating_sub(top + 1),
         ..area
     };
     if body.is_empty() {
         return (0, 0);
     }
-    let content = match filter {
+    let content = match page.filter {
         Some((query, placeholder)) => {
             chrome::draw_filter_header(frame, body, query, placeholder, true, styles)
         }
-        None => Rect {
-            y: body.y + 1,
-            height: body.height.saturating_sub(1),
-            ..body
-        },
+        None => body,
     };
     if content.is_empty() {
         return (0, 0);
     }
-    let clamped = chrome::render_scrollable_lines(frame, content, lines, scroll, styles);
+    let clamped = chrome::render_scrollable_lines(frame, content, page.lines, page.scroll, styles);
     (clamped, usize::from(content.height))
 }

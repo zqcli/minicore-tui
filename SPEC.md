@@ -1,9 +1,27 @@
-# UI and UX specification
+# UI and UX Specification
 
-This is the visual and interaction contract for the terminal frontend. New
-surfaces follow it; a change that breaks a rule here updates this document in
-the same commit. Keys and commands are listed in [keybindings.md](keybindings.md);
-this document says how things look and behave, and why.
+> - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
+> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
+
+This is the visual and interaction contract for `minicore-tui`. New surfaces
+follow it; a change that alters a rule here updates this document in the same
+change. Keys, commands and configuration live in [docs/guide.md](docs/guide.md);
+this specification defines how things look and behave, and why.
+
+## Table of Contents
+
+- [Principles](#principles)
+- [Grid](#grid)
+- [Vertical rhythm](#vertical-rhythm)
+- [Screen layers](#screen-layers)
+- [Transcript blocks](#transcript-blocks)
+- [Colour tokens](#colour-tokens)
+- [Glyphs](#glyphs)
+- [Sheets and views](#sheets-and-views)
+- [Interaction rules](#interaction-rules)
+- [Wording](#wording)
+- [Checklist for a visible change](#checklist-for-a-visible-change)
 
 ## Principles
 
@@ -34,9 +52,11 @@ Two columns carry the whole screen, in the transcript and the dock alike:
 | 2, the content column | Text: answers, tool names, card titles and bodies, activity and notice text |
 
 The terminal's column 0 is a blank gutter that ignores clicks, so block column
-0 is screen column 1. The transcript's last column belongs to the scrollbar;
-right-aligned facts end one column before it. Opening a step row into its card
-keeps both columns: the rail takes the glyph's place and the title the name's.
+0 is screen column 1. Dock, sheets, full-screen views and the footer share the
+same symmetric 1-column left and right margins, while the transcript's rightmost
+column belongs to the scrollbar and right-aligned facts end one column before it.
+Opening a step row into its card keeps both columns: the rail takes the glyph's
+place and the title the name's.
 
 ## Vertical rhythm
 
@@ -67,13 +87,15 @@ keeps both columns: the rail takes the glyph's place and the title the name's.
 | Editor | 4–12 | Rail `▎` on the composer surface, a pad row, the draft from the second row; grows with content up to about a third of the height |
 | Footer | 1 | Where you are (left) and what runs (right) |
 
-Pickers replace the dock and editor as a bottom sheet. Full-screen views
-(Help, Diff, Error details, Context, Session, Async Tasks, Usage) replace the
-transcript and dim the editor, whose text row says `view open · esc back`.
-`/usage` uses the same `← Title` top chrome, scrollable body and bottom key
-hints as `/tasks`, expanding across the full terminal viewport width and
-filling every calendar cell in the activity heatmap with shaded solid tiles
-(distinct shades for no-date/future, quiet dates and 4 active levels).
+Pickers replace the dock and editor as a bottom sheet. Read-only full-screen
+views (Help, Diff, Error details, Context, Session, Remote, Usage) expand across
+the full height above the footer and hide the inactive composer; `Ctrl+B` Async
+Tasks retains the bottom composer so the user can message the selected child
+directly. Every full-screen view shares the same `← Title` top chrome, subtle
+top divider rule, scrollable body with tracked scrollbar, uppercase section
+headers and bottom key hints (bold-dim key, faint verb, two spaces between pairs).
+`/usage` fills every calendar cell in the activity heatmap with shaded solid
+tiles (distinct shades for no-date/future, quiet dates and 4 active levels).
 
 ### Welcome card
 
@@ -132,7 +154,7 @@ spinner; there is no per-second timer and no timer when idle.
 ### Footer
 
 ```
- ▸ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   ↑24.8k ↓8.4k R148.6k
+ ◆ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   ↑24.8k ↓8.4k R148.6k
 ```
 
 - Left (left-to-right): workspace folder (`@branch` when known), configured
@@ -149,11 +171,12 @@ spinner; there is no per-second timer and no timer when idle.
 
 ### Editor
 
-- At least four rows: a pad row, the draft starting on the second row, and pad
-  rows below. It grows with the draft up to its cap and scrolls beyond it.
-- An empty Live editor shows no hint; the welcome card and F1 carry them.
-- A view says `view open · esc back`; a closed Session says
-  `session closed · /new starts a new one`.
+- At least four rows: a pad row, the draft starting on column 2 (1-cell inner
+  pad after `▎` and 1-cell right pad) of the second row, and pad rows below.
+  It grows with the draft up to its cap and scrolls beyond it.
+- An empty Live editor shows a faint contextual placeholder (`Message… · / commands · @ files`,
+  `Steer… · alt+enter follow-up` while busy, or `Session paused · enter resumes or type to send`
+  when paused); a closed Session says `session closed · /new starts a new one`.
 - Large pastes become `[paste #N +K lines]` chips on the paste surface.
 
 ## Transcript blocks
@@ -365,10 +388,14 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 - Title in the top rule, count or state at the right of the rule.
 - Unified `/ query▌` filter bar directly under the title when filterable (`Ctrl+U` clears).
 - Rows: `▎` accent bar + selection highlight surface on the selected row, `✓`
-  on current items, optional dim argument hint (`[id]`), aligned detail, and
-  optional right-aligned current value or hotkey badge (`● dark`, `ctrl+b`).
+  on current items, optional dim structural tree prefix (`├─ `, `└─ `, `│  ` for
+  forked child Sessions under their `tree_parent` in `Ctrl+R`, sorted by most
+  recent subtree activity and never drawing dangling lines when filtered),
+  optional dim argument hint (`[id]`), aligned detail, and optional right-aligned
+  current value or hotkey badge (`● dark`, `ctrl+b`).
 - Mouse: single-click highlights a row; double-clicking the same row confirms.
-- Notes (a preview of the selected row or zero-match hint) under the list.
+- Notes (a preview of the selected row, including `Copied from` provenance for
+  forked/duplicated Sessions, or zero-match hint) under the list.
 - Structured key/verb hints in the bottom rule (`key` faint, verb dim).
 - Long lists window around the selection with a `(k/n)` counter.
 
@@ -380,24 +407,33 @@ with `← Title`: the arrow says Esc goes back.
 - **Two-pane split workspaces (`Ctrl+B` and `/diff`)** share the same split-pane
   layout (`≥96` columns side-by-side with focus-colored `│` divider and `─` pane
   rules; `<96` columns toggle between searchable list and detail), live `/ `
-  filtering (`Ctrl+U` clears), `List ↔ Detail` focus (`→`/`Tab` scroll detail
+  filtering (`Ctrl+U` clears), `List ↔ Detail` focus (`→`/`Enter` scroll detail
   with `↑↓`/`jk`/`PgUp`/`PgDn`, `←`/`Esc` back to list), and dual-pane mouse
-  click/wheel behavior. `/diff` uses compact 1-line file rows (`▎ M path +a −r`)
-  and supports live refresh (`Ctrl+R` in list, `r` in detail).
-  `/diff` remains the live Git worktree view. `/diff session` reads the current
-  Session's retained tool changes, grouped by actual file. Its rows show the
-  snapshot count instead of a Git status; repeated writes keep separate
-  before/after sections, and line totals are snapshot totals, not a net diff.
-  Click All/Inside/Outside or press `Ctrl+Left/Right` to filter against the
-  current workspace. Typing still filters paths and Tab still enters hunks.
-  Inside paths are relative in the list; outside paths retain their absolute
-  location and shorten from the left to keep the filename visible. The detail
-  header and copied text retain the full absolute path. Without a workspace,
-  only All appears. A missing workspace disables location filters but does not
-  prevent viewing recorded snapshots. Shell edits are not attributed to the
-  Session; journals unavailable after a Host restart report that limitation.
-  The selected file's wrapped rows are cached by content, width and theme;
-  scrolling and viewport-height changes reuse them.
+  click/wheel behavior. `/diff` uses compact 1-line file rows (`▎ M path +a −r`),
+  supports live refresh (`Ctrl+R` in list, `r` in detail), and exposes top
+  `[Git]  Session` tabs (`Tab` or click): **Git** shows the live Git worktree
+  view, and **Session** shows the current Session's retained tool changes grouped
+  by actual file (snapshot count `N×` instead of Git status, `All`/`Inside`/`Outside`
+  workspace scope tabs via click or `Ctrl+Left/Right`, inside paths relative,
+  outside paths left-elided with full absolute path in detail header and copy,
+  wrapped rows cached by content, width and theme).
+- **Conversation tree (`/tree`, `/fork`, `/duplicate pick`)** renders as a
+  **non-fullscreen adaptive bottom sheet** in the composer slot (like `/sessions`,
+  up to ~60% viewport height / 22 rows, leaving the live transcript visible
+  above). It uses the sheet border language (`─ Title · session · Turns a–b ─── k of n ─`
+  and `─ key hints ─`), distinguishes `Copied from` from `Tree parent`, pairs a
+  unified `/ Filter this page` bar with clickable `Tab` view tabs
+  (`[All] User Replies`; copy modes lock to `Replies`), and renders a real
+  in-page DFS tree with branch-only indentation: linear turns stay vertically
+  aligned (`│`), forks branch with `├─ ` / `└─ ` / `│  ` (capped at 1/3 viewport
+  width with `… ` overflow), cross-page parents use an honest dashed `┆ `
+  marker (never fabricating connections), the active path to `●` lights up in
+  accent color while inactive branches dim, selected rows paint the full-width
+  highlight band + `▎ ` rail with a right-edge tracked scrollbar (`┃`/`│`), and
+  a compact bottom detail bar shows `Turn <id> · parent <id>` plus the `Enter`
+  action hint. First page opens near the current anchor (≤50 Turns / 100 rows)
+  with adjacent pages loaded on demand; single-click selects and double-click
+  confirms.
 - **Single-pane scrollable pages (`F1` Help, `/error`, `/context`, `/session`)**
   share one scrollable page container with right-edge scrollbar thumbs and
   aligned key-value tables (`kv_lines`). Help shows the unified `/ ` filter bar
@@ -446,7 +482,13 @@ confirms; Enter, `n` and Esc cancel.
 
 ## Checklist for a visible change
 
-1. Does it fit one of the block shapes, the sheet template or a view?
+1. **Reuse existing UI primitives first**: Does it fit one of the canonical
+   surface families (block shape, `panel::Sheet` / shared `panel::{title_border,hint_border}`,
+   `views::page::render`, `views::split::layout_panes`) and reuse `ui::chrome`
+   helpers (`draw_rule`, `draw_scrollbar`, `render_tabs`, `prompt_line`,
+   `draw_filter_header`, `paint_highlight_band`, `section_header`, `key_hints`,
+   `kv_lines`, `render_scrollable_lines`) instead of hand-rolling custom chrome? If a new shared pattern is needed, promote it
+   into `ui::chrome` or `ui::panel` so all peer views stay identical.
 2. Does it sit on the grid: glyphs and rails in column 0, text in column 2,
    and a group's steps one level in?
 3. Does it keep the vertical rhythm: one blank row between every two visible
@@ -458,32 +500,5 @@ confirms; Enter, `n` and Esc cancel.
 7. Is the reading position preserved when it appears, changes or folds?
 8. Are selection and copy limited to content (glyphs, rails and hints are
    chrome)?
-9. Update snapshots, F1 help, [keybindings.md](keybindings.md), README and the
-   changelog; update this document if a rule changed.
-
-## Conversation tree
-
-`/tree`, `/fork` and `/duplicate pick` use one full-screen indented history view.
-Root, original user prompt and completed assistant Turn are separate rows.
-The current anchor has `●`. The selected row shows its Turn and parent IDs.
-Pages are chronological: do not draw connected sibling lines between unrelated
-neighboring Turns. The selected row uses the
-normal selection palette. A short preview and action hint explain whether Enter
-continues after a reply or restores a prompt into the editor without sending.
-Copy mode lists only completed reply boundaries and Root.
-
-The header distinguishes copy provenance from hierarchy parent. `g` explicitly
-jumps to the original Session at its copy anchor; ordinary inherited-row
-selection stays in the copied Session. Up/Down and PageUp/PageDown navigate;
-moving past an edge or Left/Right requests the adjacent page. Home opens Root,
-End moves to the loaded page bottom, and `c` returns to the current anchor.
-`/` enters a clearly labeled page-local filter, `f` copies a child, `d` copies a
-sibling, and Esc closes. Page loading is visible and cancellable. A pending mutation owns the view's
-keys until its result arrives. Copy or selection errors remain visible without
-automatically repeating the action. No view performs backend or filesystem I/O.
-
-The first page ends near the current anchor boundary where possible and
-contains at most 50 Turns / 100 message rows (Root excluded). Only an explicitly
-requested page is fetched and retained; no background full-history traversal.
-The list is virtualized: only visible rows are formatted. Indentation consumes
-at most one third of the viewport width, with an ellipsis for deeper ancestry.
+9. Update snapshots, F1 help, [docs/guide.md](docs/guide.md), [README.md](README.md) and
+   [CHANGELOG.md](CHANGELOG.md); update this document if a rule changed.

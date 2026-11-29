@@ -77,7 +77,10 @@ impl DiffRow {
         match self {
             Self::Blank => Line::from(""),
             Self::Note(note) => chrome::styled(note, styles.dim()),
-            Self::Hunk(header) => chrome::styled(header, styles.hunk()),
+            Self::Hunk(header) => chrome::styled(
+                header,
+                styles.hunk().add_modifier(ratatui::style::Modifier::BOLD),
+            ),
             Self::Line { kind, gutter, text } => {
                 let style = match kind {
                     LineKind::Added => styles.added(),
@@ -95,11 +98,12 @@ impl DiffRow {
 
 pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffState) {
     diff.hit.reset(1);
+    diff.mode_tabs.clear();
     diff.tabs.clear();
     diff.visible_rows = 0;
 
-    let matched = diff.matching_indices();
     let title = {
+        let matched = diff.matching_indices();
         let mut parts = vec![diff.mode.title().to_owned()];
         if !diff.filter.trim().is_empty() || diff.location != DiffLocation::All {
             parts.push(format!("showing {}/{}", matched.len(), diff.files.len()));
@@ -124,6 +128,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffStat
 
     let mut hints: Vec<(&str, &str)> = match diff.focus {
         PaneFocus::Detail => vec![
+            ("tab", "git/session"),
             ("↑↓/jk", "scroll"),
             ("pgup/pgdn", "page"),
             ("r", "refresh"),
@@ -132,9 +137,10 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffStat
         ],
         PaneFocus::List => {
             let mut h = vec![
+                ("tab", "git/session"),
                 ("type", "filter"),
                 ("↑↓", "file"),
-                ("→/tab", "scroll"),
+                ("→/enter", "hunks"),
                 ("ctrl+r", "refresh"),
                 ("ctrl+y", "copy"),
             ];
@@ -146,51 +152,70 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffStat
         }
     };
     if diff.has_location_tabs() {
-        hints.insert(0, ("ctrl+←/→", "scope"));
+        hints.insert(1, ("ctrl+←/→", "scope"));
     }
     draw_chrome(frame, area, styles, &title, &hints);
 
+    let top = super::top_chrome_rows(area.height);
     let mut body = Rect {
-        y: area.y + 1,
-        height: area.height.saturating_sub(2),
+        y: area.y + top,
+        height: area.height.saturating_sub(top + 1),
         ..area
     };
-    if diff.mode == DiffMode::Session && body.height > 0 {
-        let mut x = body.x;
-        let locations: &[DiffLocation] = if diff.has_location_tabs() {
-            &DiffLocation::ALL
-        } else {
-            &[DiffLocation::All]
-        };
-        for &location in locations {
-            let label = if location == diff.location {
-                format!("[{}]", location.label())
-            } else {
-                format!(" {} ", location.label())
-            };
-            let width = (width(&label) as u16).min(body.right().saturating_sub(x));
-            let tab = Rect::new(x, body.y, width, 1);
-            let style = if location == diff.location {
-                styles.accent()
-            } else {
-                styles.dim()
-            };
-            frame
-                .buffer_mut()
-                .set_line(x, body.y, &chrome::styled(&label, style), width);
-            diff.tabs.push((tab, location));
-            x += width;
-        }
-        let note = diff
-            .workspace_warning
-            .as_deref()
-            .unwrap_or("tool snapshots, not a net diff");
-        frame.buffer_mut().set_line(
-            x,
+    if body.height > 0 {
+        let buf = frame.buffer_mut();
+        let mode_items = [
+            (DiffMode::Workspace, DiffMode::Workspace.tab_label()),
+            (DiffMode::Session, DiffMode::Session.tab_label()),
+        ];
+        let (mut x, mode_hits) = chrome::render_tabs(
+            buf,
+            body.x,
             body.y,
-            &chrome::styled(&format!(" · {note}"), styles.faint()),
-            body.right().saturating_sub(x),
+            body.right(),
+            &mode_items,
+            diff.mode,
+            styles,
         );
+        diff.mode_tabs = mode_hits;
+        if diff.mode == DiffMode::Session && x < body.right() {
+            let sep = " │ ";
+            let sep_w = (width(sep) as u16).min(body.right().saturating_sub(x));
+            buf.set_line(x, body.y, &chrome::styled(sep, styles.card_rail()), sep_w);
+            x += sep_w;
+
+            let loc_items: Vec<(DiffLocation, &str)> = if diff.has_location_tabs() {
+                DiffLocation::ALL
+                    .iter()
+                    .map(|&loc| (loc, loc.label()))
+                    .collect()
+            } else {
+                vec![(DiffLocation::All, DiffLocation::All.label())]
+            };
+            let (next_x, loc_hits) = chrome::render_tabs(
+                buf,
+                x,
+                body.y,
+                body.right(),
+                &loc_items,
+                diff.location,
+                styles,
+            );
+            diff.tabs = loc_hits;
+            x = next_x;
+            if x < body.right() {
+                let note = diff
+                    .workspace_warning
+                    .as_deref()
+                    .unwrap_or("tool snapshots, not a net diff");
+                buf.set_line(
+                    x,
+                    body.y,
+                    &chrome::styled(&format!(" · {note}"), styles.faint()),
+                    body.right().saturating_sub(x),
+                );
+            }
+        }
         body.y += 1;
         body.height -= 1;
     }
@@ -205,14 +230,15 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffStat
 
     if let Some(list_area) = panes.list {
         diff.hit.list_area = list_area;
-        diff.hit.list_first = render_file_list(
+        let first = render_file_list(
             frame,
             list_area,
             styles,
             diff,
-            &matched,
+            diff.matching_indices(),
             diff.focus == PaneFocus::List,
         );
+        diff.hit.list_first = first;
     }
 
     if let Some(detail_area) = panes.detail {
@@ -898,17 +924,22 @@ mod tests {
             16,
         );
         assert!(text[0].contains("Session diff"));
-        assert!(text[1].contains("[All] Inside  Outside"), "{text:?}");
+        assert!(
+            text[2].contains("[Session]") && text[2].contains("[All] Inside  Outside"),
+            "{text:?}"
+        );
+        assert_eq!(view.mode_tabs.len(), 2);
         assert_eq!(view.tabs.len(), 3);
         view.workspace = None;
         let text = capture(
             |frame| render(frame, frame.area(), styles, &mut view),
-            45,
+            65,
             16,
         );
+        assert_eq!(view.mode_tabs.len(), 2);
         assert_eq!(view.tabs.len(), 1);
-        assert!(!text[1].contains("Inside"));
-        assert!(text[1].contains("not a net diff"));
+        assert!(!text[2].contains("Inside"));
+        assert!(text[2].contains("not a net diff"));
         assert_eq!(
             path_label("/very/long/parent/目录/file.rs", 14),
             "…/目录/file.rs"

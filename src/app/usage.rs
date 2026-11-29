@@ -2,6 +2,7 @@
 //! per-session telemetry rollup, and keyboard/mouse input handlers.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -13,10 +14,13 @@ use ratatui::layout::{Position, Rect};
 use super::{App, Msg, NoticeLevel, Overlay};
 use crate::history::HistoryWindow;
 use crate::ui::theme::Styles;
-use crate::ui::views::usage::{UsageView, heatmap_weeks_for_area, render};
+use crate::ui::views::usage::{
+    OverallRender, UsageChrome, UsageLayout, UsageLayoutKey, body_metrics, build_overall_lines,
+    build_session_lines, heatmap_weeks_for_area, render_lines,
+};
 use crate::usage::{
-    OverallPane, OverallStats, SessionFeatures, SessionRollup, SessionStats, UsageMetric,
-    UsageRange, UsageTab, compute_overall_stats, compute_session_stats,
+    ContextUsage, OverallPane, OverallStats, SessionFeatures, SessionRollup, SessionStats,
+    UsageMetric, UsageRange, UsageTab, compute_overall_stats, compute_session_stats,
     format_overall_summary_text, format_session_summary_text, overall_stats_from_host,
 };
 
@@ -55,8 +59,8 @@ impl UsageOverlay {
     }
 }
 
-/// Cached per-session numeric rollups, Host `usage.query` snapshot, and
-/// cancellable background query handle.
+/// Cached per-session numeric rollups, Host `usage.query` snapshot,
+/// laid-out `/usage` body cache, and cancellable background query handle.
 #[derive(Default)]
 pub struct UsageCache {
     pub rollups: HashMap<SessionRef, (Timestamp, SessionRollup)>,
@@ -64,9 +68,17 @@ pub struct UsageCache {
     pub overall_loading: bool,
     pub session_loading: bool,
     pub generation: u64,
+    pub revision: u64,
+    pub layout: UsageLayout,
     pub scan_task: Option<tokio::task::AbortHandle>,
     #[cfg(test)]
     pub clock_override: Option<(jiff::Timestamp, jiff::tz::TimeZone)>,
+}
+
+impl UsageCache {
+    fn bump(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
 }
 
 impl Drop for UsageCache {
@@ -95,6 +107,7 @@ impl App {
 
     pub fn close_usage(&mut self) {
         self.abort_usage_scan();
+        self.usage_cache.layout.clear();
         if matches!(self.overlay, Overlay::Usage(_)) {
             self.overlay = Overlay::None;
         }
@@ -125,6 +138,7 @@ impl App {
                 .or_insert_with(|| (last_activity, SessionRollup::default()));
             entry.0 = last_activity;
             entry.1.ingest(&window.items, Some(&model));
+            self.usage_cache.bump();
         }
     }
 
@@ -139,6 +153,7 @@ impl App {
         if let Some(entry) = self.usage_cache.rollups.get_mut(&target) {
             entry.0 = last_activity;
             entry.1.ingest(records, Some(&model));
+            self.usage_cache.bump();
         }
     }
 
@@ -222,6 +237,7 @@ impl App {
         self.usage_cache
             .rollups
             .insert(target, (last_activity, rollup));
+        self.usage_cache.bump();
         let _ = generation;
     }
 
@@ -238,6 +254,7 @@ impl App {
         match result {
             Ok(snapshot) => {
                 self.usage_cache.overall_host = Some(*snapshot);
+                self.usage_cache.bump();
             }
             Err(error) => {
                 self.notice(NoticeLevel::Error, format!("Usage query failed: {error}"));
@@ -531,37 +548,179 @@ impl App {
             UsageTab::Overall if self.usage_cache.overall_loading => Some("Loading…"),
             _ => None,
         };
-
-        let weeks = heatmap_weeks_for_area(area);
-        let session_stats = self.compute_current_session_stats();
-        let overall_stats = self.compute_current_overall_stats(metric, range, weeks);
-        let clamped_selected = if overall_stats.top_sessions.is_empty() {
-            0
-        } else {
-            selected_session.min(overall_stats.top_sessions.len() - 1)
+        let chrome = UsageChrome {
+            tab,
+            range,
+            pane,
+            include_delegated,
+            session_title: session_title.as_deref(),
+            loading_label,
+            copied,
+            scroll,
         };
 
-        let view = UsageView {
+        let Some((content_w, compact_v)) = body_metrics(area, tab) else {
+            let (hit, clamped) = render_lines(frame, area, styles, &chrome, &[]);
+            self.usage_hit = hit;
+            if let Overlay::Usage(u) = &mut self.overlay {
+                u.scroll = clamped;
+            }
+            return;
+        };
+
+        let day_hour = match tab {
+            UsageTab::Session => None,
+            UsageTab::Overall => {
+                let (now, tz) = self.usage_clock();
+                let z = now.to_zoned(tz);
+                let d = z.date();
+                Some((d.year(), d.month(), d.day(), z.hour().clamp(0, 23) as u8))
+            }
+        };
+        let data_fingerprint = self.usage_data_fingerprint(tab);
+        let key = UsageLayoutKey {
+            cache_revision: self.usage_cache.revision,
             tab,
             metric,
             range,
             pane,
             include_delegated,
-            selected_session: clamped_selected,
+            selected_session,
             has_session,
-            session_title: session_title.as_deref(),
-            session_stats: &session_stats,
-            overall_stats: &overall_stats,
-            loading_label,
-            copied,
-            scroll,
+            data_fingerprint,
+            day_hour,
+            content_w,
+            compact_v,
+            styles,
         };
-        let (hit, clamped) = render(frame, area, styles, &view);
+
+        if !self.usage_cache.layout.matches(&key) {
+            let (lines, clamped_selected) = match tab {
+                UsageTab::Session => {
+                    let stats = self.compute_current_session_stats();
+                    (
+                        build_session_lines(has_session, &stats, content_w, compact_v, styles),
+                        selected_session,
+                    )
+                }
+                UsageTab::Overall => {
+                    let weeks = heatmap_weeks_for_area(area);
+                    let stats = self.compute_current_overall_stats(metric, range, weeks);
+                    let clamped_selected = if stats.top_sessions.is_empty() {
+                        0
+                    } else {
+                        selected_session.min(stats.top_sessions.len() - 1)
+                    };
+                    let lines = build_overall_lines(
+                        &OverallRender {
+                            stats: &stats,
+                            metric,
+                            range,
+                            pane,
+                            selected_session: clamped_selected,
+                        },
+                        content_w,
+                        compact_v,
+                        styles,
+                    );
+                    (lines, clamped_selected)
+                }
+            };
+            let mut stored_key = key;
+            stored_key.selected_session = clamped_selected;
+            self.usage_cache
+                .layout
+                .store(stored_key, lines, clamped_selected);
+        }
+
+        let (lines, clamped_selected) = self.usage_cache.layout.lines_and_selected();
+        let (hit, clamped) = render_lines(frame, area, styles, &chrome, lines);
         self.usage_hit = hit;
         if let Overlay::Usage(u) = &mut self.overlay {
             u.scroll = clamped;
             u.selected_session = clamped_selected;
         }
+    }
+
+    fn usage_data_fingerprint(&self, tab: UsageTab) -> u64 {
+        let mut h = DefaultHasher::new();
+        match tab {
+            UsageTab::Session => {
+                if let Some(session) = self.resident.current() {
+                    session.epoch.hash(&mut h);
+                    crate::usage::host_timestamp_to_jiff(session.info.last_activity_at)
+                        .as_nanosecond()
+                        .hash(&mut h);
+                    session
+                        .history
+                        .as_ref()
+                        .map_or(0usize, |w| w.items.len())
+                        .hash(&mut h);
+                    let target = session.address();
+                    if let Some((ts, rollup)) = self.usage_cache.rollups.get(&target) {
+                        crate::usage::host_timestamp_to_jiff(*ts)
+                            .as_nanosecond()
+                            .hash(&mut h);
+                        rollup.requests.len().hash(&mut h);
+                        rollup.llm_ok.hash(&mut h);
+                        rollup.llm_failed.hash(&mut h);
+                        rollup.tools.len().hash(&mut h);
+                        rollup.messages.user.hash(&mut h);
+                        rollup.messages.assistant.hash(&mut h);
+                        rollup.messages.tool.hash(&mut h);
+                        rollup.messages.err.hash(&mut h);
+                    }
+                    let cfg = &session.info.config;
+                    let model_desc = self.models.iter().find(|m| m.model == cfg.model);
+                    let declared_window = model_desc.map(|m| m.context_window);
+                    let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window);
+                    ctx.used.hash(&mut h);
+                    ctx.limit.hash(&mut h);
+                    cfg.model.as_str().hash(&mut h);
+                    model_desc
+                        .map(|m| std::mem::discriminant(&m.api))
+                        .hash(&mut h);
+                    crate::ui::sheets::reasoning_label(cfg.reasoning).hash(&mut h);
+                    self.web_search()
+                        .map(|w| std::mem::discriminant(&w))
+                        .hash(&mut h);
+                    std::mem::discriminant(&cfg.execution.approval).hash(&mut h);
+                    self.remote.as_ref().map(|r| r.tls).hash(&mut h);
+                    std::mem::discriminant(&session.info.mode).hash(&mut h);
+                    cfg.execution.compaction.enabled.hash(&mut h);
+                    cfg.execution.compaction.target_percent.hash(&mut h);
+                    cfg.tools.len().hash(&mut h);
+                    for tool in &cfg.tools {
+                        tool.name.hash(&mut h);
+                    }
+                }
+            }
+            UsageTab::Overall => {
+                self.usage_cache.rollups.len().hash(&mut h);
+                if let Some(host) = &self.usage_cache.overall_host {
+                    true.hash(&mut h);
+                    host.tokens.total.hash(&mut h);
+                    host.sessions_total.hash(&mut h);
+                    host.active_days.hash(&mut h);
+                    host.daily.len().hash(&mut h);
+                    host.top_sessions.len().hash(&mut h);
+                    host.by_model.len().hash(&mut h);
+                    host.by_key.len().hash(&mut h);
+                    host.today_tokens.hash(&mut h);
+                    host.now_hour.hash(&mut h);
+                } else {
+                    false.hash(&mut h);
+                    let req_total: usize = self
+                        .usage_cache
+                        .rollups
+                        .values()
+                        .map(|(_, r)| r.requests.len())
+                        .sum();
+                    req_total.hash(&mut h);
+                }
+            }
+        }
+        h.finish()
     }
 
     fn compute_current_session_stats(&self) -> SessionStats {

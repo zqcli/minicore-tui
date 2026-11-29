@@ -1,0 +1,249 @@
+# TUI Configuration, Keys & Commands Guide
+
+> - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
+> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
+
+## Table of Contents
+
+- [CLI options & startup](#cli-options--startup)
+- [Configuration directory & `tui.json`](#configuration-directory--tuijson)
+- [Host resources, Roles, Agents & Reload](#host-resources-roles-agents--reload)
+- [Prompt templates](#prompt-templates)
+- [macOS terminal setup (Option+Return)](#macos-terminal-setup-optionreturn)
+- [Composer & editing shortcuts](#composer--editing-shortcuts)
+- [File references & clipboard](#file-references--clipboard)
+- [Transcript, mouse & folding](#transcript-mouse--folding)
+- [Pickers, views & interactions](#pickers-views--interactions)
+- [Slash commands](#slash-commands)
+
+---
+
+## CLI options & startup
+
+```bash
+minicore-tui --config-dir ~/.minicore/config --workspace ./project
+```
+
+| Option | Meaning |
+|---|---|
+| `--config-dir <DIR>` | JSON configuration directory (default `~/.minicore/config`; relative paths resolve from CWD) |
+| `--data-root <DIR>` | Runtime storage directory (independently defaults to `~/.minicore/data`) |
+| `--agent-id <ID>` | Select an existing Host Agent |
+| `--workspace <DIR>`, `[WORKSPACE]` | Workspace override for a newly created Session (e.g. `minicore .`); defaults to CWD |
+| `--session <ID>` | Open this Session (an explicit Agent must match its actual owner) |
+| `--continue` | Open the most recently active Session in the workspace |
+| `--model <REF>` | Full native model reference, applied once to the startup Session or new draft |
+| `--reasoning <LEVEL>` | `auto`, `disabled`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| `--theme <dark\|light>` | Theme override for this invocation |
+| `-h`, `--help`, `-V`, `--version` | Usage or version |
+
+`--session` and `--continue` cannot be combined. Legacy options (`--home`,
+`--host-config`, `--agent`, `--agent-config`, `--profile`, `--remote`, `agent`
+subcommand) are rejected.
+
+When `host.json` is missing, startup scaffolds only missing starter files
+(`host.json`, `roles/`, `agents/`, `tui.json`, `commands/`), prints them, and
+exits with status `1`. Argument or configuration failures exit with status `2`
+before entering fullscreen. Only one running process can own a data root at a
+time.
+
+## Configuration directory & `tui.json`
+
+| Path | Owner & purpose |
+|---|---|
+| `<config-dir>/host.json` | Embedded Host providers, models, `default_model`, tools, workspace roots & logging |
+| `<config-dir>/roles/*.json` | Reusable Role declarations referenced by Agents |
+| `<config-dir>/agents/*.json` | File-managed Agent declarations with stable `key` and `session_defaults` |
+| `<config-dir>/tui.json` | Local TUI preferences (`ui`, optional `remote`) |
+| `<config-dir>/commands/*.md` | Local slash-command prompt templates |
+| `<data-root>/` | Host identities, Sessions, history (`schema v3`) & `usage/` index |
+| `<data-root>/tui/history.jsonl` | Confirmed TUI prompt recall |
+
+`tui.json` uses strict UTF-8 JSON (no comments, unknown fields fail):
+
+```json
+{
+  "ui": {
+    "editor": ["code", "--wait"],
+    "bell": true
+  },
+  "remote": {
+    "listen": "[::]:8443",
+    "public_url": "wss://mini.example.com/",
+    "tls_cert": "/path/to/fullchain.pem",
+    "tls_key": "/path/to/privkey.pem"
+  }
+}
+```
+
+- **`ui.theme`**: `"dark"` or `"light"`; when omitted, auto-detects from
+  `COLORFGBG` (light on background index 7 or 9–15, otherwise dark). `/theme`
+  and `F4` persist changes while keeping `editor` and `bell`. `NO_COLOR`
+  disables colors while keeping weights and glyphs readable.
+- **`ui.editor`**: executable + args vector for `Ctrl+G`; falls back to
+  `$VISUAL`, then `$EDITOR`. Failures preserve the original draft and report
+  the recovery path.
+- **`remote`**: configures on-demand `/remote` for `minicore-web` over direct
+  TLS (`wss://` when `tls_cert` + `tls_key` are set) or authenticated local WS
+  (`ws://` behind a reverse proxy / Cloudflare Tunnel, with `public_url`
+  displaying the external `wss://` address). Access keys are one-time in-memory
+  CSPRNG tokens.
+
+## Host resources, Roles, Agents & Reload
+
+Full Host schema, 3-level `default_model` fallback, three instruction layers
+(`instructions` / `instructions_file`), storage format v3 and tool approval
+details live in `../minicore-host/docs/guide.md`.
+
+Key embedded-Host rules for TUI users:
+- Prefer `"api_key": "$VARIABLE_NAME"` in `host.json` providers.
+- Set `network.listen` to `null` (use `/remote` for on-demand web access).
+- Keep `logging.output` pointed to a file (default `~/.minicore/logs/host.log`)
+  so Host logs never corrupt the fullscreen terminal.
+- For Responses models with hosted search, set `"web_search": "live"` or
+  `"cached"` on the model entry, or override per Session via `/search`.
+- `/reload` rereads the startup-bound directory without sending a candidate,
+  refreshes catalogs and local templates, and leaves restart-only changes
+  (logging, listener) untouched until restart.
+
+## Prompt templates
+
+Save UTF-8 Markdown files under `<config-dir>/commands/<name>.md` (no spaces in
+`<name>`):
+
+```markdown
+---
+description: Review a source file
+argument-hint: <path>
+---
+Review $1 for correctness and tests.
+```
+
+Select via `/command` or `/cmd` (Enter/Tab fills `/cmd <name> ` without
+sending). Arguments support quoting (`"src/main file.rs"`) and `$1`, `$2`, `$@`,
+`$ARGUMENTS`, `${1:-default}` text substitution (never shell execution).
+
+## macOS terminal setup (Option+Return)
+
+Enable Option-as-Alt/Meta so `Option+Return` queues a `FollowUp` input:
+
+| Terminal | Setting |
+|---|---|
+| Terminal.app | Settings → Profiles → Keyboard → **Use Option as Meta key** |
+| iTerm2 | Settings → Profiles → Keys → General → set Option to **+Esc** (or map Option+Return to Send Hex Code `0x1b 0x0d`) |
+| Ghostty | `macos-option-as-alt = true` (or `left` / `right`) |
+| kitty | `macos_option_as_alt both` (or `left` / `right`) |
+
+`Ctrl+J` always inserts a newline; `Enter` steers; `Alt+Enter` / `Ctrl+Enter`
+queues a follow-up (`↳ next turn`).
+
+## Composer & editing shortcuts
+
+`F1` opens the categorized in-app key & command reference with live filtering.
+
+| Key | Action |
+|---|---|
+| `Enter` | Send `Steer` (`next-step`), run slash command, or resume a paused Session when empty |
+| `Alt+Enter`, `Ctrl+Enter` | Send `FollowUp` (`next-turn`) |
+| `Shift+Enter`, `Ctrl+J` | Insert newline |
+| `Esc` | Close view/sheet → clear selection → back to parent from child → interrupt active Turn (queue kept) → clear idle draft (`Ctrl+Z` restores) |
+| `Ctrl+C` | Copy editor selection, otherwise clear draft; press twice within 500 ms to quit |
+| `Ctrl+D` | Quit when empty, otherwise delete forward |
+| `↑`, `↓` | Move across draft lines, then browse accepted prompt history |
+| `Alt+↑` | Recall still-queued user messages into an empty draft |
+| `Ctrl+X` | Cut editor selection, otherwise copy last assistant answer |
+| `Ctrl+G` | Edit draft in external editor (`ui.editor` / `$VISUAL` / `$EDITOR`) |
+| `/` (at draft start) | Open floating command completion popup above the composer |
+| `@` (at word start) | Open floating Host file browser |
+| `←`/`→`, `Ctrl/Alt+←/→`, `Home`/`End`, `Ctrl+A`/`E` | Move by grapheme, word or line (hold `Shift` to select) |
+| `Ctrl+W`, `Ctrl/Alt+Backspace`, `Alt+D`/`Alt+Delete`, `Ctrl+U`/`Ctrl+K` | Word and line deletion |
+| `Ctrl+Z`, `Ctrl+Y` | Undo / redo (including paste chips `[paste #N +K lines]` for >10 lines or >1,000 chars) |
+| `Ctrl+V`, `Alt+V` | Paste clipboard files, screenshot temp PNG path, or text (never auto-sends) |
+
+## File references & clipboard
+
+- `@` browses only the current Session workspace and Host's configured
+  `workspace_roots` via `workspace.list`. Type to filter (`Ctrl+U` clears), or
+  type/paste an absolute path and press `Enter` to jump. Selecting a file
+  inserts `@path` (or `@"path with spaces"`) as **path text only** without
+  reading contents or attaching bytes.
+- `Ctrl+V` / `Alt+V` tries clipboard files → screenshot PNG (saved to OS temp
+  directory, inserts path text only) → plain text.
+
+## Transcript, mouse & folding
+
+| Key or gesture | Action |
+|---|---|
+| `PageUp`/`PageDown`, Wheel (`Alt+Wheel` 5×) | Scroll transcript (upward scroll anchors reading position; click `Jump to latest message · End` or press `End` to follow) |
+| `Ctrl+Home` / empty-draft `Home` | Jump to top and request an older history page |
+| `Ctrl+↑`, `Ctrl+↓` | Jump between user messages |
+| `Ctrl+O` | Global expand/fold for tools, thinking, summaries and failure details |
+| `Ctrl+T` | Hide or show thinking |
+| `Ctrl+F` | Find within loaded transcript (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` prev) |
+| `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions picker, model picker, cycle model, cycle reasoning |
+| `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
+| Click tool / `∴` thinking / `▸ Worked` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content (chrome excluded) |
+| Click failed Turn / Turn-end with changes | Open full `/error` view or live `/diff` workspace |
+
+## Pickers, views & interactions
+
+- **Bottom sheets** (`Ctrl+R`, `Ctrl+L`, `/agents`, `/reasoning`, `F8`, approvals,
+  confirmations): unified `/ ` filter (`Ctrl+U` clears; supports terminal paste),
+  `▎ ✓` selection & current-item markers, single-click highlight / double-click
+  confirm, `y`-only destructive confirmations.
+- **Read-only full-screen views** (`/usage`, `/diff`, `F1` Help, `/context`,
+  `/session`, `/remote`, `/error`): expand across the full height above the
+  footer (hiding the inactive composer), sharing the `← Title` top bar, subtle
+  divider rule, tracked scrollbar, uppercase section headers and bottom key
+  hints (`Esc` returns with transcript scroll intact).
+- **Conversation tree sheet (`/tree`, `/fork`, `/duplicate pick`)**: opens as a
+  non-fullscreen adaptive bottom sheet (like `/sessions`, keeping the live
+  transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
+  for earlier-page parents) with the active path to `●` highlighted. `↑↓`/`PgUp`/`PgDn`
+  move within the loaded page (crossing an edge or `←`/`→` loads the adjacent
+  page; ≤50 Turns / 100 previews per page); `Tab` (or clicking `[All]`/`User`/`Replies`)
+  cycles the view filter; `Home` opens Root, `End` jumps to the loaded page
+  bottom, `c` returns to the `●` current anchor; `/` filters only the loaded
+  page (`Enter` finishes, `Esc` clears); `f` forks a child, `d` duplicates a
+  sibling, `g` explicitly opens the original source Session at its copy anchor,
+  `r` refreshes without repeating a failed mutation; single-click selects and
+  double-click confirms. In `/tree`, `Enter` on a reply switches the route
+  without reverting files; `Enter` on a user row restores the exact prompt into
+  an empty editor without sending.
+- **Diff (`/diff`)**: top `[Git]  Session` tabs switch between live Git worktree
+  changes and the current Session's retained tool-write snapshots via `Tab` or
+  mouse click. Type to filter paths, `→`/`Enter` enters hunks, `Ctrl+R`/`r`
+  refreshes, `Ctrl+Y`/`c` copies. In the `Session` tab, click `All`/`Inside`/
+  `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
+- **Interactive `Ctrl+B` / `/tasks` workspace**: searchable two-pane split
+  (`≥96` cols) or toggleable list ↔ child conversation (`<96` cols), ordered by
+  urgency (`needs input` → `running` → `failed` → completed), with an isolated
+  bottom composer to `Steer`/`FollowUp` the selected child directly (`Ctrl+X`
+  stops child Turn, `Ctrl+E` opens full child Session, `Ctrl+G` jumps to origin,
+  `Ctrl+Y` copies result).
+- **Approvals & tool questions**: 250 ms arming guard for approval (`y` allow
+  once / `n` or `Esc` deny) and single-choice (`↑↓` + `Enter`, `Esc` cancels
+  Turn); text questions use a separate answer editor preserving the main draft.
+  `Ctrl+R` remains available during pending interactions.
+
+## Slash commands
+
+| Command | Effect |
+|---|---|
+| `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
+| `/new`, `/sessions`, `/session`, `/default-session`, `/rename [title]` | Create, open, inspect, set default, or rename Sessions |
+| `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
+| `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace |
+| `/pause`, `/continue` | Pause or resume input queue consumption (`Esc` cancels Turn while preserving queued inputs) |
+| `/model [ref]`, `/reasoning [level]` | Switch Session model or reasoning preference (omit arg for picker) |
+| `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
+| `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
+| `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
+| `/compact`, `/context` | Trigger manual compaction or inspect native history/compaction facts |
+| `/usage [overall]` | Open full-screen `Session` & Host-backed `Overall` telemetry and heatmap view (`Tab`/`←`/`→`, `1`–`5`/`t`, `m`, `k`, `d`, `Enter`, `r`, `c`) |
+| `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
+| `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |
+| `/theme [dark\|light]`, `/reload` | Switch/save theme (`F4`) or reload bound Host config directory |
+| `/remote [on\|off\|key] [addr]` | Expose embedded Host over WSS/WS for `minicore-web` (`c`, `u`, `s`, `r`, `Esc`/`q`) |
+| `/unconfirmed` (`F8`), `/error`, `/help` (`F1`), `/quit` | Review uncertain sends, full last error, help, or graceful shutdown |

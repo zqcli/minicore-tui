@@ -1,24 +1,65 @@
 # Changelog
 
-## Unreleased (on 0.13.6)
+> - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
+> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
-- Add `/tree` branch navigation, exact historical prompt restoration without
-  sending, `/fork` independent child copies, and `/duplicate` sibling copies.
-- Show copied-session provenance with an explicit jump to the original source.
-  Switching branches replaces the transcript rather than merging old routes.
-- Open the current history page with at most 100 message previews. Read adjacent
-  pages only on navigation, label the page-local filter, and render visible rows
-  with bounded indentation rather than loading an entire long conversation.
+## 0.13.8 — 2026-11-29
 
-## 0.13.6 — 2026-11-28
+- Add demand-paged `/tree` conversation branch navigation, exact historical
+  prompt restoration without sending, `/fork` independent child copies, and
+  `/duplicate [pick]` sibling copies, redesigned as a `pi`-style non-fullscreen
+  adaptive bottom sheet (keeping the live transcript visible above, like
+  `/sessions`) with true in-page DFS branch connectors (`│`, `├─`, `└─`, `┆`
+  for earlier-page parents), branch-only indentation, active-path highlighting,
+  `Tab` view filter modes (`All` / `User` / `Replies`), double-click confirm,
+  full-width `▎ ` selection highlight band, and tracked scrollbar.
+- Polish UI/UX alignment, spacing, chrome and color harmony across the TUI
+  (preserving 4-row minimum Composer height and tool card padding):
+  - Align Transcript cards, Composer text/caret, Welcome Card, Sheets and Footer
+    onto one symmetric outer frame (1-column left margin and 1-column right
+    margin, with the main transcript scrollbar placed cleanly in the right outer
+    margin so it never overlaps card surfaces) and add contextual faint
+    empty-draft placeholders.
+  - Indent forked child Sessions (`├─ `, `└─ `, `│  `) under their `tree_parent`
+    in the `Ctrl+R` Sessions picker (ordered by subtree recency, with `Copied
+    from` provenance in the selected preview).
+  - Hide the inactive 4-row Composer in read-only full-screen views (`/usage`,
+    `/diff`, `F1` Help, `/context`, `/session`, `/remote`, `/error`) while
+    retaining it in interactive `Ctrl+B` Async Tasks.
+  - Unify full-screen view top divider rules, tracked scrollbars, uppercase
+    section headers, and scannable `key_hints` (bold-dim keys, faint verbs,
+    two-space separation).
+  - Unify Dark/Light palettes around Catppuccin Mocha/Latte harmony with calm
+    neutral borders; refine Markdown code blocks (chrome left rail excluded from
+    selection copy), list bullets, headings, inline single-line user timestamps,
+    narrow-screen Turn-end truncation, sheet column alignment, `Rename Session`
+    input prompt (`› `), footer `◆` marker, and categorized `F1` Help.
+- Optimize rendering performance and code modularity:
+  - Cache `/diff` `Git` and `Session` tabs plus bounded per-file hunks in memory
+    for the lifetime of an open `/diff` overlay (0-RPC tab switches and file
+    stepping; `r`/`Ctrl+R` refreshes and `Esc` releases all cached state).
+  - Add `UsageLayout` scroll-frame caching for `/usage` (computing only the
+    active tab on cache miss) and precompute `/tree` previews, `/diff` visible
+    indices, and static status spans (`Cow<'static, str>`) to eliminate hot-path
+    per-frame allocations.
+  - Extract shared chrome primitives (`chrome::{draw_scrollbar,tabs_width,render_tabs}`),
+    eliminate production `clippy::too_many_arguments` suppressions, and split
+    oversized modules (`app/composer`, `app/control`, `usage`, `ui/blocks`,
+    `ui/views/usage`, `ui/snapshots`) into focused submodules.
+- Align repository documentation to the unified `4 + 4` progressive-disclosure
+  layout (`AGENTS.md`, `README.md`, `SPEC.md`, `CHANGELOG.md`, and
+  `docs/{guide,architecture,development,requirements}.md`), removing obsolete
+  archived/migration docs and adding cross-repo navigation.
+- Embed MiniCore Host 0.13.8.
 
-- Keep `/diff` for Git working-tree changes and add `/diff session` for
-  captured file edits from the active Session, grouped by file. Use the
-  All / Inside / Outside tabs to filter against the current workspace.
-- Reuse wrapped diff rows while scrolling; rebuild when the content,
-  detail width, or theme changes.
-- Embed MiniCore Host 0.13.6 for captured writes outside the workspace and
-  faster pagination of unloaded Session history.
+## 0.13.6 — 2026-11-29
+
+- Add `/diff` top `[Git]  Session` tabs (`Tab` or click) to switch directly
+  between live Git worktree changes and captured Session tool-write snapshots
+  (with `All`/`Inside`/`Outside` scope filters and cached wrapped rows),
+  replacing the separate `/diff session` argument.
+- Embed MiniCore Host 0.13.6.
 
 ## 0.13.5 — 2026-11-28
 
@@ -96,7 +137,7 @@
 
 - Embed MiniCore Host 0.12.18. Share connection settings across models through
   named providers. Responses streams default to SSE; providers can opt into WSS.
-  Update older flat `models` entries as described in [Host resources](docs/configuration.md#host-resources).
+  Update older flat `models` entries as described in [Host resources](docs/guide.md#host-resources-roles-agents--reload).
 - Control upstream hosted web search with `/search` for the current Responses
   Session and see its mode in the footer.
 - Browse prompt templates with `/command` or `/cmd`; selection fills the editor
@@ -1039,7 +1080,7 @@ below.
   or its parent named `bin`) holds everything: `config.toml` (profiles, `[ui]`,
   `[agent]`, `[loop]`, `[compaction]`), `models.toml` (providers and models),
   `prompt/SYSTEM_PROMPT.md`, `prompt/commands/*.md`, `session/` (all sessions)
-  and `history.jsonl`. See [docs/configuration.md](docs/configuration.md).
+  and `history.jsonl`. See [docs/guide.md](docs/guide.md) (formerly `docs/configuration.md`).
 - The TUI composes the Agent config from the two files into
   `session/agent.toml` on every start. `--config` is replaced by `--agent-config`
   (a raw file, no composition). `~/.config/minicore-tui/`, `$MINICORE_TUI_CONFIG`

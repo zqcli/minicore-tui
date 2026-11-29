@@ -62,6 +62,7 @@ impl App {
             }
             if let Overlay::Diff(diff) = &mut self.overlay {
                 diff.filter.push_str(&text);
+                diff.refresh_visible();
                 diff.select(0);
                 self.load_selected_diff();
                 return true;
@@ -355,6 +356,11 @@ impl App {
         let Overlay::Diff(diff) = &self.overlay else {
             return;
         };
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && !ctrl {
+            let next = diff.mode.toggle();
+            self.select_diff_mode(next);
+            return;
+        }
         if ctrl && matches!(key.code, KeyCode::Left | KeyCode::Right) && diff.has_location_tabs() {
             use crate::app::diff::DiffLocation;
             let index = DiffLocation::ALL
@@ -403,7 +409,7 @@ impl App {
                 }
                 KeyCode::Up => self.overlay_move(-1),
                 KeyCode::Down => self.overlay_move(1),
-                KeyCode::Right | KeyCode::Tab | KeyCode::Enter if !ctrl => {
+                KeyCode::Right | KeyCode::Enter if !ctrl => {
                     let has_file =
                         matches!(&self.overlay, Overlay::Diff(d) if d.current().is_some());
                     if has_file && let Overlay::Diff(diff) = &mut self.overlay {
@@ -420,6 +426,7 @@ impl App {
                         && !diff.filter.is_empty()
                     {
                         diff.filter.clear();
+                        diff.refresh_visible();
                         diff.select(0);
                         self.load_selected_diff();
                     }
@@ -430,6 +437,7 @@ impl App {
                     if let Overlay::Diff(diff) = &mut self.overlay
                         && diff.filter.pop().is_some()
                     {
+                        diff.refresh_visible();
                         diff.select(0);
                         self.load_selected_diff();
                     }
@@ -437,6 +445,7 @@ impl App {
                 KeyCode::Char(ch) if !ctrl => {
                     if let Overlay::Diff(diff) = &mut self.overlay {
                         diff.filter.push(ch);
+                        diff.refresh_visible();
                         diff.select(0);
                         self.load_selected_diff();
                     }

@@ -6,215 +6,274 @@ use ratatui::text::{Line, Span};
 
 use crate::app::commands::Command;
 
-use super::styled;
+use crate::ui::chrome;
 use crate::ui::theme::Styles;
 use crate::wrap::wrap;
 
 struct KeyRow {
+    category: &'static str,
     keys: &'static str,
     action: &'static str,
 }
 
+const CATEGORIES: &[&str] = &[
+    "Conversation & Queue",
+    "Editing & Clipboard",
+    "Navigation & Views",
+    "Sessions, Agents & Tasks",
+    "Interactions",
+];
+
 const KEYS: &[KeyRow] = &[
     KeyRow {
+        category: "Conversation & Queue",
         keys: "enter",
         action: "send, or steer while a turn runs; with no draft, resume a paused queue",
     },
     KeyRow {
+        category: "Conversation & Queue",
         keys: "alt+enter, ctrl+enter",
         action: "send a follow-up; wait for a new turn while busy",
     },
     KeyRow {
+        category: "Conversation & Queue",
         keys: "macOS: option+return",
         action: "follow-up; enable Option as Meta / +Esc in the terminal profile",
     },
     KeyRow {
+        category: "Conversation & Queue",
         keys: "shift+enter, ctrl+j",
         action: "newline",
     },
     KeyRow {
+        category: "Conversation & Queue",
         keys: "esc",
         action: "close view · clear selection · back to the parent from a child · interrupt turn, keep queue · clear draft (ctrl+z restores)",
     },
     KeyRow {
-        keys: "ctrl+c",
-        action: "copy selection; otherwise clear, twice to quit",
-    },
-    KeyRow {
-        keys: "ctrl+d",
-        action: "delete after the cursor; quit when the composer is empty",
-    },
-    KeyRow {
-        keys: "delete · ctrl+z / ctrl+y",
-        action: "delete as one edit · undo / redo, including paste chips",
-    },
-    KeyRow {
-        keys: "↑ ↓",
-        action: "move in the text, then browse prompt history",
-    },
-    KeyRow {
+        category: "Conversation & Queue",
         keys: "alt+↑",
         action: "recall queued messages into the draft",
     },
     KeyRow {
-        keys: "ctrl+x",
-        action: "cut selection; otherwise copy the last answer",
-    },
-    KeyRow {
-        keys: "ctrl+g",
-        action: "edit in `editor`, $VISUAL or $EDITOR; errors keep the draft",
-    },
-    KeyRow {
-        keys: "ctrl+←/→, alt+←/→",
-        action: "move by word",
-    },
-    KeyRow {
-        keys: "ctrl+w, ctrl/alt+backspace",
-        action: "delete the previous word",
-    },
-    KeyRow {
-        keys: "alt+d, alt+delete",
-        action: "delete the next word",
-    },
-    KeyRow {
+        category: "Conversation & Queue",
         keys: "/",
         action: "command palette (at draft start)",
     },
     KeyRow {
+        category: "Conversation & Queue",
         keys: "/command, /cmd",
         action: "browse prompt templates; enter/tab fills /cmd name without sending",
     },
     KeyRow {
-        keys: "ctrl+v, alt+v",
-        action: "paste clipboard text or file/image paths (never send)",
-    },
-    KeyRow {
+        category: "Conversation & Queue",
         keys: "@",
         action: "file browser: filter, folders or absolute path",
     },
     KeyRow {
-        keys: "ctrl+r",
-        action: "sessions; untitled rows use their short ID",
-    },
-    KeyRow {
-        keys: "ctrl+l",
-        action: "model",
-    },
-    KeyRow {
-        keys: "ctrl+p, shift+ctrl+p",
-        action: "next or previous model",
-    },
-    KeyRow {
-        keys: "shift+tab",
-        action: "cycle the reasoning level",
-    },
-    KeyRow {
-        keys: "ctrl+o",
-        action: "expand or fold tools, thinking, summaries and failure details",
-    },
-    KeyRow {
-        keys: "ctrl+t",
-        action: "collapse or show thinking with its original line breaks",
-    },
-    KeyRow {
-        keys: "ctrl+f",
-        action: "find in the transcript",
-    },
-    KeyRow {
-        keys: "query: paste",
-        action: "append to Find, Sessions, Models, Agents or Async Tasks filter; preserve the draft",
-    },
-    KeyRow {
-        keys: "pgup/pgdn, wheel",
-        action: "scroll the transcript (alt+wheel faster)",
-    },
-    KeyRow {
-        keys: "home/end, ctrl+home/end",
-        action: "top (home with an empty draft) · follow the end",
-    },
-    KeyRow {
-        keys: "ctrl+↑ ↓",
-        action: "jump between user messages",
-    },
-    KeyRow {
-        keys: "editor: click / drag",
-        action: "place caret / select draft text",
-    },
-    KeyRow {
-        keys: "shift+arrows/home/end",
-        action: "extend or shrink editor selection",
-    },
-    KeyRow {
-        keys: "transcript: drag, 2/3-click",
-        action: "select text, a word, a line; copies on release",
-    },
-    KeyRow {
-        keys: "async task: click",
-        action: "click a dispatched agent row to inspect and message that child in Ctrl+B",
-    },
-    KeyRow {
+        category: "Conversation & Queue",
         keys: "f8",
         action: "review retained local confirmations; edit separately, warn before resend, no automatic retry",
     },
     KeyRow {
-        keys: "ctrl+b, /tasks",
-        action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message child, ctrl+e full view, ctrl+g goto, ctrl+y copy",
+        category: "Editing & Clipboard",
+        keys: "ctrl+c",
+        action: "copy selection; otherwise clear, twice to quit",
     },
     KeyRow {
-        keys: "tree: enter · f/d · / · g",
-        action: "select a reply or edit its prompt; fork/duplicate; filter this page; original source",
+        category: "Editing & Clipboard",
+        keys: "ctrl+d",
+        action: "delete after the cursor; quit when the composer is empty",
     },
     KeyRow {
-        keys: "tree: ←/→ · c · home/end",
-        action: "load adjacent history page; current anchor; first page or loaded page bottom",
+        category: "Editing & Clipboard",
+        keys: "delete · ctrl+z / ctrl+y",
+        action: "delete as one edit · undo / redo, including paste chips",
     },
     KeyRow {
-        keys: "diff: ctrl+←/→",
-        action: "in /diff session, filter All / Inside / Outside the current workspace; Tab still enters hunks",
+        category: "Editing & Clipboard",
+        keys: "↑ ↓",
+        action: "move in the text, then browse prompt history",
     },
     KeyRow {
+        category: "Editing & Clipboard",
+        keys: "ctrl+x",
+        action: "cut selection; otherwise copy the last answer",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "ctrl+g",
+        action: "edit in `editor`, $VISUAL or $EDITOR; errors keep the draft",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "ctrl+←/→, alt+←/→",
+        action: "move by word",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "ctrl+w, ctrl/alt+backspace",
+        action: "delete the previous word",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "alt+d, alt+delete",
+        action: "delete the next word",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "ctrl+v, alt+v",
+        action: "paste clipboard text or file/image paths (never send)",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "editor: click / drag",
+        action: "place caret / select draft text",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "shift+arrows/home/end",
+        action: "extend or shrink editor selection",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "transcript: drag, 2/3-click",
+        action: "select text, a word, a line; copies on release",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "query: paste",
+        action: "append to Find, Sessions, Models, Agents or Async Tasks filter; preserve the draft",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "ctrl+o",
+        action: "expand or fold tools, thinking, summaries and failure details",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "ctrl+t",
+        action: "collapse or show thinking with its original line breaks",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "ctrl+f",
+        action: "find in the transcript",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "pgup/pgdn, wheel",
+        action: "scroll the transcript (alt+wheel faster)",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "home/end, ctrl+home/end",
+        action: "top (home with an empty draft) · follow the end",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "ctrl+↑ ↓",
+        action: "jump between user messages",
+    },
+    KeyRow {
+        category: "Navigation & Views",
         keys: "∴ thinking: click",
         action: "open or fold that thinking",
     },
     KeyRow {
+        category: "Navigation & Views",
         keys: "work group: click",
         action: "list a run's steps, then open a step's card; folds stay in place",
     },
     KeyRow {
-        keys: "tasks: ctrl+x in detail",
-        action: "stop the selected child’s turn without clearing its queue",
-    },
-    KeyRow {
+        category: "Navigation & Views",
         keys: "f1",
         action: "this help; type to filter",
     },
     KeyRow {
-        keys: "text answer: enter / esc",
-        action: "send the separate answer / cancel that turn; conversation draft stays",
-    },
-    KeyRow {
-        keys: "approval: y / n, esc",
-        action: "allow this call / deny this call",
-    },
-    KeyRow {
-        keys: "choice: ↑ ↓, enter / esc",
-        action: "select and answer / cancel that turn",
-    },
-    KeyRow {
-        keys: "sessions: ctrl+n / ctrl+d",
-        action: "rename / review deleting the selected session; y confirms",
-    },
-    KeyRow {
-        keys: "agents: ctrl+d / y",
-        action: "review the selected Agent and its child sessions / delete that captured set",
-    },
-    KeyRow {
+        category: "Navigation & Views",
         keys: "remote: /remote",
         action: "expose this Host over WSS/WS for minicore-web; c copy key · u copy url · s hide · r rotate · esc/q stop",
     },
     KeyRow {
+        category: "Navigation & Views",
         keys: "usage: /usage [overall]",
         action: "full-screen usage & activity view; tab/←/→ switch tab · 1-5/t range · m metric · k models/keys/sessions · d tasks · enter open session · r refresh · c copy · ↑/↓ scroll · esc/q back",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "tree: enter · tab · f/d",
+        action: "select reply or edit prompt; cycle All/User/Replies view; fork/duplicate",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "tree: ←/→ · / · c · g",
+        action: "load adjacent page (home/end edges); filter this page; current anchor; original source",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "diff: tab · ctrl+←/→",
+        action: "in /diff, switch Git/Session tab; in Session tab filter All/Inside/Outside; →/enter enters hunks",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "ctrl+r",
+        action: "sessions; untitled rows use their short ID",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "ctrl+l",
+        action: "model",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "ctrl+p, shift+ctrl+p",
+        action: "next or previous model",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "shift+tab",
+        action: "cycle the reasoning level",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "ctrl+b, /tasks",
+        action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message child, ctrl+e full view, ctrl+g goto, ctrl+y copy",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "async task: click",
+        action: "click a dispatched agent row to inspect and message that child in Ctrl+B",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "tasks: ctrl+x in detail",
+        action: "stop the selected child’s turn without clearing its queue",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "sessions: ctrl+n / ctrl+d",
+        action: "rename / review deleting the selected session; y confirms",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "agents: ctrl+d / y",
+        action: "review the selected Agent and its child sessions / delete that captured set",
+    },
+    KeyRow {
+        category: "Interactions",
+        keys: "text answer: enter / esc",
+        action: "send the separate answer / cancel that turn; conversation draft stays",
+    },
+    KeyRow {
+        category: "Interactions",
+        keys: "approval: y / n, esc",
+        action: "allow this call / deny this call",
+    },
+    KeyRow {
+        category: "Interactions",
+        keys: "choice: ↑ ↓, enter / esc",
+        action: "select and answer / cancel that turn",
     },
 ];
 
@@ -252,7 +311,7 @@ fn entry(key: String, action: &str, styles: Styles, width: usize) -> Vec<Line<'s
     lines
 }
 
-/// The key table, then the commands, wrapped to `width`.
+/// The grouped key tables, then the commands, wrapped to `width`.
 pub fn lines(
     commands: &[Command<'static>],
     styles: Styles,
@@ -265,18 +324,42 @@ pub fn lines(
             || a.to_lowercase().contains(&filter)
             || b.to_lowercase().contains(&filter)
     };
-    let mut lines = vec![styled("Keys", styles.dim())];
-    for row in KEYS.iter().filter(|row| wanted(row.keys, row.action)) {
-        lines.extend(entry(row.keys.to_owned(), row.action, styles, width));
+    let mut lines = Vec::new();
+    for &category in CATEGORIES {
+        let matched: Vec<&KeyRow> = KEYS
+            .iter()
+            .filter(|row| row.category == category && wanted(row.keys, row.action))
+            .collect();
+        if matched.is_empty() {
+            continue;
+        }
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
+        lines.push(chrome::section_header(category, styles));
+        for row in matched {
+            lines.extend(entry(row.keys.to_owned(), row.action, styles, width));
+        }
     }
-    lines.push(Line::from(""));
-    lines.push(styled("Commands", styles.dim()));
-    for command in commands
+    let matched_commands: Vec<&Command<'static>> = commands
         .iter()
         .filter(|command| wanted(command.name, command.description))
-    {
-        let name = format!("/{}", command.name);
-        lines.extend(entry(name, command.description, styles, width));
+        .collect();
+    if !matched_commands.is_empty() {
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
+        lines.push(chrome::section_header("Commands", styles));
+        for command in matched_commands {
+            let name = format!("/{}", command.name);
+            lines.extend(entry(name, command.description, styles, width));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(chrome::styled(
+            "No matching keys or commands · ctrl+u clears filter",
+            styles.dim(),
+        ));
     }
     lines
 }
@@ -291,7 +374,10 @@ pub fn render(
 ) {
     let content_w = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = lines(commands, styles, content_w, filter);
-    let rows = usize::from(area.height.saturating_sub(4));
+    let rows = usize::from(
+        area.height
+            .saturating_sub(super::top_chrome_rows(area.height) + 3),
+    );
     let start = (*scroll).min(lines.len().saturating_sub(rows));
     let position = format!(
         "lines {}–{} of {}",
@@ -316,11 +402,13 @@ pub fn render(
         frame,
         area,
         styles,
-        &title,
-        &hints,
-        Some((filter, "type to filter keys & commands…")),
-        &lines,
-        *scroll,
+        super::page::Page {
+            title: &title,
+            hints: &hints,
+            filter: Some((filter, "type to filter keys & commands…")),
+            lines: &lines,
+            scroll: *scroll,
+        },
     );
     *scroll = clamped;
 }
@@ -344,6 +432,8 @@ mod tests {
     #[test]
     fn help_lists_every_key_row_and_command() {
         let text = text(&lines(COMMANDS, styles(), 80, "")).join("\n");
+        assert!(text.contains("CONVERSATION & QUEUE"), "{text}");
+        assert!(text.contains("COMMANDS"), "{text}");
         assert!(text.contains("ctrl+f"), "{text}");
         assert!(text.contains("copy selection"), "{text}");
         assert!(text.contains("editor: click / drag"), "{text}");
@@ -364,17 +454,18 @@ mod tests {
         };
         let text = shot(5);
         assert!(text[0].starts_with("← Help"), "{:?}", text[0]);
-        assert!(text[1].starts_with("/ type to filter"), "{:?}", text[1]);
+        assert!(text[1].starts_with("──"), "{:?}", text[1]);
+        assert!(text[2].starts_with("/ type to filter"), "{:?}", text[2]);
         assert!(!text.join("\n").contains("send, or steer"), "{text:?}");
         assert!(
-            text[11].contains(&format!("lines 6–13 of {total}")),
+            text[11].contains(&format!("lines 6–12 of {total}")),
             "{:?}",
             text[11]
         );
         // Scrolling past the end stops at the last window.
         let last = shot(999);
         assert!(
-            last[11].contains(&format!("lines {}–{total} of {total}", total - 7)),
+            last[11].contains(&format!("lines {}–{total} of {total}", total - 6)),
             "{:?}",
             last[11]
         );
@@ -387,11 +478,14 @@ mod tests {
                 .flat_map(|row| row.split_whitespace().map(str::to_owned))
                 .collect()
         };
-        let mut expected = vec!["Keys".to_owned()];
-        for row in KEYS {
-            expected.extend(words(&[row.keys.to_owned(), row.action.to_owned()]));
+        let mut expected = Vec::new();
+        for &category in CATEGORIES {
+            expected.extend(words(&[category.to_uppercase()]));
+            for row in KEYS.iter().filter(|row| row.category == category) {
+                expected.extend(words(&[row.keys.to_owned(), row.action.to_owned()]));
+            }
         }
-        expected.push("Commands".to_owned());
+        expected.push("COMMANDS".to_owned());
         for command in COMMANDS {
             expected.extend(words(&[
                 format!("/{}", command.name),

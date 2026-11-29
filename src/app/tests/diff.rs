@@ -53,7 +53,7 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
     .await
     .unwrap();
     h.open(&target).await;
-    h.app.open_panel(Panel::Diff(DiffMode::Workspace));
+    h.app.open_panel(Panel::Diff);
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && d.files.iter().all(|f| f.lines.is_some())))
         .await;
     h.press(KeyCode::Down);
@@ -111,7 +111,7 @@ async fn diff_end_and_home_reach_wrapped_content_in_a_narrow_viewport() {
         text: format!("{}TAIL_MARKER", "long text ".repeat(100)),
     }]);
     h.app.overlay = Overlay::Diff(Box::new(diff));
-    h.press(KeyCode::Tab);
+    h.press(KeyCode::Right);
     let top = h.render_text(48, 16);
     assert!(!top.contains("TAIL_MARKER"));
     let Overlay::Diff(diff) = &h.app.overlay else {
@@ -132,12 +132,12 @@ async fn diff_end_and_home_reach_wrapped_content_in_a_narrow_viewport() {
 }
 
 #[tokio::test]
-async fn session_diff_needs_no_git_workspace_and_ignores_previous_view_results() {
+async fn session_diff_tab_needs_no_git_workspace_and_ignores_previous_view_results() {
     use minicore_host_protocol::CallError;
     let mut h = Harness::opened().await;
-    h.app.open_panel(Panel::Diff(DiffMode::Workspace));
+    h.app.open_panel(Panel::Diff);
     let previous = h.app.op_seq;
-    h.app.open_panel(Panel::Diff(DiffMode::Session));
+    h.press(KeyCode::Tab);
     h.app.on_change_files(
         previous,
         Err(CallError::Protocol {
@@ -160,11 +160,14 @@ async fn session_diff_needs_no_git_workspace_and_ignores_previous_view_results()
     };
     assert!(diff.workspace.is_none());
     assert_eq!(diff.mode, DiffMode::Session);
+    // Tab toggles back to Git mode cleanly.
+    h.press(KeyCode::Tab);
+    assert!(matches!(&h.app.overlay, Overlay::Diff(diff) if diff.mode == DiffMode::Workspace));
     h.finish().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn session_diff_tabs_filter_files_without_stealing_tab_detail_navigation() {
+async fn session_diff_tabs_filter_files_and_right_enters_hunks() {
     let mut h = Harness::opened().await;
     let root = std::env::temp_dir().join("diff-workspace");
     let mut diff = DiffState::default();
@@ -186,13 +189,13 @@ async fn session_diff_tabs_filter_files_without_stealing_tab_detail_navigation()
     assert!(
         matches!(&h.app.overlay, Overlay::Diff(diff) if diff.location == DiffLocation::Inside && diff.matching_indices() == [0])
     );
-    h.press(KeyCode::Tab);
-    h.render_text(45, 16);
+    h.press(KeyCode::Right);
+    h.render_text(60, 16);
     assert!(
         matches!(&h.app.overlay, Overlay::Diff(diff) if diff.focus == crate::ui::views::split::PaneFocus::Detail)
     );
     h.ctrl(KeyCode::Right);
-    h.render_text(45, 16);
+    h.render_text(60, 16);
     let Overlay::Diff(diff) = &h.app.overlay else {
         unreachable!()
     };
@@ -211,5 +214,101 @@ async fn session_diff_tabs_filter_files_without_stealing_tab_detail_navigation()
     h.press(KeyCode::Esc);
     h.type_text("b.rs");
     assert!(matches!(&h.app.overlay, Overlay::Diff(diff) if diff.matching_indices() == [1]));
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn diff_tab_switch_and_file_navigation_use_in_memory_cache_until_refresh_or_close() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    for name in ["a", "b"] {
+        std::fs::write(dir.path().join(name), format!("{name} baseline\n")).unwrap();
+    }
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-qm", "fixture"]);
+    std::fs::write(dir.path().join("a"), "a first\n").unwrap();
+    std::fs::write(dir.path().join("b"), "b first\n").unwrap();
+
+    let mut h = Harness::opened().await;
+    let target = tasks::create_session(
+        &h.native.client,
+        h.native.target.agent_id.clone(),
+        SessionOverrides(SessionConfigPatch {
+            workspace: NullablePatch::Set(WorkspaceRef {
+                path: dir.path().to_str().unwrap().into(),
+            }),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    h.open(&target).await;
+    h.app.open_panel(Panel::Diff);
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && d.files.iter().all(|f| f.lines.is_some())))
+        .await;
+
+    // Both files were measured and cached in memory; stepping Down serves `b` immediately.
+    h.press(KeyCode::Down);
+    let Overlay::Diff(diff) = &h.app.overlay else {
+        unreachable!()
+    };
+    assert_eq!(diff.current().map(|f| f.path.as_str()), Some("b"));
+    assert_eq!(diff.cached_file_count(), 2);
+    assert!(
+        text(diff).contains("+b first"),
+        "cached file hunks should render synchronously without waiting for an RPC"
+    );
+
+    // Modify disk while on Session tab to verify switching back to Git uses the in-memory cache.
+    h.press(KeyCode::Tab);
+    assert!(
+        matches!(&h.app.overlay, Overlay::Diff(d) if d.mode == DiffMode::Session && d.is_tab_cached(DiffMode::Workspace))
+    );
+    h.until(
+        |app| matches!(&app.overlay, Overlay::Diff(d) if d.status == "No recorded Session changes"),
+    )
+    .await;
+    std::fs::write(dir.path().join("b"), "b edited later\n").unwrap();
+
+    // Switching back to Git restores the cached snapshot synchronously (no Loading state, keeps selection).
+    h.press(KeyCode::Tab);
+    let Overlay::Diff(diff) = &h.app.overlay else {
+        unreachable!()
+    };
+    assert_eq!(diff.mode, DiffMode::Workspace);
+    assert!(diff.is_tab_cached(DiffMode::Session));
+    assert_eq!(diff.current().map(|f| f.path.as_str()), Some("b"));
+    assert_eq!(diff.files.len(), 2);
+    assert!(
+        text(diff).contains("+b first"),
+        "tab switch back to Git must reuse the in-memory cache instead of re-fetching"
+    );
+
+    // Switching to Session again also restores synchronously from memory.
+    h.press(KeyCode::Tab);
+    let Overlay::Diff(diff) = &h.app.overlay else {
+        unreachable!()
+    };
+    assert_eq!(diff.mode, DiffMode::Session);
+    assert_eq!(diff.status, "No recorded Session changes");
+
+    // Switching back to Git and pressing Ctrl+R clears the current tab cache and reloads disk edits.
+    h.press(KeyCode::Tab);
+    h.ctrl(KeyCode::Char('r'));
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+b edited later")))
+        .await;
+
+    // Closing `/diff` drops all in-memory cache; reopening reads fresh workspace state.
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    std::fs::write(dir.path().join("b"), "b after reopen\n").unwrap();
+    h.app.open_panel(Panel::Diff);
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && d.files.iter().all(|f| f.lines.is_some())))
+        .await;
+    h.press(KeyCode::Down);
+    let Overlay::Diff(diff) = &h.app.overlay else {
+        unreachable!()
+    };
+    assert!(text(diff).contains("+b after reopen"));
     h.finish().await;
 }

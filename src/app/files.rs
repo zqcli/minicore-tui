@@ -21,10 +21,10 @@ pub struct FileBrowser {
 
 impl FileBrowser {
     pub fn rows(&self) -> Vec<&DirectoryEntry> {
-        let query = self.filter.to_lowercase();
+        let query = self.filter.trim();
         self.entries
             .iter()
-            .filter(|entry| entry.name.to_lowercase().contains(&query))
+            .filter(|entry| super::picker::fuzzy_match(&entry.name, query))
             .collect()
     }
 }
@@ -89,13 +89,13 @@ impl App {
         let id = self.next_operation();
         self.overlay = Overlay::Files {
             selected: 0,
-            browser: FileBrowser {
+            browser: Box::new(FileBrowser {
                 id,
                 directory: directory.clone(),
                 draft_version: self.composer.version(),
                 cursor: self.composer.cursor(),
                 ..FileBrowser::default()
-            },
+            }),
         };
         self.browse_files(directory);
     }

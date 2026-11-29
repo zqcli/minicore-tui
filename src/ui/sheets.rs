@@ -49,6 +49,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 "Local input confirmations",
                 "e edit · r resend · c copy · d forget · esc close",
             )
+            .kind(Kind::Session)
             .rows(
                 app.local_inputs
                     .iter()
@@ -69,10 +70,10 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     .position(|known| known.id == input.id)
             }));
             if let Some(input) = app.selected_local_input() {
-                sheet = sheet.notes(vec![Line::raw(crate::wrap::truncate(
-                    input.entry.text(),
-                    120,
-                ))]);
+                sheet = sheet.notes(vec![Line::styled(
+                    format!("  › {}", truncate(input.entry.text(), 110)),
+                    styles.dim(),
+                )]);
             }
             match mode {
                 ReviewMode::Resend(_)|ReviewMode::ResendEdited(_)=>sheet.hint="May already be accepted; sending again can duplicate input · y resend · enter/esc cancel".into(),
@@ -115,14 +116,15 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             format!("Delete Agent: {name}"),
             "↑↓ review sessions · y delete captured scope · esc cancel",
         )
+        .kind(Kind::Session)
         .status(format!(
             "Permanently delete Agent and {}",
             plural(sessions.len() as u64, "session")
         ))
         .body(vec![
-            Line::styled(format!("Agent {agent_id}"), styles.failure()),
+            Line::styled(format!("  Agent {agent_id}"), styles.failure()),
             Line::styled(
-                "This deletes the listed sessions and their stored history.",
+                "  This deletes the listed sessions and their stored history.",
                 styles.failure(),
             ),
         ])
@@ -135,7 +137,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
         .selected(Some(*selected))
         .notes(if sessions.is_empty() {
             vec![Line::styled(
-                "No child sessions in the captured scope.",
+                "  No child sessions in the captured scope.",
                 styles.dim(),
             )]
         } else {
@@ -357,7 +359,7 @@ fn sessions_sheet(
             .unwrap_or_else(|| short_session_id(target.session_id.as_str()));
         return Sheet::new("Rename Session", "enter save · esc cancel")
             .status(name)
-            .search(title);
+            .input(title, "enter new title…");
     }
     let shown = app.picker_sessions(rows, filter);
     let workspace = app.workspace.to_string_lossy();
@@ -366,9 +368,11 @@ fn sessions_sheet(
     } else {
         format!("{} of {}", shown.len(), rows.len())
     };
+    let prefixes = session_tree_prefixes(&shown);
     let list = shown
         .iter()
-        .map(|info| {
+        .zip(prefixes)
+        .map(|(info, prefix)| {
             let target = overlay::session_target(info);
             let current = foreground.as_ref() == Some(&target);
             let live = app.resident.find(&target);
@@ -381,7 +385,7 @@ fn sessions_sheet(
                     .is_some_and(|value| value.path != workspace),
                 agent: Some(agent_label(app, &info.agent_id)),
             };
-            session_row(info, &context, now)
+            session_row(info, &context, now).prefix(prefix)
         })
         .collect::<Vec<_>>();
     let hint = if filter.is_empty() {
@@ -391,7 +395,7 @@ fn sessions_sheet(
     };
     let notes = match shown.get(selected) {
         None => vec![Line::styled("  No sessions found", styles.dim())],
-        Some(info) => session_preview(info, styles),
+        Some(info) => session_preview(app, info, styles),
     };
     Sheet::new("Resume Session", hint)
         .status(status)
@@ -405,6 +409,11 @@ fn sessions_sheet(
 fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
     let current = app.model_id();
     let shown = matching_models(&app.models, filter);
+    let status = if shown.len() == app.models.len() {
+        plural(app.models.len() as u64, "model")
+    } else {
+        format!("{} of {}", shown.len(), app.models.len())
+    };
     let rows = shown
         .iter()
         .map(|model| {
@@ -414,16 +423,13 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
         })
         .collect::<Vec<_>>();
     let notes = match shown.get(selected) {
-        Some(model) => vec![
-            Line::default(),
-            Line::styled(
-                format!(
-                    "  {} context window",
-                    super::format_tokens(model.context_window)
-                ),
-                styles.dim(),
+        Some(model) => vec![Line::styled(
+            format!(
+                "  {} context window",
+                super::format_tokens(model.context_window)
             ),
-        ],
+            styles.meta(),
+        )],
         None => vec![Line::styled("  No matching models", styles.dim())],
     };
     let hint = if filter.is_empty() {
@@ -432,7 +438,8 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
         "enter select · ctrl+u clear · esc close"
     };
     Sheet::new("Select Model", hint)
-        .status(plural(app.models.len() as u64, "model"))
+        .kind(Kind::Session)
+        .status(status)
         .search(filter)
         .rows(rows)
         .selected(Some(selected))
@@ -485,6 +492,11 @@ pub fn agent_label(app: &App, id: &minicore_host_protocol::AgentId) -> String {
 
 fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
     let agents = overlay::matching_agents(&app.agents, filter);
+    let status = if agents.len() == app.agents.len() {
+        plural(app.agents.len() as u64, "agent")
+    } else {
+        format!("{} of {}", agents.len(), app.agents.len())
+    };
     let rows = agents
         .iter()
         .map(|agent| {
@@ -510,19 +522,14 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
     let notes = agents
         .get(selected)
         .map(|agent| {
-            let mut notes = vec![
-                Line::styled(format!("  Agent {}", agent.id), styles.dim()),
-                Line::styled(
-                    format!(
-                        "  Default session: {}",
-                        agent
-                            .default_session_id
-                            .as_ref()
-                            .map_or_else(|| "none".to_owned(), ToString::to_string)
-                    ),
-                    styles.dim(),
-                ),
-            ];
+            let default_session = agent
+                .default_session_id
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), ToString::to_string);
+            let mut notes = vec![Line::styled(
+                format!("  Agent {} · default session {default_session}", agent.id),
+                styles.meta(),
+            )];
             if agent.metadata_saving {
                 notes.push(Line::styled("  Saving Agent metadata", styles.dim()));
             }
@@ -557,11 +564,12 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
         "enter select · ctrl+d delete · ctrl+u clear · esc close"
     };
     Sheet::new("Select Agent", hint)
+        .kind(Kind::Session)
         .search(filter)
         .rows(rows)
         .selected(Some(selected))
         .notes(notes)
-        .status(plural(agents.len() as u64, "agent"))
+        .status(status)
 }
 
 pub(crate) fn storage_label(mode: StorageMode) -> &'static str {
@@ -573,7 +581,7 @@ pub(crate) fn storage_label(mode: StorageMode) -> &'static str {
 
 fn reasoning_sheet(app: &App, selected: usize) -> Sheet {
     let current = app.reasoning();
-    let rows = app
+    let rows: Vec<Row> = app
         .reasoning_levels()
         .iter()
         .map(|level| {
@@ -581,11 +589,13 @@ fn reasoning_sheet(app: &App, selected: usize) -> Sheet {
                 .mark(Some(*level) == current)
         })
         .collect();
+    let status = plural(rows.len() as u64, "level");
     Sheet::new(
         "Reasoning Level",
         "enter select · shift+tab cycles · esc close",
     )
-    .kind(Kind::Column)
+    .kind(Kind::Session)
+    .status(status)
     .rows(rows)
     .selected(Some(selected))
 }
@@ -875,8 +885,65 @@ fn session_row(info: &SessionSummary, context: &RowContext, now_seconds: i64) ->
         .mark(context.current)
 }
 
-/// The selected session's workspace, model and first user input from the catalog.
-fn session_preview(info: &SessionSummary, styles: Styles) -> Vec<Line<'static>> {
+/// Builds `├─ ` / `└─ ` / `│  ` tree prefixes for visible forked child sessions
+/// whose `tree_parent` is also present in `shown`. Deep nesting beyond 4 levels
+/// collapses leading ancestor stems into `… ` so session titles stay legible.
+fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
+    const MAX_STEMS: usize = 4;
+    let n = shown.len();
+    let index_by_ref: std::collections::HashMap<_, usize> = shown
+        .iter()
+        .enumerate()
+        .map(|(i, s)| ((&s.agent_id, &s.id), i))
+        .collect();
+
+    // Only connect a child to a parent that precedes it in `shown` (guarantees
+    // DFS consistency and zero dangling lines under fuzzy search filters).
+    let mut parent_of: Vec<Option<usize>> = vec![None; n];
+    let mut last_child_of: Vec<Option<usize>> = vec![None; n];
+    for (i, s) in shown.iter().enumerate() {
+        if let Some(parent_ref) = &s.tree_parent
+            && let Some(&p) = index_by_ref.get(&(&parent_ref.agent_id, &parent_ref.session_id))
+            && p < i
+        {
+            parent_of[i] = Some(p);
+            last_child_of[p] = Some(i);
+        }
+    }
+
+    let mut prefixes = Vec::with_capacity(n);
+    for i in 0..n {
+        let Some(parent) = parent_of[i] else {
+            prefixes.push(String::new());
+            continue;
+        };
+        // Collect enclosing ancestor continuation bars from parent upward.
+        let mut stems = Vec::new();
+        let mut anc = parent;
+        while let Some(gp) = parent_of[anc] {
+            let has_more_siblings = last_child_of[gp].is_some_and(|last| last > anc);
+            stems.push(has_more_siblings);
+            anc = gp;
+        }
+        stems.reverse();
+
+        let mut out = String::new();
+        let skipped = stems.len().saturating_sub(MAX_STEMS);
+        if skipped > 0 {
+            out.push_str("… ");
+        }
+        for &bar in stems.iter().skip(skipped) {
+            out.push_str(if bar { "│  " } else { "   " });
+        }
+        let is_last = last_child_of[parent] == Some(i);
+        out.push_str(if is_last { "└─ " } else { "├─ " });
+        prefixes.push(out);
+    }
+    prefixes
+}
+
+/// The selected session's workspace, model, copy provenance and first user input from the catalog.
+fn session_preview(app: &App, info: &SessionSummary, styles: Styles) -> Vec<Line<'static>> {
     let mut facts = Vec::new();
     if let Some(workspace) = &info.workspace {
         facts.push(
@@ -890,10 +957,24 @@ fn session_preview(info: &SessionSummary, styles: Styles) -> Vec<Line<'static>> 
         info.model,
         reasoning_label(info.reasoning)
     ));
-    let mut lines = vec![
-        Line::default(),
-        Line::styled(format!("  {}", facts.join(" · ")), styles.meta()),
-    ];
+    let mut lines = vec![Line::styled(
+        format!("  {}", facts.join(" · ")),
+        styles.meta(),
+    )];
+    if let Some(source) = &info.forked_from {
+        let source_name = app
+            .session_summary(&source.session)
+            .map(session_label)
+            .unwrap_or_else(|| short_session_id(source.session.session_id.as_str()));
+        let anchor = source
+            .turn_id
+            .as_ref()
+            .map_or("root", |id| short_session_id(id.as_str()));
+        lines.push(Line::styled(
+            format!("  Copied from {source_name} @ {anchor}"),
+            styles.accent(),
+        ));
+    }
     if let Some(first) = &info.first_user_preview {
         lines.push(Line::styled(
             format!("  › {}", truncate(first, 110)),
@@ -1157,5 +1238,67 @@ mod tests {
         let bare: ModelDescription = serde_json::from_value(json!({"model":"x","api":"responses","context_window":32000,"supported_reasoning":[],"supports_tools":true})).unwrap();
         assert_eq!(provider(&bare), None);
         assert_eq!(model_details(&bare), "x · 32k context");
+    }
+
+    #[test]
+    fn forked_sessions_group_under_parents_with_tree_prefixes() {
+        let mut root = info();
+        root.id = format!("{:020}", 1).parse().unwrap();
+        root.title = Some("Root".into());
+        root.last_activity_at = stamp("2026-01-01T00:00:00Z");
+
+        let mut other = info();
+        other.id = format!("{:020}", 2).parse().unwrap();
+        other.title = Some("Other".into());
+        other.last_activity_at = stamp("2026-01-01T01:00:00Z");
+
+        let mut child_a = info();
+        child_a.id = format!("{:020}", 3).parse().unwrap();
+        child_a.title = Some("Child A".into());
+        child_a.tree_parent = Some(overlay::session_target(&root));
+        child_a.last_activity_at = stamp("2026-01-01T02:00:00Z");
+
+        let mut grandchild = info();
+        grandchild.id = format!("{:020}", 4).parse().unwrap();
+        grandchild.title = Some("Grandchild".into());
+        grandchild.tree_parent = Some(overlay::session_target(&child_a));
+        grandchild.last_activity_at = stamp("2026-01-01T04:00:00Z");
+
+        let mut child_b = info();
+        child_b.id = format!("{:020}", 5).parse().unwrap();
+        child_b.title = Some("Child B".into());
+        child_b.tree_parent = Some(overlay::session_target(&root));
+        child_b.last_activity_at = stamp("2026-01-01T03:00:00Z");
+
+        let mut orphan = info();
+        orphan.id = format!("{:020}", 6).parse().unwrap();
+        orphan.title = Some("Orphan".into());
+        orphan.tree_parent = Some(minicore_host_protocol::SessionRef {
+            agent_id: root.agent_id.clone(),
+            session_id: format!("{:020}", 999).parse().unwrap(),
+        });
+        orphan.last_activity_at = stamp("2026-01-01T00:30:00Z");
+
+        let ordered =
+            overlay::order_session_tree(&[&root, &other, &child_a, &grandchild, &child_b, &orphan]);
+        let titles: Vec<&str> = ordered.iter().map(|s| overlay::session_label(s)).collect();
+        // Root floats to top because grandchild was active at 04:00; Child A precedes Child B for the same reason.
+        assert_eq!(
+            titles,
+            [
+                "Root",
+                "Child A",
+                "Grandchild",
+                "Child B",
+                "Other",
+                "Orphan"
+            ]
+        );
+        let prefixes = session_tree_prefixes(&ordered);
+        assert_eq!(prefixes, ["", "├─ ", "│  └─ ", "└─ ", "", ""]);
+
+        // Filtering out Root leaves Child A without a dangling connector, while Grandchild still connects to Child A.
+        let filtered = vec![&child_a, &grandchild];
+        assert_eq!(session_tree_prefixes(&filtered), ["", "└─ "]);
     }
 }

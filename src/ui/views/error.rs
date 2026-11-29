@@ -25,16 +25,18 @@ pub fn render(
         frame,
         area,
         styles,
-        "Error details",
-        &[
-            ("↑↓/pgup/pgdn", "scroll"),
-            ("c", "copy full message"),
-            ("r", "refresh view"),
-            ("esc", "back"),
-        ],
-        None,
-        &lines,
-        *scroll,
+        page::Page {
+            title: "Error details",
+            hints: &[
+                ("↑↓/pgup/pgdn", "scroll"),
+                ("c", "copy full message"),
+                ("r", "refresh view"),
+                ("esc", "back"),
+            ],
+            filter: None,
+            lines: &lines,
+            scroll: *scroll,
+        },
     );
     *scroll = clamped;
     *visible_rows = rows;

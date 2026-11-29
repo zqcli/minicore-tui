@@ -75,6 +75,9 @@ impl SheetHitArea {
 
 #[derive(Clone, Debug)]
 pub struct Row {
+    /// Optional dim structural prefix (e.g. `├─ `, `└─ `, `│  `) rendered
+    /// before `label` in calm rail color.
+    pub prefix: String,
     pub label: String,
     /// Optional argument hint shown dim right after `label` (e.g. `[title]`).
     pub args: String,
@@ -90,6 +93,7 @@ pub struct Row {
 impl Row {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
+            prefix: String::new(),
             label: label.into(),
             args: String::new(),
             detail: detail.into(),
@@ -97,6 +101,11 @@ impl Row {
             tone: Tone::Plain,
             mark: None,
         }
+    }
+
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
     }
 
     pub fn args(mut self, args: impl Into<String>) -> Self {
@@ -127,8 +136,12 @@ pub struct Sheet {
     pub status: Option<String>,
     /// `key desc` pairs separated by ` · `.
     pub hint: String,
-    /// The typed filter, drawn via the unified `/ query▌` bar; `None` without one.
+    /// The typed filter/input, drawn via `prompt_prefix` + `query▌`; `None` without one.
     pub search: Option<String>,
+    /// Prompt prefix for `search` (`"/ "` for filters, `"› "` for text inputs).
+    pub prompt_prefix: &'static str,
+    /// Placeholder text shown when `search` is empty.
+    pub prompt_placeholder: &'static str,
     /// Non-selectable lines between the header and the list.
     pub body: Vec<Line<'static>>,
     pub rows: Vec<Row>,
@@ -147,6 +160,8 @@ impl Sheet {
             status: None,
             hint: hint.into(),
             search: None,
+            prompt_prefix: "/ ",
+            prompt_placeholder: "type to filter…",
             body: Vec::new(),
             rows: Vec::new(),
             selected: None,
@@ -173,6 +188,16 @@ impl Sheet {
 
     pub fn search(mut self, search: impl Into<String>) -> Self {
         self.search = Some(search.into());
+        self.prompt_prefix = "/ ";
+        self.prompt_placeholder = "type to filter…";
+        self
+    }
+
+    /// Plain text input bar (e.g. Rename Session) using `› ` instead of `/ `.
+    pub fn input(mut self, value: impl Into<String>, placeholder: &'static str) -> Self {
+        self.search = Some(value.into());
+        self.prompt_prefix = "› ";
+        self.prompt_placeholder = placeholder;
         self
     }
 
@@ -200,10 +225,19 @@ impl Sheet {
         self.rows.len().min(self.max_rows)
     }
 
+    fn needs_notes_gap(&self) -> bool {
+        !self.rows.is_empty()
+            && self
+                .notes
+                .first()
+                .is_some_and(|line| !line.spans.is_empty())
+    }
+
     /// Rows other than the list and its counter.
     fn chrome(&self) -> usize {
         let search = usize::from(self.search.is_some());
-        2 + search + self.body.len() + self.notes.len()
+        let notes_gap = usize::from(self.needs_notes_gap());
+        2 + search + self.body.len() + notes_gap + self.notes.len()
     }
 
     /// Rows the sheet occupies at full size.
@@ -230,13 +264,14 @@ impl Sheet {
             .min(height.saturating_sub(self.chrome()));
         let mut lines = vec![self.title_line(styles, cells)];
         if let Some(search) = &self.search {
-            let mut spans = vec![Span::raw(" ")];
+            let mut spans = vec![Span::raw("  ")];
             spans.extend(
-                chrome::filter_line(
+                chrome::prompt_line(
+                    self.prompt_prefix,
                     search,
-                    "type to filter…",
+                    self.prompt_placeholder,
                     true,
-                    cells.saturating_sub(1),
+                    cells.saturating_sub(2),
                     styles,
                 )
                 .spans,
@@ -257,6 +292,9 @@ impl Sheet {
             let counter = format!("  ({at}/{})", self.rows.len());
             lines.push(Line::styled(counter, styles.dim()));
         }
+        if self.needs_notes_gap() {
+            lines.push(Line::default());
+        }
         lines.extend(self.notes.iter().cloned());
         lines.truncate(height.saturating_sub(1));
         let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
@@ -266,47 +304,20 @@ impl Sheet {
 
     /// `─ Title ──────────── 5 of 12 ─`: the top border carries the name and count.
     fn title_line(&self, styles: Styles, cells: usize) -> Line<'static> {
-        let border = styles.border();
-        let title = truncate(&self.title, cells.saturating_sub(4));
-        let status = self
-            .status
-            .as_deref()
-            .map(|status| truncate(status, cells.saturating_sub(width(&title) + 8)))
-            .filter(|status| !status.is_empty());
-        let used = 3 + width(&title) + status.as_ref().map_or(0, |s| width(s) + 3);
-        let mut spans = vec![
-            Span::styled("─ ", border),
-            Span::styled(title, styles.bold()),
-            Span::styled(" ", border),
-            Span::styled("─".repeat(cells.saturating_sub(used)), border),
-        ];
-        if let Some(status) = status {
-            spans.push(Span::styled(" ", border));
-            spans.push(Span::styled(status, styles.dim()));
-            spans.push(Span::styled(" ─", border));
-        }
-        Line::from(spans)
+        title_border(&self.title, self.status.as_deref(), styles, cells)
     }
 
     /// `─ enter open · esc close ─────`: structured key/verb hints in the bottom rule.
     fn hint_border(&self, styles: Styles, cells: usize) -> Line<'static> {
-        let border = styles.border();
         if self.hint.is_empty() {
-            return Line::styled("─".repeat(cells), border);
+            return Line::styled("─".repeat(cells), styles.border());
         }
         let clipped = truncate(&self.hint, cells.saturating_sub(4));
         let pairs: Vec<(&str, &str)> = clipped
             .split(" · ")
             .map(|part| part.split_once(' ').unwrap_or((part, "")))
             .collect();
-        let hint_spans = chrome::key_hints(&pairs, styles);
-        let hint_w: usize = hint_spans.iter().map(|s| width(&s.content)).sum();
-        let rest = cells.saturating_sub(hint_w + 3);
-        let mut spans = Vec::with_capacity(hint_spans.len() + 2);
-        spans.push(Span::styled("─ ", border));
-        spans.extend(hint_spans);
-        spans.push(Span::styled(format!(" {}", "─".repeat(rest)), border));
-        Line::from(spans)
+        hint_border(&pairs, styles, cells)
     }
 
     /// Where the details start in a [`Kind::Column`] sheet.
@@ -333,14 +344,16 @@ impl Sheet {
         let current = row.mark == Some(true);
 
         // Unified selection indicator: `▎ ` on the active row (matching Ctrl+B & /diff),
-        // `✓ ` for non-selected current Session rows, blank otherwise.
-        let pointer = match (selected, session && current) {
+        // preserving `✓ ` for the current item even while selected (collapsing on
+        // ultra-narrow terminals so session IDs stay intact).
+        let show_session_mark = !session || cells >= 20;
+        let pointer = match (selected, session && !show_session_mark && current) {
             (true, _) => "▎ ",
             (false, true) => "✓ ",
             (false, false) => "  ",
         };
         let mark = match row.mark {
-            _ if session => "",
+            _ if !show_session_mark => "",
             Some(true) => "✓ ",
             Some(false) => "  ",
             None => "",
@@ -449,9 +462,14 @@ impl Sheet {
                 used
             }
             Kind::Session => {
-                let label = truncate(&row.label, body_room.saturating_sub(width(&detail) + 2));
-                let gap = body_room.saturating_sub(width(&label) + width(&detail));
-                let used = width(&label) + gap + width(&detail);
+                let prefix_w = width(&row.prefix);
+                let label_room = body_room.saturating_sub(prefix_w + width(&detail) + 2);
+                let label = truncate(&row.label, label_room);
+                let gap = body_room.saturating_sub(prefix_w + width(&label) + width(&detail));
+                let used = prefix_w + width(&label) + gap + width(&detail);
+                if !row.prefix.is_empty() {
+                    spans.push(Span::styled(row.prefix.clone(), styles.card_rail()));
+                }
                 spans.push(Span::styled(label, label_style));
                 if !detail.is_empty() {
                     spans.push(Span::raw(" ".repeat(gap)));
@@ -474,6 +492,49 @@ impl Sheet {
             line
         }
     }
+}
+
+/// Shared top border for every bottom sheet (`─ Title ─── status ─`).
+pub(crate) fn title_border(
+    title: &str,
+    status: Option<&str>,
+    styles: Styles,
+    cells: usize,
+) -> Line<'static> {
+    let border = styles.border();
+    let title = truncate(title, cells.saturating_sub(4));
+    let status = status
+        .map(|s| truncate(s, cells.saturating_sub(width(&title) + 8)))
+        .filter(|s| !s.is_empty());
+    let used = 3 + width(&title) + status.as_ref().map_or(0, |s| width(s) + 3);
+    let mut spans = vec![
+        Span::styled("─ ", border),
+        Span::styled(title, styles.bold()),
+        Span::styled(" ", border),
+        Span::styled("─".repeat(cells.saturating_sub(used)), border),
+    ];
+    if let Some(status) = status {
+        spans.push(Span::styled(" ", border));
+        spans.push(Span::styled(status, styles.dim()));
+        spans.push(Span::styled(" ─", border));
+    }
+    Line::from(spans)
+}
+
+/// Shared bottom border carrying structured key hints (`─ key verb  ... ───`).
+pub(crate) fn hint_border(hints: &[(&str, &str)], styles: Styles, cells: usize) -> Line<'static> {
+    let border = styles.border();
+    if hints.is_empty() {
+        return Line::styled("─".repeat(cells), border);
+    }
+    let hint_spans = chrome::key_hints(hints, styles);
+    let hint_w: usize = hint_spans.iter().map(|s| width(&s.content)).sum();
+    let rest = cells.saturating_sub(hint_w + 3);
+    let mut spans = Vec::with_capacity(hint_spans.len() + 2);
+    spans.push(Span::styled("─ ", border));
+    spans.extend(hint_spans);
+    spans.push(Span::styled(format!(" {}", "─".repeat(rest)), border));
+    Line::from(spans)
 }
 
 /// Draws `sheet` into `area`.
@@ -559,7 +620,7 @@ mod tests {
         assert_eq!(lines[2], "  row 01 01");
         assert_eq!(
             lines[3],
-            format!("─ enter open · esc close {}", "─".repeat(15))
+            format!("─ enter open  esc close {}", "─".repeat(16))
         );
     }
 
@@ -569,7 +630,7 @@ mod tests {
             .search("gpt")
             .rows(rows(1));
         let lines = capture(&sheet, 30);
-        assert_eq!(lines[1], " / gpt▌");
+        assert_eq!(lines[1], "  / gpt▌");
         assert!(lines[2].contains("row 00"), "{lines:?}");
     }
 
@@ -696,13 +757,15 @@ mod tests {
                         .into_iter()
                         .enumerate()
                     {
-                        let label = &buffer[(2, i as u16 + 1)];
+                        let label = &buffer[(4, i as u16 + 1)];
                         assert_eq!(label.fg, fg);
                         if selected == Some(i) {
                             assert_eq!(label.bg, palette.selection_bg);
                             assert!(label.modifier.contains(Modifier::BOLD));
-                        } else if current {
-                            assert_eq!(buffer[(0, i as u16 + 1)].symbol(), "✓");
+                            assert_eq!(buffer[(0, i as u16 + 1)].symbol(), "▎");
+                        }
+                        if current {
+                            assert_eq!(buffer[(2, i as u16 + 1)].symbol(), "✓");
                         }
                     }
                 }

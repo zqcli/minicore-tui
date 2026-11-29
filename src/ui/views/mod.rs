@@ -25,7 +25,8 @@ use super::theme::Styles;
 
 pub use ui_chrome::{key_hints, styled};
 
-/// The title row with its context in meta colour, and the bottom key hints.
+/// The title row with its context in meta colour, a subtle divider rule below
+/// it when room allows, and the bottom key hints.
 pub(super) fn chrome(
     frame: &mut Frame,
     area: Rect,
@@ -43,6 +44,9 @@ pub(super) fn chrome(
     }
     let buffer = frame.buffer_mut();
     buffer.set_line(area.x, area.y, &Line::from(spans), area.width);
+    if area.height >= 4 {
+        ui_chrome::draw_rule(buffer, area.x, area.y + 1, area.width, false, styles);
+    }
     if area.height > 1 {
         buffer.set_line(
             area.x,
@@ -53,9 +57,14 @@ pub(super) fn chrome(
     }
 }
 
+/// Number of header chrome rows painted at the top of a full-screen view.
+pub(super) fn top_chrome_rows(height: u16) -> u16 {
+    if height >= 4 { 2 } else { 1 }
+}
+
 /// Draws whichever view owns the transcript area; false when none is open.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> bool {
-    let area = super::transcript::inner(area);
+    let area = super::gutter(area);
     if let Overlay::SessionInfo { scroll } = app.overlay {
         let lines = session_info_lines(
             app,
@@ -66,17 +75,19 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
             frame,
             area,
             styles,
-            "Session",
-            &[
-                ("c", "copy id"),
-                ("r", "refresh view"),
-                ("l/u", "load/unload"),
-                ("x", "close"),
-                ("esc", "back"),
-            ],
-            None,
-            &lines,
-            scroll,
+            page::Page {
+                title: "Session",
+                hints: &[
+                    ("c", "copy id"),
+                    ("r", "refresh view"),
+                    ("l/u", "load/unload"),
+                    ("x", "close"),
+                    ("esc", "back"),
+                ],
+                filter: None,
+                lines: &lines,
+                scroll,
+            },
         );
         if let Overlay::SessionInfo { scroll } = &mut app.overlay {
             *scroll = clamped;
@@ -92,7 +103,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
     }
     match &mut app.overlay {
         Overlay::Diff(diff) => diff::render(frame, area, styles, diff),
-        Overlay::Tree(tree) => tree::render(frame, area, styles, tree),
         Overlay::Help { scroll, filter } => {
             help::render(frame, area, styles, COMMANDS, scroll, filter)
         }
@@ -129,7 +139,7 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
             || "not reported".to_owned(),
             |response| context::usage_text(&response.usage),
         );
-    let mut facts = vec![
+    let mut identity = vec![
         ("id", info.id.to_string(), None),
         (
             "agent",
@@ -155,6 +165,27 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
                 .map_or_else(|| "none".into(), |workspace| workspace.path.clone()),
             None,
         ),
+    ];
+    if let Some(parent) = &info.tree_parent {
+        identity.push((
+            "tree parent",
+            format!("{} / {}", parent.agent_id, parent.session_id),
+            None,
+        ));
+    }
+    if let Some(source) = &info.forked_from {
+        identity.push((
+            "copied from",
+            format!(
+                "{} / {} @ {}",
+                source.session.agent_id,
+                source.session.session_id,
+                source.turn_id.as_ref().map_or("root", |id| id.as_str())
+            ),
+            None,
+        ));
+    }
+    let state = vec![
         (
             "storage",
             super::sheets::storage_label(info.mode).to_owned(),
@@ -182,8 +213,13 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
                 minicore_host_protocol::ApprovalMode::Auto => "auto",
             }
             .to_owned(),
-            None,
+            match info.config.execution.approval {
+                minicore_host_protocol::ApprovalMode::Auto => Some(styles.warning()),
+                minicore_host_protocol::ApprovalMode::Ask => None,
+            },
         ),
+    ];
+    let model = vec![
         (
             "model",
             format!(
@@ -205,26 +241,15 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
         ),
         ("last usage", tokens, None),
     ];
-    if let Some(parent) = &info.tree_parent {
-        facts.push((
-            "tree parent",
-            format!("{} / {}", parent.agent_id, parent.session_id),
-            None,
-        ));
-    }
-    if let Some(source) = &info.forked_from {
-        facts.push((
-            "copied from",
-            format!(
-                "{} / {} @ {}",
-                source.session.agent_id,
-                source.session.session_id,
-                source.turn_id.as_ref().map_or("root", |id| id.as_str())
-            ),
-            None,
-        ));
-    }
-    ui_chrome::kv_lines(&facts, styles, width)
+    let mut lines = vec![ui_chrome::section_header("Identity", styles)];
+    lines.extend(ui_chrome::kv_lines(&identity, styles, width));
+    lines.push(Line::default());
+    lines.push(ui_chrome::section_header("Runtime State", styles));
+    lines.extend(ui_chrome::kv_lines(&state, styles, width));
+    lines.push(Line::default());
+    lines.push(ui_chrome::section_header("Model & Usage", styles));
+    lines.extend(ui_chrome::kv_lines(&model, styles, width));
+    lines
 }
 
 #[cfg(test)]

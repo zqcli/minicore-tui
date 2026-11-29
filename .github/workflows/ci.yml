@@ -87,7 +87,7 @@ jobs:
           mkdir -p "$name/bin" "$name/docs"
           cp "target/${{ matrix.target }}/release/minicore-tui$EXE" "$name/bin/"
           cp README.md CHANGELOG.md "$name/"
-          cp docs/configuration.md "$name/docs/"
+          cp docs/guide.md "$name/docs/"
           # The embedded Host workspace revision, as Cargo.lock pins it.
           {
             echo "minicore-tui $version $GITHUB_SHA"

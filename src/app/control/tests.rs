@@ -1,0 +1,516 @@
+use super::*;
+use minicore_host_runtime::model::{AssistantPart, ModelFinishReason};
+use minicore_host_transport::HostClient;
+use std::sync::Arc;
+
+struct NoExecutionResources;
+impl ResourceResolver for NoExecutionResources {
+    fn validate(&self, _: &SessionConfig) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn resolve<'a>(&'a self, _: &'a SessionConfig) -> ResourceFuture<'a> {
+        Box::pin(async {
+            Err(Fault::new(
+                FaultKind::SessionResourceMissing,
+                "test fixture does not execute models",
+            ))
+        })
+    }
+}
+
+async fn app() -> App {
+    let host = Host::memory(Arc::new(NoExecutionResources)).unwrap();
+    let client = HostClient::in_process(host).unwrap();
+    let created = client
+        .create_agent(
+            AgentCreate {
+                operation_id: OperationId::new().unwrap(),
+                name: "projection fixture".into(),
+                mode: StorageMode::Memory,
+                config: AgentConfig::default(),
+                default_session: None,
+                initial_message: None,
+            },
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    let session = client.session(SessionRef {
+        agent_id: created.agent_id.unwrap(),
+        session_id: created.session_id.unwrap(),
+    });
+    let info = session.info(CallOptions::default()).await.unwrap();
+    let state = session.state(CallOptions::default()).await.unwrap();
+    let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(client, tx, std::path::PathBuf::from("."));
+    app.resident
+        .insert(super::super::Session::new(info, state, 1, session));
+    app.resident.select(Some(1));
+    app
+}
+
+fn source(app: &App) -> ModelOutputIdentity {
+    let session = app.resident.current().unwrap();
+    ModelOutputIdentity {
+        turn: TurnIdentity {
+            session: SessionIdentity {
+                host_id: session.state.host_id.clone(),
+                host_incarnation: session.state.host_incarnation.clone(),
+                agent_id: session.info.agent_id.clone(),
+                session_id: session.info.id.clone(),
+            },
+            turn_id: "00000000000000000001".parse().unwrap(),
+            load_id: None,
+        },
+        response_index: 0,
+    }
+}
+
+fn stamp() -> Timestamp {
+    Timestamp::from_unix_milliseconds(42).unwrap()
+}
+
+fn delta(source: &ModelOutputIdentity, start: u64, end: u64, text: &str) -> ObservationEvent {
+    ObservationEvent::Activity(ActivityEvent::ModelOutput {
+        source: source.clone(),
+        data: OutputDelta {
+            channel: "text".into(),
+            start,
+            end,
+            text: text.into(),
+        },
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
+    let mut app = app().await;
+    let source = source(&app);
+    app.session_mut(1).state.data.active_turn_id = Some(source.turn.turn_id.clone());
+    app.on_session_event(
+        1,
+        ObservationEvent::State(StateEvent::Turn {
+            source: source.turn.clone(),
+            data: serde_json::from_value(serde_json::json!({
+                "state":"running", "runner_revision":1, "config_revision":0,
+                "outcome":null, "persistence":"not_applicable", "requests":1,
+                "tool_rounds":0, "phase":"model", "model_retry":null,
+                "model_attempts":[1], "fault":null, "persistence_fault":null
+            }))
+            .unwrap(),
+        }),
+    );
+    app.on_session_event(1, delta(&source, 4, 8, "🙂"));
+    assert!(app.session_mut(1).transcript.last_answer().is_none());
+    app.output_read_result(
+        1,
+        OutputSource::Model {
+            source: source.clone(),
+        },
+        "text".into(),
+        Ok(OutputRead::Model(ModelTextSnapshot {
+            source: source.clone(),
+            data: TextRangeData {
+                channel: "text".into(),
+                start: 0,
+                end: 4,
+                text: "αβ".into(),
+                has_more: false,
+            },
+        })),
+    );
+    assert_eq!(app.session_mut(1).transcript.last_answer(), Some("αβ🙂"));
+    assert!(
+        matches!(
+            app.session_mut(1).transcript.grouping(0),
+            crate::transcript::Grouping::Head { summary, .. } if summary.live
+        ),
+        "a recovered stream must fold into Working without waiting for another live event"
+    );
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::ModelFinished {
+            source: source.clone(),
+            data: ModelFinishedData {
+                history_position: 0,
+                recorded_at: stamp(),
+                result: ModelResponseData {
+                    model: None,
+                    content: vec![AssistantPart::Text("αβ🙂".into())],
+                    finish_reason: ModelFinishReason::Stop,
+                    usage: Usage::default(),
+                    timing: None,
+                },
+                output_positions: vec![ChannelPosition {
+                    channel: "text".into(),
+                    end: 8,
+                }],
+            },
+        }),
+    );
+    assert!(app.session_mut(1).outputs.is_empty());
+    app.on_session_event(1, delta(&source, 0, 8, "αβ🙂"));
+    assert_eq!(app.session_mut(1).transcript.last_answer(), Some("αβ🙂"));
+    assert_eq!(app.session_mut(1).transcript.len(), 1);
+    assert!(app.session_mut(1).outputs.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn foreign_session_output_does_not_create_a_block_or_read() {
+    let mut app = app().await;
+    let mut source = source(&app);
+    source.turn.session.host_incarnation = "00000000000000000009".parse().unwrap();
+    app.on_session_event(1, delta(&source, 0, 4, "text"));
+    assert!(app.session_mut(1).transcript.is_empty());
+    assert!(app.session_mut(1).outputs.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn active_turn_output_requires_its_authoritative_load_before_a_turn_event_arrives() {
+    let mut app = app().await;
+    let mut source = source(&app);
+    app.session_mut(1).state.data.active_turn_id = Some(source.turn.turn_id.clone());
+    app.session_mut(1).state.data.load_id = Some("00000000000000000005".parse().unwrap());
+    source.turn.load_id = Some("00000000000000000006".parse().unwrap());
+    app.on_session_event(1, delta(&source, 0, 4, "text"));
+    assert!(app.session_mut(1).transcript.is_empty());
+    assert!(app.session_mut(1).outputs.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_turn_completion_does_not_replace_the_successor() {
+    let mut app = app().await;
+    let source = source(&app).turn;
+    let successor: TurnId = "00000000000000000002".parse().unwrap();
+    app.session_mut(1).state.data.active_turn_id = Some(successor.clone());
+    let data: TurnStateData = serde_json::from_value(serde_json::json!({
+        "history_position":0,"recorded_at":"2026-11-13T00:00:00Z","finished_at":"2026-11-13T00:00:00Z",
+        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"completed","persistence":"not_applicable",
+        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null,"persistence_fault":null
+    })).unwrap();
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::TurnFinished {
+            source: source.clone(),
+            data,
+        }),
+    );
+    assert_eq!(
+        app.session_mut(1).state.data.active_turn_id.as_ref(),
+        Some(&successor)
+    );
+    assert!(app.session_mut(1).transcript.blocks().iter().any(|block| matches!(block, Block::TurnEnd { turn_id, saving: Some(PersistenceState::NotApplicable), .. } if turn_id == &source.turn_id)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_bound_messages_are_identified_by_record_position() {
+    let mut app = app().await;
+    let source = source(&app).turn;
+    let event = |position| {
+        ObservationEvent::Activity(ActivityEvent::MessageBound {
+            source: source.clone(),
+            message_id: "00000000000000000003".parse().unwrap(),
+            data: MessageEventData {
+                delegations: Vec::new(),
+                received_at: stamp(),
+                history_position: Some(position),
+                recorded_at: Some(stamp()),
+                text: "identical".into(),
+                mode: MessageMode::Steer,
+                source: MessageSource::User,
+                queue: InputQueue::NextStep,
+                order: position,
+                in_reply_to: None,
+                controller_revision: 1,
+            },
+        })
+    };
+    app.on_session_event(1, event(0));
+    app.on_session_event(1, event(1));
+    app.on_session_event(1, event(0));
+    assert_eq!(app.session_mut(1).transcript.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn finished_tool_output_is_not_appended_again_after_buffer_release() {
+    let mut app = app().await;
+    let model = source(&app);
+    let source = ToolCallIdentity {
+        turn: model.turn,
+        tool_call_id: ToolCallId("call".into()),
+    };
+    let key = tool_ref(&source);
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::ToolStarted {
+            source: source.clone(),
+            data: ToolInvocationData {
+                name: "bash".into(),
+                arguments: serde_json::json!({"command":"echo hello","timeout_seconds":5}),
+            },
+        }),
+    );
+    let output = || {
+        ObservationEvent::Activity(ActivityEvent::ToolOutput {
+            source: source.clone(),
+            data: OutputDelta {
+                channel: "stdout".into(),
+                start: 0,
+                end: 6,
+                text: "hello\n".into(),
+            },
+        })
+    };
+    app.on_session_event(1, output());
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::ToolFinished {
+            source: source.clone(),
+            data: ToolFinishedData {
+                history_position: 0,
+                recorded_at: stamp(),
+                result: ToolResultData {
+                    outcome: minicore_host_runtime::tools::ToolResultOutcome::Success,
+                    output: minicore_host_runtime::tools::ToolOutput::new("model result").unwrap(),
+                },
+                output_positions: vec![ChannelPosition {
+                    channel: "stdout".into(),
+                    end: 6,
+                }],
+            },
+        }),
+    );
+    assert!(app.session_mut(1).outputs.is_empty());
+    app.on_session_event(1, output());
+    let call = app.session_mut(1).transcript.find_tool(&key).unwrap();
+    assert_eq!(call.output_content(), ["hello"]);
+    assert_eq!(call.arguments.as_ref().unwrap()["timeout_seconds"], 5);
+    assert_eq!(call.state, crate::transcript::ToolState::Succeeded);
+    assert!(app.session_mut(1).outputs.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reading_a_retained_partial_does_not_claim_persistence_or_load_the_session() {
+    let mut app = app().await;
+    let mut source = source(&app).turn;
+    source.load_id = Some("00000000000000000005".parse().unwrap());
+    let info: TurnStateData = serde_json::from_value(serde_json::json!({
+        "history_position":1,"recorded_at":"2026-11-13T00:00:00Z","finished_at":"2026-11-13T00:00:00Z",
+        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"cancelled","persistence":"failed",
+        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null,"persistence_fault":null
+    })).unwrap();
+    let result = TurnResultSnapshot {
+        source,
+        data: TurnResultData {
+            info: Some(info),
+            config: Some(app.session_mut(1).info.config.clone()),
+            saved_terminal: None,
+            history: Vec::new(),
+            partials: vec![TurnPartialData {
+                position: 0,
+                recorded_at: stamp(),
+                response_index: 0,
+                partial: ModelPartialData {
+                    content: vec![AssistantPart::Text("unfinished actual text".into())],
+                    incomplete_tool_calls: Vec::new(),
+                    usage: None,
+                },
+            }],
+        },
+    };
+    app.install_turn(1, result);
+    assert!(app.session_mut(1).state.data.load_id.is_none());
+    assert!(
+        matches!(&app.session_mut(1).transcript.blocks()[0], Block::Assistant { partial: true, text, .. } if text == "unfinished actual text")
+    );
+    assert!(matches!(
+        &app.session_mut(1).transcript.blocks()[1],
+        Block::TurnEnd {
+            saving: Some(PersistenceState::Failed),
+            ..
+        }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_load_discards_context_from_the_previous_residency() {
+    let mut app = app().await;
+    let client = app.session_mut(1).client.clone();
+    let context = client.context(CallOptions::default()).await.unwrap();
+    app.session_mut(1).context = Some(context);
+    let mut state = app.session_mut(1).state.clone();
+    state.data.controller_revision += 1;
+    state.data.load_id = Some("00000000000000000005".parse().unwrap());
+    state.data.residency = Residency::Loaded;
+    app.apply_snapshot(1, state);
+    assert!(app.session_mut(1).context.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_removed_session_releases_its_view_and_keeps_uncertain_input_target() {
+    let mut app = app().await;
+    let target = app.session_mut(1).address();
+    let original = app.session_mut(1).target();
+    let client = app.session_mut(1).client.clone();
+    let stale_catalog =
+        super::super::tasks::catalogs(&app.client, Some(target.agent_id.clone()), false)
+            .await
+            .unwrap();
+    let mut events = super::super::tasks::subscribe_session(&app.client, target.clone())
+        .await
+        .unwrap();
+    assert!(app.push_local_input(
+        1,
+        super::super::composer::Entry::new("unconfirmed original input".into()),
+        MessageMode::Steer,
+        None,
+    ));
+    let id = app.local_inputs[0].id;
+    // This is an acknowledgement-loss fixture; deletion and all state
+    // observations below come from the actual in-process Host.
+    app.on_local_pushed(id, Err(CallError::WaitTimeout { wait_timeout_ms: 1 }));
+    app.composer.set_text("an unsent draft");
+    client
+        .delete(
+            SessionDeleteRequest {
+                operation_id: OperationId::new().unwrap(),
+                close: true,
+            },
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    crate::testing::real_bounded(async {
+        while app.resident.get(1).is_some() {
+            let notification = events.recv().await.unwrap().expect("native removal fact");
+            if let ObservationNotification::Event(push) = notification {
+                app.on_msg(super::super::Msg::Session(
+                    1,
+                    Box::new(super::super::SessionOp::Observed {
+                        generation: 0,
+                        event: Box::new(push.event),
+                    }),
+                ));
+            }
+        }
+    })
+    .await;
+    assert!(app.resident.current().is_none());
+    assert_eq!(app.composer.text(), "an unsent draft");
+    assert_eq!(app.local_inputs.len(), 1);
+    assert_eq!(app.local_inputs[0].target, original);
+    assert_eq!(
+        app.local_inputs[0].status,
+        super::super::unconfirmed::Status::Unconfirmed
+    );
+    app.on_msg(super::super::Msg::Catalogs(Ok(stale_catalog)));
+    assert!(
+        !app.agents
+            .iter()
+            .flat_map(|agent| &agent.sessions)
+            .any(|row| row.id == target.session_id)
+    );
+    assert!(
+        app.pending_states[&target]
+            .data
+            .deletion
+            .as_ref()
+            .unwrap()
+            .data
+            .removed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn explicit_recovery_retries_a_failed_read_of_an_already_finished_native_turn() {
+    use crate::testing::{NativeHost, real_bounded};
+    let mut fixture = NativeHost::new().await;
+    let client = fixture.client.session(fixture.target.clone());
+    let mut events =
+        super::super::tasks::subscribe_session(&fixture.client, fixture.target.clone())
+            .await
+            .unwrap();
+    client
+        .send(
+            MessageInput {
+                message_id: MessageId::new().unwrap(),
+                mode: MessageMode::Steer,
+                text: "recover this actual result".into(),
+                in_reply_to: None,
+            },
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    let call = real_bounded(fixture.calls.recv()).await.unwrap();
+    call.text("retained complete result");
+    call.finish();
+    let event = real_bounded(async {
+        loop {
+            let notification = events.recv().await.unwrap().unwrap();
+            if let ObservationNotification::Event(push) = notification
+                && matches!(
+                    push.event,
+                    ObservationEvent::Activity(ActivityEvent::TurnFinished { .. })
+                )
+            {
+                break push.event;
+            }
+        }
+    })
+    .await;
+    let turn = event_turn(&event).unwrap().turn_id.clone();
+    let info = client.info(CallOptions::default()).await.unwrap();
+    let state = client.state(CallOptions::default()).await.unwrap();
+    let (tx, mut messages) = tokio::sync::mpsc::channel(super::super::tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
+    app.resident
+        .insert(super::super::Session::new(info, state, 1, client));
+    app.resident.select(Some(1));
+    app.on_session_event(1, event);
+    real_bounded(async {
+        loop {
+            let message = messages.recv().await.unwrap();
+            if let super::super::Msg::Session(1, op) = message {
+                match *op {
+                    super::super::SessionOp::Turn(known, Ok(result)) if known == turn => {
+                        assert_eq!(result.source.turn_id, turn);
+                        // Replace only this read's delivered result to
+                        // model a failed read; the Turn itself is real.
+                        app.on_op(
+                            1,
+                            super::super::SessionOp::Turn(
+                                known,
+                                Err("injected read failure".into()),
+                            ),
+                        );
+                        break;
+                    }
+                    other => app.on_op(1, other),
+                }
+            }
+        }
+    })
+    .await;
+    assert!(app.session_mut(1).completed.contains(&turn));
+    assert!(app.session_mut(1).failed_turn_reads.contains_key(&turn));
+    assert!(app.session_mut(1).turn_reads.is_empty());
+    app.on_action(super::super::Action::RetryRecovery);
+    assert!(app.session_mut(1).turn_reads.contains(&turn));
+    real_bounded(async {
+        while app.session_mut(1).failed_turn_reads.contains_key(&turn) {
+            app.on_msg(messages.recv().await.unwrap());
+        }
+    })
+    .await;
+    assert!(app.session_mut(1).completed.contains(&turn));
+    assert_eq!(
+        app.session_mut(1).transcript.last_answer(),
+        Some("retained complete result")
+    );
+    assert!(app.session_mut(1).observation_error.is_none());
+    messages.close();
+    drop(app);
+    drop(events);
+    fixture.finish().await;
+}

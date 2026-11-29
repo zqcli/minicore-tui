@@ -12,7 +12,7 @@
    │ Output limit reached
 
  ▎
+ ▎ Message… · / commands · @ files
  ▎
  ▎
- ▎
- ▸ minicore-tui · gpt-6-luna/max · ask · Cache the parser
+ ◆ minicore-tui · gpt-6-luna/max · ask · Cache the parser

@@ -1,4 +1,4 @@
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use minicore_host_protocol::{
     CompactRequest, CompactionOutcome, CompactionState, ExecutionSettings, MessageMode,
     OperationId, SessionConfigPatch, SessionOverrides, SessionRef, TurnId, TurnOutcome,
@@ -833,6 +833,31 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     assert_eq!(host_usage.by_key.len(), 1);
     assert_eq!(host_usage.top_sessions.len(), 1);
     assert_eq!(host_usage.top_sessions[0].session_id, target.session_id);
+
+    // Scroll frames reuse the laid-out `/usage` body cache without rebuilding.
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 18)).unwrap();
+    let before_builds = h.app.usage_cache.layout.builds();
+    terminal
+        .draw(|f| {
+            crate::ui::draw(f, &mut h.app);
+        })
+        .unwrap();
+    let after_first = h.app.usage_cache.layout.builds();
+    assert_eq!(after_first, before_builds + 1);
+    for _ in 0..3 {
+        h.app
+            .on_usage_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        terminal
+            .draw(|f| {
+                crate::ui::draw(f, &mut h.app);
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        h.app.usage_cache.layout.builds(),
+        after_first,
+        "scrolling /usage must reuse cached body lines without rebuilding",
+    );
 
     h.app.close_usage();
     assert!(h.app.overlay.is_none());

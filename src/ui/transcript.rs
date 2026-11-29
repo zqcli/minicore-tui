@@ -160,19 +160,17 @@ pub fn home_relative(path: &Path) -> PathBuf {
     }
 }
 
-/// The transcript's part of `area`: everything right of the one-column gutter.
+/// The transcript's content band: symmetrically inset by 1 column on the left
+/// and 1 column on the right (matching `ui::gutter` for Composer, Sheets and
+/// Footer), leaving the rightmost screen column to the scrollbar.
 pub fn inner(area: Rect) -> Rect {
-    let gutter = area.width.min(1);
-    Rect {
-        x: area.x + gutter,
-        width: area.width - gutter,
-        ..area
-    }
+    super::gutter(area)
 }
 
 /// Draws the transcript into `area` and records the drawn rows for copy.
-pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) {
-    let area = inner(area);
+pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
+    let area = inner(full_area);
+    let scrollbar_x = full_area.right().saturating_sub(1);
     let workspace = match app.resident.current() {
         Some(session) => session
             .info
@@ -224,7 +222,24 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) {
         },
         elapsed: app.started.elapsed(),
     }
-    .draw(frame, area, styles, Some(&welcome), find, scrollbar);
+    .draw(
+        frame,
+        area,
+        styles,
+        PaneChrome {
+            welcome: Some(&welcome),
+            find,
+            scrollbar,
+            scrollbar_x,
+        },
+    );
+}
+
+struct PaneChrome<'a> {
+    welcome: Option<&'a dyn Fn() -> Vec<Line<'static>>>,
+    find: Option<&'a str>,
+    scrollbar: Option<&'a str>,
+    scrollbar_x: u16,
 }
 
 pub(super) struct Pane<'a> {
@@ -242,19 +257,22 @@ impl Pane<'_> {
     /// scrollbar stays visible and resizing clears its screen-cell selection.
     pub(super) fn draw_embedded(self, frame: &mut Frame, area: Rect, styles: Styles) {
         if !area.is_empty() {
-            self.draw(frame, area, styles, None, None, Some("┃"));
+            let scrollbar_x = area.right().saturating_sub(1);
+            self.draw(
+                frame,
+                area,
+                styles,
+                PaneChrome {
+                    welcome: None,
+                    find: None,
+                    scrollbar: Some("┃"),
+                    scrollbar_x,
+                },
+            );
         }
     }
 
-    fn draw(
-        self,
-        frame: &mut Frame,
-        area: Rect,
-        styles: Styles,
-        welcome: Option<&dyn Fn() -> Vec<Line<'static>>>,
-        find: Option<&str>,
-        scrollbar: Option<&str>,
-    ) {
+    fn draw(self, frame: &mut Frame, area: Rect, styles: Styles, chrome: PaneChrome<'_>) {
         let Self {
             transcript,
             layout,
@@ -264,6 +282,12 @@ impl Pane<'_> {
             fold,
             elapsed,
         } = self;
+        let PaneChrome {
+            welcome,
+            find,
+            scrollbar,
+            scrollbar_x,
+        } = chrome;
         let width = area.width.max(blocks::INSET as u16 + 1);
         let key = (width, fold, styles);
         let blocks = transcript.blocks();
@@ -342,6 +366,7 @@ impl Pane<'_> {
             height,
             width: area.width,
             origin: (area.x, area.y),
+            scrollbar_x,
         };
         let mut rows: Vec<Cow<Line>> = if blocks.is_empty()
             && let Some(welcome) = welcome
@@ -381,10 +406,11 @@ impl Pane<'_> {
             draw_jump_label(buffer, area, styles);
         }
         if let Some(glyph) = scrollbar
+            && scrollbar_x < buffer.area.right()
             && let Some((start, len)) = thumb(height, total, top)
         {
             for row in 0..height {
-                let cell = &mut buffer[(area.right() - 1, area.y + row as u16)];
+                let cell = &mut buffer[(scrollbar_x, area.y + row as u16)];
                 match (start..start + len).contains(&row) {
                     true => cell.set_symbol(glyph).set_style(styles.text()),
                     false => cell.set_symbol("│").set_style(styles.faint()),
@@ -468,10 +494,11 @@ fn draw_jump_label(buffer: &mut Buffer, area: Rect, styles: Styles) {
 }
 
 /// The welcome card: name, version and current workspace.
+/// Sits flush with Column 0 (`╭`) so its inner text (`│ `) aligns on Column 2.
 fn header(styles: Styles, width: u16, workspace: Option<&Path>) -> Vec<Line<'static>> {
-    let card = (width as usize).saturating_sub(2).min(76);
+    let card = (width as usize).saturating_sub(1).min(76);
     if card < 20 {
-        return vec![Line::styled(" minicore-tui", styles.title())]
+        return vec![Line::styled("minicore-tui", styles.title())]
             .into_iter()
             .map(super::rails::chrome)
             .collect();
@@ -487,7 +514,7 @@ fn header(styles: Styles, width: u16, workspace: Option<&Path>) -> Vec<Line<'sta
         let text = crate::wrap::truncate(&text, inside);
         let pad = inside - crate::wrap::width(&text);
         Line::from(vec![
-            Span::styled(" │ ", border),
+            Span::styled("│ ", border),
             Span::styled(text, style),
             Span::styled(format!("{} │", " ".repeat(pad)), border),
         ])
@@ -498,13 +525,13 @@ fn header(styles: Styles, width: u16, workspace: Option<&Path>) -> Vec<Line<'sta
     );
     vec![
         Line::default(),
-        Line::styled(format!(" {top}"), border),
+        Line::styled(top, border),
         body(place, styles.text()),
         body(
             "f1 keys and commands · / commands · @ files".to_owned(),
             styles.meta(),
         ),
-        Line::styled(format!(" ╰{}╯", "─".repeat(card.saturating_sub(2))), border),
+        Line::styled(format!("╰{}╯", "─".repeat(card.saturating_sub(2))), border),
         Line::default(),
     ]
     .into_iter()
@@ -673,6 +700,7 @@ mod tests {
             height: layout.total_rows(),
             width,
             origin: (0, 0),
+            scrollbar_x: width.saturating_sub(1),
         };
         layout
             .visible(0, layout.total_rows())
@@ -1001,7 +1029,8 @@ mod tests {
 
     #[test]
     fn the_gutter_is_one_column_when_there_is_room() {
-        assert_eq!(inner(Rect::new(0, 2, 80, 10)), Rect::new(1, 2, 79, 10));
+        assert_eq!(inner(Rect::new(0, 2, 80, 10)), Rect::new(1, 2, 78, 10));
+        assert_eq!(inner(Rect::new(0, 2, 19, 10)), Rect::new(1, 2, 18, 10));
         assert_eq!(inner(Rect::new(0, 0, 0, 10)).width, 0);
     }
 }

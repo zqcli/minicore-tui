@@ -131,6 +131,14 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16) -> Dock {
         {
             Editor::Closed
         }
+        _ if app.resident.current().is_some_and(Session::paused) => Editor::LivePaused,
+        _ if app
+            .resident
+            .current()
+            .is_some_and(|session| session.is_busy() || session.compacting()) =>
+        {
+            Editor::LiveBusy
+        }
         _ => Editor::Live,
     };
     let (editor, cursor) = composer::render(
@@ -255,34 +263,34 @@ fn delegated_queued_count(session: &Session) -> usize {
 fn right_keys(app: &App, styles: Styles) -> Vec<Vec<Span<'static>>> {
     let mut keys: Vec<Vec<Span<'static>>> = Vec::new();
     let faint = styles.faint();
-    let plain = |text: String| vec![Span::styled(text, faint)];
+    let plain = |text: std::borrow::Cow<'static, str>| vec![Span::styled(text, faint)];
     if let crate::app::Overlay::Delegations { focus, .. } = &app.overlay {
         match focus {
             crate::app::TaskFocus::Composer if app.inspected_can_send() => {
-                keys.push(plain("enter steer · alt+enter follow-up".to_owned()));
-                keys.push(plain("esc list".to_owned()));
+                keys.push(plain("enter steer · alt+enter follow-up".into()));
+                keys.push(plain("esc list".into()));
             }
             crate::app::TaskFocus::Detail => {
                 if app.inspected_can_send() {
-                    keys.push(plain("enter message".to_owned()));
+                    keys.push(plain("enter message".into()));
                 }
-                keys.push(plain("↑↓/jk scroll".to_owned()));
-                keys.push(plain("ctrl+e full view".to_owned()));
-                keys.push(plain("←/esc list".to_owned()));
+                keys.push(plain("↑↓/jk scroll".into()));
+                keys.push(plain("ctrl+e full view".into()));
+                keys.push(plain("←/esc list".into()));
             }
             _ => {
                 if app.inspected_can_send() {
-                    keys.push(plain("enter message".to_owned()));
+                    keys.push(plain("enter message".into()));
                 }
-                keys.push(plain("→/tab scroll".to_owned()));
-                keys.push(plain("ctrl+e full view".to_owned()));
-                keys.push(plain("esc back".to_owned()));
+                keys.push(plain("→/tab scroll".into()));
+                keys.push(plain("ctrl+e full view".into()));
+                keys.push(plain("esc back".into()));
             }
         }
         return keys;
     }
     if app.return_target().is_some() && app.composer.is_empty() {
-        keys.push(plain("↰ esc back".to_owned()));
+        keys.push(plain("↰ esc back".into()));
     }
     let Some(session) = app.resident.current() else {
         return keys;
@@ -300,25 +308,24 @@ fn right_keys(app: &App, styles: Styles) -> Vec<Vec<Span<'static>>> {
             } else {
                 "paused · enter resumes"
             }
-            .to_owned(),
+            .into(),
         ));
     } else if drafting && (session.is_busy() || session.compacting()) {
-        keys.push(plain("enter steer · alt+enter follow-up".to_owned()));
+        keys.push(plain("enter steer · alt+enter follow-up".into()));
     } else if session.is_busy() {
         if app.return_target().is_some() {
-            keys.push(plain("ctrl+b · stop in Tasks".to_owned()));
+            keys.push(plain("ctrl+b · stop in Tasks".into()));
         } else {
-            keys.push(plain("esc interrupt".to_owned()));
+            keys.push(plain("esc interrupt".into()));
         }
     }
     if user_queued > 0 {
-        keys.push(plain(format!("{user_queued} queued · alt+↑ edit")));
+        keys.push(plain(format!("{user_queued} queued · alt+↑ edit").into()));
     }
     if delegated_queued > 0 {
-        keys.push(plain(super::blocks::plural(
-            delegated_queued as u64,
-            "agent result",
-        )));
+        keys.push(plain(
+            super::blocks::plural(delegated_queued as u64, "agent result").into(),
+        ));
     }
     let tasks = crate::app::overlay::async_tasks(app);
     if !tasks.is_empty() {
@@ -330,36 +337,49 @@ fn right_keys(app: &App, styles: Styles) -> Vec<Vec<Span<'static>>> {
         let failed = tasks.iter().filter(|item| item.is_failed()).count();
         let completed = tasks.iter().filter(|item| item.is_completed()).count();
         let mut group = Vec::new();
-        let push_part = |group: &mut Vec<Span<'static>>, text: String, style: Style| {
-            if !group.is_empty() {
-                group.push(Span::styled(" · ", styles.meta()));
-            }
-            group.push(Span::styled(text, style));
-        };
+        let push_part =
+            |group: &mut Vec<Span<'static>>, text: std::borrow::Cow<'static, str>, style: Style| {
+                if !group.is_empty() {
+                    group.push(Span::styled(" · ", styles.meta()));
+                }
+                group.push(Span::styled(text, style));
+            };
         if needs_input > 0 {
             push_part(
                 &mut group,
-                format!("⚠ {needs_input} needs input"),
+                format!("⚠ {needs_input} needs input").into(),
                 styles.warning(),
             );
         }
         if running > 0 {
-            push_part(&mut group, format!("{running} running"), styles.accent());
+            push_part(
+                &mut group,
+                format!("{running} running").into(),
+                styles.accent(),
+            );
         }
         if failed > 0 {
-            push_part(&mut group, format!("{failed} failed"), styles.failure());
+            push_part(
+                &mut group,
+                format!("{failed} failed").into(),
+                styles.failure(),
+            );
         }
         if completed > 0 {
             push_part(
                 &mut group,
-                format!("{completed} completed"),
+                format!("{completed} completed").into(),
                 styles.success(),
             );
         }
         if group.is_empty() {
-            push_part(&mut group, format!("{} tasks", tasks.len()), styles.dim());
+            push_part(
+                &mut group,
+                format!("{} tasks", tasks.len()).into(),
+                styles.dim(),
+            );
         }
-        push_part(&mut group, "ctrl+b".to_owned(), faint);
+        push_part(&mut group, "ctrl+b".into(), faint);
         keys.push(group);
     }
     keys
@@ -398,7 +418,6 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> Line<'static> {
         keys.iter()
             .map(|group| spans_width(group) + 2)
             .sum::<usize>()
-            + 1
     };
     while !keys.is_empty() && keys_width(&keys) + wanted > width {
         keys.remove(0);
@@ -418,8 +437,8 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> Line<'static> {
     );
     let used = spans_width(&left);
     let mut spans = left;
-    if right_width > 0 && used + right_width < width {
-        spans.push(Span::raw(" ".repeat(width - used - right_width - 1)));
+    if right_width > 0 && used + right_width <= width {
+        spans.push(Span::raw(" ".repeat(width - used - right_width)));
         spans.extend(right);
     }
     Line::from(spans)
@@ -913,7 +932,7 @@ pub fn others(app: &App, styles: Styles) -> Vec<Span<'static>> {
     spans
 }
 
-/// `▸ dir@branch` in at most `room` cells: the directory is cut first (to 6
+/// `◆ dir@branch` in at most `room` cells: the directory is cut first (to 6
 /// cells at the least), then the branch goes, then the whole thing.
 fn identity(
     workspace: &str,
@@ -934,7 +953,7 @@ fn identity(
         return Vec::new();
     };
     let mut spans = vec![
-        Span::styled("▸ ", styles.text()),
+        Span::styled("◆ ", styles.accent()),
         Span::styled(name, styles.text()),
     ];
     spans.extend(branch.map(|branch| Span::styled(branch, styles.mint())));

@@ -1,35 +1,50 @@
 # Architecture
 
+> - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
+> - **Baseline**: `0.13.8` · **Updated**: `2026-11-29`
+> - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
+
 The executable owns one persistent MiniCore Host and one terminal application.
-It links Host 0.13.6 at the immutable revision in `Cargo.toml`; all native
-components come from that revision. The frontend calls `HostClient::in_process`
-and the typed `SessionClient` APIs. There is no frontend protocol model, child
-Agent, transport adapter, Webpage service or remote view layer.
+It links `minicore-host` at the immutable Git revision in `Cargo.toml`; all
+native components come from that revision. The frontend calls
+`HostClient::in_process` and the typed `SessionClient` APIs. There is no
+frontend protocol model, child Agent, transport adapter, Webpage service or
+remote view layer.
 
-## Module boundaries
+## Table of Contents
 
-| Module | Responsibility |
+- [Module overview](#module-overview)
+- [Startup and lifetime](#startup-and-lifetime)
+- [State and identity](#state-and-identity)
+- [Observations and recovery](#observations-and-recovery)
+- [History, views and memory](#history-views-and-memory)
+- [Conversation branch views](#conversation-branch-views)
+- [Native meaning in the UI](#native-meaning-in-the-ui)
+- [Verification](#verification)
+
+## Module overview
+
+High-level map of `src/` and `tests/` grouped by responsibility:
+
+| Module / Path | Responsibility |
 |---|---|
-| `main.rs` | Startup, selection, terminal ownership, frame scheduling, signals, graceful Host shutdown |
-| `host.rs`, `host/diagnostics.rs` | Directory Host startup, production resources, process control, diagnostics lifetime |
-| `config/`, `cli.rs` | Shared configuration paths, local JSON preferences and command-line inputs |
-| `app/mod.rs` | Terminal reducer and immutable messages from asynchronous work |
-| `app/tasks.rs` | Typed Host reads/mutations, bounded UI delivery, subscription pumps and fixed-window catch-up |
-| `app/resident.rs`, `app/live.rs` | Full Session addresses, local epochs, per-Session drafts and foreground navigation |
-| `app/session/`, `app/control.rs` | Native snapshot projection, independent revisions, interactions, canonical history and output ranges |
-| `app/agent_cards.rs`, `transcript/agent_card.rs`, `ui/agent_cards.rs` | Native delegation observation, bounded child previews and original-startup card rendering |
-| `app/actions.rs`, `app/ops.rs` | Captured user intents and results installed into the original target |
-| `app/unconfirmed.rs` | Bounded local ownership of sends with pending or unknown acceptance |
-| `app/composer.rs`, `app/keys/`, `app/mouse.rs` | Editing, paste, key dispatch, selection and scrolling |
-| `app/paste.rs`, `clipboard.rs` | Explicit native clipboard reads, temporary screenshot PNGs and original-editor delivery |
-| `app/files.rs` | On-demand `workspace.list` browsing and quoted path references; no local filesystem traversal |
-| `app/local_files.rs` | Serialized/coalesced preference and accepted-input history writes |
-| `history.rs`, `transcript/` | Native pagination/export, positioned records, tool cards, revisions and layout caching |
-| `usage.rs`, `app/usage.rs`, `ui/views/usage.rs` | Pure telemetry projection, native `HostClient::usage_query` overall snapshots, per-session rollups and full-screen `/usage` view rendering |
-| `ui/` | Terminal rendering, sheets and views; no execution owner |
-| `terminal.rs`, `terminal/` | Terminal restoration, platform input decoding and frame batching |
-| `testing.rs`, `app/tests/` | Real in-process Host reducer harness with named model/resource test doubles |
-| `tests/built_in_host.rs` | Production resources against local provider HTTP fixtures, persistence/reopen and shutdown |
+| `src/main.rs`, `src/lib.rs`, `src/cli.rs` | Binary startup, session selection, terminal event loop, frame scheduling, CLI flags, graceful shutdown |
+| `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`) | Embedded directory Host startup, production resources, diagnostics lifetime, `/remote` WSS exposure |
+| `src/config/` (`directory.rs`, `settings.rs`, `scaffold.rs`) | Shared config directory resolution, `tui.json` preferences and initial config scaffolding |
+| `src/editor.rs`, `src/prompt_history.rs`, `src/wrap.rs`, `src/title.rs` | Multiline editor buffer, accepted-input history, Unicode wrapping cache and terminal title |
+| `src/app/mod.rs`, `actions.rs`, `ops.rs`, `tasks.rs` | Terminal reducer, captured user intents, async Host reads/mutations and bounded subscription pumps |
+| `src/app/resident.rs`, `live.rs`, `session/`, `control/` (`mod.rs`, `catalog.rs`), `unconfirmed.rs` | Session addresses, local epochs, native snapshot/catalog projection, revisions, interactions and `F8` unconfirmed queue |
+| `src/app/composer/`, `draft.rs`, `keys/`, `mouse.rs`, `selection.rs`, `scrollbar.rs`, `find.rs` | Key/mouse dispatch, multiline composer, per-Session drafts, text selection, scrollbar dragging and transcript search |
+| `src/app/paste.rs`, `src/clipboard.rs` | Explicit native clipboard reads, temporary screenshot PNGs and original-editor delivery |
+| `src/app/commands.rs`, `picker.rs`, `overlay.rs`, `diff.rs`, `tree.rs`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
+| `src/app/agent_cards.rs`, `src/transcript/agent_card.rs`, `src/ui/agent_cards.rs`, `src/ui/delegated.rs` | Native delegation observation, bounded child previews and original-startup card rendering |
+| `src/history.rs`, `src/transcript/` (`block.rs`, `layout.rs`, `tool_call.rs`, `history.rs`) | Native history pagination/export, positioned blocks, tool cards, revisions and layout caching |
+| `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage.rs`, `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall snapshots, per-session rollups and cached `/usage` view |
+| `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `status.rs`, `panel.rs`, `rails.rs`, `sheets.rs`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, overlays and pickers |
+| `src/ui/` (`transcript.rs`, `blocks/` (`mod.rs`, `tool.rs`), `composer.rs`, `markdown.rs`, `markdown/stream.rs`) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
+| `src/ui/views/` (`help.rs`, `diff.rs`, `tree.rs`, `context.rs`, `tasks.rs`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & adaptive sheets (`/help`, `/diff`, `/tree`, `/context`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
+| `src/terminal.rs`, `src/terminal/` (`input.rs`, `windows_frames.rs`) | Raw-mode restoration, platform key/paste decoding and Windows frame batching |
+| `src/testing.rs`, `src/app/tests/`, `src/ui/snapshots/`, `src/ui/perf_tests.rs`, `tests/` | Real in-process Host reducer tests, golden snapshots, perf benches and production Host integration (`built_in_host.rs`, `local_timezone.rs`) |
 
 Host's native resource builder owns the provider clients and built-in tool
 registry. Configuration files name credential sources. The frontend neither
@@ -246,9 +261,8 @@ membership, and settled completion. The Host-wide subscription starts before
 dispatch so fast children can be observed without opening them. Native output
 ranges and history supply recent child previews; no child body store or second
 execution lifecycle is introduced. A later send links to the original card,
-while a later delegation into the same Session has a new task identity. Missing
-retained history is shown explicitly. Child activity preserves the parent's
-draft, focus and reading position. See [the card contract](design-host.md#streaming-delegated-agent-cards).
+while a later delegation into the same Session has a new task identity. Missing retained history is shown explicitly. Child activity preserves the
+parent's draft, focus and reading position.
 
 ## Native meaning in the UI
 
@@ -287,6 +301,31 @@ lifecycle transition. Esc cancels its captured Turn with `keep_inbox: true`.
 It does not implicitly pause the Session or erase queued input. Approval allows
 one call or denies it; native Session policy changes use `/approval`.
 
+## Conversation branch views
+
+`app/tree.rs` reads a single `SessionClient::tree` page at a time: at most 50
+completed Turns / 100 user-and-assistant previews, initially near the selected
+anchor. Adjacent pages are requested only at a navigation boundary or by an
+explicit page key. The overlay owns its cancellable read and one cached page;
+there is no automatic full-history scan. Host supplies chronological offsets,
+parent IDs and absolute depth; `app/tree.rs` reconstructs the real in-page
+parent-child DFS tree using branch-only indentation (`│`, `├─`, `└─`), traces
+the active path back from `selected`, and marks cross-page parents honestly
+with `┆` rather than inventing neighbor connectors. View filter modes (`Tab`:
+`All` / `User` / `Replies`) and `/` fuzzy filtering apply only to the loaded
+page and update cached visible indices; `ui/views/tree.rs` renders the visible
+viewport inside a non-fullscreen adaptive bottom sheet so the live transcript
+stays visible above. Direct `/duplicate` reads just the selected anchor, not
+the history picker.
+
+Tree selection and copying use `tree_select` and `fork_session`; the TUI neither
+rewrites stored messages nor replays tools. After confirmed selection it opens a
+fresh native snapshot under a new resident epoch, dropping the old transcript,
+history cursors, subscriptions and read results together. Copies have a new
+Session identity: `forked_from` records provenance and `tree_parent` controls
+child/sibling placement. Explicit `g` source navigation uses native Session and
+Turn identities, not text matching.
+
 ## Verification
 
 Pure editor/layout/Markdown/terminal-input tests remain independent of Host.
@@ -299,26 +338,5 @@ prove presentation only; they are not execution evidence.
 
 All build/check/test/documentation commands use `--locked`. CI runs the native
 platform paths on Linux, macOS and Windows and builds four distribution targets.
-See [AGENTS.md](../AGENTS.md) for the required commands and code rules.
-
-## Conversation branch views
-
-`app/tree.rs` reads a single `SessionClient::tree` page at a time: at most 50
-completed Turns / 100 user-and-assistant previews, initially near the selected
-anchor. Adjacent pages are requested only at a navigation boundary or by an
-explicit page key. The overlay owns its cancellable read and one cached page;
-there is no automatic full-history scan. The Host supplies chronological offsets,
-parent IDs and absolute depth. This is not a partial DFS: indentation and the
-selected row's parent label show ancestry without false neighbor connectors.
-Filtering applies only to the loaded page and updates cached visible indices;
-`ui/views/tree.rs` formats only the viewport. Direct `/duplicate` reads just the
-selected anchor, not the history picker.
-
-Tree selection and copying use `tree_select` and `fork_session`; the TUI neither
-rewrites stored messages nor replays tools. After confirmed selection it opens a
-fresh native snapshot under a new resident epoch, dropping the old transcript,
-history cursors, subscriptions and read results together. A failed opening after
-a successful mutation is reported as a read failure, never retried as a copy.
-Copies have a new Session identity. `forked_from` is provenance; `tree_parent`
-controls child/sibling placement. The explicit source jump uses both native
-Session and Turn identities, not text matching.
+See [docs/development.md](development.md) for testing, Visual QA and paired
+release rules, and [SPEC.md](../SPEC.md) for visual contracts.

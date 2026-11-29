@@ -20,10 +20,33 @@ pub enum DiffMode {
 }
 
 impl DiffMode {
+    pub const ALL: [Self; 2] = [Self::Workspace, Self::Session];
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Workspace => "Git diff",
             Self::Session => "Session diff",
+        }
+    }
+
+    pub fn tab_label(self) -> &'static str {
+        match self {
+            Self::Workspace => "Git",
+            Self::Session => "Session",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Workspace => Self::Session,
+            Self::Session => Self::Workspace,
+        }
+    }
+
+    fn slot(self) -> usize {
+        match self {
+            Self::Workspace => 0,
+            Self::Session => 1,
         }
     }
 
@@ -238,16 +261,50 @@ pub struct DiffFile {
     pub change_refs: Vec<ChangeRef>,
 }
 
+const MAX_CACHED_DIFF_FILES: usize = 32;
+const MAX_CACHED_DIFF_ROWS: usize = 2_000;
+
+/// Bounded in-memory cache entry for one file's rendered diff rows and status
+/// within the currently open `/diff` view. Never persisted to disk.
+#[derive(Clone, Debug)]
+struct CachedFileDiff {
+    rows: Vec<DiffRow>,
+    status: String,
+}
+
+/// In-memory snapshot of an inactive `/diff` tab (`Git` or `Session`) kept only
+/// for the lifetime of the currently open `/diff` overlay.
+#[derive(Debug)]
+struct DiffTabSnapshot {
+    workspace: Option<PathBuf>,
+    workspace_warning: Option<String>,
+    location: DiffLocation,
+    files: Vec<DiffFile>,
+    filter: String,
+    selected: usize,
+    focus: crate::ui::views::split::PaneFocus,
+    detail_open: bool,
+    scroll: usize,
+    rows: Vec<DiffRow>,
+    status: String,
+    row_cache: HashMap<String, CachedFileDiff>,
+    pending_paths: Vec<(String, Vec<ChangeRef>)>,
+}
+
 /// The open diff view: the file list from `changes.list` and, for the selected
 /// file, its rows from `changes.diff`, sharing the `Ctrl+B` split-pane model.
 #[derive(Debug, Default)]
 pub struct DiffState {
     pub mode: DiffMode,
+    pub mode_tabs: Vec<(ratatui::layout::Rect, DiffMode)>,
     pub workspace: Option<PathBuf>,
     pub workspace_warning: Option<String>,
     pub location: DiffLocation,
     pub tabs: Vec<(ratatui::layout::Rect, DiffLocation)>,
     pub files: Vec<DiffFile>,
+    /// Cached indices into `self.files` matching `filter` and `location`,
+    /// recomputed only when files, filter, location or workspace change.
+    visible: Vec<usize>,
     pub filter: String,
     /// Index into `matching_files()`.
     pub selected: usize,
@@ -263,6 +320,12 @@ pub struct DiffState {
     pub layout: crate::ui::views::diff::DiffLayout,
     /// Why there is nothing to show, or what failed.
     pub status: String,
+    /// Whether the active tab has completed at least one `changes.list` load.
+    loaded: bool,
+    /// Bounded in-memory hunk cache for files in the active tab (cleared on `r` / close).
+    row_cache: HashMap<String, CachedFileDiff>,
+    /// Inactive tab snapshots (`[Workspace, Session]`) kept in memory while `/diff` stays open.
+    cached_tabs: [Option<DiffTabSnapshot>; 2],
     /// Files still to be measured, so each is read once.
     pending: Vec<(DiffQuery, Vec<ChangeRef>)>,
     /// The one read in flight.
@@ -275,44 +338,49 @@ impl DiffState {
     pub fn set_files(&mut self, files: Vec<DiffFile>) {
         let selected_path = self.current().map(|file| file.path.clone());
         self.files = files;
-        let matched = self.matching_indices();
+        self.refresh_visible();
         let selected = selected_path
             .and_then(|path| {
-                matched
+                self.visible
                     .iter()
                     .position(|&index| self.files[index].path == path)
             })
-            .unwrap_or(self.selected.min(matched.len().saturating_sub(1)));
+            .unwrap_or(self.selected.min(self.visible.len().saturating_sub(1)));
         self.select(selected);
     }
 
-    /// Indices into `self.files` that match the current `filter`.
-    pub fn matching_indices(&self) -> Vec<usize> {
+    /// Recomputes cached [`Self::matching_indices`] after `files`, `filter`,
+    /// `location`, or `workspace` changes.
+    pub fn refresh_visible(&mut self) {
         let query = self.filter.trim();
-        self.files
-            .iter()
-            .enumerate()
-            .filter(|(_, file)| {
-                let location_matches = match self.location {
-                    DiffLocation::All => true,
-                    location => {
-                        self.workspace
-                            .as_ref()
-                            .is_some_and(|root| Path::new(&file.path).starts_with(root))
-                            == (location == DiffLocation::Inside)
-                    }
-                };
-                location_matches
-                    && (query.is_empty() || super::picker::fuzzy_match(&file.path, query))
-            })
-            .map(|(idx, _)| idx)
-            .collect()
+        self.visible.clear();
+        for (idx, file) in self.files.iter().enumerate() {
+            let location_matches = match self.location {
+                DiffLocation::All => true,
+                location => {
+                    self.workspace
+                        .as_ref()
+                        .is_some_and(|root| Path::new(&file.path).starts_with(root))
+                        == (location == DiffLocation::Inside)
+                }
+            };
+            if location_matches
+                && (query.is_empty() || super::picker::fuzzy_match(&file.path, query))
+            {
+                self.visible.push(idx);
+            }
+        }
+    }
+
+    /// Cached indices into `self.files` that match the current `filter` and `location`.
+    pub fn matching_indices(&self) -> &[usize] {
+        &self.visible
     }
 
     /// Selects a filtered row and drops the previous row's diff at once: the
     /// pane never shows one file's diff under another file's name.
     pub fn select(&mut self, index: usize) {
-        let len = self.matching_indices().len();
+        let len = self.visible.len();
         self.selected = index.min(len.saturating_sub(1));
         self.scroll = 0;
         self.set_rows(Vec::new());
@@ -342,8 +410,9 @@ impl DiffState {
         }
         let path = self.current().map(|file| file.path.clone());
         self.location = location;
+        self.refresh_visible();
         let selected = path.and_then(|path| {
-            self.matching_indices()
+            self.visible
                 .iter()
                 .position(|&i| self.files[i].path == path)
         });
@@ -357,9 +426,117 @@ impl DiffState {
     }
 
     pub fn current(&self) -> Option<&DiffFile> {
-        let matched = self.matching_indices();
-        let idx = self.selected.min(matched.len().saturating_sub(1));
-        matched.get(idx).and_then(|&real| self.files.get(real))
+        let idx = self.selected.min(self.visible.len().saturating_sub(1));
+        self.visible.get(idx).and_then(|&real| self.files.get(real))
+    }
+
+    /// Saves the active tab into `cached_tabs` when it has finished loading.
+    fn park_active_tab(&mut self) {
+        let slot = self.mode.slot();
+        if !self.loaded {
+            self.cached_tabs[slot] = None;
+            return;
+        }
+        let mut pending_paths = Vec::with_capacity(self.pending.len() + 1);
+        if let Some(in_flight) = self.in_flight.take()
+            && let Some(file) = self
+                .files
+                .iter()
+                .find(|file| file.path == in_flight.path && file.lines.is_none() && !file.failed)
+            && !file.change_refs.is_empty()
+        {
+            pending_paths.push((file.path.clone(), file.change_refs.clone()));
+        }
+        for (query, refs) in self.pending.drain(..) {
+            if !pending_paths.iter().any(|(path, _)| path == &query.path) {
+                pending_paths.push((query.path, refs));
+            }
+        }
+        self.cached_tabs[slot] = Some(DiffTabSnapshot {
+            workspace: self.workspace.take(),
+            workspace_warning: self.workspace_warning.take(),
+            location: self.location,
+            files: std::mem::take(&mut self.files),
+            filter: std::mem::take(&mut self.filter),
+            selected: self.selected,
+            focus: self.focus,
+            detail_open: self.detail_open,
+            scroll: self.scroll,
+            rows: std::mem::take(&mut self.rows),
+            status: std::mem::take(&mut self.status),
+            row_cache: std::mem::take(&mut self.row_cache),
+            pending_paths,
+        });
+        self.visible.clear();
+        self.layout.clear();
+        self.loaded = false;
+    }
+
+    /// Restores a previously parked tab snapshot if available.
+    fn restore_cached_tab(&mut self, mode: DiffMode, view_id: u64) -> bool {
+        let Some(snapshot) = self.cached_tabs[mode.slot()].take() else {
+            return false;
+        };
+        self.mode = mode;
+        self.workspace = snapshot.workspace;
+        self.workspace_warning = snapshot.workspace_warning;
+        self.location = snapshot.location;
+        self.files = snapshot.files;
+        self.filter = snapshot.filter;
+        self.selected = snapshot.selected;
+        self.focus = snapshot.focus;
+        self.detail_open = snapshot.detail_open;
+        self.scroll = snapshot.scroll;
+        self.rows = snapshot.rows;
+        self.status = snapshot.status;
+        self.row_cache = snapshot.row_cache;
+        self.layout.clear();
+        self.view_id = view_id;
+        self.in_flight = None;
+        self.pending = snapshot
+            .pending_paths
+            .into_iter()
+            .map(|(path, refs)| (DiffQuery { view_id, path }, refs))
+            .collect();
+        self.loaded = true;
+        self.refresh_visible();
+        true
+    }
+
+    fn cache_file_diff(&mut self, path: &str, rows: Vec<DiffRow>, status: String, evict: bool) {
+        if rows.len() > MAX_CACHED_DIFF_ROWS {
+            return;
+        }
+        if !self.row_cache.contains_key(path) && self.row_cache.len() >= MAX_CACHED_DIFF_FILES {
+            if !evict {
+                return;
+            }
+            let current_path = self.current().map(|file| file.path.as_str());
+            if let Some(victim) = self
+                .row_cache
+                .keys()
+                .find(|candidate| {
+                    Some(candidate.as_str()) != current_path && candidate.as_str() != path
+                })
+                .cloned()
+            {
+                self.row_cache.remove(&victim);
+            } else {
+                return;
+            }
+        }
+        self.row_cache
+            .insert(path.to_owned(), CachedFileDiff { rows, status });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_tab_cached(&self, mode: DiffMode) -> bool {
+        self.cached_tabs[mode.slot()].is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_file_count(&self) -> usize {
+        self.row_cache.len()
     }
 }
 
@@ -416,10 +593,79 @@ impl App {
         };
         let mode = diff.mode;
         diff.view_id = view_id;
+        diff.loaded = false;
+        diff.row_cache.clear();
+        diff.cached_tabs[mode.slot()] = None;
         diff.in_flight = None;
         diff.pending.clear();
         diff.set_rows(Vec::new());
         diff.status = format!("Refreshing {}…", mode.description());
+        self.spawn_for(epoch, async move {
+            SessionOp::ChangeFiles(
+                view_id,
+                read_changes(&client, &source, mode, workspace).await,
+            )
+        });
+    }
+
+    pub(super) fn select_diff_mode(&mut self, mode: DiffMode) {
+        let Some(session) = self.resident.current() else {
+            return;
+        };
+        let epoch = session.epoch;
+        let client = session.client.clone();
+        let source = session_source(session);
+        let workspace = session
+            .info
+            .config
+            .workspace
+            .as_ref()
+            .map(|root| root.path.clone());
+        let already_active = matches!(&self.overlay, Overlay::Diff(diff) if diff.mode == mode);
+        if already_active || !matches!(self.overlay, Overlay::Diff(_)) {
+            return;
+        }
+        let view_id = self.next_operation();
+        let (restored, needs_selected, has_pending) = {
+            let Overlay::Diff(diff) = &mut self.overlay else {
+                return;
+            };
+            diff.park_active_tab();
+            if diff.restore_cached_tab(mode, view_id) {
+                let needs_selected = diff.rows.is_empty() && diff.current().is_some();
+                let has_pending = !diff.pending.is_empty();
+                (true, needs_selected, has_pending)
+            } else {
+                diff.mode = mode;
+                diff.location = DiffLocation::All;
+                diff.workspace = None;
+                diff.workspace_warning = None;
+                diff.files.clear();
+                diff.visible.clear();
+                diff.filter.clear();
+                diff.selected = 0;
+                diff.scroll = 0;
+                diff.focus = crate::ui::views::split::PaneFocus::List;
+                diff.detail_open = false;
+                diff.view_id = view_id;
+                diff.loaded = false;
+                diff.row_cache.clear();
+                diff.in_flight = None;
+                diff.pending.clear();
+                diff.set_rows(Vec::new());
+                diff.status = format!("Loading {}…", mode.description());
+                (false, false, false)
+            }
+        };
+        if restored {
+            if needs_selected {
+                self.load_selected_diff();
+            }
+            if has_pending {
+                self.measure_next_diff_row();
+            }
+            return;
+        }
         self.spawn_for(epoch, async move {
             SessionOp::ChangeFiles(
                 view_id,
@@ -453,6 +699,8 @@ impl App {
         };
         // Workspace change references describe Git status, not content versions;
         // refresh the counts and hunks even when those references are unchanged.
+        diff.loaded = true;
+        diff.row_cache.clear();
         diff.workspace = list.workspace;
         diff.workspace_warning = list.workspace_warning;
         if !diff.has_location_tabs() {
@@ -496,8 +744,8 @@ impl App {
         self.read_diff(query, refs);
     }
 
-    /// Reads the selected file's records; for an unmeasured file this read is
-    /// its measurement too.
+    /// Reads the selected file's records; serves directly from the in-memory
+    /// per-tab cache when already loaded, otherwise fetches and measures it.
     pub(super) fn load_selected_diff(&mut self) {
         let Overlay::Diff(diff) = &mut self.overlay else {
             return;
@@ -505,9 +753,15 @@ impl App {
         let Some(file) = diff.current().filter(|file| !file.change_refs.is_empty()) else {
             return;
         };
+        let path = file.path.clone();
+        if let Some(cached) = diff.row_cache.get(&path).cloned() {
+            diff.set_rows(cached.rows);
+            diff.status = cached.status;
+            return;
+        }
         let query = DiffQuery {
             view_id: diff.view_id,
-            path: file.path.clone(),
+            path,
         };
         if diff.in_flight.as_ref() == Some(&query) {
             return;
@@ -553,7 +807,16 @@ impl App {
                     file.lines = Some((added, removed));
                     file.failed = false;
                 }
-                if shown {
+                let approx_lines: usize = pages
+                    .iter()
+                    .flat_map(|page| &page.hunks)
+                    .map(|hunk| hunk.lines.len())
+                    .sum();
+                let should_cache = approx_lines <= MAX_CACHED_DIFF_ROWS
+                    && (shown
+                        || diff.row_cache.len() < MAX_CACHED_DIFF_FILES
+                        || diff.row_cache.contains_key(&query.path));
+                if shown || should_cache {
                     let tools: Vec<Option<String>> = pages
                         .iter()
                         .map(|page| {
@@ -570,13 +833,12 @@ impl App {
                             )
                         })
                         .collect();
-                    diff.set_rows(rows(&pages, &tools));
-                    diff.scroll = 0;
+                    let built_rows = rows(&pages, &tools);
                     // Records with equal before and after content have no hunks.
                     let unchanged = pages
                         .iter()
                         .all(|page| page.hunks.is_empty() && !page.binary);
-                    diff.status = if unchanged {
+                    let file_status = if unchanged {
                         "No line changes (content unchanged).".into()
                     } else if pages
                         .iter()
@@ -586,6 +848,21 @@ impl App {
                     } else {
                         String::new()
                     };
+                    if shown {
+                        if should_cache {
+                            diff.cache_file_diff(
+                                &query.path,
+                                built_rows.clone(),
+                                file_status.clone(),
+                                true,
+                            );
+                        }
+                        diff.set_rows(built_rows);
+                        diff.scroll = 0;
+                        diff.status = file_status;
+                    } else if should_cache {
+                        diff.cache_file_diff(&query.path, built_rows, file_status, false);
+                    }
                 }
             }
             Err(error) => {
@@ -878,10 +1155,12 @@ mod tests {
             "classification uses the current workspace"
         );
         diff.filter = "absent".into();
+        diff.refresh_visible();
         assert!(diff.matching_indices().is_empty());
         diff.filter.clear();
         diff.workspace = None;
         diff.location = DiffLocation::All;
+        diff.refresh_visible();
         assert!(!diff.has_location_tabs());
         assert!(!diff.set_location(DiffLocation::Outside));
         assert_eq!(diff.matching_indices(), [0, 1]);

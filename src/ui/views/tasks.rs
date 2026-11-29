@@ -178,9 +178,10 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         )
     };
 
+    let top = super::top_chrome_rows(area.height);
     let body = Rect {
-        y: area.y + 1,
-        height: area.height.saturating_sub(2),
+        y: area.y + top,
+        height: area.height.saturating_sub(top + 1),
         ..area
     };
     let hints: Vec<(&str, &str)> = match focus {
@@ -234,12 +235,14 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             frame,
             list_area,
             styles,
-            &list_rows,
-            &filter,
-            selected,
-            total,
-            needs_more,
-            focus == TaskFocus::List,
+            &ListView {
+                items: &list_rows,
+                filter: &filter,
+                selected,
+                total,
+                has_more: needs_more,
+                focused: focus == TaskFocus::List,
+            },
         );
     }
 
@@ -553,18 +556,24 @@ struct ListRow {
     is_failed: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_list(
-    frame: &mut Frame,
-    area: Rect,
-    styles: Styles,
-    items: &[ListRow],
-    filter: &str,
+struct ListView<'a> {
+    items: &'a [ListRow],
+    filter: &'a str,
     selected: Option<usize>,
     total: usize,
     has_more: bool,
     focused: bool,
-) -> usize {
+}
+
+fn render_list(frame: &mut Frame, area: Rect, styles: Styles, list: &ListView<'_>) -> usize {
+    let ListView {
+        items,
+        filter,
+        selected,
+        total,
+        has_more,
+        focused,
+    } = *list;
     let placeholder = if focused {
         "type to filter tasks…"
     } else {

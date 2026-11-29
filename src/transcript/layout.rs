@@ -153,6 +153,9 @@ pub struct Viewport {
     pub width: u16,
     /// Screen cell of layout row 0, column 0.
     pub origin: (u16, u16),
+    /// Screen column of the vertical scrollbar (sits in the right outer margin
+    /// on the main transcript so it never overlaps card surfaces).
+    pub scrollbar_x: u16,
 }
 
 impl Viewport {
@@ -884,6 +887,7 @@ mod tests {
             height: 4,
             width: 40,
             origin: (0, 10),
+            scrollbar_x: 39,
         };
         assert_eq!(layout.hit(5, 10), Some((0, 1)));
         assert_eq!(layout.hit(5, 11), None, "the separator belongs to no row");
@@ -925,6 +929,7 @@ mod tests {
             height: 4,
             width: 40,
             origin: (0, 10),
+            scrollbar_x: 39,
         };
         assert_eq!(layout.hit(5, 10), Some((1, 0)));
         assert_eq!(layout.hit(5, 11), None);

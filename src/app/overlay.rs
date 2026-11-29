@@ -76,7 +76,7 @@ pub enum Overlay {
     /// The inline Host file browser; its filter never edits the draft.
     Files {
         selected: usize,
-        browser: super::files::FileBrowser,
+        browser: Box<super::files::FileBrowser>,
     },
     Context {
         scroll: usize,
@@ -123,7 +123,6 @@ impl Overlay {
         matches!(
             self,
             Self::Diff(_)
-                | Self::Tree(_)
                 | Self::Delegations { .. }
                 | Self::Help { .. }
                 | Self::Error { .. }
@@ -150,7 +149,7 @@ pub enum Panel {
     SessionInfo,
     Help,
     Error,
-    Diff(super::diff::DiffMode),
+    Diff,
     Find,
 }
 
@@ -452,7 +451,7 @@ pub fn matching_async_tasks<'a>(
 impl Panel {
     /// Whether the panel reads a session, so a draft has nothing to show in it.
     fn needs_session(&self) -> bool {
-        matches!(self, Self::Context | Self::SessionInfo | Self::Diff(_))
+        matches!(self, Self::Context | Self::SessionInfo | Self::Diff)
     }
 }
 
@@ -536,6 +535,128 @@ pub fn matching_sessions<'a>(
         .collect()
 }
 
+/// Orders top-level and forked sessions as a DFS forest grouped by `tree_parent`.
+/// Each root family and sibling group is sorted by the most recent activity in
+/// its subtree so working inside a forked child keeps its family at the top.
+/// Missing parents and defensive cycles promote cleanly to top-level roots.
+pub(crate) fn order_session_tree<'a>(sessions: &[&'a SessionSummary]) -> Vec<&'a SessionSummary> {
+    let n = sessions.len();
+    if n <= 1 {
+        return sessions.to_vec();
+    }
+    let index_by_ref: HashMap<(&AgentId, &SessionId), usize> = sessions
+        .iter()
+        .enumerate()
+        .map(|(i, s)| ((&s.agent_id, &s.id), i))
+        .collect();
+
+    let mut parent_of: Vec<Option<usize>> = vec![None; n];
+    for (i, s) in sessions.iter().enumerate() {
+        let Some(parent_ref) = &s.tree_parent else {
+            continue;
+        };
+        let Some(&p) = index_by_ref.get(&(&parent_ref.agent_id, &parent_ref.session_id)) else {
+            continue;
+        };
+        if p == i {
+            continue;
+        }
+        parent_of[i] = Some(p);
+    }
+
+    // Break any defensive cycle by detaching the back-edge into a root.
+    let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
+    for start in 0..n {
+        if state[start] != 0 {
+            continue;
+        }
+        let mut cur = start;
+        let mut chain = Vec::new();
+        while state[cur] == 0 {
+            state[cur] = 1;
+            chain.push(cur);
+            if let Some(p) = parent_of[cur] {
+                if state[p] == 1 {
+                    parent_of[cur] = None;
+                    break;
+                }
+                cur = p;
+            } else {
+                break;
+            }
+        }
+        for node in chain {
+            state[node] = 2;
+        }
+    }
+
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut roots = Vec::new();
+    for (i, parent) in parent_of.iter().enumerate() {
+        match parent {
+            Some(p) => children[*p].push(i),
+            None => roots.push(i),
+        }
+    }
+
+    let mut subtree_activity: Vec<Option<minicore_host_protocol::Timestamp>> = vec![None; n];
+    fn compute_activity(
+        i: usize,
+        sessions: &[&SessionSummary],
+        children: &[Vec<usize>],
+        memo: &mut [Option<minicore_host_protocol::Timestamp>],
+    ) -> minicore_host_protocol::Timestamp {
+        if let Some(ts) = memo[i] {
+            return ts;
+        }
+        let mut best = sessions[i].last_activity_at;
+        for &c in &children[i] {
+            let child_ts = compute_activity(c, sessions, children, memo);
+            if child_ts > best {
+                best = child_ts;
+            }
+        }
+        memo[i] = Some(best);
+        best
+    }
+    for i in 0..n {
+        compute_activity(i, sessions, &children, &mut subtree_activity);
+    }
+
+    let cmp = |&a: &usize, &b: &usize| {
+        subtree_activity[b]
+            .cmp(&subtree_activity[a])
+            .then_with(|| {
+                sessions[b]
+                    .last_activity_at
+                    .cmp(&sessions[a].last_activity_at)
+            })
+            .then_with(|| sessions[a].agent_id.cmp(&sessions[b].agent_id))
+            .then_with(|| sessions[a].id.cmp(&sessions[b].id))
+    };
+    roots.sort_by(cmp);
+    for list in &mut children {
+        list.sort_by(cmp);
+    }
+
+    let mut out = Vec::with_capacity(n);
+    fn emit<'a>(
+        i: usize,
+        sessions: &[&'a SessionSummary],
+        children: &[Vec<usize>],
+        out: &mut Vec<&'a SessionSummary>,
+    ) {
+        out.push(sessions[i]);
+        for &c in &children[i] {
+            emit(c, sessions, children, out);
+        }
+    }
+    for r in roots {
+        emit(r, sessions, &children, &mut out);
+    }
+    out
+}
+
 impl App {
     /// Native Agent catalogs are the sole owner of Session summaries.
     pub fn sessions(&self) -> impl Iterator<Item = &SessionSummary> {
@@ -571,17 +692,17 @@ impl App {
     }
 
     pub(super) fn session_order(&self) -> Vec<&SessionSummary> {
-        let mut rows = self
+        let mut sessions = self
             .sessions()
             .filter(|info| info.delegated_by.is_none())
             .collect::<Vec<_>>();
-        rows.sort_by(|a, b| {
+        sessions.sort_by(|a, b| {
             b.last_activity_at
                 .cmp(&a.last_activity_at)
                 .then_with(|| a.agent_id.cmp(&b.agent_id))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        rows
+        order_session_tree(&sessions)
     }
 
     /// The row the open sessions picker has selected.
@@ -686,7 +807,9 @@ impl App {
                 scroll: 0,
                 visible_rows: 0,
             },
-            Panel::Diff(mode) => Overlay::Diff(Box::new(self.open_diff(mode))),
+            Panel::Diff => {
+                Overlay::Diff(Box::new(self.open_diff(super::diff::DiffMode::Workspace)))
+            }
             Panel::Find => Overlay::Find {
                 query: String::new(),
                 matches: Vec::new(),

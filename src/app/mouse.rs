@@ -334,7 +334,7 @@ impl App {
     fn scrollbar_thumb(&self, (column, row): (u16, u16)) -> Option<(usize, usize)> {
         let viewport = self.layout.viewport;
         let area = viewport.area();
-        let on_bar = column + 1 == area.right() && row >= area.y && row < area.bottom();
+        let on_bar = column == viewport.scrollbar_x && row >= area.y && row < area.bottom();
         on_bar
             .then(|| scrollbar::thumb(viewport.height, self.layout.total_rows(), viewport.top))
             .flatten()
@@ -490,7 +490,7 @@ impl App {
                 changes: Some(changes),
                 ..
             }) if !changes.is_empty() => {
-                self.open_panel(Panel::Diff(super::diff::DiffMode::Workspace));
+                self.open_panel(Panel::Diff);
                 return true;
             }
             _ => {}
@@ -597,6 +597,15 @@ impl App {
         let Overlay::Diff(diff) = &mut self.overlay else {
             return false;
         };
+        if let Some((_, mode)) = diff
+            .mode_tabs
+            .iter()
+            .find(|(area, _)| area.contains((column, row).into()))
+        {
+            let mode = *mode;
+            self.select_diff_mode(mode);
+            return true;
+        }
         if let Some((_, location)) = diff
             .tabs
             .iter()

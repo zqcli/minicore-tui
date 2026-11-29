@@ -25,6 +25,10 @@ pub fn max_rows(height: u16) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Editor {
     Live,
+    /// Session is running or compacting; enter steers, alt+enter queues a follow-up.
+    LiveBusy,
+    /// Session queue is paused; enter resumes or sends a draft.
+    LivePaused,
     /// A full-screen view owns the keys.
     View,
     /// The `Ctrl+B` child message composer when the task list or detail has focus.
@@ -34,10 +38,12 @@ pub enum Editor {
 }
 
 impl Editor {
-    /// Shown dim in place of an empty draft.
+    /// Shown faint in place of an empty draft.
     fn placeholder(self) -> Option<&'static str> {
         match self {
-            Self::Live => None,
+            Self::Live => Some("Message… · / commands · @ files"),
+            Self::LiveBusy => Some("Steer… · alt+enter follow-up"),
+            Self::LivePaused => Some("Session paused · enter resumes or type to send"),
             Self::View => Some("view open · esc back"),
             Self::TaskInactive => Some("enter or click here to message this agent…"),
             Self::Closed => Some("session closed · /new starts a new one"),
@@ -134,7 +140,9 @@ fn visible_end(text: &str, range: &Range<usize>, limit: usize) -> usize {
 }
 
 fn geometry(composer: &Composer, width: u16, max_rows: usize) -> Geometry {
-    let limit = usize::from(width).max(3) - 2;
+    // Column 0 is the rail `▎`, column 1 is left padding, and the last column
+    // is right padding so editor text aligns with the global 2-column grid.
+    let limit = usize::from(width).max(4) - 3;
     let shown = Shown::new(composer);
     let caret = shown.display(composer.cursor());
     let mut shape = shown.text.clone().into_bytes();
@@ -201,7 +209,7 @@ pub fn hit_test_row(
         (g.top as isize + row - g.blank as isize).clamp(0, g.rows.len() as isize - 1) as usize;
     let range = &g.rows[index];
     let text = &g.shown.text[range.start..visible_end(&g.shown.text, range, g.limit)];
-    let column = usize::from(column.saturating_sub(1)).min(g.limit);
+    let column = usize::from(column.saturating_sub(2)).min(g.limit);
     let mut used = 0;
     let mut display = range.start + text.len();
     for (at, grapheme) in text.grapheme_indices(true) {
@@ -287,7 +295,7 @@ pub fn render(
             styles.faint(),
         )]];
     }
-    let width = usize::from(width).max(3);
+    let width = usize::from(width).max(4);
     let mut lines: Vec<_> = (0..g.blank)
         .map(|_| row(Vec::new(), width, styles))
         .collect();
@@ -300,22 +308,25 @@ pub fn render(
     }
     let cursor = (
         (g.blank + g.cursor.0 - g.top) as u16,
-        (1 + g.cursor.1) as u16,
+        (2 + g.cursor.1) as u16,
     );
     (lines, cursor)
 }
 
-/// One editor row exactly `width` cells wide: the rail, then `spans` on the
-/// composer tint up to the last column.
+/// One editor row exactly `width` cells wide: the rail, 1-cell inner pad, then
+/// `spans` on the composer tint up to the last column.
 pub fn row(spans: Vec<Span<'static>>, width: usize, styles: Styles) -> Line<'static> {
     let used: usize = spans.iter().map(|span| wrap::width(&span.content)).sum();
-    let mut out = vec![Span::styled("▎", styles.user_rail())];
+    let mut out = vec![
+        Span::styled("▎", styles.user_rail()),
+        Span::styled(" ", styles.composer()),
+    ];
     out.extend(spans.into_iter().map(|span| {
         let style = styles.composer().patch(span.style);
         span.style(style)
     }));
     out.push(Span::styled(
-        " ".repeat(width.saturating_sub(1 + used)),
+        " ".repeat(width.saturating_sub(2 + used)),
         styles.composer(),
     ));
     Line::from(out)
@@ -388,7 +399,7 @@ mod tests {
         let payload = big_paste(12);
         c.insert(&payload);
         let (_, caret) = render(&c, styles(), 60, 12, Editor::Live);
-        assert_eq!(hit_test_row(&c, 60, 12, caret.0 as isize, 6), 4);
+        assert_eq!(hit_test_row(&c, 60, 12, caret.0 as isize, 7), 4);
         assert_eq!(
             hit_test_row(&c, 60, 12, caret.0 as isize, caret.1 - 1),
             c.text().len()
@@ -439,19 +450,19 @@ mod tests {
     #[test]
     fn the_cursor_keeps_its_cell_after_sanitizing() {
         let (_, plain) = drawn(&typed("ab"), 40);
-        assert_eq!(plain, (1, 3), "second row; the rail plus two cells");
+        assert_eq!(plain, (1, 4), "second row; rail, pad and two cells");
 
         // A tab shows as four cells, so the caret after it moves by four.
         let mut tabbed = typed("ab\tc");
         tabbed.move_left();
         let (_, caret) = drawn(&tabbed, 40);
-        assert_eq!(caret, (1, 7), "the rail, ab and the tab's four cells");
+        assert_eq!(caret, (1, 8), "rail, pad, ab and the tab's four cells");
 
         // An escape sequence collapses to one picture glyph; the caret after it
         // counts the visible cell, not the eight source bytes.
         let (rows, escaped) = drawn(&typed("a\u{1b}[31mb"), 40);
-        assert_eq!(escaped, (1, 3), "the escape takes no cell");
-        assert_eq!(rows[1], "▎ab", "the escape is dropped, not painted");
+        assert_eq!(escaped, (1, 4), "the escape takes no cell");
+        assert_eq!(rows[1], "▎ ab", "the escape is dropped, not painted");
     }
 
     #[test]
@@ -466,8 +477,8 @@ mod tests {
         let mut c = composer("see ");
         c.insert(&big_paste(12));
         let (rows, cursor) = drawn(&c, 60);
-        assert_eq!(rows[1], "▎see [paste #1 +12 lines]", "{rows:?}");
-        assert_eq!(cursor, (1, 1 + "see [paste #1 +12 lines]".len() as u16));
+        assert_eq!(rows[1], "▎ see [paste #1 +12 lines]", "{rows:?}");
+        assert_eq!(cursor, (1, 2 + "see [paste #1 +12 lines]".len() as u16));
         let (lines, _) = render(&c, styles(), 60, 12, Editor::Live);
         let chip = lines[1]
             .spans
@@ -482,47 +493,57 @@ mod tests {
         let mut c = composer("head ");
         c.insert("one\ntwo\nthree");
         let (rows, cursor) = drawn(&c, 40);
-        assert_eq!(rows[..3], ["▎head one", "▎two", "▎three"]);
-        assert_eq!(cursor, (2, 6));
+        assert_eq!(rows[..3], ["▎ head one", "▎ two", "▎ three"]);
+        assert_eq!(cursor, (2, 7));
     }
 
     #[test]
-    fn the_editor_pads_short_drafts_and_starts_text_after_the_rail() {
+    fn the_editor_pads_short_drafts_and_starts_text_on_column_two() {
         let (rows, cursor) = drawn(&Composer::new(), 50);
         assert_eq!(rows.len(), MIN_ROWS);
-        assert!(rows.iter().all(|row| row == "▎"), "no empty-draft hint");
-        assert_eq!(cursor, (1, 1), "the cursor sits on the second row");
+        assert_eq!(rows[0], "▎");
+        assert_eq!(rows[1], "▎ Message… · / commands · @ files");
+        assert_eq!(cursor, (1, 2), "the cursor sits on column 2 of row 1");
         let (lines, _) = render(&Composer::new(), styles(), 50, 12, Editor::Live);
         assert!(lines.iter().all(|line| line.width() == 50), "full rows");
     }
 
     #[test]
-    fn an_empty_editor_has_no_hint_at_any_width() {
-        for width in [3, 8, 30, 80] {
+    fn an_empty_editor_shows_contextual_placeholder_within_any_width() {
+        for width in [4, 8, 30, 80] {
             let (rows, cursor) = drawn(&Composer::new(), width);
-            assert!(rows.iter().all(|row| row == "▎"), "{width}: {rows:?}");
-            assert_eq!(cursor, (1, 1), "{width}: empty-draft caret");
+            assert_eq!(rows.len(), MIN_ROWS, "{width}: {rows:?}");
+            assert_eq!(cursor, (1, 2), "{width}: empty-draft caret");
+            assert!(
+                rows.iter()
+                    .all(|row| wrap::width(row) <= usize::from(width)),
+                "{width}: {rows:?}"
+            );
         }
+        let (busy, _) = render(&Composer::new(), styles(), 50, 12, Editor::LiveBusy);
+        assert!(busy[1].to_string().contains("Steer…"));
+        let (paused, _) = render(&Composer::new(), styles(), 60, 12, Editor::LivePaused);
+        assert!(paused[1].to_string().contains("Session paused"));
     }
 
     #[test]
-    fn clearing_a_draft_leaves_the_editor_blank() {
+    fn clearing_a_draft_restores_the_contextual_placeholder() {
         let mut c = composer("hello 中文");
         let (rows, _) = drawn(&c, 50);
-        assert_eq!(rows[1], "▎hello 中文");
+        assert_eq!(rows[1], "▎ hello 中文");
 
         c.set_text("");
         let (rows, cursor) = drawn(&c, 50);
-        assert!(rows.iter().all(|row| row == "▎"), "{rows:?}");
-        assert_eq!(cursor, (1, 1));
+        assert_eq!(rows[1], "▎ Message… · / commands · @ files", "{rows:?}");
+        assert_eq!(cursor, (1, 2));
     }
 
     #[test]
     fn a_draft_wraps_by_word_and_the_cursor_follows_the_wrapped_word() {
         // The cursor never sits on the row a word left when it wrapped.
-        let (rows, cursor) = drawn(&composer("hello wonderful"), 14);
-        assert_eq!(rows[1..3], ["▎hello", "▎wonderful"]);
-        assert_eq!(cursor, (2, 10));
+        let (rows, cursor) = drawn(&composer("hello wonderful"), 15);
+        assert_eq!(rows[1..3], ["▎ hello", "▎ wonderful"]);
+        assert_eq!(cursor, (2, 11));
     }
 
     #[test]
@@ -531,14 +552,14 @@ mod tests {
         let mut c = composer(&lines.join("\n"));
         let (rows, cursor) = drawn(&c, 40);
         assert_eq!(rows.len(), 12, "capped");
-        assert_eq!(rows[11], "▎line 19");
+        assert_eq!(rows[11], "▎ line 19");
         assert_eq!(cursor.0, 11, "typing at the end keeps the last row");
         for _ in 0..5 {
             c.move_up();
         }
         let (rows, cursor) = drawn(&c, 40);
         assert_eq!(
-            rows[11], "▎line 19",
+            rows[11], "▎ line 19",
             "moving inside the window does not scroll"
         );
         assert_eq!(cursor.0, 6);
@@ -546,7 +567,7 @@ mod tests {
             c.move_up();
         }
         let (rows, cursor) = drawn(&c, 40);
-        assert_eq!((rows[0].as_str(), cursor.0), ("▎line 4", 0));
+        assert_eq!((rows[0].as_str(), cursor.0), ("▎ line 4", 0));
     }
 
     #[test]

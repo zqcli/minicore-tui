@@ -1,10 +1,10 @@
- ✓ bash   cargo test --lib                                       4.2s
 
-   completed in 12s · 2 requests · 1 tool round · 2 files changed (+4…
+ ✓ bash   cargo test --lib                                      4.2s
+
+   completed in 12s · 1 tool round · 2 files changed (+40 −7) · /diff
 
  ▎
- ▎ Now stream a longer answer.
- ▎ 21:41 · 10/20/2026
+ ▎ Now stream a longer answer.                    21:41 · 10/20/2026
  ▎
 
  ∴ I should explain the anchor rule first, then show it.
@@ -14,7 +14,7 @@
    returns to following.
 
  ▎
+ ▎ Message… · / commands · @ files
  ▎
  ▎
- ▎
- ▸ minicore-tui · gpt-6-luna/max · ask · Cache the parser
+ ◆ minicore-tui · gpt-6-luna/max · ask · Cache the parser

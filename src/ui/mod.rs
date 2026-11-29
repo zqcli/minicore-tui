@@ -47,21 +47,40 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     }
     let styles = app.styles;
     // The transcript keeps a row and the footer its own; the rows above the
-    // slot give way first. Inline completion popups (`/` and `@`) float right
-    // above the pinned composer while keeping the Activity Line visible above them.
+    // slot give way first. Read-only full-screen views hide the inactive
+    // composer so the entire viewport above the footer belongs to the view.
+    // Inline completion popups (`/` and `@`) float right above the pinned
+    // composer while keeping the Activity Line visible above them.
+    let read_only_view =
+        app.overlay.is_view() && !matches!(app.overlay, Overlay::Delegations { .. });
     let room = area.height.saturating_sub(2);
     let sheet = sheets::sheet(app, styles).filter(|_| !app.overlay.is_view());
     let completion = sheets::completion_sheet(app, styles);
-    let dock = status::dock(app, styles, area.width.saturating_sub(1), area.height);
-    let slot = sheet
-        .as_ref()
-        .map_or(dock.editor.len() as u16, panel::Sheet::height)
-        .min(room);
-    let popup = completion
-        .as_ref()
-        .map_or(0, panel::Sheet::height)
-        .min(room.saturating_sub(slot));
-    let above = (dock.above.len() as u16).min(room.saturating_sub(slot + popup));
+    let inner_width = gutter(area).width;
+    let dock = status::dock(app, styles, inner_width, area.height);
+    let slot = if read_only_view {
+        0
+    } else if let Overlay::Tree(tree) = &app.overlay {
+        views::tree::sheet_height(tree, room, area.height)
+    } else {
+        sheet
+            .as_ref()
+            .map_or(dock.editor.len() as u16, panel::Sheet::height)
+            .min(room)
+    };
+    let popup = if read_only_view {
+        0
+    } else {
+        completion
+            .as_ref()
+            .map_or(0, panel::Sheet::height)
+            .min(room.saturating_sub(slot))
+    };
+    let above = if read_only_view {
+        0
+    } else {
+        (dock.above.len() as u16).min(room.saturating_sub(slot + popup))
+    };
     let footer = area.height.min(1);
     let main = Rect {
         height: area.height - above - popup - slot - footer,
@@ -105,6 +124,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
         app.sheet_hit = panel::render_hit(frame, slot_area, styles, &sheet);
         return None;
     }
+    if let Overlay::Tree(tree) = &mut app.overlay {
+        views::tree::render(frame, slot_area, styles, tree);
+        return None;
+    }
     draw_rows(frame, slot_area, &dock.editor);
     // The command list edits the composer; the file browser has its own filter.
     // Ctrl+B can focus its child reply box.
@@ -142,13 +165,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     None
 }
 
-/// `area` without the left gutter column, which the dock never paints.
-fn gutter(area: Rect) -> Rect {
-    let inset = area.width.min(1);
-    Rect {
-        x: area.x + inset,
-        width: area.width - inset,
-        ..area
+/// `area` inset symmetrically by 1 column on the left and 1 column on the
+/// right so dock, sheets, views and footer align with the transcript content
+/// band while leaving the rightmost column to the scrollbar.
+pub(super) fn gutter(area: Rect) -> Rect {
+    if area.width >= 20 {
+        Rect {
+            x: area.x + 1,
+            width: area.width - 2,
+            ..area
+        }
+    } else {
+        let inset = area.width.min(1);
+        Rect {
+            x: area.x + inset,
+            width: area.width - inset,
+            ..area
+        }
     }
 }
 

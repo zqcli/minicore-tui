@@ -1,0 +1,340 @@
+//! Host-level state events, subscription baselines, snapshot application, and
+//! catalog lifecycle projection.
+
+use minicore_host_core::*;
+use minicore_host_protocol::*;
+
+use super::{session_snapshot, source_is_canonical};
+use crate::app::{App, NoticeLevel, Overlay, Scroll, session};
+
+impl App {
+    pub(in crate::app) fn on_host_state(&mut self, event: StateEvent) {
+        match event {
+            StateEvent::Host {
+                host_id,
+                host_incarnation,
+                data,
+            } => {
+                let initial = self.client.initial_info();
+                if host_id != initial.host_id || host_incarnation != initial.host_incarnation {
+                    return;
+                }
+                if let Some(fault) = &data.shutdown_fault {
+                    self.error(fault);
+                }
+                self.host_state = Some(data);
+            }
+            StateEvent::Session { source, data } => {
+                let initial = self.client.initial_info();
+                if source.host_id != initial.host_id
+                    || source.host_incarnation != initial.host_incarnation
+                {
+                    return;
+                }
+                let target = SessionRef {
+                    agent_id: source.agent_id.clone(),
+                    session_id: source.session_id.clone(),
+                };
+                let snapshot = session_snapshot(source, data);
+                if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
+                    self.apply_snapshot(epoch, snapshot);
+                } else {
+                    let old_catalog = self.pending_states.get(&target).map(catalog_facts);
+                    let changed = match self.pending_states.get_mut(&target) {
+                        Some(current) => session::merge_snapshot(current, snapshot),
+                        None => {
+                            self.pending_states.insert(target.clone(), snapshot);
+                            true
+                        }
+                    };
+                    if changed {
+                        let snapshot = self.pending_states[&target].clone();
+                        self.project_catalog_state(&snapshot);
+                        if old_catalog.as_ref() != Some(&catalog_facts(&snapshot))
+                            || !self.sessions().any(|session| {
+                                session.agent_id == target.agent_id
+                                    && session.id == target.session_id
+                            })
+                        {
+                            self.refresh_catalogs();
+                        }
+                    }
+                }
+            }
+            StateEvent::Turn { ref source, .. } => {
+                let target = SessionRef {
+                    agent_id: source.session.agent_id.clone(),
+                    session_id: source.session.session_id.clone(),
+                };
+                if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
+                    self.on_session_event(epoch, ObservationEvent::State(event));
+                }
+            }
+            StateEvent::Toolcall { ref source, .. } => {
+                let target = SessionRef {
+                    agent_id: source.turn.session.agent_id.clone(),
+                    session_id: source.turn.session.session_id.clone(),
+                };
+                if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
+                    self.on_session_event(epoch, ObservationEvent::State(event));
+                }
+            }
+        }
+    }
+
+    pub(in crate::app) fn install_baseline(
+        &mut self,
+        epoch: u64,
+        baseline: SubscribeResult<StateEvent>,
+    ) {
+        self.session_mut(epoch).observation_error = None;
+        for state in baseline.initial_states {
+            self.on_session_event(epoch, ObservationEvent::State(state));
+        }
+        for position in baseline.output_positions {
+            if !self.output_source_matches(epoch, &position.source) {
+                continue;
+            }
+            if self.session_mut(epoch).closed_outputs.iter().any(|closed| {
+                closed.source == position.source
+                    && closed.channel == position.channel
+                    && closed.end >= position.end
+            }) {
+                continue;
+            }
+            let final_position = source_is_canonical(self.session_mut(epoch), &position.source);
+            let index = self.output_index(epoch, &position.source, &position.channel);
+            let output = &mut self.session_mut(epoch).outputs[index];
+            output.fixed_final |= final_position;
+            output.failed = false;
+            output.buffer.position(&position);
+        }
+        self.advance_outputs(epoch);
+    }
+
+    pub(in crate::app) fn apply_snapshot(&mut self, epoch: u64, snapshot: SessionSnapshot) {
+        let old_catalog = self
+            .resident
+            .get(epoch)
+            .map(|session| catalog_facts(&session.state));
+        let old_revision = self
+            .resident
+            .get(epoch)
+            .map(|session| session.state.data.controller_revision);
+        let previous_interaction = self
+            .resident
+            .get(epoch)
+            .and_then(|session| session.interaction.as_ref())
+            .map(|pending| pending.data.interaction_id.clone());
+        let previous_compaction = self
+            .resident
+            .get(epoch)
+            .and_then(|session| session.state.data.compaction.as_ref())
+            .map(|activity| serde_json::to_value(activity).expect("native compaction serializes"));
+        if !self.session_mut(epoch).apply_state(snapshot) {
+            return;
+        }
+        let snapshot = self.session_mut(epoch).state.clone();
+        self.project_catalog_state(&snapshot);
+        if old_catalog.as_ref() != Some(&catalog_facts(&snapshot)) {
+            self.refresh_catalogs();
+        }
+        if old_revision != Some(snapshot.data.controller_revision) {
+            self.refresh_inputs(epoch);
+            self.refresh_context_for(epoch);
+        }
+        let current_interaction = self
+            .session_mut(epoch)
+            .interaction
+            .as_ref()
+            .map(|pending| pending.data.interaction_id.clone());
+        if current_interaction.is_some()
+            && current_interaction != previous_interaction
+            && !self.resident.is_current(epoch)
+        {
+            self.background_approval(epoch);
+        }
+        let compaction =
+            snapshot.data.compaction.as_ref().map(|activity| {
+                serde_json::to_value(activity).expect("native compaction serializes")
+            });
+        if compaction != previous_compaction {
+            self.refresh_history(epoch);
+            self.refresh_context_for(epoch);
+            if let Some(activity) = &snapshot.data.compaction
+                && let CompactionState::Finished {
+                    result: CompactionOutcome::Failed { fault },
+                } = &activity.state
+            {
+                let target = self.session_mut(epoch).address();
+                self.with_notice_for(&target, |app| {
+                    app.notice(NoticeLevel::Error, format!("Compaction failed: {fault}"));
+                });
+            }
+        }
+        if let Some(result) = snapshot.data.last_result
+            && result.session_id == self.session_mut(epoch).info.id
+            && !self.session_mut(epoch).completed.contains(&result.turn_id)
+        {
+            self.read_turn(epoch, result.turn_id);
+        }
+    }
+
+    pub(in crate::app) fn project_catalog_state(&mut self, snapshot: &SessionSnapshot) {
+        if snapshot
+            .data
+            .deletion
+            .as_ref()
+            .is_some_and(|deletion| deletion.data.removed())
+        {
+            let keep = |row: &SessionSummary| {
+                row.agent_id != snapshot.agent_id || row.id != snapshot.session_id
+            };
+            for agent in &mut self.agents {
+                agent.sessions.retain(keep);
+            }
+            if let Overlay::Sessions {
+                rows,
+                selected,
+                renaming,
+                ..
+            } = &mut self.overlay
+            {
+                rows.retain(|row| {
+                    row.agent_id != snapshot.agent_id || row.session_id != snapshot.session_id
+                });
+                *selected = (*selected).min(rows.len().saturating_sub(1));
+                let target = SessionRef {
+                    agent_id: snapshot.agent_id.clone(),
+                    session_id: snapshot.session_id.clone(),
+                };
+                if renaming.as_ref().is_some_and(|(known, _)| known == &target) {
+                    *renaming = None;
+                }
+            }
+            return;
+        }
+        let apply = |row: &mut SessionSummary| {
+            if row.agent_id != snapshot.agent_id || row.id != snapshot.session_id {
+                return;
+            }
+            let state = &snapshot.data;
+            row.lifecycle = state.lifecycle;
+            row.scheduling = state.scheduling;
+            row.pause_reasons.clone_from(&state.pause_reasons);
+            row.residency = state.residency;
+            row.active_turn_id.clone_from(&state.active_turn_id);
+            row.next_step = state.next_step.len();
+            row.next_turn = state.next_turn.len();
+            row.pending_interactions = state.pending_interactions.len();
+            row.owned_work.clone_from(&state.owned_work);
+            row.block_reason.clone_from(&state.block_reason);
+            row.metadata_fault.clone_from(&state.metadata_fault);
+            row.end_reason.clone_from(&state.end_reason);
+            row.deletion = state
+                .deletion
+                .as_ref()
+                .map(|deletion| deletion.data.clone());
+        };
+        for agent in &mut self.agents {
+            for row in &mut agent.sessions {
+                apply(row);
+            }
+        }
+    }
+
+    /// Run after one complete message reduction, so a final baseline can finish
+    /// installing before its observation tasks and resident view are dropped.
+    pub(in crate::app) fn retire_removed_sessions(&mut self) {
+        let removed: Vec<_> = self
+            .resident
+            .iter()
+            .filter(|session| {
+                session
+                    .state
+                    .data
+                    .deletion
+                    .as_ref()
+                    .is_some_and(|deletion| deletion.data.removed())
+            })
+            .map(|session| (session.epoch, session.address(), session.state.clone()))
+            .collect();
+        for (epoch, target, snapshot) in removed {
+            let current = self.resident.is_current(epoch);
+            let session = self.session_mut(epoch);
+            let drafts = session
+                .draft
+                .take()
+                .into_iter()
+                .chain(std::mem::take(&mut session.returned));
+            let mut recovered = drafts.collect::<Vec<_>>().join("\n\n");
+            if current && !self.draft_text.is_empty() {
+                let neutral = std::mem::take(&mut self.draft_text);
+                recovered = if recovered.is_empty() {
+                    neutral
+                } else {
+                    format!("{neutral}\n\n{recovered}")
+                };
+            }
+            if !recovered.is_empty() {
+                if current || self.resident.current().is_none() {
+                    if !self.composer.is_empty() {
+                        recovered.insert_str(0, "\n\n");
+                    }
+                    self.composer
+                        .place_cursor(self.composer.text().len(), false);
+                    self.composer.insert(&recovered);
+                } else {
+                    if !self.draft_text.is_empty() {
+                        self.draft_text.push_str("\n\n");
+                    }
+                    self.draft_text.push_str(&recovered);
+                }
+            }
+            if current {
+                // The composer keeps its existing text, paste tokens, and undo
+                // history. Local sends remain in local_inputs with their
+                // original immutable target, independent of this view.
+                self.resident.select(None);
+                self.scroll = Scroll::Follow;
+                self.layout.clear();
+                self.selection = None;
+                if !matches!(
+                    self.overlay,
+                    Overlay::Unconfirmed { .. }
+                        | Overlay::Sessions { .. }
+                        | Overlay::Agents { .. }
+                        | Overlay::Help { .. }
+                        | Overlay::Error { .. }
+                ) {
+                    self.overlay = Overlay::None;
+                }
+            }
+            self.project_catalog_state(&snapshot);
+            self.pending_states.insert(target.clone(), snapshot);
+            self.resident.remove(&target);
+            self.notice(
+                NoticeLevel::Info,
+                format!("Session {} was removed", target.session_id),
+            );
+        }
+    }
+}
+
+fn catalog_facts(
+    snapshot: &SessionSnapshot,
+) -> (
+    SessionLifecycle,
+    Scheduling,
+    Vec<PauseReason>,
+    Option<SessionDeletionState>,
+    bool,
+) {
+    (
+        snapshot.data.lifecycle,
+        snapshot.data.scheduling,
+        snapshot.data.pause_reasons.clone(),
+        snapshot.data.deletion.clone(),
+        snapshot.data.metadata_saving,
+    )
+}

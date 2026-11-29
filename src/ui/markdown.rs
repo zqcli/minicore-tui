@@ -481,9 +481,9 @@ impl Builder<'_> {
     /// The style of inline text in the current block with every open marker applied.
     fn inline_style(&self) -> Style {
         let mut style = match self.heading {
-            Some(HeadingLevel::H1) => self.styles.heading().add_modifier(Modifier::UNDERLINED),
-            Some(HeadingLevel::H2) => self.styles.heading(),
-            Some(_) => self.styles.bold(),
+            Some(HeadingLevel::H1) => self.styles.heading(),
+            Some(HeadingLevel::H2) => self.styles.bold(),
+            Some(_) => self.styles.dim().add_modifier(Modifier::BOLD),
             None if self.quote > 0 => self.styles.dim().add_modifier(Modifier::ITALIC),
             None => self.base,
         };
@@ -551,7 +551,7 @@ impl Builder<'_> {
             if !indent.is_empty() {
                 first.push(Span::raw(indent));
             }
-            first.push(Span::styled(marker, self.styles.success()));
+            first.push(Span::styled(marker, self.styles.meta()));
         }
         (first, rest)
     }
@@ -600,26 +600,45 @@ impl Builder<'_> {
         let width = self.inner_width();
         let fence = self.styles.faint();
         let body = self.styles.code_block();
-        // The language names the block; the fences themselves are syntax.
+        let top_level = self.lists.is_empty() && self.quote == 0;
+        let rail = || {
+            if top_level {
+                chrome_span(Span::styled("│ ", fence))
+            } else {
+                Span::raw("  ")
+            }
+        };
+        // The language names the block; a light chrome rail frames top-level
+        // code blocks without ever appearing in copied selection text.
         let mut lines: Vec<Line<'static>> = (!code.lang.is_empty())
-            .then(|| Line::from(Span::styled(wrap::truncate(&code.lang, width), fence)))
+            .then(|| {
+                if top_level {
+                    Line::from(vec![
+                        chrome_span(Span::styled("│ ", fence)),
+                        chrome_span(Span::styled(
+                            wrap::truncate(&code.lang, width.saturating_sub(2)),
+                            fence,
+                        )),
+                    ])
+                } else {
+                    Line::from(Span::styled(wrap::truncate(&code.lang, width), fence))
+                }
+            })
             .into_iter()
             .collect();
         let text = code.text.strip_suffix('\n').unwrap_or(&code.text);
         for line in text.split('\n') {
             if line.is_empty() {
-                lines.push(Line::default());
+                lines.push(if top_level {
+                    Line::from(vec![chrome_span(Span::styled("│", fence))])
+                } else {
+                    Line::default()
+                });
                 continue;
             }
             for chunk in wrap::char_breaks(line, width.saturating_sub(2)) {
-                let inset = Span::raw("  ");
-                let inset = if self.lists.is_empty() && self.quote == 0 {
-                    chrome_span(inset)
-                } else {
-                    inset
-                };
                 lines.push(Line::from(vec![
-                    inset,
+                    rail(),
                     Span::styled(line[chunk].to_owned(), body),
                 ]));
             }
@@ -804,13 +823,13 @@ mod tests {
         );
         let lines = styled(source, 40);
         let heading = styles().heading();
+        assert_eq!(style_of(&lines, "One"), heading);
+        assert_eq!(style_of(&lines, "Two"), styles().bold());
+        // Deeper levels step down cleanly without noisy underlines.
         assert_eq!(
-            style_of(&lines, "One"),
-            heading.add_modifier(Modifier::UNDERLINED)
+            style_of(&lines, "Three"),
+            styles().dim().add_modifier(Modifier::BOLD)
         );
-        assert_eq!(style_of(&lines, "Two"), heading);
-        // Deeper levels are bold body text: no hashes, one step quieter.
-        assert_eq!(style_of(&lines, "Three"), styles().bold());
         assert!(heading.add_modifier.contains(Modifier::BOLD));
         assert_eq!(heading.fg, Some(Palette::dark().heading));
     }
@@ -873,8 +892,8 @@ mod tests {
         assert_eq!(plain("1. first\n2. second", 40), ["1. first", "2. second"]);
         assert_eq!(plain("3. three\n4. four", 40), ["3. three", "4. four"]);
         let lines = styled("- one\n\n1. first", 40);
-        assert_eq!(style_of(&lines, "- "), styles().success());
-        assert_eq!(style_of(&lines, "1. "), styles().success());
+        assert_eq!(style_of(&lines, "- "), styles().meta());
+        assert_eq!(style_of(&lines, "1. "), styles().meta());
     }
 
     #[test]
@@ -914,7 +933,7 @@ mod tests {
     fn task_boxes_replace_the_bullet() {
         let lines = styled("- [x] done\n- [ ] todo", 40);
         assert_eq!(plain("- [x] done\n- [ ] todo", 40), ["☑ done", "☐ todo"]);
-        assert_eq!(style_of(&lines, "☑ "), styles().success());
+        assert_eq!(style_of(&lines, "☑ "), styles().meta());
         assert_eq!(style_of(&lines, "done"), Style::default());
     }
 
@@ -959,9 +978,9 @@ mod tests {
     #[test]
     fn code_blocks_name_their_language_and_indent_the_body_without_fences() {
         let lines = plain("```rust\nfn main() {\n    body();\n}\n```", 40);
-        assert_eq!(lines, ["rust", "  fn main() {", "      body();", "  }"]);
+        assert_eq!(lines, ["│ rust", "│ fn main() {", "│     body();", "│ }"]);
         let rendered = styled("```py\nx = 1\n```", 40);
-        assert_eq!(style_of(&rendered, "py"), styles().faint());
+        assert_eq!(style_of(&rendered, "py").fg, styles().faint().fg);
         assert_eq!(style_of(&rendered, "x = 1"), styles().code_block());
         assert!(
             rendered
@@ -969,11 +988,11 @@ mod tests {
                 .flat_map(|line| line.spans.iter())
                 .all(|span| span.style.bg.is_none())
         );
-        assert_eq!(plain("```\na\n\nb\n```", 40), ["  a", "", "  b"]);
+        assert_eq!(plain("```\na\n\nb\n```", 40), ["│ a", "│", "│ b"]);
         assert_eq!(
             plain("```\nabcdefghij\n```", 8),
-            ["  abcdef", "  ghij"],
-            "long code lines break by cells and keep the indent"
+            ["│ abcdef", "│ ghij"],
+            "long code lines break by cells and keep the chrome rail"
         );
     }
 
@@ -1073,7 +1092,7 @@ mod tests {
                 "",
                 "─".repeat(20).as_str(),
                 "",
-                "  code",
+                "│ code",
                 "",
                 "┌───┐",
                 "│ a │",
@@ -1116,15 +1135,15 @@ mod tests {
             plain("Keep `**提示：**另有` literal.", 80),
             ["Keep **提示：**另有 literal."]
         );
-        assert_eq!(plain("```\n**提示：**另有\n```", 80), ["  **提示：**另有"]);
+        assert_eq!(plain("```\n**提示：**另有\n```", 80), ["│ **提示：**另有"]);
     }
 
     #[test]
     fn cjk_emphasis_does_not_leak_markers_into_indented_code() {
-        assert_eq!(plain("    **提示：**另有", 80), ["  **提示：**另有"]);
+        assert_eq!(plain("    **提示：**另有", 80), ["│ **提示：**另有"]);
         assert_eq!(
             plain("**提示：**正文\n\n    **提示：**代码", 80),
-            ["提示：正文", "", "  **提示：**代码"]
+            ["提示：正文", "", "│ **提示：**代码"]
         );
     }
 
@@ -1133,7 +1152,7 @@ mod tests {
         assert_eq!(plain("literal \u{E000}", 80), ["literal \u{E000}"]);
         assert_eq!(
             plain("    \u{E000} **提示：**代码", 80),
-            ["  \u{E000} **提示：**代码"]
+            ["│ \u{E000} **提示：**代码"]
         );
         assert_eq!(
             plain("`\u{E000} **提示：**代码`", 80),

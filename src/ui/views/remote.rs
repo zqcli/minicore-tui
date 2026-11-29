@@ -24,11 +24,13 @@ pub fn render(
             frame,
             area,
             styles,
-            "Remote",
-            &[("esc", "back")],
-            None,
-            &lines,
-            scroll,
+            super::page::Page {
+                title: "Remote",
+                hints: &[("esc", "back")],
+                filter: None,
+                lines: &lines,
+                scroll,
+            },
         )
         .0;
     };
@@ -61,7 +63,19 @@ pub fn render(
         ("r", "rotate key"),
         ("esc/q", "stop & return"),
     ];
-    super::page::render(frame, area, styles, &title, &hints, None, &lines, scroll).0
+    super::page::render(
+        frame,
+        area,
+        styles,
+        super::page::Page {
+            title: &title,
+            hints: &hints,
+            filter: None,
+            lines: &lines,
+            scroll,
+        },
+    )
+    .0
 }
 
 fn build_lines(
@@ -102,7 +116,7 @@ fn build_lines(
     }
 
     lines.push(Line::default());
-    lines.push(styled("Connection", styles.dim()));
+    lines.push(chrome::section_header("Connection", styles));
 
     let listening = if remote.tls {
         format!("{} · TLS", remote.listen_addr)
@@ -144,7 +158,7 @@ fn build_lines(
     lines.extend(chrome::kv_lines(&connection_facts, styles, width));
 
     lines.push(Line::default());
-    lines.push(styled("Live Host", styles.dim()));
+    lines.push(chrome::section_header("Live Host", styles));
 
     let (session_label, workspace_label, model_label) = match app.resident.current() {
         Some(session) => {
