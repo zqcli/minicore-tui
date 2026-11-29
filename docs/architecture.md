@@ -300,3 +300,25 @@ prove presentation only; they are not execution evidence.
 All build/check/test/documentation commands use `--locked`. CI runs the native
 platform paths on Linux, macOS and Windows and builds four distribution targets.
 See [AGENTS.md](../AGENTS.md) for the required commands and code rules.
+
+## Conversation branch views
+
+`app/tree.rs` reads a single `SessionClient::tree` page at a time: at most 50
+completed Turns / 100 user-and-assistant previews, initially near the selected
+anchor. Adjacent pages are requested only at a navigation boundary or by an
+explicit page key. The overlay owns its cancellable read and one cached page;
+there is no automatic full-history scan. The Host supplies chronological offsets,
+parent IDs and absolute depth. This is not a partial DFS: indentation and the
+selected row's parent label show ancestry without false neighbor connectors.
+Filtering applies only to the loaded page and updates cached visible indices;
+`ui/views/tree.rs` formats only the viewport. Direct `/duplicate` reads just the
+selected anchor, not the history picker.
+
+Tree selection and copying use `tree_select` and `fork_session`; the TUI neither
+rewrites stored messages nor replays tools. After confirmed selection it opens a
+fresh native snapshot under a new resident epoch, dropping the old transcript,
+history cursors, subscriptions and read results together. A failed opening after
+a successful mutation is reported as a read failure, never retried as a copy.
+Copies have a new Session identity. `forked_from` is provenance; `tree_parent`
+controls child/sibling placement. The explicit source jump uses both native
+Session and Turn identities, not text matching.

@@ -24,6 +24,8 @@ pub enum Action {
         follow: bool,
     },
     NewSession,
+    OpenTree(super::tree::TreeMode),
+    DuplicateSession,
     SelectAgent(AgentId),
     CreateAgent(String),
     OpenSession(SessionRef),
@@ -83,6 +85,8 @@ impl App {
         match action {
             Action::Submit { follow } => self.submit_composer(follow),
             Action::NewSession => self.create_session(),
+            Action::OpenTree(mode) => self.open_tree(mode),
+            Action::DuplicateSession => self.duplicate_session(),
             Action::SelectAgent(id) => {
                 self.selected_agent = Some(id.clone());
                 self.select_session(None);

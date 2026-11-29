@@ -102,6 +102,7 @@ pub enum Overlay {
         scroll: usize,
     },
     Diff(Box<DiffState>),
+    Tree(Box<super::tree::TreeState>),
     /// Find in the transcript.
     Find {
         query: String,
@@ -122,6 +123,7 @@ impl Overlay {
         matches!(
             self,
             Self::Diff(_)
+                | Self::Tree(_)
                 | Self::Delegations { .. }
                 | Self::Help { .. }
                 | Self::Error { .. }

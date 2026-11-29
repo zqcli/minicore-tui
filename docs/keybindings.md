@@ -373,6 +373,9 @@ composer says `view open · esc back`; unbound view keys do not edit it.
 | `/agent-delete` | Review and explicitly confirm deleting the selected Agent and the captured child Session set. |
 | `/new` | Create and open a Session in the selected Agent. |
 | `/sessions` | Open the Sessions picker. |
+| `/tree` | Browse branches. Enter on a reply selects its completed Turn; Enter on a user row selects the preceding boundary and restores the exact prompt without sending. |
+| `/fork` | Pick a completed Turn or Root to copy into an independent child Session. |
+| `/duplicate [pick]` | Copy the current selected route into a sibling. `pick` opens the same picker for an earlier boundary. |
 | `/session` | Show the current Session and its owning Agent. |
 | `/default-session` | Make the current Session its Agent's default. |
 | `/rename [title]` | Rename the current Session and refresh its list and detail metadata, even after switching Sessions. Without a title, the draft becomes `/rename <current title>` to edit. |
@@ -415,3 +418,33 @@ require `y`; Enter, Esc or `n` cancels that confirmation. A resend is a new
 message to the captured original Session and may duplicate work already
 accepted. An unavailable original target is not silently replaced with the
 current Session, and forgetting a local record does not cancel Host work.
+
+## Conversation tree
+
+Up/Down and PageUp/PageDown move within the loaded page; moving beyond an edge
+loads its neighbor. Left/Right explicitly loads the previous/next page. Home
+opens the first page at Root; End selects the bottom of the loaded page. `c`
+returns to the current anchor's page and `●` marks that anchor. `/` filters only
+the loaded page, never scans the whole conversation. Enter leaves filter mode;
+Esc clears the filter. Outside filter mode, Esc closes the view, `r` refreshes,
+`f` forks and `d` duplicates the selected completed reply (or Root). Copy pickers
+omit editable user rows to avoid ambiguous copy points.
+
+On a user row, Enter places its original full prompt in an empty editor. It does
+not send or run tools. A nonempty draft must be saved or cleared first. Select a
+completed reply to continue after it. Host rejects branch changes while it has
+active work or queued input; the original route is not changed on rejection.
+
+A copied Session shows `Copied from` and its tree parent separately. `g` explicitly
+opens the original source Session **at the recorded copy anchor**. Selecting an
+inherited row normally stays in the copy. A missing source prevents that jump,
+not use of the copy's own history. Selecting history never reverts disk files;
+copying does not replay tools, duplicate past usage charges or inherit the source
+Session's file-change journal.
+
+The first request reads at most 50 completed Turns (100 message previews, plus
+Root when on the first page). It starts near the selected anchor and does not
+fetch older pages until navigation needs them. Esc cancels a page read. Only
+visible rows are rendered, and deep indentation is capped so message text remains
+visible in a narrow terminal. A selected row shows its parent ID;
+chronological neighbors are not necessarily siblings.

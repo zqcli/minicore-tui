@@ -161,6 +161,14 @@ const KEYS: &[KeyRow] = &[
         action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message child, ctrl+e full view, ctrl+g goto, ctrl+y copy",
     },
     KeyRow {
+        keys: "tree: enter · f/d · / · g",
+        action: "select a reply or edit its prompt; fork/duplicate; filter this page; original source",
+    },
+    KeyRow {
+        keys: "tree: ←/→ · c · home/end",
+        action: "load adjacent history page; current anchor; first page or loaded page bottom",
+    },
+    KeyRow {
         keys: "diff: ctrl+←/→",
         action: "in /diff session, filter All / Inside / Outside the current workspace; Tab still enters hunks",
     },

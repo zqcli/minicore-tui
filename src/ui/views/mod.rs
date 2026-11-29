@@ -10,6 +10,7 @@ pub mod page;
 pub mod remote;
 pub mod split;
 pub mod tasks;
+pub mod tree;
 pub mod usage;
 
 use ratatui::Frame;
@@ -91,6 +92,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
     }
     match &mut app.overlay {
         Overlay::Diff(diff) => diff::render(frame, area, styles, diff),
+        Overlay::Tree(tree) => tree::render(frame, area, styles, tree),
         Overlay::Help { scroll, filter } => {
             help::render(frame, area, styles, COMMANDS, scroll, filter)
         }
@@ -127,7 +129,7 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
             || "not reported".to_owned(),
             |response| context::usage_text(&response.usage),
         );
-    let facts = vec![
+    let mut facts = vec![
         ("id", info.id.to_string(), None),
         (
             "agent",
@@ -203,6 +205,25 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
         ),
         ("last usage", tokens, None),
     ];
+    if let Some(parent) = &info.tree_parent {
+        facts.push((
+            "tree parent",
+            format!("{} / {}", parent.agent_id, parent.session_id),
+            None,
+        ));
+    }
+    if let Some(source) = &info.forked_from {
+        facts.push((
+            "copied from",
+            format!(
+                "{} / {} @ {}",
+                source.session.agent_id,
+                source.session.session_id,
+                source.turn_id.as_ref().map_or("root", |id| id.as_str())
+            ),
+            None,
+        ));
+    }
     ui_chrome::kv_lines(&facts, styles, width)
 }
 

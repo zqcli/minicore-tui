@@ -100,6 +100,11 @@ pub enum SessionOp {
         removed: Vec<QueuedInputRecord>,
         error: Option<String>,
     },
+    Tree(
+        u64,
+        super::tree::PageFocus,
+        Result<minicore_host_core::SessionTreeData, String>,
+    ),
     ChangeFiles(u64, Result<super::diff::DiffFiles, CallError>),
     DiffFile(
         super::diff::DiffQuery,

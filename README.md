@@ -173,6 +173,14 @@ edits; Ctrl+Z and Ctrl+Y restore or replay them.
   the same opaque cursor and fixed upper bound. Live output and canonical
   records deduplicate by native identity and position. `/export` streams the
   complete selected Session history independently of what is loaded onscreen.
+- **Conversation branches:** `/tree` shows an indented history tree with the
+  current anchor marked. It opens at that anchor with up to 100 message previews;
+  older pages load on demand and `/` filters only the displayed page. Select a
+  reply to continue from it, or a user prompt to
+  restore it into the editor without sending. `/fork` copies a chosen route into
+  an independent child Session; `/duplicate` copies the current route into a
+  sibling (`/duplicate pick` chooses an older point). Copies show their source
+  and an explicit jump back to it. History selection never reverts files.
 - **Context and workspace:** `/context` shows Host's actual history and usage
   facts. Last-response token usage is not presented as a fabricated context
   percentage. File completion, branch status, changes and paged diffs are read

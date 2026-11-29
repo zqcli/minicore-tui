@@ -28,6 +28,21 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Open, filter, rename or delete sessions",
     },
     Command {
+        name: "tree",
+        args: "",
+        description: "Navigate conversation branches; restore a prompt without sending",
+    },
+    Command {
+        name: "fork",
+        args: "",
+        description: "Copy a history route into an independent child session",
+    },
+    Command {
+        name: "duplicate",
+        args: "[pick]",
+        description: "Copy the current route into a sibling; pick an older history point",
+    },
+    Command {
         name: "session",
         args: "",
         description: "Show this session and its owning Agent",
@@ -246,6 +261,15 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         },
         "agent-new" if !arg.is_empty() => Executed::Action(Action::CreateAgent(arg.to_owned())),
         "agent-new" => Executed::Noop,
+        "tree" if arg.is_empty() => {
+            Executed::Action(Action::OpenTree(super::tree::TreeMode::Browse))
+        }
+        "fork" if arg.is_empty() => Executed::Action(Action::OpenTree(super::tree::TreeMode::Fork)),
+        "duplicate" if arg.is_empty() => Executed::Action(Action::DuplicateSession),
+        "duplicate" if arg == "pick" => {
+            Executed::Action(Action::OpenTree(super::tree::TreeMode::Duplicate))
+        }
+        "tree" | "fork" | "duplicate" => Executed::Noop,
         "session" => Executed::Panel(super::Panel::SessionInfo),
         "sessions" => Executed::Panel(super::Panel::Sessions),
         "pause" => Executed::Action(Action::Pause),

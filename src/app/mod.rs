@@ -26,6 +26,7 @@ pub(crate) mod tasks;
 pub mod templates;
 #[cfg(test)]
 mod tests;
+pub mod tree;
 pub mod unconfirmed;
 pub mod usage;
 
@@ -98,6 +99,11 @@ pub enum Msg {
     ),
     Opened(u64, SessionRef, Result<Box<tasks::Opened>, String>),
     InspectorOpened(SessionRef, Result<Box<tasks::Opened>, String>),
+    TreeChanged {
+        id: u64,
+        source: SessionRef,
+        result: Result<tree::TreeOpened, String>,
+    },
     Created(u64, Result<SessionRef, String>),
     CreationOpened(u64, SessionRef, Result<Box<tasks::Opened>, String>),
     AgentCreated(u64, Result<SessionRef, String>),
@@ -538,6 +544,7 @@ impl App {
                     self.with_notice_for(&target, |app| app.on_op(epoch, *op));
                 }
             }
+            Msg::TreeChanged { id, source, result } => self.on_tree_changed(id, source, result),
             Msg::Files(request, result) => self.on_files(request, result),
             Msg::ClipboardPasted(target, result) => self.on_clipboard_pasted(target, result),
             Msg::Notice(level, text) => self.notice(level, text),

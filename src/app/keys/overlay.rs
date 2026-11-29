@@ -11,6 +11,14 @@ use crate::app::{Action, App, Overlay, find};
 
 impl App {
     pub(super) fn on_overlay_paste(&mut self, text: &str) -> bool {
+        if let Overlay::Tree(tree) = &mut self.overlay {
+            if tree.filtering && !tree.pending {
+                tree.filter
+                    .push_str(&crate::wrap::sanitize(&text.replace(['\r', '\n'], " ")));
+                tree.filter_changed();
+            }
+            return true;
+        }
         if matches!(self.overlay, Overlay::Files { .. }) {
             self.edit_file_filter(text);
             return true;
@@ -67,6 +75,10 @@ impl App {
     }
 
     pub(super) fn on_overlay_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if matches!(self.overlay, Overlay::Tree(_)) {
+            self.on_tree_key(key);
+            return None;
+        }
         if matches!(self.overlay, Overlay::Usage(_)) {
             self.on_usage_key(key);
             return None;
@@ -319,6 +331,7 @@ impl App {
             | Overlay::Remote { scroll, .. } => *scroll = scroll.saturating_add_signed(delta * 3),
             Overlay::Find { .. } => self.find_step(delta > 0),
             Overlay::Unconfirmed { .. } => self.move_local_input(delta),
+            Overlay::Tree(tree) => tree.move_by(delta),
             Overlay::Confirm { .. } | Overlay::Usage(_) | Overlay::None => {}
         }
     }
@@ -747,6 +760,11 @@ impl App {
 
     pub(crate) fn on_overlay_accept(&mut self) -> Option<Action> {
         match std::mem::replace(&mut self.overlay, Overlay::None) {
+            tree @ Overlay::Tree(_) => {
+                self.overlay = tree;
+                self.on_tree_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                None
+            }
             review @ (Overlay::Unconfirmed { .. }
             | Overlay::AgentDelete { .. }
             | Overlay::Confirm { .. }) => {

@@ -157,6 +157,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
         | Overlay::Error { .. }
         | Overlay::Remote { .. }
         | Overlay::Diff(_)
+        | Overlay::Tree(_)
         | Overlay::Usage(_) => return None,
     })
 }

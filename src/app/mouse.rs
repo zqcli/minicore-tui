@@ -13,6 +13,9 @@ impl App {
     /// have changed; plain pointer motion elsewhere does not.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
         let cell = (mouse.column, mouse.row);
+        if matches!(self.overlay, Overlay::Tree(_)) {
+            return self.on_tree_mouse(mouse);
+        }
         if matches!(self.overlay, Overlay::Usage(_)) {
             return match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => self.on_usage_mouse(cell, true, 0),

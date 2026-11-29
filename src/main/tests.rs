@@ -43,6 +43,8 @@ fn session(agent_id: &AgentId, workspace: &Path, activity: i64) -> SessionSummar
         metadata_fault: None,
         deletion: None,
         end_reason: None,
+        forked_from: None,
+        tree_parent: None,
         delegated_by: None,
         delegation_root: None,
     }

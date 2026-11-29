@@ -145,6 +145,8 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
         metadata_fault: None,
         deletion: None,
         end_reason: None,
+        forked_from: info.forked_from.clone(),
+        tree_parent: info.tree_parent.clone(),
         delegated_by: info.delegated_by.clone(),
         delegation_root: info.delegation_root.clone(),
     }

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (on 0.13.6)
+
+- Add `/tree` branch navigation, exact historical prompt restoration without
+  sending, `/fork` independent child copies, and `/duplicate` sibling copies.
+- Show copied-session provenance with an explicit jump to the original source.
+  Switching branches replaces the transcript rather than merging old routes.
+- Open the current history page with at most 100 message previews. Read adjacent
+  pages only on navigation, label the page-local filter, and render visible rows
+  with bounded indentation rather than loading an entire long conversation.
+
 ## 0.13.6 — 2026-11-28
 
 - Keep `/diff` for Git working-tree changes and add `/diff session` for

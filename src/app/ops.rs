@@ -49,6 +49,7 @@ impl App {
     }
     pub(super) fn on_op(&mut self, epoch: u64, op: SessionOp) {
         match op {
+            SessionOp::Tree(id, focus, result) => self.on_tree(id, focus, result),
             SessionOp::Observed { generation, event } => {
                 if self.session_mut(epoch).subscription_generation == generation {
                     self.on_session_event(epoch, *event);

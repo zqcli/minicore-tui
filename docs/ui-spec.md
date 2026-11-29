@@ -460,3 +460,30 @@ confirms; Enter, `n` and Esc cancel.
    chrome)?
 9. Update snapshots, F1 help, [keybindings.md](keybindings.md), README and the
    changelog; update this document if a rule changed.
+
+## Conversation tree
+
+`/tree`, `/fork` and `/duplicate pick` use one full-screen indented history view.
+Root, original user prompt and completed assistant Turn are separate rows.
+The current anchor has `●`. The selected row shows its Turn and parent IDs.
+Pages are chronological: do not draw connected sibling lines between unrelated
+neighboring Turns. The selected row uses the
+normal selection palette. A short preview and action hint explain whether Enter
+continues after a reply or restores a prompt into the editor without sending.
+Copy mode lists only completed reply boundaries and Root.
+
+The header distinguishes copy provenance from hierarchy parent. `g` explicitly
+jumps to the original Session at its copy anchor; ordinary inherited-row
+selection stays in the copied Session. Up/Down and PageUp/PageDown navigate;
+moving past an edge or Left/Right requests the adjacent page. Home opens Root,
+End moves to the loaded page bottom, and `c` returns to the current anchor.
+`/` enters a clearly labeled page-local filter, `f` copies a child, `d` copies a
+sibling, and Esc closes. Page loading is visible and cancellable. A pending mutation owns the view's
+keys until its result arrives. Copy or selection errors remain visible without
+automatically repeating the action. No view performs backend or filesystem I/O.
+
+The first page ends near the current anchor boundary where possible and
+contains at most 50 Turns / 100 message rows (Root excluded). Only an explicitly
+requested page is fetched and retained; no background full-history traversal.
+The list is virtualized: only visible rows are formatted. Indentation consumes
+at most one third of the viewport width, with an ellipsis for deeper ancestry.

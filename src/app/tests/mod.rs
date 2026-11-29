@@ -9,3 +9,5 @@ mod native;
 mod native_tools;
 mod paste;
 mod remote;
+
+mod tree;
