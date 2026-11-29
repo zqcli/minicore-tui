@@ -6,8 +6,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::diff::{DiffFile, DiffRow, DiffState, sign};
+use crate::app::diff::{DiffFile, DiffLocation, DiffMode, DiffRow, DiffState, sign};
 use minicore_host_workspace::{ChangeKind, DiffLineKind as LineKind};
 
 use super::chrome as draw_chrome;
@@ -20,6 +21,56 @@ use crate::wrap::{width, wrap};
 
 /// Width in cells of the searchable file list beside the hunks.
 const FILE_COLUMN: u16 = 36;
+
+/// Only the selected file's wrapped lines are retained. Data changes explicitly
+/// invalidate this cache; scrolling and unrelated repainting do not rewrap it.
+#[derive(Debug, Default)]
+pub struct DiffLayout {
+    key: Option<(usize, Styles)>,
+    lines: Vec<Line<'static>>,
+    #[cfg(test)]
+    builds: usize,
+}
+
+impl DiffLayout {
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.lines.clear();
+    }
+
+    pub(crate) fn prepare(&mut self, rows: &[DiffRow], width: usize, styles: Styles) {
+        if self.key == Some((width, styles)) {
+            return;
+        }
+        self.lines.clear();
+        for row in rows {
+            let line = row.line(styles);
+            let Some((body, gutter)) = line.spans.split_last() else {
+                self.lines.push(Line::default());
+                continue;
+            };
+            let indent: usize = gutter
+                .iter()
+                .map(|span| crate::wrap::width(&span.content))
+                .sum();
+            let room = width.saturating_sub(indent).max(1);
+            for (index, chunk) in wrap(&body.content, room).into_iter().enumerate() {
+                let mut spans = if index == 0 {
+                    gutter.to_vec()
+                } else {
+                    vec![Span::raw(" ".repeat(indent))]
+                };
+                spans.push(Span::styled(chunk, body.style));
+                self.lines.push(Line::from(spans));
+            }
+        }
+        self.key = Some((width, styles));
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+    }
+}
 
 impl DiffRow {
     fn line(&self, styles: Styles) -> Line<'static> {
@@ -44,24 +95,34 @@ impl DiffRow {
 
 pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffState) {
     diff.hit.reset(1);
+    diff.tabs.clear();
     diff.visible_rows = 0;
 
     let matched = diff.matching_indices();
     let title = {
-        let mut parts = vec!["Git diff".to_owned()];
-        if !diff.filter.trim().is_empty() {
+        let mut parts = vec![diff.mode.title().to_owned()];
+        if !diff.filter.trim().is_empty() || diff.location != DiffLocation::All {
             parts.push(format!("showing {}/{}", matched.len(), diff.files.len()));
         } else if !diff.files.is_empty() {
             parts.push(plural(diff.files.len() as u64, "file"));
         }
-        let (added, removed) = diff.total_counts();
+        let (added, removed) = if diff.mode == DiffMode::Session {
+            counts(matched.iter().map(|&i| &diff.files[i]))
+        } else {
+            counts(diff.files.iter())
+        };
         if added > 0 || removed > 0 {
-            parts.push(format!("+{added} −{removed}"));
+            let prefix = if diff.mode == DiffMode::Session {
+                "snapshots "
+            } else {
+                ""
+            };
+            parts.push(format!("{prefix}+{added} −{removed}"));
         }
         parts.join(" · ")
     };
 
-    let hints: Vec<(&str, &str)> = match diff.focus {
+    let mut hints: Vec<(&str, &str)> = match diff.focus {
         PaneFocus::Detail => vec![
             ("↑↓/jk", "scroll"),
             ("pgup/pgdn", "page"),
@@ -84,13 +145,55 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffStat
             h
         }
     };
+    if diff.has_location_tabs() {
+        hints.insert(0, ("ctrl+←/→", "scope"));
+    }
     draw_chrome(frame, area, styles, &title, &hints);
 
-    let body = Rect {
+    let mut body = Rect {
         y: area.y + 1,
         height: area.height.saturating_sub(2),
         ..area
     };
+    if diff.mode == DiffMode::Session && body.height > 0 {
+        let mut x = body.x;
+        let locations: &[DiffLocation] = if diff.has_location_tabs() {
+            &DiffLocation::ALL
+        } else {
+            &[DiffLocation::All]
+        };
+        for &location in locations {
+            let label = if location == diff.location {
+                format!("[{}]", location.label())
+            } else {
+                format!(" {} ", location.label())
+            };
+            let width = (width(&label) as u16).min(body.right().saturating_sub(x));
+            let tab = Rect::new(x, body.y, width, 1);
+            let style = if location == diff.location {
+                styles.accent()
+            } else {
+                styles.dim()
+            };
+            frame
+                .buffer_mut()
+                .set_line(x, body.y, &chrome::styled(&label, style), width);
+            diff.tabs.push((tab, location));
+            x += width;
+        }
+        let note = diff
+            .workspace_warning
+            .as_deref()
+            .unwrap_or("tool snapshots, not a net diff");
+        frame.buffer_mut().set_line(
+            x,
+            body.y,
+            &chrome::styled(&format!(" · {note}"), styles.faint()),
+            body.right().saturating_sub(x),
+        );
+        body.y += 1;
+        body.height -= 1;
+    }
     let panes = split::layout_panes(
         frame,
         body,
@@ -116,6 +219,12 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffStat
         diff.hit.detail_area = detail_area;
         render_hunks(frame, detail_area, styles, diff);
     }
+}
+
+fn counts<'a>(files: impl Iterator<Item = &'a DiffFile>) -> (usize, usize) {
+    files
+        .filter_map(|file| file.lines)
+        .fold((0, 0), |(a, r), (da, dr)| (a + da, r + dr))
 }
 
 /// The file's line counts: `+a −b` once measured, `?` on failure, `·` while loading.
@@ -205,6 +314,8 @@ fn render_file_list(
             } else {
                 diff.status.as_str()
             }
+        } else if diff.filter.is_empty() {
+            "No files in this scope"
         } else {
             "No matching files · ctrl+u clears filter"
         };
@@ -270,18 +381,39 @@ fn render_file_list(
         let counts = count_spans(file, styles, is_selected);
         let counts_w = span_width(&counts);
         // Layout: `▎ M path          +a −r`
-        let fixed = 1 + 1 + 1 + 1 + 1 + counts_w;
+        let mark = if diff.mode == DiffMode::Session {
+            format!("{}×", file.change_refs.len())
+        } else {
+            marker(file.kind).to_owned()
+        };
+        let fixed = 1 + 1 + width(&mark) + 1 + 1 + counts_w;
         let path_room = total_w.saturating_sub(fixed).max(4);
-        let path = truncate(&file.path, path_room);
-        let used = 4 + width(&path);
+        let label = diff
+            .workspace
+            .as_ref()
+            .and_then(|root| std::path::Path::new(&file.path).strip_prefix(root).ok())
+            .map_or_else(
+                || std::borrow::Cow::Borrowed(file.path.as_str()),
+                |path| path.to_string_lossy(),
+            );
+        let path = if diff.mode == DiffMode::Session {
+            path_label(&label, path_room)
+        } else {
+            truncate(&label, path_room)
+        };
+        let used = 3 + width(&mark) + width(&path);
         let gap = total_w.saturating_sub(used + counts_w).max(1);
 
         let mut spans = vec![
             Span::styled(prefix, prefix_style),
             Span::raw(" "),
             Span::styled(
-                marker(file.kind),
-                marker_style(file.kind, styles, is_selected),
+                mark,
+                if diff.mode == DiffMode::Session {
+                    styles.meta()
+                } else {
+                    marker_style(file.kind, styles, is_selected)
+                },
             ),
             Span::raw(" "),
             Span::styled(path, path_style),
@@ -293,6 +425,25 @@ fn render_file_list(
     first
 }
 
+fn path_label(path: &str, room: usize) -> String {
+    let clean = crate::wrap::sanitize(path);
+    let path = clean.as_ref();
+    if width(path) <= room {
+        return path.into();
+    }
+    // Keep the filename visible when an absolute path exceeds the file column.
+    let mut cells = 1;
+    let tail = path
+        .grapheme_indices(true)
+        .rev()
+        .find_map(|(index, grapheme)| {
+            cells += width(grapheme);
+            (cells > room).then_some(&path[index + grapheme.len()..])
+        })
+        .unwrap_or(path);
+    format!("…{tail}")
+}
+
 fn render_hunks(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffState) {
     if area.is_empty() {
         return;
@@ -301,8 +452,16 @@ fn render_hunks(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffSt
         Some(file) => {
             let mut spans = vec![
                 Span::styled(
-                    format!("{} ", marker(file.kind)),
-                    marker_style(file.kind, styles, true),
+                    if diff.mode == DiffMode::Session {
+                        format!("{} · ", plural(file.change_refs.len() as u64, "snapshot"))
+                    } else {
+                        format!("{} ", marker(file.kind))
+                    },
+                    if diff.mode == DiffMode::Session {
+                        styles.meta()
+                    } else {
+                        marker_style(file.kind, styles, true)
+                    },
                 ),
                 Span::styled(file.path.clone(), styles.bold()),
             ];
@@ -329,7 +488,7 @@ fn render_hunks(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffSt
         return;
     }
 
-    if diff.rows.is_empty() {
+    if diff.rows().is_empty() {
         let message = if diff.status.is_empty() {
             "No changes to show."
         } else {
@@ -347,26 +506,9 @@ fn render_hunks(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffSt
     // Wrap each diff row preserving its line-number gutter indent, reserving
     // room for the right-edge scrollbar when lines exceed the viewport.
     let wrap_w = usize::from(content.width.saturating_sub(2).max(1));
-    let mut wrapped: Vec<Line<'static>> = Vec::with_capacity(diff.rows.len());
-    for row in &diff.rows {
-        let line = row.line(styles);
-        let Some((body, gutter)) = line.spans.split_last() else {
-            wrapped.push(Line::default());
-            continue;
-        };
-        let indent: usize = gutter.iter().map(|span| width(&span.content)).sum();
-        let room = wrap_w.saturating_sub(indent).max(1);
-        for (index, chunk) in wrap(&body.content, room).into_iter().enumerate() {
-            let mut spans = if index == 0 {
-                gutter.to_vec()
-            } else {
-                vec![Span::raw(" ".repeat(indent))]
-            };
-            spans.push(Span::styled(chunk, body.style));
-            wrapped.push(Line::from(spans));
-        }
-    }
-    diff.scroll = chrome::render_scrollable_lines(frame, content, &wrapped, diff.scroll, styles);
+    diff.prepare_layout(wrap_w, styles);
+    diff.scroll =
+        chrome::render_scrollable_lines(frame, content, &diff.layout.lines, diff.scroll, styles);
 }
 
 #[cfg(test)]
@@ -583,7 +725,7 @@ mod tests {
     fn the_diff_view_shows_a_searchable_file_column_and_the_hunks() {
         let styles = Styles::of(Palette::dark());
         let mut view = view();
-        view.rows = hunk_rows(&page());
+        view.set_rows(hunk_rows(&page()));
         let text = capture(
             |frame| render(frame, frame.area(), styles, &mut view),
             110,
@@ -641,7 +783,7 @@ mod tests {
     fn a_narrow_terminal_toggles_between_file_list_and_hunks() {
         let styles = Styles::of(Palette::dark());
         let mut view = view();
-        view.rows = hunk_rows(&page());
+        view.set_rows(hunk_rows(&page()));
         let list_only = capture(
             |frame| render(frame, frame.area(), styles, &mut view),
             60,
@@ -671,7 +813,7 @@ mod tests {
     #[test]
     fn copied_diff_text_is_the_path_plus_the_hunks() {
         let mut view = view();
-        view.rows = hunk_rows(&page());
+        view.set_rows(hunk_rows(&page()));
         let text = text(&view);
         assert!(text.starts_with("a.rs\n"), "{text:?}");
         assert!(text.contains("+  new();"), "{text:?}");
@@ -682,11 +824,11 @@ mod tests {
         let styles = Styles::of(Palette::dark());
         let mut view = view();
         view.detail_open = true;
-        view.rows = vec![DiffRow::Line {
+        view.set_rows(vec![DiffRow::Line {
             kind: LineKind::Added,
             gutter: String::new(),
             text: "x".repeat(120),
-        }];
+        }]);
         let text = capture(
             |frame| render(frame, frame.area(), styles, &mut view),
             60,
@@ -697,5 +839,79 @@ mod tests {
         for row in &text {
             assert!(width(row) <= 60);
         }
+    }
+
+    #[test]
+    fn diff_layout_reuses_scroll_frames_and_rebuilds_only_for_data_width_or_theme() {
+        let mut view = view();
+        view.focus = PaneFocus::Detail;
+        view.set_rows(
+            (0..100)
+                .map(|i| DiffRow::Note(format!("row {i} {}", "字 long ".repeat(15))))
+                .collect(),
+        );
+        let dark = Styles::of(Palette::dark());
+        let light = Styles::of(Palette::light());
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 16);
+        assert_eq!(view.layout.builds, 1);
+        view.scroll = 20;
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 16);
+        assert_eq!((view.layout.builds, view.scroll), (1, 20));
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 18);
+        assert_eq!(
+            (view.layout.builds, view.scroll),
+            (1, 20),
+            "height alone does not rewrap"
+        );
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 70, 18);
+        assert_eq!((view.layout.builds, view.scroll), (2, 20));
+        capture(
+            |frame| render(frame, frame.area(), light, &mut view),
+            70,
+            18,
+        );
+        assert_eq!(view.layout.builds, 3);
+        view.set_rows(vec![DiffRow::Note("fresh diff".into())]);
+        let text = capture(
+            |frame| render(frame, frame.area(), light, &mut view),
+            70,
+            18,
+        );
+        assert_eq!(view.layout.builds, 4);
+        assert!(text.iter().any(|line| line.contains("fresh diff")));
+        view.select(1);
+        assert!(
+            view.layout.lines.is_empty(),
+            "changing files releases the old layout"
+        );
+    }
+
+    #[test]
+    fn session_tabs_are_visible_in_narrow_views_and_absent_without_a_workspace() {
+        let mut view = view();
+        view.mode = DiffMode::Session;
+        view.workspace = Some(std::env::temp_dir());
+        let styles = Styles::of(Palette::dark());
+        let text = capture(
+            |frame| render(frame, frame.area(), styles, &mut view),
+            45,
+            16,
+        );
+        assert!(text[0].contains("Session diff"));
+        assert!(text[1].contains("[All] Inside  Outside"), "{text:?}");
+        assert_eq!(view.tabs.len(), 3);
+        view.workspace = None;
+        let text = capture(
+            |frame| render(frame, frame.area(), styles, &mut view),
+            45,
+            16,
+        );
+        assert_eq!(view.tabs.len(), 1);
+        assert!(!text[1].contains("Inside"));
+        assert!(text[1].contains("not a net diff"));
+        assert_eq!(
+            path_label("/very/long/parent/目录/file.rs", 14),
+            "…/目录/file.rs"
+        );
     }
 }

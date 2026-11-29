@@ -364,9 +364,9 @@ impl App {
                 self.refresh_inputs(epoch);
                 self.refresh_control_for(epoch);
             }
-            SessionOp::ChangeFiles(result) => {
+            SessionOp::ChangeFiles(view_id, result) => {
                 if self.resident.is_current(epoch) {
-                    self.on_change_files(result);
+                    self.on_change_files(view_id, result);
                 }
             }
             SessionOp::DiffFile(query, result) => {

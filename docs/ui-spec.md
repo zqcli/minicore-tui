@@ -384,6 +384,20 @@ with `← Title`: the arrow says Esc goes back.
   with `↑↓`/`jk`/`PgUp`/`PgDn`, `←`/`Esc` back to list), and dual-pane mouse
   click/wheel behavior. `/diff` uses compact 1-line file rows (`▎ M path +a −r`)
   and supports live refresh (`Ctrl+R` in list, `r` in detail).
+  `/diff` remains the live Git worktree view. `/diff session` reads the current
+  Session's retained tool changes, grouped by actual file. Its rows show the
+  snapshot count instead of a Git status; repeated writes keep separate
+  before/after sections, and line totals are snapshot totals, not a net diff.
+  Click All/Inside/Outside or press `Ctrl+Left/Right` to filter against the
+  current workspace. Typing still filters paths and Tab still enters hunks.
+  Inside paths are relative in the list; outside paths retain their absolute
+  location and shorten from the left to keep the filename visible. The detail
+  header and copied text retain the full absolute path. Without a workspace,
+  only All appears. A missing workspace disables location filters but does not
+  prevent viewing recorded snapshots. Shell edits are not attributed to the
+  Session; journals unavailable after a Host restart report that limitation.
+  The selected file's wrapped rows are cached by content, width and theme;
+  scrolling and viewport-height changes reuse them.
 - **Single-pane scrollable pages (`F1` Help, `/error`, `/context`, `/session`)**
   share one scrollable page container with right-edge scrollbar thumbs and
   aligned key-value tables (`kv_lines`). Help shows the unified `/ ` filter bar

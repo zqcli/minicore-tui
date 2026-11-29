@@ -59,8 +59,8 @@ pub const COMMANDS: &[Command<'static>] = &[
     },
     Command {
         name: "diff",
-        args: "",
-        description: "Show Git working-tree changes, including untracked files",
+        args: "[session]",
+        description: "Show Git working-tree changes, or this Session's tool snapshots",
     },
     Command {
         name: "copy",
@@ -268,7 +268,11 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
             _ => Executed::Noop,
         },
         "compact" => Executed::Action(Action::Compact),
-        "diff" => Executed::Panel(super::Panel::Diff),
+        "diff" => match arg {
+            "" => Executed::Panel(super::Panel::Diff(super::diff::DiffMode::Workspace)),
+            "session" => Executed::Panel(super::Panel::Diff(super::diff::DiffMode::Session)),
+            _ => Executed::Noop,
+        },
         "context" => Executed::Panel(super::Panel::Context),
         "usage" => match arg {
             "" | "session" => Executed::Action(Action::OpenUsage(crate::usage::UsageTab::Session)),
@@ -535,18 +539,20 @@ mod tests {
     }
 
     #[test]
-    fn diff_takes_no_argument_and_ignores_extra_text() {
-        for arg in ["", "session", "workspace", "other text"] {
+    fn diff_defaults_to_git_and_accepts_session_snapshots() {
+        use crate::app::diff::DiffMode;
+        for (arg, mode) in [("", DiffMode::Workspace), ("session", DiffMode::Session)] {
             assert_eq!(
                 execute("diff", arg),
-                Some(Executed::Panel(crate::app::Panel::Diff))
+                Some(Executed::Panel(crate::app::Panel::Diff(mode)))
             );
         }
         let command = COMMANDS
             .iter()
             .find(|command| command.name == "diff")
             .unwrap();
-        assert!(command.args.is_empty());
+        assert_eq!(command.args, "[session]");
+        assert_eq!(execute("diff", "other text"), Some(Executed::Noop));
     }
 
     #[test]

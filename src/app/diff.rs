@@ -1,17 +1,71 @@
 //! The diff view: its state and the reads that fill it.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
 use super::{App, Overlay, SessionOp};
 use crate::wrap::sanitize;
 use minicore_host_protocol::{CallError, CallOptions, SessionIdentity};
 use minicore_host_transport::SessionClient;
 use minicore_host_workspace::{
     ChangeKind, ChangeRecord, ChangeRef, ChangeScope, ChangesListRequest, DiffComparison, DiffLine,
-    DiffLineKind as LineKind, DiffRequest, DiffResult,
+    DiffLineKind as LineKind, DiffRequest, DiffResult, EditOutcome,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiffMode {
+    #[default]
+    Workspace,
+    Session,
+}
+
+impl DiffMode {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Workspace => "Git diff",
+            Self::Session => "Session diff",
+        }
+    }
+
+    fn scope(self) -> ChangeScope {
+        match self {
+            Self::Workspace => ChangeScope::Workspace,
+            Self::Session => ChangeScope::Session,
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Workspace => "working-tree changes",
+            Self::Session => "recorded Session changes",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiffLocation {
+    #[default]
+    All,
+    Inside,
+    Outside,
+}
+
+impl DiffLocation {
+    pub const ALL: [Self; 3] = [Self::All, Self::Inside, Self::Outside];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Inside => "Inside",
+            Self::Outside => "Outside",
+        }
+    }
+}
 
 /// Which path's hunks a read is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffQuery {
+    pub view_id: u64,
     pub path: String,
 }
 
@@ -188,6 +242,11 @@ pub struct DiffFile {
 /// file, its rows from `changes.diff`, sharing the `Ctrl+B` split-pane model.
 #[derive(Debug, Default)]
 pub struct DiffState {
+    pub mode: DiffMode,
+    pub workspace: Option<PathBuf>,
+    pub workspace_warning: Option<String>,
+    pub location: DiffLocation,
+    pub tabs: Vec<(ratatui::layout::Rect, DiffLocation)>,
     pub files: Vec<DiffFile>,
     pub filter: String,
     /// Index into `matching_files()`.
@@ -200,13 +259,16 @@ pub struct DiffState {
     pub visible_rows: usize,
     pub hit: crate::ui::views::split::SplitHitAreas,
     /// The selected file's diff; empty while it loads.
-    pub rows: Vec<DiffRow>,
+    rows: Vec<DiffRow>,
+    pub layout: crate::ui::views::diff::DiffLayout,
     /// Why there is nothing to show, or what failed.
     pub status: String,
     /// Files still to be measured, so each is read once.
     pending: Vec<(DiffQuery, Vec<ChangeRef>)>,
     /// The one read in flight.
     in_flight: Option<DiffQuery>,
+    /// A new read batch invalidates results from a closed or refreshed view.
+    view_id: u64,
 }
 
 impl DiffState {
@@ -227,23 +289,24 @@ impl DiffState {
     /// Indices into `self.files` that match the current `filter`.
     pub fn matching_indices(&self) -> Vec<usize> {
         let query = self.filter.trim();
-        if query.is_empty() {
-            return (0..self.files.len()).collect();
-        }
         self.files
             .iter()
             .enumerate()
-            .filter(|(_, file)| super::picker::fuzzy_match(&file.path, query))
+            .filter(|(_, file)| {
+                let inside = self
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|root| Path::new(&file.path).starts_with(root));
+                let location_matches = match self.location {
+                    DiffLocation::All => true,
+                    DiffLocation::Inside => inside,
+                    DiffLocation::Outside => !inside,
+                };
+                location_matches
+                    && (query.is_empty() || super::picker::fuzzy_match(&file.path, query))
+            })
             .map(|(idx, _)| idx)
             .collect()
-    }
-
-    /// Aggregate `(added, removed)` across all measured files.
-    pub fn total_counts(&self) -> (usize, usize) {
-        self.files
-            .iter()
-            .filter_map(|file| file.lines)
-            .fold((0, 0), |(a, r), (da, dr)| (a + da, r + dr))
     }
 
     /// Selects a filtered row and drops the previous row's diff at once: the
@@ -252,8 +315,45 @@ impl DiffState {
         let len = self.matching_indices().len();
         self.selected = index.min(len.saturating_sub(1));
         self.scroll = 0;
-        self.rows.clear();
+        self.set_rows(Vec::new());
         self.status.clear();
+    }
+
+    pub fn rows(&self) -> &[DiffRow] {
+        &self.rows
+    }
+
+    pub fn set_rows(&mut self, rows: Vec<DiffRow>) {
+        self.rows = rows;
+        self.layout.clear();
+    }
+
+    pub fn prepare_layout(&mut self, width: usize, styles: crate::ui::theme::Styles) {
+        self.layout.prepare(&self.rows, width, styles);
+    }
+
+    pub fn has_location_tabs(&self) -> bool {
+        self.mode == DiffMode::Session && self.workspace.is_some()
+    }
+
+    pub fn set_location(&mut self, location: DiffLocation) -> bool {
+        if !self.has_location_tabs() || self.location == location {
+            return false;
+        }
+        let path = self.current().map(|file| file.path.clone());
+        self.location = location;
+        let selected = path.and_then(|path| {
+            self.matching_indices()
+                .iter()
+                .position(|&i| self.files[i].path == path)
+        });
+        if let Some(selected) = selected {
+            self.selected = selected;
+            false
+        } else {
+            self.select(0);
+            true
+        }
     }
 
     pub fn current(&self) -> Option<&DiffFile> {
@@ -264,9 +364,11 @@ impl DiffState {
 }
 
 impl App {
-    pub(super) fn open_diff(&self) -> DiffState {
+    pub(super) fn open_diff(&mut self, mode: DiffMode) -> DiffState {
+        let view_id = self.next_operation();
         let Some(session) = self.resident.current() else {
             return DiffState {
+                mode,
                 status: "No Session selected.".into(),
                 ..Default::default()
             };
@@ -274,38 +376,74 @@ impl App {
         let epoch = session.epoch;
         let client = session.client.clone();
         let source = session_source(session);
+        let workspace = session
+            .info
+            .config
+            .workspace
+            .as_ref()
+            .map(|root| root.path.clone());
         self.spawn_for(epoch, async move {
-            SessionOp::ChangeFiles(read_changes(&client, &source).await)
+            SessionOp::ChangeFiles(
+                view_id,
+                read_changes(&client, &source, mode, workspace).await,
+            )
         });
         DiffState {
-            status: "Loading working-tree changes…".into(),
+            view_id,
+            mode,
+            status: format!("Loading {}…", mode.description()),
             ..Default::default()
         }
     }
 
-    /// Re-reads workspace changes while `/diff` stays open (helpful during long turns).
+    /// Re-reads the selected source while `/diff` stays open.
     pub(super) fn refresh_diff(&mut self) {
+        let view_id = self.next_operation();
         let Some(session) = self.resident.current() else {
             return;
         };
         let epoch = session.epoch;
         let client = session.client.clone();
         let source = session_source(session);
-        if let Overlay::Diff(diff) = &mut self.overlay {
-            diff.in_flight = None;
-            diff.pending.clear();
-            diff.status = "Refreshing working-tree changes…".into();
-        }
-        self.spawn_for(epoch, async move {
-            SessionOp::ChangeFiles(read_changes(&client, &source).await)
-        });
-    }
-
-    /// Fills the file column, then reads every path once for its counts.
-    pub(super) fn on_change_files(&mut self, result: Result<Vec<ChangeRecord>, CallError>) {
+        let workspace = session
+            .info
+            .config
+            .workspace
+            .as_ref()
+            .map(|root| root.path.clone());
         let Overlay::Diff(diff) = &mut self.overlay else {
             return;
         };
+        let mode = diff.mode;
+        diff.view_id = view_id;
+        diff.in_flight = None;
+        diff.pending.clear();
+        diff.set_rows(Vec::new());
+        diff.status = format!("Refreshing {}…", mode.description());
+        self.spawn_for(epoch, async move {
+            SessionOp::ChangeFiles(
+                view_id,
+                read_changes(&client, &source, mode, workspace).await,
+            )
+        });
+    }
+
+    pub(super) fn select_diff_location(&mut self, location: DiffLocation) {
+        if let Overlay::Diff(diff) = &mut self.overlay
+            && diff.set_location(location)
+        {
+            self.load_selected_diff();
+        }
+    }
+
+    /// Fills the file column, then reads every path once for its counts.
+    pub(super) fn on_change_files(&mut self, view_id: u64, result: Result<DiffFiles, CallError>) {
+        let Overlay::Diff(diff) = &mut self.overlay else {
+            return;
+        };
+        if diff.view_id != view_id {
+            return;
+        }
         let list = match result {
             Ok(list) => list,
             Err(error) => {
@@ -315,24 +453,14 @@ impl App {
         };
         // Workspace change references describe Git status, not content versions;
         // refresh the counts and hunks even when those references are unchanged.
-        let mut files: Vec<DiffFile> = Vec::new();
-        for record in &list {
-            match files.iter_mut().find(|file| file.path == record.path) {
-                Some(file) => file.change_refs.push(record.change_ref.clone()),
-                None => {
-                    files.push(DiffFile {
-                        path: record.path.clone(),
-                        kind: record.kind,
-                        lines: None,
-                        failed: false,
-                        change_refs: vec![record.change_ref.clone()],
-                    });
-                }
-            }
+        diff.workspace = list.workspace;
+        diff.workspace_warning = list.workspace_warning;
+        if !diff.has_location_tabs() {
+            diff.location = DiffLocation::All;
         }
-        diff.set_files(files);
+        diff.set_files(group_files(list.records, diff.mode));
         if diff.files.is_empty() {
-            diff.status = "No changes in the working tree".into();
+            diff.status = format!("No {}", diff.mode.description());
             return;
         }
         diff.status.clear();
@@ -343,6 +471,7 @@ impl App {
             .filter(|file| file.lines.is_none() && !file.failed && !file.change_refs.is_empty())
             .map(|file| {
                 let query = DiffQuery {
+                    view_id: diff.view_id,
                     path: file.path.clone(),
                 };
                 (query, file.change_refs.clone())
@@ -377,6 +506,7 @@ impl App {
             return;
         };
         let query = DiffQuery {
+            view_id: diff.view_id,
             path: file.path.clone(),
         };
         if diff.in_flight.as_ref() == Some(&query) {
@@ -408,6 +538,9 @@ impl App {
         let Overlay::Diff(diff) = &mut self.overlay else {
             return;
         };
+        if diff.view_id != query.view_id {
+            return;
+        }
         if diff.in_flight.as_ref() == Some(&query) {
             diff.in_flight = None;
         }
@@ -437,7 +570,7 @@ impl App {
                             )
                         })
                         .collect();
-                    diff.rows = rows(&pages, &tools);
+                    diff.set_rows(rows(&pages, &tools));
                     diff.scroll = 0;
                     // Records with equal before and after content have no hunks.
                     let unchanged = pages
@@ -460,13 +593,47 @@ impl App {
                     file.failed = true;
                 }
                 if shown {
-                    diff.rows.clear();
+                    diff.set_rows(Vec::new());
                     diff.status = error.to_string();
                 }
             }
         }
         self.measure_next_diff_row();
     }
+}
+
+/// Group actual tool writes by their resolved path without combining snapshots.
+fn group_files(records: Vec<ChangeRecord>, mode: DiffMode) -> Vec<DiffFile> {
+    let mut files: Vec<DiffFile> = Vec::new();
+    let mut paths = HashMap::new();
+    for record in records {
+        if mode == DiffMode::Session
+            && (record.edit_outcome != Some(EditOutcome::Applied)
+                || record.kind == ChangeKind::Unchanged)
+        {
+            continue;
+        }
+        if let Some(&index) = paths.get(&record.path) {
+            let file: &mut DiffFile = &mut files[index];
+            file.change_refs.push(record.change_ref);
+        } else {
+            paths.insert(record.path.clone(), files.len());
+            files.push(DiffFile {
+                path: record.path,
+                kind: record.kind,
+                lines: None,
+                failed: false,
+                change_refs: vec![record.change_ref],
+            });
+        }
+    }
+    files
+}
+
+pub struct DiffFiles {
+    pub records: Vec<ChangeRecord>,
+    pub workspace: Option<PathBuf>,
+    pub workspace_warning: Option<String>,
 }
 
 fn session_source(session: &super::Session) -> SessionIdentity {
@@ -481,14 +648,37 @@ fn session_source(session: &super::Session) -> SessionIdentity {
 pub async fn read_changes(
     client: &SessionClient,
     source: &SessionIdentity,
-) -> Result<Vec<ChangeRecord>, CallError> {
+    mode: DiffMode,
+    workspace: Option<String>,
+) -> Result<DiffFiles, CallError> {
+    // Resolve once outside rendering; journal paths refer to actual files, not
+    // the spelling of a symlink used to enter the workspace.
+    let (workspace, workspace_warning) = if mode == DiffMode::Session {
+        match workspace {
+            Some(path) => match tokio::task::spawn_blocking(move || std::fs::canonicalize(path))
+                .await
+                .expect("workspace path resolution task")
+            {
+                Ok(path) => (Some(path), None),
+                Err(error) => (
+                    None,
+                    Some(format!(
+                        "Workspace unavailable; location filters disabled: {error}"
+                    )),
+                ),
+            },
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
     let mut records = Vec::new();
     let mut cursor = None;
     loop {
         let page = client
             .changes_list(
                 ChangesListRequest {
-                    scope: ChangeScope::Workspace,
+                    scope: mode.scope(),
                     cursor: cursor.clone(),
                     limit: 200,
                 },
@@ -509,7 +699,11 @@ pub async fn read_changes(
         records.extend(page.records);
         cursor = page.next_cursor;
         if cursor.is_none() {
-            return Ok(records);
+            return Ok(DiffFiles {
+                records,
+                workspace,
+                workspace_warning,
+            });
         }
     }
 }
@@ -598,6 +792,100 @@ fn merge_diff_page(held: &mut DiffResult, page: DiffResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_files_keep_applied_snapshot_refs_in_order_without_a_net_diff() {
+        use minicore_host_workspace::ChangeOrigin;
+        let record = |path: &str, index, outcome| {
+            let mut change_ref = fragmented_diff("", 0, true).change_ref;
+            if let ChangeRef::Tool { index: held, .. } = &mut change_ref {
+                *held = index;
+            }
+            ChangeRecord {
+                change_ref,
+                path: path.into(),
+                kind: ChangeKind::Modified,
+                origin: ChangeOrigin::Tool,
+                details_available: true,
+                edit_outcome: Some(outcome),
+            }
+        };
+        let mut unchanged = record("unchanged.rs", 5, EditOutcome::Applied);
+        unchanged.kind = ChangeKind::Unchanged;
+        let mut unknown = record("unavailable.rs", 6, EditOutcome::Applied);
+        unknown.kind = ChangeKind::Unknown;
+        unknown.details_available = false;
+        let records = vec![
+            record("a.rs", 0, EditOutcome::Applied),
+            record("b.rs", 1, EditOutcome::Applied),
+            record("a.rs", 2, EditOutcome::NotApplied),
+            record("a.rs", 3, EditOutcome::Applied),
+            record("uncertain.rs", 4, EditOutcome::Unknown),
+            unchanged,
+            unknown,
+        ];
+        let files = group_files(records, DiffMode::Session);
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["a.rs", "b.rs", "unavailable.rs"]
+        );
+        assert_eq!(
+            files[0]
+                .change_refs
+                .iter()
+                .map(|reference| match reference {
+                    ChangeRef::Tool { index, .. } => *index,
+                    _ => panic!("tool ref expected"),
+                })
+                .collect::<Vec<_>>(),
+            [0, 3]
+        );
+    }
+
+    #[test]
+    fn location_filters_use_path_components_and_the_current_workspace() {
+        let base = std::env::temp_dir();
+        let root = base.join("project");
+        let inside = root.join("src/a.rs").to_string_lossy().into_owned();
+        let outside = base
+            .join("project-other/b.rs")
+            .to_string_lossy()
+            .into_owned();
+        let mut diff = state();
+        diff.mode = DiffMode::Session;
+        diff.workspace = Some(root);
+        diff.files[0].path = inside.clone();
+        diff.files[1].path = outside.clone();
+        diff.set_rows(vec![DiffRow::Note("selected snapshot".into())]);
+        assert!(!diff.set_location(DiffLocation::Inside));
+        assert_eq!(diff.matching_indices(), [0]);
+        assert_eq!(
+            diff.rows().len(),
+            1,
+            "same file keeps its displayed snapshot"
+        );
+        assert!(diff.set_location(DiffLocation::Outside));
+        assert_eq!(diff.current().unwrap().path, outside);
+        assert!(diff.rows().is_empty());
+        diff.workspace = Some(base.join("project-other"));
+        diff.set_location(DiffLocation::Inside);
+        assert_eq!(
+            diff.matching_indices(),
+            [1],
+            "classification uses the current workspace"
+        );
+        diff.filter = "absent".into();
+        assert!(diff.matching_indices().is_empty());
+        diff.filter.clear();
+        diff.workspace = None;
+        diff.location = DiffLocation::All;
+        assert!(!diff.has_location_tabs());
+        assert!(!diff.set_location(DiffLocation::Outside));
+        assert_eq!(diff.matching_indices(), [0, 1]);
+    }
 
     fn state() -> DiffState {
         let file = |path: &str| DiffFile {

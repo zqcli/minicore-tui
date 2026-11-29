@@ -342,6 +342,20 @@ impl App {
         let Overlay::Diff(diff) = &self.overlay else {
             return;
         };
+        if ctrl && matches!(key.code, KeyCode::Left | KeyCode::Right) && diff.has_location_tabs() {
+            use crate::app::diff::DiffLocation;
+            let index = DiffLocation::ALL
+                .iter()
+                .position(|&location| location == diff.location)
+                .unwrap();
+            let next = if key.code == KeyCode::Left {
+                (index + 2) % 3
+            } else {
+                (index + 1) % 3
+            };
+            self.select_diff_location(DiffLocation::ALL[next]);
+            return;
+        }
         let focus = diff.focus;
         match focus {
             PaneFocus::Detail => match key.code {

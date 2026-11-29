@@ -487,7 +487,7 @@ impl App {
                 changes: Some(changes),
                 ..
             }) if !changes.is_empty() => {
-                self.open_panel(Panel::Diff);
+                self.open_panel(Panel::Diff(super::diff::DiffMode::Workspace));
                 return true;
             }
             _ => {}
@@ -594,6 +594,15 @@ impl App {
         let Overlay::Diff(diff) = &mut self.overlay else {
             return false;
         };
+        if let Some((_, location)) = diff
+            .tabs
+            .iter()
+            .find(|(area, _)| area.contains((column, row).into()))
+        {
+            let location = *location;
+            self.select_diff_location(location);
+            return true;
+        }
         if diff.hit.in_list(column, row) {
             diff.focus = PaneFocus::List;
             let matched_len = diff.matching_indices().len();

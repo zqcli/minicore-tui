@@ -353,7 +353,7 @@ expose the hidden conversation draft for mouse editing.
 
 | View | Keys |
 |---|---|
-| Git diff | Up/Down selects a file. PageUp/PageDown, Home/End and wheel scroll; `c` copies the diff. Native workspace failures and stale-version notices are shown. |
+| Diff | Type to filter files; Up/Down selects a file. Right/Tab/Enter focuses its hunks; Left/Esc returns to files. PageUp/PageDown, Home/End and wheel scroll. `Ctrl+R` refreshes (`r` in hunks); `Ctrl+Y` copies (`c` in hunks). In Session diff, click All/Inside/Outside or use `Ctrl+Left/Right` to change location filter. Tab still focuses hunks. Native source failures and stale-version notices are shown. |
 | Help | Type to filter rows by key or action; Backspace edits the filter. Up/Down scrolls three rows; PageUp/PageDown scrolls thirty. |
 | Context, Session | Full-screen reports; `c` copies, `r` refreshes Context. |
 | Usage | Full-screen Session & Overall usage view; `Tab`/`←`/`→` switches tab, `1`–`5`/`t` selects range (`7d`/`30d`/`90d`/`1y`/`All-Time`), `m` cycles heatmap metric, `k` cycles `By Model` / `By Key · Provider` / `Top Sessions`, `d` toggles delegated tasks, `Enter` opens selected session, `r` refreshes, `c` copies summary, `↑`/`↓`/`PgUp`/`PgDn` scrolls, `Esc`/`q` closes. |
@@ -388,6 +388,7 @@ composer says `view open · esc back`; unbound view keys do not edit it.
 | `/context` | Read native context facts and past response usage. |
 | `/usage [overall]` | Open the full-screen `/usage` telemetry and activity dashboard (`Session` and Host-backed `Overall` tabs). |
 | `/diff` | Read live Git changes, including untracked files, from the Session's Host workspace. |
+| `/diff session` | Show the current Session's applied tool-write snapshots, including paths outside its workspace. All/Inside/Outside filters use the current workspace; without one, only All is shown. |
 | `/copy` | Copy the last assistant answer as Markdown. |
 | `/export [path]` | Export native history to Markdown; the default is `./minicore-<session>-<date>.md`. |
 | `/theme [dark\|light]` | Choose and save a palette; without an argument, list the choices. F4 toggles. |

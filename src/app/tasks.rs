@@ -100,7 +100,7 @@ pub enum SessionOp {
         removed: Vec<QueuedInputRecord>,
         error: Option<String>,
     },
-    ChangeFiles(Result<Vec<minicore_host_workspace::ChangeRecord>, CallError>),
+    ChangeFiles(u64, Result<super::diff::DiffFiles, CallError>),
     DiffFile(
         super::diff::DiffQuery,
         Result<Vec<minicore_host_workspace::DiffResult>, CallError>,

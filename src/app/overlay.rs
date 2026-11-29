@@ -148,7 +148,7 @@ pub enum Panel {
     SessionInfo,
     Help,
     Error,
-    Diff,
+    Diff(super::diff::DiffMode),
     Find,
 }
 
@@ -450,7 +450,7 @@ pub fn matching_async_tasks<'a>(
 impl Panel {
     /// Whether the panel reads a session, so a draft has nothing to show in it.
     fn needs_session(&self) -> bool {
-        matches!(self, Self::Context | Self::SessionInfo | Self::Diff)
+        matches!(self, Self::Context | Self::SessionInfo | Self::Diff(_))
     }
 }
 
@@ -684,7 +684,7 @@ impl App {
                 scroll: 0,
                 visible_rows: 0,
             },
-            Panel::Diff => Overlay::Diff(self.open_diff()),
+            Panel::Diff(mode) => Overlay::Diff(self.open_diff(mode)),
             Panel::Find => Overlay::Find {
                 query: String::new(),
                 matches: Vec::new(),

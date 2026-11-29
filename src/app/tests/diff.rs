@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_protocol::{NullablePatch, SessionConfigPatch, SessionOverrides, WorkspaceRef};
 use minicore_host_workspace::{ChangeKind, DiffLineKind};
 
 use super::harness::Harness;
-use crate::app::diff::{DiffFile, DiffRow, DiffState, text};
+use crate::app::diff::{DiffFile, DiffLocation, DiffMode, DiffQuery, DiffRow, DiffState, text};
 use crate::app::{Overlay, Panel, tasks};
 
 fn git(path: &Path, args: &[&str]) {
@@ -53,7 +53,7 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
     .await
     .unwrap();
     h.open(&target).await;
-    h.app.open_panel(Panel::Diff);
+    h.app.open_panel(Panel::Diff(DiffMode::Workspace));
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && d.files.iter().all(|f| f.lines.is_some())))
         .await;
     h.press(KeyCode::Down);
@@ -70,7 +70,7 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
     };
     assert_eq!(diff.current().map(|f| f.path.as_str()), Some("c"));
     assert!(
-        diff.rows.is_empty(),
+        diff.rows().is_empty(),
         "old hunks must be invalidated before the new read"
     );
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+c refreshed") && d.files.iter().all(|f| f.lines.is_some())))
@@ -88,7 +88,7 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
         unreachable!()
     };
     assert_eq!(diff.current().map(|f| f.path.as_str()), Some("b"));
-    assert!(diff.rows.is_empty());
+    assert!(diff.rows().is_empty());
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+b changed")))
         .await;
     h.finish().await;
@@ -105,11 +105,11 @@ async fn diff_end_and_home_reach_wrapped_content_in_a_narrow_viewport() {
         failed: false,
         change_refs: Vec::new(),
     }]);
-    diff.rows = vec![DiffRow::Line {
+    diff.set_rows(vec![DiffRow::Line {
         kind: DiffLineKind::Added,
         gutter: "  1 ".into(),
         text: format!("{}TAIL_MARKER", "long text ".repeat(100)),
-    }];
+    }]);
     h.app.overlay = Overlay::Diff(diff);
     h.press(KeyCode::Tab);
     let top = h.render_text(48, 16);
@@ -128,5 +128,88 @@ async fn diff_end_and_home_reach_wrapped_content_in_a_narrow_viewport() {
     assert!(end.contains("TAIL_MARKER"), "{end}");
     h.press(KeyCode::Home);
     assert_eq!(h.render_text(48, 16), top);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn session_diff_needs_no_git_workspace_and_ignores_previous_view_results() {
+    use minicore_host_protocol::CallError;
+    let mut h = Harness::opened().await;
+    h.app.open_panel(Panel::Diff(DiffMode::Workspace));
+    let previous = h.app.op_seq;
+    h.app.open_panel(Panel::Diff(DiffMode::Session));
+    h.app.on_change_files(
+        previous,
+        Err(CallError::Protocol {
+            message: "old list failure".into(),
+        }),
+    );
+    h.app.on_diff_file(
+        DiffQuery {
+            view_id: previous,
+            path: "old.txt".into(),
+        },
+        Ok(Vec::new()),
+    );
+    assert!(
+        matches!(&h.app.overlay, Overlay::Diff(diff) if diff.status == "Loading recorded Session changes…")
+    );
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(diff) if diff.status == "No recorded Session changes")).await;
+    let Overlay::Diff(diff) = &h.app.overlay else {
+        unreachable!()
+    };
+    assert!(diff.workspace.is_none());
+    assert_eq!(diff.mode, DiffMode::Session);
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_diff_tabs_filter_files_without_stealing_tab_detail_navigation() {
+    let mut h = Harness::opened().await;
+    let root = std::env::temp_dir().join("diff-workspace");
+    let mut diff = DiffState::default();
+    diff.mode = DiffMode::Session;
+    diff.workspace = Some(root.clone());
+    let file = |path: std::path::PathBuf| DiffFile {
+        path: path.to_string_lossy().into_owned(),
+        kind: ChangeKind::Modified,
+        lines: None,
+        failed: false,
+        change_refs: Vec::new(),
+    };
+    diff.set_files(vec![
+        file(root.join("a.rs")),
+        file(root.with_file_name("diff-other").join("b.rs")),
+    ]);
+    h.app.overlay = Overlay::Diff(diff);
+    h.ctrl(KeyCode::Right);
+    assert!(
+        matches!(&h.app.overlay, Overlay::Diff(diff) if diff.location == DiffLocation::Inside && diff.matching_indices() == [0])
+    );
+    h.press(KeyCode::Tab);
+    h.render_text(45, 16);
+    assert!(
+        matches!(&h.app.overlay, Overlay::Diff(diff) if diff.focus == crate::ui::views::split::PaneFocus::Detail)
+    );
+    h.ctrl(KeyCode::Right);
+    h.render_text(45, 16);
+    let Overlay::Diff(diff) = &h.app.overlay else {
+        unreachable!()
+    };
+    assert_eq!(diff.location, DiffLocation::Outside);
+    assert_eq!(diff.matching_indices(), [1]);
+    let all = diff.tabs[0].0;
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: all.x + 1,
+        row: all.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(
+        matches!(&h.app.overlay, Overlay::Diff(diff) if diff.location == DiffLocation::All && diff.matching_indices() == [0, 1])
+    );
+    h.press(KeyCode::Esc);
+    h.type_text("b.rs");
+    assert!(matches!(&h.app.overlay, Overlay::Diff(diff) if diff.matching_indices() == [1]));
     h.finish().await;
 }
