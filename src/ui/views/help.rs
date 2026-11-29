@@ -161,6 +161,10 @@ const KEYS: &[KeyRow] = &[
         action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message child, ctrl+e full view, ctrl+g goto, ctrl+y copy",
     },
     KeyRow {
+        keys: "diff: ctrl+←/→",
+        action: "in /diff session, filter All / Inside / Outside the current workspace; Tab still enters hunks",
+    },
+    KeyRow {
         keys: "∴ thinking: click",
         action: "open or fold that thinking",
     },

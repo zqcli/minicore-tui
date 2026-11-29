@@ -293,14 +293,14 @@ impl DiffState {
             .iter()
             .enumerate()
             .filter(|(_, file)| {
-                let inside = self
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|root| Path::new(&file.path).starts_with(root));
                 let location_matches = match self.location {
                     DiffLocation::All => true,
-                    DiffLocation::Inside => inside,
-                    DiffLocation::Outside => !inside,
+                    location => {
+                        self.workspace
+                            .as_ref()
+                            .is_some_and(|root| Path::new(&file.path).starts_with(root))
+                            == (location == DiffLocation::Inside)
+                    }
                 };
                 location_matches
                     && (query.is_empty() || super::picker::fuzzy_match(&file.path, query))
@@ -903,7 +903,7 @@ mod tests {
     #[test]
     fn selecting_a_file_drops_the_previous_files_diff() {
         let mut diff = state();
-        diff.rows = vec![DiffRow::Blank];
+        diff.set_rows(vec![DiffRow::Blank]);
         diff.scroll = 3;
         diff.select(1);
         assert_eq!(diff.current().map(|file| file.path.as_str()), Some("b.rs"));
