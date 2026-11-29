@@ -487,14 +487,34 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
             { break; }
         }
     }).await;
-    assert!(
-        h.native
+    // Settled memory children stay retained in the 64-entry LRU until evicted
+    // or explicitly reclaimed; reclaim the child before reducing App messages
+    // so this test exercises the evicted-history partial-output fallback.
+    h.native
+        .client
+        .session(child_target.clone())
+        .delete(
+            minicore_host_protocol::SessionDeleteRequest {
+                operation_id: tasks::operation_id().unwrap(),
+                close: true,
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    real_bounded(async {
+        while h
+            .native
             .client
-            .session(child_target)
+            .session(child_target.clone())
             .info(tasks::options())
             .await
-            .is_err()
-    );
+            .is_ok()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     h.until(|app| {
         card(app, "memory-start").is_some_and(|card| {
             card.history_unavailable && card.outcome() == Some(TurnOutcome::Failed)

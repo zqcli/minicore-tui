@@ -23,7 +23,7 @@
   `[ws(s)://]ip:port` (defaulting to `wss://` self-signed TLS or explicit
   `ws://` plaintext), persist `remote_addr` in `tui.json`, resolve connectable
   LAN URLs when bound to `0.0.0.0`, and keep `/remote` open across start/stop.
-- Embed MiniCore Host 0.13.9 (`dd2db3b`: two-tier temporary delegated child
+- Embed MiniCore Host 0.13.9 (`506281a`: two-tier temporary delegated child
   Session retention across scope cascade and a 64-entry global LRU).
 
 ## 0.13.8 — 2026-11-29
