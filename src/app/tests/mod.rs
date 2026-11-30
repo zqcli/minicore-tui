@@ -4,6 +4,7 @@ mod editor;
 mod errors;
 mod files;
 mod harness;
+mod inbox;
 mod management;
 mod native;
 mod native_tools;

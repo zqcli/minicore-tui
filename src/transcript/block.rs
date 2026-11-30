@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use minicore_host_protocol::{PersistenceState, Timestamp, TurnId, TurnOutcome};
+use minicore_host_protocol::{
+    MessageMode, MessageSource, PersistenceState, Timestamp, TurnId, TurnOutcome,
+};
 use minicore_host_runtime::model::Usage;
 
 use super::ToolCall;
@@ -21,6 +23,15 @@ pub enum Block {
     User {
         text: String,
         kind: UserKind,
+        at: Option<Timestamp>,
+        expanded: Option<bool>,
+    },
+    /// An agent-originated task, steer, or follow-up message received from a
+    /// parent, peer, child, or external agent (distinct from human user input).
+    AgentMessage {
+        text: String,
+        source: MessageSource,
+        mode: Option<MessageMode>,
         at: Option<Timestamp>,
         expanded: Option<bool>,
     },

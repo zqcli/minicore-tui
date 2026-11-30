@@ -129,6 +129,7 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
         reasoning: info.config.reasoning,
         id: info.id.clone(),
         agent_id: info.agent_id.clone(),
+        role: "assistant".into(),
         title: info.title.clone(),
         first_user_preview: info.first_user_preview.clone(),
         mode: info.mode,
@@ -140,6 +141,8 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
         active_turn_id: state.active_turn_id.clone(),
         next_step: state.next_step.len(),
         next_turn: state.next_turn.len(),
+        agent_next_step: state.agent_next_step.len(),
+        agent_next_turn: state.agent_next_turn.len(),
         pending_interactions: usize::from(session.interaction.is_some()),
         owned_work: state.owned_work.clone(),
         block_reason: state.block_reason.clone(),
@@ -662,7 +665,7 @@ fn hint_row(rendered: &str) -> Option<&str> {
     rendered
         .lines()
         .find(|line| {
-            ["steer ·", "queued ·", "paused ·", "esc interrupt"]
+            ["steer ·", "queued ·", "paused ·", "esc interrupt", "/inbox"]
                 .iter()
                 .any(|hint| line.contains(hint))
         })
@@ -700,15 +703,15 @@ fn a_paused_queue_says_how_to_go_on() {
     let mut app = app();
     queue(&mut app, &[("after the stop", FollowUp)]);
     app.resident.current_mut().unwrap().state.data.scheduling = Scheduling::Paused;
-    assert_eq!(
-        hint_row(&render(&mut app, 70, 12)),
-        Some("paused · enter resumes  1 queued · alt+↑ edit")
+    let paused = render(&mut app, 70, 12);
+    assert!(
+        paused.contains("after the stop · click / alt+↑ edit"),
+        "{paused}"
     );
+    assert_eq!(hint_row(&paused), Some("paused · enter resumes"));
     app.composer.set_text("draft");
-    assert_eq!(
-        hint_row(&render(&mut app, 70, 12)),
-        Some("paused · enter sends  1 queued · alt+↑ edit")
-    );
+    let drafting = render(&mut app, 70, 12);
+    assert_eq!(hint_row(&drafting), Some("paused · enter sends"));
 }
 
 #[test]
@@ -721,24 +724,24 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     let result_json = format!(
         r#"{{"discarded_inputs":[],"results":[{{"outcome":"completed","output":["ok"]}}],"source":{{"agent_id":"{child_agent}","session_id":"{child_a}"}},"status":"ended"}}"#
     );
-    let rows = vec![
+    let user_rows = vec![json!({
+        "input": {"message_id": native_id(1), "text": "also check Wuhan", "mode": Steer},
+        "source": {"kind": "user"},
+        "queue": "next-step",
+        "order": 1
+    })];
+    let agent_rows = vec![
         json!({
-            "input": {"message_id": native_id(1), "text": "also check Wuhan", "mode": Steer},
-            "source": {"kind": "user"},
+            "input": {"message_id": native_id(2), "text": result_json, "mode": Steer},
+            "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_a}, "message_kind": "result"},
             "queue": "next-step",
             "order": 1
         }),
         json!({
-            "input": {"message_id": native_id(2), "text": result_json, "mode": Steer},
-            "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_a}},
+            "input": {"message_id": native_id(3), "text": result_json, "mode": Steer},
+            "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_b}, "message_kind": "result"},
             "queue": "next-step",
             "order": 2
-        }),
-        json!({
-            "input": {"message_id": native_id(3), "text": result_json, "mode": Steer},
-            "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_b}},
-            "queue": "next-step",
-            "order": 3
         }),
     ];
     session.queue = Some(
@@ -748,8 +751,10 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
             "agent_id": session.info.agent_id,
             "session_id": session.info.id,
             "controller_revision": 0,
-            "next_step": rows,
-            "next_turn": []
+            "next_step": user_rows,
+            "next_turn": [],
+            "agent_next_step": agent_rows,
+            "agent_next_turn": []
         }))
         .unwrap(),
     );
@@ -759,8 +764,8 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     assert!(!rendered.contains("discarded_inputs"), "{rendered}");
     assert!(!rendered.contains(&child_a), "{rendered}");
     let hints = hint_row(&rendered).unwrap();
-    assert!(hints.contains("1 queued · alt+↑ edit"), "{hints}");
-    assert!(hints.contains("2 agent results"), "{hints}");
+    assert!(hints.contains("paused · enter resumes"), "{hints}");
+    assert!(hints.contains("2⇥ · /inbox"), "{hints}");
 }
 
 #[test]
@@ -881,27 +886,46 @@ fn the_dock_hint_follows_what_the_keys_can_do() {
     );
 
     queue(&mut app, &[("later", FollowUp)]);
-    let queued = hints(&mut app).unwrap();
+    let rendered = render(&mut app, 90, 12);
     assert!(
-        queued.ends_with("  enter steer · alt+enter follow-up  1 queued · alt+↑ edit"),
+        rendered.contains("↳ later · click / alt+↑ edit"),
+        "{rendered}"
+    );
+    let queued = hint_row(&rendered).unwrap().to_owned();
+    assert!(
+        queued.ends_with("  enter steer · alt+enter follow-up"),
         "{queued}"
     );
 
+    // An Agent inbox item appears on the activity status bar right side, never in the user bar.
+    {
+        let session = app.resident.current_mut().unwrap();
+        let child_agent = native_id(10);
+        let child_session = native_id(11);
+        let agent_rows = vec![json!({
+            "input": {"message_id": native_id(9), "text": "status update", "mode": Steer},
+            "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_session}, "member": "worker-a"},
+            "queue": "next-step",
+            "order": 1
+        })];
+        let q = session.queue.as_mut().unwrap();
+        q.agent_next_step = serde_json::from_value(Value::Array(agent_rows)).unwrap();
+    }
     app.composer.clear();
     let waiting = hints(&mut app).unwrap();
     assert!(
-        waiting.ends_with("  esc interrupt  1 queued · alt+↑ edit"),
+        waiting.ends_with("  esc interrupt  1⇥ · /inbox"),
         "{waiting}"
     );
 
-    // A narrow dock drops the mode hint before the counts and keeps the status.
+    // A narrow dock drops the mode hint before the inbox badge and keeps the status.
     app.composer.set_text("draft");
     let narrow = hint_row(&render(&mut app, 60, 12)).unwrap().to_owned();
     assert!(
         narrow.starts_with("⠋ Working 0m · running bash"),
         "{narrow}"
     );
-    assert!(narrow.ends_with("  1 queued · alt+↑ edit"), "{narrow}");
+    assert!(narrow.ends_with("  1⇥ · /inbox"), "{narrow}");
     assert!(!narrow.contains("enter steer"), "{narrow}");
 }
 
@@ -913,11 +937,8 @@ fn a_queue_shows_its_count_and_text_within_the_dock_width() {
         &[("a very long follow-up message that cannot fit", FollowUp)],
     );
     let rendered = render(&mut app, 30, 12);
-    assert!(rendered.contains("1 queued · alt+↑ edit"), "{rendered}");
-    assert!(
-        rendered.contains("   ↳ a very long follow-up"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("↳ a very long"), "{rendered}");
+    assert!(rendered.contains("· click"), "{rendered}");
     assert!(rendered.lines().all(|row| crate::wrap::width(row) <= 30));
 }
 

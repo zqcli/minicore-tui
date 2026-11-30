@@ -58,6 +58,11 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Inspect and search async tasks and delegated children",
     },
     Command {
+        name: "inbox",
+        args: "[all|agent|user]",
+        description: "Inspect, edit or remove queued user and agent inbox messages",
+    },
+    Command {
         name: "compact",
         args: "",
         description: "Compact the session context now",
@@ -277,6 +282,12 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         "rename" if !arg.is_empty() => Executed::Action(Action::Rename(arg.to_owned())),
         "rename" => Executed::Prefill("/rename ".into()),
         "tasks" => Executed::Panel(super::Panel::Delegations),
+        "inbox" => match arg {
+            "" | "all" => Executed::Action(Action::OpenInbox(super::inbox::InboxTab::All)),
+            "agent" => Executed::Action(Action::OpenInbox(super::inbox::InboxTab::Agent)),
+            "user" => Executed::Action(Action::OpenInbox(super::inbox::InboxTab::User)),
+            _ => Executed::Noop,
+        },
         "model" if arg.is_empty() => Executed::Panel(super::Panel::Models),
         "model" => Executed::Action(Action::SwitchModel(arg.to_owned())),
         "reasoning" if arg.is_empty() => Executed::Panel(super::Panel::Reasoning),

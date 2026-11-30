@@ -70,6 +70,7 @@ pub enum Action {
     SetDefaultSession,
     SetApproval(ApprovalMode),
     OpenUsage(crate::usage::UsageTab),
+    OpenInbox(super::inbox::InboxTab),
     Quit,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +258,7 @@ impl App {
                 }
             }
             Action::OpenUsage(tab) => self.open_usage(tab),
+            Action::OpenInbox(tab) => self.open_inbox(tab, None),
             Action::Quit => self.request_quit(),
         }
     }
@@ -399,6 +401,10 @@ impl App {
             return;
         }
         if !self.ready || self.loading_session || !self.require_control() {
+            return;
+        }
+        if self.inbox_edit.is_some() {
+            self.submit_inbox_edit(follow);
             return;
         }
         if !self.composer.text().trim_end().is_empty() {

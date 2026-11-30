@@ -38,6 +38,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     let area = frame.area();
     app.composer_area = Rect::default();
     app.sheet_hit = panel::SheetHitArea::default();
+    app.user_queue_hit = Rect::default();
+    app.inbox_badge_hit = Rect::default();
     app.usage_hit = views::usage::UsageHitAreas::default();
     if let Some(fatal) = &app.fatal
         && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
@@ -110,7 +112,36 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
         transcript::draw(frame, main, app, styles);
     }
     let skip = dock.above.len() - usize::from(above);
-    draw_rows(frame, gutter(above_area), &dock.above[skip..]);
+    let above_band = gutter(above_area);
+    draw_rows(frame, above_band, &dock.above[skip..]);
+    if let Some(row_idx) = dock.user_queue_row
+        && row_idx >= skip
+    {
+        let y = above_band.y + (row_idx - skip) as u16;
+        if y < above_band.bottom() {
+            app.user_queue_hit = Rect {
+                x: above_band.x,
+                y,
+                width: above_band.width,
+                height: 1,
+            };
+        }
+    }
+    if let Some((row_idx, c0, c1)) = dock.inbox_badge_hit
+        && row_idx >= skip
+    {
+        let y = above_band.y + (row_idx - skip) as u16;
+        if y < above_band.bottom() && c1 > c0 {
+            let x = above_band.x.saturating_add(c0 as u16);
+            let w = ((c1 - c0) as u16).min(above_band.right().saturating_sub(x));
+            app.inbox_badge_hit = Rect {
+                x,
+                y,
+                width: w,
+                height: 1,
+            };
+        }
+    }
     if let Some(popup_sheet) = completion {
         app.sheet_hit = panel::render_hit(frame, gutter(popup_area), styles, &popup_sheet);
     }

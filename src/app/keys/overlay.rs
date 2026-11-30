@@ -11,6 +11,21 @@ use crate::app::{Action, App, Overlay, find};
 
 impl App {
     pub(super) fn on_overlay_paste(&mut self, text: &str) -> bool {
+        if let Overlay::Inbox {
+            filter,
+            filtering: true,
+            selected,
+            ..
+        } = &mut self.overlay
+        {
+            let flat = text.replace(['\r', '\n'], " ");
+            let clean = crate::wrap::sanitize(&flat);
+            if !clean.is_empty() {
+                filter.push_str(&clean);
+                *selected = 0;
+            }
+            return true;
+        }
         if let Overlay::Tree(tree) = &mut self.overlay {
             if tree.filtering && !tree.pending {
                 tree.filter
@@ -82,6 +97,10 @@ impl App {
         }
         if matches!(self.overlay, Overlay::Usage(_)) {
             self.on_usage_key(key);
+            return None;
+        }
+        if matches!(self.overlay, Overlay::Inbox { .. }) {
+            self.on_inbox_key(key);
             return None;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -319,7 +338,16 @@ impl App {
             Overlay::AgentDelete { sessions, .. } => sessions.len(),
             Overlay::Delegations { filter, .. } => {
                 let all = async_tasks(self);
-                matching_async_tasks(&all, filter).len()
+                matching_async_tasks(self, &all, filter).len()
+            }
+            Overlay::Inbox {
+                tab,
+                target_scope,
+                filter,
+                ..
+            } => {
+                let all = crate::app::inbox::collect_items(self, target_scope.as_ref());
+                crate::app::inbox::filter_items(&all, tab, filter).len()
             }
             Overlay::Diff(diff) => diff.matching_indices().len(),
             _ => 0,
@@ -331,7 +359,8 @@ impl App {
             | Overlay::Agents { selected, .. }
             | Overlay::AgentDelete { selected, .. }
             | Overlay::Reasoning { selected }
-            | Overlay::Files { selected, .. } => *selected = picker::step(*selected, delta, len),
+            | Overlay::Files { selected, .. }
+            | Overlay::Inbox { selected, .. } => *selected = picker::step(*selected, delta, len),
             Overlay::Delegations { selected, .. } => {
                 let next = picker::step(*selected, delta, len);
                 if next != *selected {
@@ -616,6 +645,7 @@ impl App {
                         self.interrupt_session(epoch);
                     }
                 }
+                KeyCode::Char('i') if ctrl => self.open_inbox_for_selected_task(),
                 KeyCode::Char('e') if ctrl => self.open_selected_delegation(),
                 KeyCode::Char('y') if ctrl => self.copy_selected_delegation(),
                 KeyCode::Char('g') if ctrl => self.goto_selected_delegation(),
@@ -691,6 +721,7 @@ impl App {
                     self.tools_expanded = !self.tools_expanded;
                     self.inspector_pin_view();
                 }
+                KeyCode::Char('i') if ctrl => self.open_inbox_for_selected_task(),
                 KeyCode::Char('e') if ctrl => self.open_selected_delegation(),
                 KeyCode::Char('y') if ctrl => self.copy_selected_delegation(),
                 KeyCode::Char('g') if ctrl => self.goto_selected_delegation(),
@@ -698,6 +729,246 @@ impl App {
                 KeyCode::Char(ch) if !ctrl => self.overlay_filter_push(Some(ch)),
                 _ => {}
             },
+        }
+    }
+
+    pub(crate) fn open_inbox_for_selected_task(&mut self) {
+        let Overlay::Delegations {
+            filter, selected, ..
+        } = &self.overlay
+        else {
+            return;
+        };
+        let filter = filter.clone();
+        let selected = *selected;
+        let picked = {
+            let all = async_tasks(self);
+            let matched = matching_async_tasks(self, &all, &filter);
+            self.inspector_index(&matched, selected).and_then(|idx| {
+                let item = matched[idx];
+                let (session, unavailable) = item.open_target()?;
+                if unavailable {
+                    return None;
+                }
+                let label = item
+                    .task_name()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("#{}", item.short_id()));
+                Some((session, label))
+            })
+        };
+        let Some((session, label)) = picked else {
+            self.notice(
+                crate::app::NoticeLevel::Info,
+                "Selected task has no live session inbox",
+            );
+            return;
+        };
+        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+        self.open_inbox(
+            crate::app::inbox::InboxTab::Target { session, label },
+            Some(Box::new(parent)),
+        );
+    }
+
+    fn on_inbox_key(&mut self, key: KeyEvent) {
+        use crate::app::inbox;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let Overlay::Inbox {
+            tab,
+            target_scope,
+            filter,
+            filtering,
+            selected,
+            confirm_delete,
+            ..
+        } = &self.overlay
+        else {
+            return;
+        };
+        let tab = tab.clone();
+        let target_scope = target_scope.clone();
+        let filter_snapshot = filter.clone();
+        let filtering = *filtering;
+        let selected_idx = *selected;
+        let pending_confirm = confirm_delete.clone();
+
+        if let Some(entry_key) = pending_confirm {
+            match key.code {
+                KeyCode::Char('y') if !ctrl => {
+                    if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
+                        *confirm_delete = None;
+                    }
+                    self.remove_inbox_item(entry_key.target, entry_key.message_id, None);
+                }
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {
+                    if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
+                        *confirm_delete = None;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if filtering {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => {
+                    if let Overlay::Inbox { filtering, .. } = &mut self.overlay {
+                        *filtering = false;
+                    }
+                }
+                KeyCode::Char('u') if ctrl => {
+                    if let Overlay::Inbox {
+                        filter, selected, ..
+                    } = &mut self.overlay
+                    {
+                        filter.clear();
+                        *selected = 0;
+                    }
+                }
+                KeyCode::Backspace => {
+                    if let Overlay::Inbox {
+                        filter, selected, ..
+                    } = &mut self.overlay
+                    {
+                        filter.pop();
+                        *selected = 0;
+                    }
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    self.cycle_inbox_tab(key.code == KeyCode::Tab);
+                }
+                KeyCode::Up => self.overlay_move(-1),
+                KeyCode::Down => self.overlay_move(1),
+                KeyCode::Char(ch) if !ctrl => {
+                    if let Overlay::Inbox {
+                        filter, selected, ..
+                    } = &mut self.overlay
+                    {
+                        filter.push(ch);
+                        *selected = 0;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        let current_item = {
+            let all = inbox::collect_items(self, target_scope.as_ref());
+            let shown = inbox::filter_items(&all, &tab, &filter_snapshot);
+            let idx = selected_idx.min(shown.len().saturating_sub(1));
+            shown.get(idx).copied().cloned()
+        };
+
+        match key.code {
+            KeyCode::Esc => {
+                if let Overlay::Inbox { return_to, .. } =
+                    std::mem::replace(&mut self.overlay, Overlay::None)
+                {
+                    self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
+                }
+            }
+            KeyCode::Tab => self.cycle_inbox_tab(true),
+            KeyCode::BackTab => self.cycle_inbox_tab(false),
+            KeyCode::Char('/') if !ctrl => {
+                if let Overlay::Inbox { filtering, .. } = &mut self.overlay {
+                    *filtering = true;
+                }
+            }
+            KeyCode::Char('u') if ctrl => {
+                if let Overlay::Inbox {
+                    filter, selected, ..
+                } = &mut self.overlay
+                {
+                    filter.clear();
+                    *selected = 0;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') if !ctrl => self.overlay_move(-1),
+            KeyCode::Down | KeyCode::Char('j') if !ctrl => self.overlay_move(1),
+            KeyCode::PageUp => self.overlay_move(-10),
+            KeyCode::PageDown => self.overlay_move(10),
+            KeyCode::Char('e') => {
+                if let Some(item) = current_item {
+                    if item.is_result_notification() {
+                        self.notice(
+                            crate::app::NoticeLevel::Info,
+                            "Delegation result handoffs cannot be edited",
+                        );
+                        return;
+                    }
+                    let edit = inbox::PendingInboxEdit {
+                        target_label: item.target_label.clone(),
+                        original_mode: item.record.input.mode,
+                        text: item.record.input.text.clone(),
+                    };
+                    self.remove_inbox_item(item.target, item.record.input.message_id, Some(edit));
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(item) = current_item
+                    && let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay
+                {
+                    *confirm_delete = Some(item.key());
+                }
+            }
+            KeyCode::Char('c') if !ctrl => {
+                if let Some(item) = current_item {
+                    self.copy(item.record.input.text);
+                }
+            }
+            KeyCode::Char('y') if ctrl => {
+                if let Some(item) = current_item {
+                    self.copy(item.record.input.text);
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(item) = current_item {
+                    self.jump_to_inbox_target(item.target);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_inbox_tab(&mut self, forward: bool) {
+        let Overlay::Inbox {
+            tab, target_scope, ..
+        } = &self.overlay
+        else {
+            return;
+        };
+        let all = crate::app::inbox::collect_items(self, target_scope.as_ref());
+        let tabs = crate::app::inbox::tabs_for(&all, target_scope.as_ref());
+        if tabs.is_empty() {
+            return;
+        }
+        let pos = tabs.iter().position(|(t, _, _)| t == tab).unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % tabs.len()
+        } else {
+            (pos + tabs.len() - 1) % tabs.len()
+        };
+        if let Overlay::Inbox {
+            tab,
+            selected,
+            confirm_delete,
+            ..
+        } = &mut self.overlay
+        {
+            *tab = tabs[next].0.clone();
+            *selected = 0;
+            *confirm_delete = None;
+        }
+    }
+
+    pub(crate) fn jump_to_inbox_target(&mut self, target: minicore_host_protocol::SessionRef) {
+        let current = self.resident.current().map(crate::app::Session::address);
+        self.overlay = Overlay::None;
+        if current.as_ref() != Some(&target) {
+            self.open_child(target);
         }
     }
 
@@ -709,7 +980,7 @@ impl App {
             return false;
         };
         let all = async_tasks(self);
-        self.inspector_index(&matching_async_tasks(&all, filter), *selected)
+        self.inspector_index(&matching_async_tasks(self, &all, filter), *selected)
             .is_some()
     }
 
@@ -724,7 +995,7 @@ impl App {
         let selected = *selected;
         let picked = {
             let all = async_tasks(self);
-            let matched = matching_async_tasks(&all, &filter);
+            let matched = matching_async_tasks(self, &all, &filter);
             self.inspector_index(&matched, selected)
                 .and_then(|idx| matched[idx].open_target())
         };
@@ -753,7 +1024,7 @@ impl App {
         let selected = *selected;
         let text = {
             let all = async_tasks(self);
-            let matched = matching_async_tasks(&all, &filter);
+            let matched = matching_async_tasks(self, &all, &filter);
             self.inspector_index(&matched, selected)
                 .map(|idx| matched[idx].copy_text())
         };
@@ -773,7 +1044,7 @@ impl App {
         let selected = *selected;
         let origin = {
             let all = async_tasks(self);
-            let matched = matching_async_tasks(&all, &filter);
+            let matched = matching_async_tasks(self, &all, &filter);
             self.inspector_index(&matched, selected)
                 .and_then(|idx| matched[idx].origin_target())
         };
@@ -838,6 +1109,7 @@ impl App {
             | Overlay::Remote { .. }
             | Overlay::Diff(_)
             | Overlay::Usage(_)
+            | Overlay::Inbox { .. }
             | Overlay::None => None,
         }
     }

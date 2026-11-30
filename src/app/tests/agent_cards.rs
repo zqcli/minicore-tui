@@ -52,10 +52,10 @@ fn assert_delegated_input(call: &ModelCall, expected: &str, parent: &SessionRef)
     assert!(
         inputs.iter().any(|(source, text)| {
             *text == expected
-                && source
-                    == &MessageSource::Agent {
-                        source: parent.clone(),
-                    }
+                && matches!(
+                    source,
+                    MessageSource::Agent { source, .. } if source == parent
+                )
         }),
         "missing delegated input {expected:?}: {inputs:?}"
     );
@@ -94,7 +94,11 @@ async fn settle(h: &mut Harness) {
     real_bounded(async {
         loop {
             let parent = h.app.resident.current().unwrap();
-            if !parent.is_busy() && parent.state.data.next_step.is_empty() && parent.state.data.next_turn.is_empty()
+            if !parent.is_busy()
+                && parent.state.data.next_step.is_empty()
+                && parent.state.data.next_turn.is_empty()
+                && parent.state.data.agent_next_step.is_empty()
+                && parent.state.data.agent_next_turn.is_empty()
                 && parent.transcript.tool_calls().filter_map(|tool| tool.agent_card.as_ref()).all(|card| card.association.completion.is_some())
             { break; }
             tokio::select! {
@@ -453,7 +457,7 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
         .unwrap();
     root.tool(
         "memory-start",
-        json!({"action":"create","text":"short child task"}),
+        json!({"action":"create","member":"short-child","text":"short child task"}),
     );
     // Deliberately do not reduce App messages until native source retirement.
     let first = real_bounded(h.native.calls.recv()).await.unwrap();
@@ -870,6 +874,8 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
                 && !parent.is_busy()
                 && parent.state.data.next_step.is_empty()
                 && parent.state.data.next_turn.is_empty()
+                && parent.state.data.agent_next_step.is_empty()
+                && parent.state.data.agent_next_turn.is_empty()
             {
                 break;
             }
@@ -969,10 +975,15 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             .iter()
             .position(|line| line.contains(&expected_model))
             .unwrap();
+        assert!(
+            facts > 0 && lines[facts - 1].contains("Agent ") && lines[facts - 1].contains("Role "),
+            "expected Agent/Role row above Model:\n{}",
+            lines.join("\n")
+        );
         assert!(lines[facts].contains(&expected_reasoning));
         assert!(lines[facts + 1].contains(&expected_mode));
         assert!(lines[facts + 2].contains("Tokens · In 12.3k · Out 880"));
-        assert!(lines[facts + 3].contains("Cache · 640"));
+        assert!(lines[facts + 2].contains("Cache 640"));
         let row = lines
             .iter()
             .position(|line| line.contains("Found 3 API"))
@@ -1219,7 +1230,7 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
         json!({
             "action": "create",
             "resource": "session",
-            "name": "worker-a",
+            "member": "worker-a",
             "allow_delegation": true,
             "text": "Inspect repo and spawn helper"
         }),
@@ -1239,13 +1250,13 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
         .parse()
         .unwrap();
 
-    // L1 delegates to L2 grandchild with an explicit short name.
+    // L1 delegates to L2 grandchild with an explicit short member handle.
     l1_call.tool(
         "create-l2",
         json!({
             "action": "create",
             "resource": "session",
-            "name": "helper-b",
+            "member": "helper-b",
             "text": "Check git log"
         }),
     );
@@ -1403,6 +1414,8 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
             if !parent.is_busy()
                 && parent.state.data.next_step.is_empty()
                 && parent.state.data.next_turn.is_empty()
+                && parent.state.data.agent_next_step.is_empty()
+                && parent.state.data.agent_next_turn.is_empty()
                 && all_done
             {
                 break;
@@ -1607,9 +1620,13 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
             offset: 0
         }
     );
-    let has_initial = session.transcript.blocks().iter().any(
-        |block| matches!(block, Block::User { text, .. } if text.contains("Initial child task")),
-    );
+    let has_initial = session.transcript.blocks().iter().any(|block| {
+        matches!(
+            block,
+            Block::AgentMessage { text, .. } | Block::User { text, .. }
+                if text.contains("Initial child task")
+        )
+    });
     assert!(has_initial, "expected earliest child turn after Home");
     h.finish().await;
 }

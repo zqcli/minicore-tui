@@ -746,7 +746,10 @@ mod tests {
         transcript.push(result("00000000000000000099"));
         transcript.link_delegations();
         assert!(!transcript.absorbed(0));
-        assert!(transcript.absorbed(1), "the later send links to its task");
+        assert!(
+            !transcript.absorbed(1),
+            "the later send stays visible as a first-class tool row while linking to its task"
+        );
         assert!(
             transcript.absorbed(2),
             "delivered result stays hidden in main transcript while linking to its task for Ctrl+B"
@@ -806,7 +809,10 @@ mod tests {
             ToolState::Failed,
         ));
         transcript.link_delegations();
-        assert!(transcript.absorbed(1) && transcript.absorbed(2));
+        assert!(
+            !transcript.absorbed(1) && transcript.absorbed(2),
+            "inspect stays visible as a tool row while wait folds into the card"
+        );
         assert!(!transcript.absorbed(3), "a failed call keeps its row");
         let Block::Tool(card) = &transcript.blocks()[0] else {
             unreachable!()

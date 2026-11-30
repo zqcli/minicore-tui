@@ -45,7 +45,9 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
             }
             None => vec![(Field::Text, text.as_str().into())],
         },
-        Block::User { text, .. } => vec![(Field::Text, text.as_str().into())],
+        Block::User { text, .. } | Block::AgentMessage { text, .. } => {
+            vec![(Field::Text, text.as_str().into())]
+        }
         Block::Assistant {
             reasoning, text, ..
         } => {
@@ -303,15 +305,16 @@ impl App {
                     kind: UserKind::Delegated,
                     expanded,
                     ..
-                }),
+                })
+                | Some(Block::AgentMessage { expanded, .. }),
             ) => !expanded.unwrap_or(all),
             _ => false,
         };
         if folded {
             match session.transcript.block_mut(found.block) {
-                Some(Block::Assistant { expanded, .. }) | Some(Block::User { expanded, .. }) => {
-                    *expanded = Some(true)
-                }
+                Some(Block::Assistant { expanded, .. })
+                | Some(Block::User { expanded, .. })
+                | Some(Block::AgentMessage { expanded, .. }) => *expanded = Some(true),
                 Some(Block::Tool(call)) => call.expanded = Some(true),
                 _ => unreachable!("a folded match has a thinking, delegated or tool block"),
             }

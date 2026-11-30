@@ -258,14 +258,16 @@ impl Session {
             .blocks()
             .iter()
             .find_map(|block| match block {
-                Block::User { text, .. } => Some(crate::wrap::truncate(
-                    &crate::wrap::sanitize(
-                        text.lines()
-                            .find(|line| !line.trim().is_empty())
-                            .unwrap_or(""),
-                    ),
-                    80,
-                )),
+                Block::User { text, .. } | Block::AgentMessage { text, .. } => {
+                    Some(crate::wrap::truncate(
+                        &crate::wrap::sanitize(
+                            text.lines()
+                                .find(|line| !line.trim().is_empty())
+                                .unwrap_or(""),
+                        ),
+                        80,
+                    ))
+                }
                 _ => None,
             })
     }

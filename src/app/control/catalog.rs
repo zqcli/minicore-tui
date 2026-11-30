@@ -230,6 +230,8 @@ impl App {
             row.active_turn_id.clone_from(&state.active_turn_id);
             row.next_step = state.next_step.len();
             row.next_turn = state.next_turn.len();
+            row.agent_next_step = state.agent_next_step.len();
+            row.agent_next_turn = state.agent_next_turn.len();
             row.pending_interactions = state.pending_interactions.len();
             row.owned_work.clone_from(&state.owned_work);
             row.block_reason.clone_from(&state.block_reason);

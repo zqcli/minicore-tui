@@ -1,8 +1,69 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.13.10` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.0` · **Updated**: `2026-11-30`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.0 — 2026-11-30
+
+- **Async Tasks (`Ctrl+B` / `/tasks`) Agent & Role metadata + structured filter**:
+  - Show `Agent <name> (<short_id>) · Role <role>` in the pinned Detail header
+    and `Agent/Role` + pending inbox counts (`N⇥ M↳`) in the list subtitle.
+  - Support multi-word AND filtering alongside `agent:`/`a:`, `role:`/`r:`, and
+    `status:`/`s:` prefix filters.
+  - Surface a clickable `Inbox · N steer · M follow-up (<reason>) · ctrl+i`
+    summary row in Tasks Detail that opens the unified bottom `Inbox` sheet
+    scoped to that child (`Esc` returns to Tasks).
+- **First-class `agent send` / `agent inspect` rows & neutral receiver `Block::AgentMessage`**:
+  - Keep `agent send` and `agent inspect` visible as standard tool rows in the
+    sender's transcript instead of folding them away; display target, mode,
+    message preview, and `HH:MM:SS` timestamp, and unfold `agent send` into a
+    structured card (`Target`, `Mode`, `Message`, `Result`) instead of raw JSON.
+  - Render incoming Agent-to-Agent messages on the receiver as `Block::AgentMessage`
+    with a neutral thin rail (`│`), mode glyph (`⇥` steer / `↳` follow-up / `◆`),
+    authoritative sender identity (`member` / `agent_name` / `role` / `relation`),
+    and timestamp—visually distinct from blue User prompt blocks while folding
+    beyond 6 lines and splitting `Worked` groups cleanly.
+- **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`) & isolated editor queue bar**:
+  - Keep the editor top preview bar strictly for User-origin queued messages as
+    a compact 1-line preview of the latest pending item (`(+N more · click)` /
+    `· click / alt+↑ edit`), clicking to open the unified `Inbox` sheet on `User`.
+  - Show pending Agent inbox messages across the collaboration scope on the
+    status bar right side (`N⇥ M↳ · /inbox`), clicking to open `Inbox` on `Agent`.
+  - Reuse `ui::panel::Sheet` for `/inbox` with scope tabs (`[<target>] · All · Agent · User`),
+    `/` filter, `e` edit via bottom multi-line Composer (removes on Host first;
+    `Esc` cancels without ever auto-resending), `d` + `y` removal, `c` copy, and
+    `Enter` jump.
+- **Embed MiniCore Host 0.14.0 (`d57ed42`)**:
+  - Dual independent `InputLanes` queues (`user_inputs` and `agent_inputs`) with
+    human-priority batch consumption, `agent_next_step` / `agent_next_turn`
+    protocol fields, `QueuedInputRecord.received_at`, `AgentSummary.role` /
+    `SessionSummary.role`, authoritative `MessageSource::Agent` enrichment, and
+    TLS ALPN `http/1.1` fix preventing `model driver panicked` against HTTP/2
+    TLS endpoints.
+
+## 0.13.11 — 2026-11-30
+
+- Display delegated `member` handles directly across `agent` tool cards,
+  completion arrival banners, and the `Ctrl+B` Async Tasks inspector (including
+  unloaded standalone delegated receipts), and link `member`- and
+  `children`-targeted `send`, `inspect`, `wait`, and `control` calls into their
+  owning subagent cards.
+- Embed MiniCore Host 0.13.11:
+  - Concatenate `Role.instructions` and `Agent.instructions` into a single
+    System message (and append `settings.instructions` on `agent(create)`
+    rather than overwriting target Agent instructions).
+  - Auto-load bounded workspace root `AGENTS.md` (32 KiB cap, canonical
+    workspace containment) for top-level Sessions only, keeping delegated
+    subagents lean.
+  - Inject `available_agents` into top-level and `allow_delegation:true`
+    Sessions, while isolating ordinary subagents to live per-request
+    `delegation` (`self`, `parent`, dynamic `team`) context and concise
+    collaboration & final-handoff rules.
+  - Unify delegated instance naming on a parent-assigned, scope-unique `member`
+    handle and add symmetrical `parent` / `member` / `children` routing across
+    `send`, `inspect`, `wait(members)`, and `control({ member })` alongside
+    preserved explicit ID targets.
 
 ## 0.13.10 — 2026-11-30
 

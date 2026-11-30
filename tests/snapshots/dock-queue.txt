@@ -1,3 +1,5 @@
+ ▎
+
  ∴ The layout cache only keyed on the block revision...
 
    It does not any more. The streaming renderer keeps the stable
@@ -8,10 +10,8 @@
 
    completed in 12s · 1 tool round · 2 files changed (+40 −7) · /diff
 
- ⠋ Working 0m · running bash                    3 queued · alt+↑ edit
-   ↗ focus on the parser first
-   ↗ and the changelog
-   ↳ then update the docs
+ ⠋ Working 0m · running bash        enter steer · alt+enter follow-up
+   ↳ then update the docs (+2 more · click)
 
  ▎
  ▎ one more thing

@@ -115,6 +115,16 @@ pub enum Overlay {
     },
     /// `/usage` full-screen usage and activity view.
     Usage(super::usage::UsageOverlay),
+    /// Unified bottom sheet for queued User & Agent inbox messages.
+    Inbox {
+        tab: super::inbox::InboxTab,
+        target_scope: Option<(SessionRef, String)>,
+        filter: String,
+        filtering: bool,
+        selected: usize,
+        confirm_delete: Option<super::inbox::InboxEntryKey>,
+        return_to: Option<Box<Overlay>>,
+    },
 }
 
 impl Overlay {
@@ -232,7 +242,9 @@ impl<'a> AsyncTaskItem<'a> {
                 }
             }
             Self::StandaloneDelegated { summary, .. } => {
-                if let Some(answer) = summary
+                if let Some(member) = summary.member.as_deref().filter(|m| !m.trim().is_empty()) {
+                    crate::wrap::sanitize(member.trim()).into_owned()
+                } else if let Some(answer) = summary
                     .answer
                     .as_deref()
                     .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
@@ -252,7 +264,72 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
-    pub fn subtitle(&self) -> String {
+    pub fn agent_name(&self, app: &App) -> Option<String> {
+        match self {
+            Self::Agent(card) => card
+                .agent_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    app.agents
+                        .iter()
+                        .find(|a| a.id == card.key.child.agent_id)
+                        .map(|a| a.name.clone())
+                        .filter(|s| !s.trim().is_empty())
+                }),
+            Self::StandaloneDelegated { .. } => None,
+        }
+    }
+
+    pub fn agent_short_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent(card) => Some(short_session_id(card.key.child.agent_id.as_str())),
+            Self::StandaloneDelegated { .. } => None,
+        }
+    }
+
+    pub fn role_name(&self, app: &App) -> Option<String> {
+        match self {
+            Self::Agent(card) => app
+                .resident
+                .find(&card.key.child)
+                .map(|s| s.info.config.role.name.clone())
+                .filter(|r| !r.trim().is_empty())
+                .or_else(|| {
+                    app.session_summary(&card.key.child)
+                        .map(|s| s.role.clone())
+                        .filter(|r| !r.trim().is_empty())
+                })
+                .or_else(|| {
+                    card.role_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    app.agents
+                        .iter()
+                        .find(|a| a.id == card.key.child.agent_id)
+                        .map(|a| a.role.clone())
+                        .filter(|r| !r.trim().is_empty())
+                }),
+            Self::StandaloneDelegated { .. } => None,
+        }
+    }
+
+    pub fn pending_inbox(&self, app: &App) -> (usize, usize) {
+        match self {
+            Self::Agent(card) => {
+                super::inbox::session_pending_counts(app, &card.key.child, card.state.as_ref())
+            }
+            Self::StandaloneDelegated { .. } => (0, 0),
+        }
+    }
+
+    pub fn subtitle(&self, app: &App) -> String {
         match self {
             Self::Agent(card) => {
                 let mut detail = crate::ui::agent_cards::status(card);
@@ -264,8 +341,26 @@ impl<'a> AsyncTaskItem<'a> {
                         crate::ui::blocks::plural(turn.tool_rounds, "tool round")
                     ));
                 }
-                if let Some(name) = &card.agent_name {
-                    detail.push_str(&format!(" · {name}"));
+                let agent = self.agent_name(app);
+                let role = self.role_name(app);
+                match (agent.as_deref(), role.as_deref()) {
+                    (Some(a), Some(r)) if !a.eq_ignore_ascii_case(r) => {
+                        detail.push_str(&format!(" · {a}/{r}"));
+                    }
+                    (Some(a), _) => detail.push_str(&format!(" · {a}")),
+                    (None, Some(r)) => detail.push_str(&format!(" · {r}")),
+                    (None, None) => {}
+                }
+                let (steer, follow) = self.pending_inbox(app);
+                if steer > 0 || follow > 0 {
+                    let mut badge = Vec::new();
+                    if steer > 0 {
+                        badge.push(format!("{steer}⇥"));
+                    }
+                    if follow > 0 {
+                        badge.push(format!("{follow}↳"));
+                    }
+                    detail.push_str(&format!(" · {}", badge.join(" ")));
                 }
                 detail
             }
@@ -333,47 +428,93 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
-    pub fn matches_filter(&self, filter: &str) -> bool {
+    pub fn matches_filter(&self, filter: &str, app: &App) -> bool {
         let query = filter.trim();
         if query.is_empty() {
             return true;
         }
-        let lower_q = query.to_lowercase();
-        match self {
-            Self::Agent(card) => {
-                let text = format!(
-                    "{} {} {} {} {}",
-                    self.kind_label(),
-                    card.association.name.as_deref().unwrap_or(""),
-                    card.task,
-                    card.agent_name.as_deref().unwrap_or(""),
-                    crate::ui::agent_cards::status(card),
-                );
-                let ids = format!(
+        let agent = self.agent_name(app).unwrap_or_default();
+        let role = self.role_name(app).unwrap_or_default();
+        let mut status = self.status_label();
+        if self.needs_input() {
+            status.push_str(" needs input");
+        } else if self.is_running() {
+            status.push_str(" running");
+        } else if self.is_failed() {
+            status.push_str(" failed");
+        } else if self.is_completed() {
+            status.push_str(" completed done");
+        }
+        let (member, task_text, ids) = match self {
+            Self::Agent(card) => (
+                card.association.name.as_deref().unwrap_or(""),
+                card.task.as_str(),
+                format!(
                     "{} {} {}",
                     card.key.child.session_id,
                     card.key.child.agent_id,
                     card.association.parent.session_id,
-                );
-                text.to_lowercase().contains(&lower_q)
-                    || ids.to_lowercase().contains(&lower_q)
-                    || fuzzy_match(&text, query)
-            }
+                ),
+            ),
             Self::StandaloneDelegated {
                 session_id,
                 summary,
-            } => {
-                let text = format!(
-                    "{} {} {}",
-                    self.kind_label(),
-                    summary.outcome,
-                    summary.answer.as_deref().unwrap_or(""),
-                );
-                text.to_lowercase().contains(&lower_q)
-                    || session_id.to_lowercase().contains(&lower_q)
-                    || fuzzy_match(&text, query)
+            } => (
+                summary.member.as_deref().unwrap_or(""),
+                summary.answer.as_deref().unwrap_or(""),
+                session_id.clone(),
+            ),
+        };
+        let agent_id = match self {
+            Self::Agent(card) => card.key.child.agent_id.as_str(),
+            Self::StandaloneDelegated { .. } => "",
+        };
+        let combined = format!(
+            "{} {} {} {} {} {}",
+            self.kind_label(),
+            member,
+            agent,
+            role,
+            task_text,
+            status,
+        );
+        let combined_lower = combined.to_lowercase();
+        let ids_lower = ids.to_lowercase();
+        let field_matches = |haystack: &str, needle: &str| -> bool {
+            let needle = needle.trim();
+            if needle.is_empty() {
+                return true;
+            }
+            haystack.to_lowercase().contains(&needle.to_lowercase())
+                || fuzzy_match(haystack, needle)
+        };
+        for raw_token in query.split_whitespace() {
+            let lower = raw_token.to_lowercase();
+            let matched = if let Some(val) = lower
+                .strip_prefix("agent:")
+                .or_else(|| lower.strip_prefix("a:"))
+            {
+                field_matches(&agent, val) || field_matches(agent_id, val)
+            } else if let Some(val) = lower
+                .strip_prefix("role:")
+                .or_else(|| lower.strip_prefix("r:"))
+            {
+                field_matches(&role, val)
+            } else if let Some(val) = lower
+                .strip_prefix("status:")
+                .or_else(|| lower.strip_prefix("s:"))
+            {
+                field_matches(&status, val)
+            } else {
+                combined_lower.contains(&lower)
+                    || ids_lower.contains(&lower)
+                    || fuzzy_match(&combined, raw_token)
+            };
+            if !matched {
+                return false;
             }
         }
+        true
     }
 
     pub fn copy_text(&self) -> String {
@@ -443,12 +584,13 @@ pub fn async_tasks(app: &super::App) -> Vec<AsyncTaskItem<'_>> {
 }
 
 pub fn matching_async_tasks<'a>(
+    app: &App,
     items: &'a [AsyncTaskItem<'a>],
     filter: &str,
 ) -> Vec<&'a AsyncTaskItem<'a>> {
     items
         .iter()
-        .filter(|item| item.matches_filter(filter))
+        .filter(|item| item.matches_filter(filter, app))
         .collect()
 }
 

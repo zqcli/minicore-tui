@@ -33,6 +33,17 @@ impl App {
             self.composer_dragging = false;
             return self.click_sheet(cell);
         }
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && self.overlay.is_none() {
+            let pos = ratatui::layout::Position::new(cell.0, cell.1);
+            if !self.user_queue_hit.is_empty() && self.user_queue_hit.contains(pos) {
+                self.open_inbox(super::inbox::InboxTab::User, None);
+                return true;
+            }
+            if !self.inbox_badge_hit.is_empty() && self.inbox_badge_hit.contains(pos) {
+                self.open_inbox(super::inbox::InboxTab::Agent, None);
+                return true;
+            }
+        }
         let uncertain_edit = matches!(
             self.overlay,
             Overlay::Unconfirmed {
@@ -399,10 +410,6 @@ impl App {
                     let card = call.agent_card.as_deref()?;
                     Some(card.key.child.session_id.to_string())
                 }
-                Block::Tool(call) if call.is_delegation_receipt() => {
-                    let assoc = call.delegations.first()?;
-                    Some(assoc.child.session_id.to_string())
-                }
                 Block::User {
                     kind: crate::transcript::UserKind::Delegated,
                     text,
@@ -430,9 +437,6 @@ impl App {
                         }) => true,
                         Some(Block::Tool(call)) if call.agent_card.is_some() => {
                             !call.is_expanded(all_expanded) || line + 2 == height
-                        }
-                        Some(Block::Tool(call)) if call.is_delegation_receipt() => {
-                            line + 1 == height
                         }
                         _ => false,
                     }
@@ -530,7 +534,8 @@ impl App {
             | Overlay::Models { selected, .. }
             | Overlay::Agents { selected, .. }
             | Overlay::AgentDelete { selected, .. }
-            | Overlay::Reasoning { selected } => *selected = index,
+            | Overlay::Reasoning { selected }
+            | Overlay::Inbox { selected, .. } => *selected = index,
             Overlay::Unconfirmed { selected, .. } => *selected = index,
             Overlay::None => {
                 if let Some(session) = self.resident.current_mut()
@@ -559,6 +564,19 @@ impl App {
             | Overlay::Reasoning { .. } => {
                 if let Some(action) = self.on_overlay_accept() {
                     self.on_action(action);
+                }
+            }
+            Overlay::Inbox {
+                ref tab,
+                ref target_scope,
+                ref filter,
+                ..
+            } => {
+                let all = super::inbox::collect_items(self, target_scope.as_ref());
+                let shown = super::inbox::filter_items(&all, tab, filter);
+                if let Some(item) = shown.get(index) {
+                    let target = item.target.clone();
+                    self.jump_to_inbox_target(target);
                 }
             }
             Overlay::None => {
@@ -641,10 +659,16 @@ impl App {
     /// jumping to tail, or toggling `Working`/`Worked`/tool/thinking folds.
     /// Plain text returns false so successive clicks can select a word or row.
     fn click_task_inspector(&mut self, (column, row): (u16, u16)) -> bool {
+        if let Some(hit) = self.task_inspector.inbox_hit
+            && hit.contains(ratatui::layout::Position::new(column, row))
+        {
+            self.open_inbox_for_selected_task();
+            return true;
+        }
         if self.task_inspector.hit.in_list(column, row) {
             let matched_len = if let Overlay::Delegations { filter, .. } = &self.overlay {
                 let all = super::overlay::async_tasks(self);
-                super::overlay::matching_async_tasks(&all, filter).len()
+                super::overlay::matching_async_tasks(self, &all, filter).len()
             } else {
                 0
             };
@@ -756,6 +780,13 @@ fn toggle_fold(
             if text.starts_with(crate::ui::rails::RAIL) || text.starts_with('∴') =>
         {
             if let Some(Block::Assistant { expanded, .. }) = transcript.block_mut(index) {
+                let open = !expanded.unwrap_or(all_expanded);
+                *expanded = (open != all_expanded).then_some(open);
+                return Some(false);
+            }
+        }
+        Some(Block::AgentMessage { .. }) => {
+            if let Some(Block::AgentMessage { expanded, .. }) = transcript.block_mut(index) {
                 let open = !expanded.unwrap_or(all_expanded);
                 *expanded = (open != all_expanded).then_some(open);
                 return Some(false);

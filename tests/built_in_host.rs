@@ -207,10 +207,9 @@ async fn embedded_host_probe() {
             .iter()
             .filter(|message| message["role"] == "system")
             .collect();
-        for (message, expected) in
-            system[..3]
-                .iter()
-                .zip([HOST_PROMPT, "Native Role fixture", "Native Agent fixture"])
+        for (message, expected) in system[..2]
+            .iter()
+            .zip([HOST_PROMPT, "Native Role fixture\n\nNative Agent fixture"])
         {
             assert_eq!(message["content"], expected);
         }

@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.13.10` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.0` · **Updated**: `2026-11-30`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -232,10 +232,20 @@ queues a follow-up (`↳ next turn`).
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
 - **Interactive `Ctrl+B` / `/tasks` workspace**: searchable two-pane split
   (`≥96` cols) or toggleable list ↔ child conversation (`<96` cols), ordered by
-  urgency (`needs input` → `running` → `failed` → completed), with an isolated
-  bottom composer to `Steer`/`FollowUp` the selected child directly (`Ctrl+X`
-  stops child Turn, `Ctrl+E` opens full child Session, `Ctrl+G` jumps to origin,
-  `Ctrl+Y` copies result).
+  urgency (`needs input` → `running` → `failed` → completed), showing each task's
+  `Agent` and `Role` plus multi-word AND and `agent:`/`a:`, `role:`/`r:`,
+  `status:`/`s:` prefix filters. Press `Ctrl+I` (or click the Detail `Inbox` row)
+  to inspect that task's pending queue in the unified bottom `Inbox` sheet (`Esc`
+  returns to Tasks), or use the isolated bottom composer to `Steer`/`FollowUp`
+  directly (`Ctrl+X` stops child Turn, `Ctrl+E` opens full child Session,
+  `Ctrl+G` jumps to origin, `Ctrl+Y` copies result).
+- **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
+  bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
+  filters; `e` removes from Host and loads into the bottom multi-line Composer
+  for editing without ever auto-resending on `Esc`; `d` + `y` removes; `c` copies;
+  `Enter` jumps to the target Session). Clicking the 1-line User queue preview
+  above the editor opens `User`; clicking the status bar Agent inbox badge
+  (`N⇥ M↳ · /inbox`) opens `Agent`.
 - **Approvals & tool questions**: 250 ms arming guard for approval (`y` allow
   once / `n` or `Esc` deny) and single-choice (`↑↓` + `Enter`, `Esc` cancels
   Turn); text questions use a separate answer editor preserving the main draft.
@@ -248,7 +258,8 @@ queues a follow-up (`↳ next turn`).
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
 | `/new`, `/sessions`, `/session`, `/default-session`, `/rename [title]` | Create, open, inspect, set default, or rename Sessions |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
-| `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace |
+| `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace (`Ctrl+I` opens selected task's Inbox) |
+| `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause or resume input queue consumption (`Esc` cancels Turn while preserving queued inputs) |
 | `/model [ref]`, `/reasoning [level]` | Switch Session model or reasoning preference (omit arg for picker) |
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |

@@ -6,7 +6,10 @@ use std::sync::LazyLock;
 
 use jiff::Timestamp as WallTime;
 use jiff::tz::TimeZone;
-use minicore_host_protocol::{PersistenceState, Timestamp, TurnOutcome};
+use minicore_host_protocol::{
+    AgentMessageKind, AgentMessageRelation, MessageMode, MessageSource, PersistenceState,
+    Timestamp, TurnOutcome,
+};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -267,6 +270,21 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             width,
             expanded.unwrap_or(fold.expanded),
         ),
+        Block::AgentMessage {
+            text,
+            source,
+            mode,
+            at,
+            expanded,
+        } => agent_message(
+            text,
+            source,
+            *mode,
+            *at,
+            styles,
+            width,
+            expanded.unwrap_or(fold.expanded),
+        ),
         Block::Assistant {
             reasoning,
             text,
@@ -302,9 +320,6 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
         }
         Block::Tool(call) if call.agent_card.is_some() => {
             super::agent_cards::render(call, styles, width, call.is_expanded(fold.expanded))
-        }
-        Block::Tool(call) if call.is_delegation_receipt() => {
-            super::agent_cards::receipt(call, styles, width, call.is_expanded(fold.expanded))
         }
         Block::Tool(call) => tool(call, styles, width, call.is_expanded(fold.expanded)),
         Block::TurnEnd {
@@ -389,7 +404,9 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
 /// The text of a block without styles, for degenerate widths and `/copy`.
 pub fn plain_text(block: &Block) -> String {
     match block {
-        Block::User { text, .. } | Block::Assistant { text, .. } => text.clone(),
+        Block::User { text, .. }
+        | Block::AgentMessage { text, .. }
+        | Block::Assistant { text, .. } => text.clone(),
         Block::Tool(call) => format!("{} {}", call.name, call.header_detail()),
         Block::Summary { text } => text.clone(),
         Block::Compaction { summary, .. } => summary.clone(),
@@ -477,6 +494,146 @@ fn user(
     lines
 }
 
+/// Rows of a folded agent-origin message before `… N more lines · ctrl+o`.
+const AGENT_MSG_ROWS: usize = 6;
+
+/// Human-readable sender identity for an Agent-originated message, combining
+/// relation (`parent`/`peer`/`child`), member handle, agent name and role.
+pub fn agent_sender_label(source: &MessageSource) -> String {
+    match source {
+        MessageSource::User => "you".to_owned(),
+        MessageSource::Agent {
+            source,
+            member,
+            agent_name,
+            role,
+            relation,
+            ..
+        } => {
+            let prefix = match relation {
+                Some(AgentMessageRelation::Parent) => "from parent",
+                Some(AgentMessageRelation::Peer) => "from peer",
+                Some(AgentMessageRelation::Child) => "from child",
+                Some(AgentMessageRelation::External) | None => "from agent",
+            };
+            let mut details = Vec::new();
+            let primary = member
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    agent_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(name) = primary {
+                details.push(name.to_owned());
+            }
+            if let Some(role) = role.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && primary.is_none_or(|p| !p.eq_ignore_ascii_case(role))
+            {
+                details.push(role.to_owned());
+            }
+            if details.is_empty() {
+                format!(
+                    "{prefix} #{}",
+                    crate::app::overlay::short_session_id(source.session_id.as_str())
+                )
+            } else if matches!(
+                relation,
+                Some(AgentMessageRelation::Peer | AgentMessageRelation::Child)
+            ) && member.as_deref().is_some_and(|m| !m.trim().is_empty())
+            {
+                let m = details.remove(0);
+                if details.is_empty() {
+                    format!("{prefix} {m}")
+                } else {
+                    format!("{prefix} {m} ({})", details.join(" · "))
+                }
+            } else {
+                format!("{prefix} ({})", details.join(" · "))
+            }
+        }
+    }
+}
+
+/// An incoming Agent message: neutral thin rail `│`, mode glyph (`⇥` amber steer,
+/// `↳` meta follow-up, `◆` accent initial task), sender identity + timestamp,
+/// and wrapped body (never uses the blue human `user_rail` or `composer_bg`).
+fn agent_message(
+    text: &str,
+    source: &MessageSource,
+    mode: Option<MessageMode>,
+    at: Option<Timestamp>,
+    styles: Styles,
+    width: usize,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    let is_task = matches!(
+        source,
+        MessageSource::Agent {
+            message_kind: Some(AgentMessageKind::Task),
+            ..
+        }
+    );
+    let (glyph, glyph_style, mode_label) = if is_task {
+        ("◆ ", styles.accent(), "task")
+    } else if mode == Some(MessageMode::Steer) {
+        ("⇥ ", styles.warning(), "steer")
+    } else {
+        ("↳ ", styles.meta(), "follow-up")
+    };
+    let sender = agent_sender_label(source);
+    let stamp = at.map(|at| clock_label(at, local_zone()));
+    let inner = width.saturating_sub(3); // `│ ` + right scrollbar cell
+    let mut header_left = vec![
+        chrome_span(Span::styled("│ ", styles.meta())),
+        chrome_span(Span::styled(glyph, glyph_style)),
+        Span::styled(mode_label, glyph_style),
+        Span::styled(" · ", styles.meta()),
+        Span::styled(wrap::sanitize(&sender).into_owned(), styles.dim()),
+    ];
+    let header_right = stamp
+        .map(|s| vec![Span::styled(s, styles.faint())])
+        .unwrap_or_default();
+    let header = Line::from(row_spans(
+        std::mem::take(&mut header_left),
+        header_right,
+        width,
+    ));
+
+    let mut body = wrap::wrapped(&wrap::sanitize(text), inner.max(1), styles.text());
+    let hidden = body.len().saturating_sub(AGENT_MSG_ROWS);
+    if !expanded && hidden > 0 {
+        body.truncate(AGENT_MSG_ROWS - 1);
+    }
+    let mut lines = vec![header];
+    for line in body {
+        let mut spans = vec![chrome_span(Span::styled("│ ", styles.meta()))];
+        spans.extend(line.spans);
+        lines.push(Line::from(spans));
+    }
+    if !expanded && hidden > 0 {
+        lines.push(chrome(Line::from(vec![
+            chrome_span(Span::styled("│ ", styles.meta())),
+            Span::styled(
+                format!("… {} more lines · ctrl+o", hidden + 1),
+                styles.dim(),
+            ),
+        ])));
+    }
+    lines
+}
+
+/// `HH:MM:SS` for an owner timestamp in `zone`.
+pub(crate) fn clock_label(at: Timestamp, zone: &TimeZone) -> String {
+    timestamp(at)
+        .to_zoned(zone.clone())
+        .strftime("%H:%M:%S")
+        .to_string()
+}
+
 /// `HH:MM · MM/DD/YYYY` for an owner timestamp in `zone`.
 pub(super) fn stamp_label(at: Timestamp, zone: &TimeZone) -> String {
     timestamp(at)
@@ -494,7 +651,7 @@ pub(crate) fn timestamp(at: Timestamp) -> WallTime {
         .expect("Host timestamp is valid")
 }
 
-pub(super) fn local_zone() -> &'static TimeZone {
+pub(crate) fn local_zone() -> &'static TimeZone {
     // Windows reports an IANA name but supplies no zoneinfo database. Keep
     // jiff's tzdb-bundle-platform feature enabled: without it system() can
     // silently fall back to UTC, rendering 06:54 instead of local 14:54.

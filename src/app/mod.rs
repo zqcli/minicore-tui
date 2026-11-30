@@ -9,6 +9,7 @@ pub mod diff;
 mod draft;
 pub mod files;
 pub mod find;
+pub mod inbox;
 pub mod keys;
 mod live;
 mod local_files;
@@ -67,6 +68,8 @@ pub struct TaskInspector {
     /// Unsent drafts keyed by child SessionRef so switching tasks never leaks text.
     pub drafts: HashMap<SessionRef, composer::Entry>,
     pub hit: crate::ui::views::split::SplitHitAreas,
+    /// Clickable `Inbox · ... · ctrl+i` row inside the detail facts header.
+    pub inbox_hit: Option<ratatui::layout::Rect>,
 }
 
 impl Default for TaskInspector {
@@ -81,6 +84,7 @@ impl Default for TaskInspector {
             composer: composer::Composer::new(),
             drafts: HashMap::new(),
             hit: crate::ui::views::split::SplitHitAreas::default(),
+            inbox_hit: None,
         }
     }
 }
@@ -135,6 +139,13 @@ pub enum Msg {
     },
     UsageScanDone {
         generation: u64,
+    },
+    InboxInputs(SessionRef, Result<InputList, String>),
+    InboxRemoved {
+        target: SessionRef,
+        message_id: MessageId,
+        edit: Option<inbox::PendingInboxEdit>,
+        result: Result<(), CallError>,
     },
 }
 
@@ -226,6 +237,10 @@ pub struct App {
     pub sheet_hit: crate::ui::panel::SheetHitArea,
     /// Last clicked row in a bottom sheet or completion popup, for double-click confirm.
     pub sheet_click: Option<(usize, tokio::time::Instant)>,
+    pub user_queue_hit: ratatui::layout::Rect,
+    pub inbox_badge_hit: ratatui::layout::Rect,
+    pub inbox_queues: HashMap<SessionRef, InputList>,
+    pub inbox_edit: Option<inbox::InboxEditTarget>,
     pub usage_hit: crate::ui::views::usage::UsageHitAreas,
     pub usage_cache: usage::UsageCache,
     pub notices: VecDeque<Notice>,
@@ -308,6 +323,10 @@ impl App {
             composer_dragging: false,
             sheet_hit: crate::ui::panel::SheetHitArea::default(),
             sheet_click: None,
+            user_queue_hit: ratatui::layout::Rect::default(),
+            inbox_badge_hit: ratatui::layout::Rect::default(),
+            inbox_queues: HashMap::new(),
+            inbox_edit: None,
             usage_hit: crate::ui::views::usage::UsageHitAreas::default(),
             usage_cache: usage::UsageCache::default(),
             notices: VecDeque::new(),
@@ -552,7 +571,14 @@ impl App {
             Msg::ClipboardPasted(target, result) => self.on_clipboard_pasted(target, result),
             Msg::Notice(level, text) => self.notice(level, text),
             Msg::DraftEdited(draft) => self.composer.restore_text(&draft),
-            Msg::Flash(text) => self.flash = Some((text, tokio::time::Instant::now())),
+            Msg::Flash(text) => self.flash_text(text),
+            Msg::InboxInputs(target, result) => self.on_inbox_inputs(target, result),
+            Msg::InboxRemoved {
+                target,
+                message_id,
+                edit,
+                result,
+            } => self.on_inbox_removed(target, message_id, edit, result),
             Msg::RemoteStarted(result) => self.on_remote_started(result),
             Msg::RemoteStatus(status) => {
                 if let Some(remote) = &mut self.remote {
@@ -797,6 +823,10 @@ impl App {
         (!matched.is_empty()).then(|| selected.min(matched.len() - 1))
     }
 
+    pub(crate) fn flash_text(&mut self, text: impl Into<String>) {
+        self.flash = Some((text.into(), tokio::time::Instant::now()));
+    }
+
     pub(super) fn sync_inspector_selection(&mut self) {
         let Overlay::Delegations {
             filter, selected, ..
@@ -805,7 +835,7 @@ impl App {
             return;
         };
         let all = overlay::async_tasks(self);
-        let matched = overlay::matching_async_tasks(&all, filter);
+        let matched = overlay::matching_async_tasks(self, &all, filter);
         let next = self.inspector_index(&matched, *selected);
         if let Some(next) = next
             && let Overlay::Delegations { selected, .. } = &mut self.overlay
@@ -823,7 +853,7 @@ impl App {
             return None;
         };
         let all = overlay::async_tasks(self);
-        let matched = overlay::matching_async_tasks(&all, filter);
+        let matched = overlay::matching_async_tasks(self, &all, filter);
         self.inspector_index(&matched, *selected)
             .and_then(|idx| matched[idx].open_target())
             .or_else(|| {
@@ -872,7 +902,7 @@ impl App {
         } = &self.overlay
         {
             let all = overlay::async_tasks(self);
-            let matched = overlay::matching_async_tasks(&all, filter);
+            let matched = overlay::matching_async_tasks(self, &all, filter);
             matched
                 .get((*selected).min(matched.len().saturating_sub(1)))
                 .and_then(|item| item.open_target())

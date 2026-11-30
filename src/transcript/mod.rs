@@ -285,9 +285,11 @@ impl Transcript {
     pub fn link_delegations(&mut self) {
         use std::collections::{HashMap, HashSet};
         let mut by_session: HashMap<String, usize> = HashMap::new();
+        let mut by_member: HashMap<String, usize> = HashMap::new();
         // A task message names its card only within the same child Session.
         let mut by_task: HashMap<(String, String), usize> = HashMap::new();
         let mut by_turn: HashMap<TurnId, Vec<usize>> = HashMap::new();
+        let mut all_cards: Vec<usize> = Vec::new();
         let mut settled: HashSet<usize> = HashSet::new();
         let mut parent: HashMap<usize, ParentActions> = HashMap::new();
         let mut results: HashMap<usize, String> = HashMap::new();
@@ -302,6 +304,22 @@ impl Transcript {
                         index,
                     );
                     by_session.insert(session, index);
+                    if let Some(member) = card
+                        .association
+                        .name
+                        .as_deref()
+                        .or_else(|| {
+                            call.arguments
+                                .as_ref()
+                                .and_then(|args| args.get("member"))
+                                .and_then(serde_json::Value::as_str)
+                        })
+                        .map(str::trim)
+                        .filter(|member| !member.is_empty())
+                    {
+                        by_member.insert(member.to_owned(), index);
+                    }
+                    all_cards.push(index);
                     if let Some(turn) = call.key.turn_id() {
                         by_turn.entry(turn.clone()).or_default().push(index);
                     }
@@ -315,7 +333,8 @@ impl Transcript {
                     else {
                         continue;
                     };
-                    absorbed[index] = true;
+                    // `agent send` stays visible as a first-class tool row in the
+                    // sender's transcript rather than being absorbed into the card.
                     settled.remove(&card);
                     parent.entry(card).or_default().sends += 1;
                     for association in &call.delegations {
@@ -342,31 +361,56 @@ impl Transcript {
                         continue;
                     }
                     let action = arguments.get("action").and_then(|value| value.as_str());
+                    let target_kind = arguments
+                        .pointer("/target/kind")
+                        .and_then(|value| value.as_str());
                     let target = arguments
                         .pointer("/target/session_id")
                         .and_then(|value| value.as_str())
                         .and_then(|session| by_session.get(session))
+                        .or_else(|| {
+                            arguments
+                                .pointer("/target/member")
+                                .and_then(|value| value.as_str())
+                                .and_then(|member| by_member.get(member))
+                        })
                         .copied();
-                    match (action, target) {
-                        (Some("wait"), _) => {
-                            let Some(cards) = call.key.turn_id().and_then(|turn| by_turn.get(turn))
-                            else {
+                    match (action, target, target_kind) {
+                        (Some("wait"), _, _) => {
+                            let explicit_members: Vec<usize> = arguments
+                                .get("members")
+                                .and_then(|value| value.as_array())
+                                .map(|items| {
+                                    items
+                                        .iter()
+                                        .filter_map(|item| {
+                                            item.as_str().and_then(|m| by_member.get(m)).copied()
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let targets: Vec<usize> = if !explicit_members.is_empty() {
+                                explicit_members
+                            } else if let Some(cards) =
+                                call.key.turn_id().and_then(|turn| by_turn.get(turn))
+                            {
+                                let active: Vec<usize> = cards
+                                    .iter()
+                                    .copied()
+                                    .filter(|card| !settled.contains(card))
+                                    .collect();
+                                if active.is_empty() {
+                                    cards.clone()
+                                } else {
+                                    active
+                                }
+                            } else {
                                 continue;
                             };
                             absorbed[index] = true;
-                            let active: Vec<usize> = cards
-                                .iter()
-                                .copied()
-                                .filter(|card| !settled.contains(card))
-                                .collect();
-                            let targets = if active.is_empty() {
-                                cards.as_slice()
-                            } else {
-                                active.as_slice()
-                            };
                             let waiting =
                                 matches!(call.state, ToolState::Pending | ToolState::Running);
-                            for &card in targets {
+                            for card in targets {
                                 let actions = parent.entry(card).or_default();
                                 if waiting {
                                     actions.waiting = true;
@@ -379,8 +423,14 @@ impl Transcript {
                         (
                             Some(action @ ("send" | "inspect" | "update" | "control")),
                             Some(card),
+                            _,
                         ) => {
-                            absorbed[index] = true;
+                            // `agent send` and `agent inspect` stay visible as
+                            // first-class tool rows; update/control still fold into
+                            // the delegation card.
+                            if matches!(action, "update" | "control") {
+                                absorbed[index] = true;
+                            }
                             let actions = parent.entry(card).or_default();
                             match action {
                                 "send" => {
@@ -389,6 +439,29 @@ impl Transcript {
                                 }
                                 "inspect" => actions.inspections += 1,
                                 _ => actions.changes += 1,
+                            }
+                        }
+                        (Some(action @ ("send" | "inspect")), None, Some("children"))
+                            if !all_cards.is_empty() =>
+                        {
+                            let active: Vec<usize> = all_cards
+                                .iter()
+                                .copied()
+                                .filter(|card| !settled.contains(card))
+                                .collect();
+                            let targets = if active.is_empty() {
+                                all_cards.as_slice()
+                            } else {
+                                active.as_slice()
+                            };
+                            for &card in targets {
+                                let actions = parent.entry(card).or_default();
+                                if action == "send" {
+                                    settled.remove(&card);
+                                    actions.sends += 1;
+                                } else {
+                                    actions.inspections += 1;
+                                }
                             }
                         }
                         _ => {}
@@ -474,10 +547,11 @@ impl Transcript {
                 } if turn_id == turn => Some((*duration, *changes)),
                 _ => None,
             });
-        // A user message inside the Turn (a consumed steer) starts a new run.
+        // A user or agent message inside the Turn (a consumed steer) starts a new run.
         // A child's delivered result is not one: it lives in its Agent card.
         let starts_run = |index: usize| {
-            matches!(&self.blocks[index], Block::User { kind, .. } if *kind != UserKind::Delegated)
+            (matches!(&self.blocks[index], Block::User { kind, .. } if *kind != UserKind::Delegated)
+                || matches!(&self.blocks[index], Block::AgentMessage { .. }))
                 && !self.metadata[index].absorbed
         };
         let mut segments: Vec<Vec<usize>> = vec![Vec::new()];
@@ -1183,5 +1257,114 @@ mod tests {
         assert_ne!(first.revisions().next(), second.revisions().next());
         first.block_mut(0);
         assert_ne!(first.revisions().next(), second.revisions().next());
+    }
+
+    #[test]
+    fn member_and_children_actions_link_into_their_agent_cards() {
+        use minicore_host_core::DelegationAssociation;
+        use minicore_host_protocol::{AgentId, HostIncarnation, MessageId, SessionId, SessionRef};
+        use serde_json::json;
+
+        let turn: TurnId = "00000000000000000001".parse().unwrap();
+        let parent_ref = SessionRef {
+            agent_id: "00000000000000000002".parse::<AgentId>().unwrap(),
+            session_id: "00000000000000000003".parse::<SessionId>().unwrap(),
+        };
+        let make_card = |call_id: &str, session_id: &str, member: &str| {
+            let origin = ToolCallRef {
+                turn_id: turn.clone(),
+                tool_call_id: call_id.to_owned().into(),
+            };
+            let child = SessionRef {
+                agent_id: parent_ref.agent_id.clone(),
+                session_id: session_id.parse::<SessionId>().unwrap(),
+            };
+            let task_message_id: MessageId = "00000000000000000009".parse().unwrap();
+            let association = DelegationAssociation {
+                root: Some(parent_ref.clone()),
+                parent: parent_ref.clone(),
+                origin: origin.clone(),
+                child,
+                name: Some(member.into()),
+                task_message_id: task_message_id.clone(),
+                accepted_message_ids: vec![task_message_id],
+                inputs: Vec::new(),
+                completion: None,
+            };
+            let mut call = ToolCall::new(origin, "agent");
+            call.set_arguments(&json!({"action":"create","member":member,"text":"work"}));
+            call.set_state(ToolState::Succeeded);
+            call.agent_card = Some(Box::new(agent_card::AgentCard::new(
+                "00000000000000000000".parse::<HostIncarnation>().unwrap(),
+                association,
+            )));
+            Block::Tool(Box::new(call))
+        };
+        let make_call = |call_id: &str, args: serde_json::Value| {
+            let mut call = ToolCall::new(
+                ToolCallRef {
+                    turn_id: turn.clone(),
+                    tool_call_id: call_id.to_owned().into(),
+                },
+                "agent",
+            );
+            call.set_arguments(&args);
+            call.set_state(ToolState::Succeeded);
+            Block::Tool(Box::new(call))
+        };
+
+        let mut transcript = Transcript::default();
+        transcript.push(make_card("c1", "00000000000000000011", "auth-api"));
+        transcript.push(make_card("c2", "00000000000000000012", "auth-ui"));
+        transcript.push(make_call(
+            "s1",
+            json!({"action":"send","target":{"kind":"member","member":"auth-api"},"text":"clarify"}),
+        ));
+        transcript.push(make_call(
+            "sb",
+            json!({"action":"send","target":{"kind":"children"},"text":"broadcast"}),
+        ));
+        transcript.push(make_call(
+            "i1",
+            json!({"action":"inspect","target":{"kind":"member","member":"auth-ui"}}),
+        ));
+        transcript.push(make_call(
+            "w1",
+            json!({"action":"wait","members":["auth-api"],"mode":"all"}),
+        ));
+        transcript.push(make_call(
+            "k1",
+            json!({"action":"control","operation":"cancel_session","target":{"member":"auth-ui"}}),
+        ));
+        transcript.link_delegations();
+
+        let Block::Tool(api_call) = &transcript.blocks[0] else {
+            panic!("expected api tool block");
+        };
+        let Block::Tool(ui_call) = &transcript.blocks[1] else {
+            panic!("expected ui tool block");
+        };
+        let api_parent = api_call.agent_card.as_deref().unwrap().parent;
+        let ui_parent = ui_call.agent_card.as_deref().unwrap().parent;
+        assert_eq!(api_parent.sends, 2);
+        assert_eq!(api_parent.waits, 1);
+        assert_eq!(api_parent.inspections, 0);
+        assert_eq!(ui_parent.sends, 1);
+        assert_eq!(ui_parent.inspections, 1);
+        assert_eq!(ui_parent.changes, 1);
+        assert_eq!(ui_parent.waits, 0);
+        // `send` and `inspect` remain visible first-class tool rows; `wait` and `control` fold.
+        for idx in 2..=4 {
+            assert!(
+                !transcript.metadata[idx].absorbed,
+                "send/inspect row {idx} should remain visible"
+            );
+        }
+        for idx in 5..=6 {
+            assert!(
+                transcript.metadata[idx].absorbed,
+                "wait/control row {idx} should fold"
+            );
+        }
     }
 }

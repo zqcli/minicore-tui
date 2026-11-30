@@ -104,6 +104,8 @@ fn usage_fixture() -> Fixture {
             queued_inputs: ContextQueuedInputs {
                 next_step: 0,
                 next_turn: 0,
+                agent_next_step: 0,
+                agent_next_turn: 0,
             },
             history: Some(ContextHistory {
                 position: 40,

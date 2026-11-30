@@ -14,6 +14,8 @@ use crate::wrap;
 
 #[derive(Deserialize)]
 struct Notification {
+    #[serde(default)]
+    member: Option<String>,
     source: Child,
     #[serde(default)]
     task_message_id: Option<String>,
@@ -61,6 +63,7 @@ pub fn is_result(text: &str) -> bool {
 
 /// What a result notification says, for the Agent card it belongs to.
 pub struct Summary {
+    pub member: Option<String>,
     pub session_id: String,
     pub task_message_id: Option<String>,
     pub outcome: String,
@@ -94,6 +97,10 @@ pub fn summary(text: &str) -> Option<Summary> {
             (!partial.trim().is_empty()).then(|| format!("{partial}\n\n(partial response)"))
         });
     Some(Summary {
+        member: notification
+            .member
+            .map(|member| member.trim().to_owned())
+            .filter(|member| !member.is_empty()),
         session_id: notification.source.session_id,
         task_message_id: notification.task_message_id,
         outcome,
@@ -114,6 +121,7 @@ pub fn render(
     _expanded: bool,
 ) -> Option<Vec<Line<'static>>> {
     let Summary {
+        member,
         session_id,
         outcome,
         ..
@@ -124,10 +132,14 @@ pub fn render(
         _ => styles.meta(),
     };
     let short: String = session_id.chars().take(6).collect();
+    let label = match member.as_deref() {
+        Some(member) => format!(" · {} ({short})", wrap::sanitize(member)),
+        None => format!(" · Session {short}"),
+    };
     let mut middle = vec![
         Span::styled("↳ ", styles.meta()),
         Span::styled(format!("agent {outcome}"), tone),
-        Span::styled(format!(" · Session {short}"), styles.dim()),
+        Span::styled(label, styles.dim()),
     ];
     if let Some(at) = at {
         let stamp = stamp_label(at, local_zone());
@@ -277,5 +289,16 @@ mod tests {
                 .iter()
                 .all(|span| span.style.fg != styles.failure().fg)
         );
+    }
+
+    #[test]
+    fn member_tagged_result_shows_member_handle_in_banner_and_summary() {
+        let tagged = r#"{"member":"auth-api","source":{"agent_id":"a","session_id":"js4v6g27e0es9cmaksxk"},"status":"ended","results":[{"outcome":"completed","output":["ok"]}]}"#;
+        let parsed = summary(tagged).unwrap();
+        assert_eq!(parsed.member.as_deref(), Some("auth-api"));
+        let styles = Styles::of(super::super::theme::Palette::dark());
+        let rows = text(&render(tagged, None, styles, 80, false).unwrap());
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].contains("agent completed · auth-api (js4v6g)"));
     }
 }

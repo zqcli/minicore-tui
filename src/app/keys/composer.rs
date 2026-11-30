@@ -88,6 +88,9 @@ impl App {
             KeyCode::Enter => return self.submit_or_command(),
             KeyCode::Char('j') if ctrl => self.composer.newline(),
             KeyCode::Esc if self.composer.selection().is_some() => self.composer.clear_selection(),
+            KeyCode::Esc if self.inbox_edit.is_some() => {
+                self.cancel_inbox_edit();
+            }
             KeyCode::Esc => self.escape(),
             KeyCode::Char('c') if ctrl && self.composer.selection().is_some() => {
                 self.copy_draft_selection(false);
@@ -404,7 +407,8 @@ impl App {
                 layout.anchor(max_top)
             }
         };
-        let is_user = |block: &Block| matches!(block, Block::User { .. });
+        let is_user =
+            |block: &Block| matches!(block, Block::User { .. } | Block::AgentMessage { .. });
         let target = if forward {
             blocks
                 .iter()

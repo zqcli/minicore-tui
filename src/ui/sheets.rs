@@ -150,6 +150,24 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             matches,
             current,
         } => find_sheet(query, matches.len(), *current),
+        Overlay::Inbox {
+            tab,
+            target_scope,
+            filter,
+            filtering,
+            selected,
+            confirm_delete,
+            ..
+        } => inbox_sheet(
+            app,
+            tab,
+            target_scope.as_ref(),
+            filter,
+            *filtering,
+            *selected,
+            confirm_delete.as_ref(),
+            styles,
+        ),
         // Inline completion popups float above the composer; full-screen views own main area.
         Overlay::Palette { .. }
         | Overlay::Files { .. }
@@ -785,6 +803,150 @@ fn find_sheet(query: &str, total: usize, current: usize) -> Sheet {
         _ => format!("{} of {total}", current + 1),
     };
     Sheet::new(title, "enter next · shift+enter previous · esc close").status(status)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inbox_sheet(
+    app: &App,
+    tab: &crate::app::inbox::InboxTab,
+    target_scope: Option<&(minicore_host_protocol::SessionRef, String)>,
+    filter: &str,
+    filtering: bool,
+    selected: usize,
+    confirm_delete: Option<&crate::app::inbox::InboxEntryKey>,
+    styles: Styles,
+) -> Sheet {
+    use crate::app::inbox;
+    use minicore_host_protocol::{InputChannel, InputQueue};
+    use ratatui::style::Modifier;
+
+    let all = inbox::collect_items(app, target_scope);
+    let shown = inbox::filter_items(&all, tab, filter);
+    let tabs = inbox::tabs_for(&all, target_scope);
+
+    let mut tab_spans = vec![Span::raw("  ")];
+    for (idx, (t, label, count)) in tabs.iter().enumerate() {
+        if idx > 0 {
+            tab_spans.push(Span::styled("  ", styles.faint()));
+        }
+        let active = t == tab;
+        let text = if active {
+            format!("[{label} ({count})]")
+        } else {
+            format!("{label} ({count})")
+        };
+        let style = if active {
+            styles.accent().add_modifier(Modifier::BOLD)
+        } else {
+            styles.meta()
+        };
+        tab_spans.push(Span::styled(text, style));
+    }
+
+    let selected = selected.min(shown.len().saturating_sub(1));
+    let rows: Vec<Row> = shown
+        .iter()
+        .map(|item| {
+            let (glyph, tone) = match (item.channel, item.queue) {
+                (InputChannel::User, InputQueue::NextStep) => ("↗", Tone::Accent),
+                (InputChannel::User, InputQueue::NextTurn) => ("↳", Tone::Plain),
+                (InputChannel::Agent, InputQueue::NextStep) => ("⇥", Tone::Warning),
+                (InputChannel::Agent, InputQueue::NextTurn) => ("↳", Tone::Dim),
+            };
+            let sender = item.sender_label();
+            let preview = item.preview();
+            let label = format!("{glyph} {sender} → {}  {}", item.target_label, preview);
+            let time = item
+                .record
+                .received_at
+                .map(|at| crate::ui::blocks::clock_label(at, crate::ui::blocks::local_zone()));
+            let detail = match time {
+                Some(ts) => format!("{} · {ts}", item.mode_label()),
+                None => item.mode_label().to_owned(),
+            };
+            Row::new(label, detail).tone(tone)
+        })
+        .collect();
+
+    let notes = match shown.get(selected) {
+        None => vec![Line::styled(
+            if all.is_empty() {
+                "  Inbox is empty · queued User and Agent messages appear here"
+            } else if !filter.trim().is_empty() {
+                "  No matching queued messages · ctrl+u clears filter"
+            } else {
+                "  No queued messages in this tab · press tab to switch scope"
+            },
+            styles.dim(),
+        )],
+        Some(item) => {
+            let channel = match item.channel {
+                InputChannel::User => "User",
+                InputChannel::Agent => "Agent",
+            };
+            let mut meta = format!(
+                "  {channel} · {} · {} → {} · {}",
+                item.mode_label(),
+                item.sender_label(),
+                item.target_label,
+                item.wait_reason
+            );
+            if let Some(at) = item.record.received_at {
+                meta.push_str(&format!(
+                    " · {}",
+                    crate::ui::blocks::clock_label(at, crate::ui::blocks::local_zone())
+                ));
+            }
+            let mut lines = vec![Line::styled(meta, styles.meta())];
+            let body = if item.is_result_notification() {
+                item.preview()
+            } else {
+                item.record.input.text.clone()
+            };
+            for line in body.lines().take(2) {
+                lines.push(Line::styled(
+                    format!("  › {}", truncate(line.trim(), 104)),
+                    styles.text(),
+                ));
+            }
+            if body.lines().count() > 2 {
+                lines.push(Line::styled(
+                    format!(
+                        "  … {} more lines · c copy / e edit",
+                        body.lines().count() - 2
+                    ),
+                    styles.faint(),
+                ));
+            }
+            lines
+        }
+    };
+
+    let status = if shown.len() == all.len() {
+        format!("{} queued", all.len())
+    } else {
+        format!("{} of {}", shown.len(), all.len())
+    };
+    let hint = if confirm_delete.is_some() {
+        "Remove queued message from Host? · y remove · n/esc cancel"
+    } else if filtering {
+        "type to filter · enter/esc done · ctrl+u clear"
+    } else if !filter.is_empty() {
+        "tab scope · / filter · ctrl+u clear · e edit · d remove · c copy · enter jump · esc close"
+    } else {
+        "tab scope · / filter · e edit · d remove · c copy · enter jump · esc close"
+    };
+    let mut sheet = Sheet::new("Inbox", hint)
+        .kind(Kind::Session)
+        .status(status)
+        .body(vec![Line::from(tab_spans)])
+        .rows(rows)
+        .selected((!shown.is_empty()).then_some(selected))
+        .notes(notes);
+    if filtering || !filter.is_empty() {
+        sheet = sheet.search(filter);
+    }
+    sheet
 }
 
 /// A live session's state, first on its picker row.

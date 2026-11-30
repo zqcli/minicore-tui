@@ -18,6 +18,9 @@ pub(in crate::ui) fn tool(
     if !expanded {
         return tool_row(call, styles, width);
     }
+    if call.agent_action() == Some("send") {
+        return agent_send_card(call, styles, width);
+    }
     let mut lines = vec![tool_header_row(call, styles, width)];
     let card_width = width.saturating_sub(INSET);
     if card_width < MIN_WIDTH {
@@ -354,6 +357,14 @@ fn expanded_title(call: &ToolCall) -> String {
 /// timer. An expanded `bash` card puts duration and exit code in its footer.
 fn meta(call: &ToolCall, styles: Styles) -> Vec<Span<'static>> {
     let mut items: Vec<Vec<Span<'static>>> = Vec::new();
+    if call.agent_action() == Some("send")
+        && let Some(at) = call.recorded_at
+    {
+        items.push(vec![Span::styled(
+            super::clock_label(at, super::local_zone()),
+            styles.meta(),
+        )]);
+    }
     // "0.0s" says nothing, so instant tools show no time.
     if let Some(duration) = call.duration.filter(|d| d.as_millis() >= 50) {
         items.push(vec![Span::styled(format_duration(duration), styles.meta())]);
@@ -462,4 +473,130 @@ fn is_patch_header(line: &str) -> bool {
 /// Patch lines that say nothing: the envelope and a bare `@@`.
 fn is_noise(line: &str) -> bool {
     matches!(line.trim_end(), "*** Begin Patch" | "*** End Patch" | "@@")
+}
+
+/// Structured expanded card for `agent send`: displays recipient, delivery
+/// mode, timestamp, delivery status and full wrapped message text instead of
+/// raw JSON arguments.
+fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![tool_header_row(call, styles, width)];
+    let card_width = width.saturating_sub(INSET);
+    if card_width < MIN_WIDTH {
+        return lines;
+    }
+    let (rail, surface) = match (call.state, call.result_error.is_some()) {
+        (_, true) | (ToolState::Failed, false) => {
+            (styles.card_failure_rail(), styles.card_failure())
+        }
+        (ToolState::Succeeded, false) => (styles.card_success_rail(), styles.card_success()),
+        _ => (styles.card_rail(), styles.card()),
+    };
+    let row =
+        |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
+    let spacer = || chrome(row(Vec::new()));
+    let inner = text_width(card_width);
+    lines.push(spacer());
+
+    let args = call.arguments.as_ref();
+    let target = args
+        .and_then(|v| v.get("target"))
+        .and_then(|t| {
+            t.get("member")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_owned())
+                .or_else(|| match t.get("kind").and_then(serde_json::Value::as_str) {
+                    Some("parent") => Some("parent".to_owned()),
+                    Some("children") => Some("children".to_owned()),
+                    _ => t
+                        .get("session_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|id| format!("#{}", crate::app::overlay::short_session_id(id))),
+                })
+        })
+        .unwrap_or_else(|| "target".to_owned());
+    let child_id = call
+        .delegations
+        .first()
+        .map(|d| crate::app::overlay::short_session_id(d.child.session_id.as_str()).to_owned())
+        .or_else(|| {
+            args.and_then(|v| v.pointer("/target/session_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(|id| crate::app::overlay::short_session_id(id).to_owned())
+        });
+    let to_text = match child_id {
+        Some(short) if !target.contains(&short) => format!("{target} (#{short})"),
+        _ => target,
+    };
+    let mode = match args
+        .and_then(|v| v.get("mode"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("follow_up") => "follow-up",
+        _ => "steer",
+    };
+    let mode_style = if mode == "steer" {
+        styles.warning()
+    } else {
+        styles.meta()
+    };
+    let mut header_spans = vec![
+        Span::styled("To ", styles.meta()),
+        Span::styled(
+            wrap::truncate(&wrap::sanitize(&to_text), inner.saturating_sub(24)),
+            styles.text(),
+        ),
+        Span::styled(" · ", styles.meta()),
+        Span::styled(mode, mode_style),
+    ];
+    if let Some(at) = call.recorded_at {
+        header_spans.push(Span::styled(" · ", styles.meta()));
+        header_spans.push(Span::styled(
+            super::clock_label(at, super::local_zone()),
+            styles.meta(),
+        ));
+    }
+    let status_text = match call.state {
+        ToolState::Pending | ToolState::Running => Some(("sending…", styles.meta())),
+        ToolState::Succeeded if call.result_error.is_none() => Some(("accepted", styles.success())),
+        ToolState::Denied => Some(("denied", styles.meta())),
+        ToolState::Cancelled => Some(("cancelled", styles.meta())),
+        _ => Some(("failed", styles.failure())),
+    };
+    if let Some((status, style)) = status_text {
+        header_spans.push(Span::styled(" · ", styles.meta()));
+        header_spans.push(Span::styled(status, style));
+    }
+    lines.push(row(padded(header_spans)));
+
+    if let Some(error) = call.result_error.as_deref() {
+        lines.push(spacer());
+        for line in wrap::wrapped(&wrap::sanitize(error), inner, styles.failure())
+            .into_iter()
+            .take(8)
+        {
+            lines.push(row(padded(line.spans)));
+        }
+    }
+
+    if let Some(text) = args
+        .and_then(|v| v.get("text"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(spacer());
+        let wrapped = wrap::wrapped(&wrap::sanitize(text), inner, styles.tool_output());
+        let clipped = wrapped.len().saturating_sub(EXPANDED_ROWS);
+        for line in wrapped.into_iter().take(EXPANDED_ROWS) {
+            lines.push(row(padded(line.spans)));
+        }
+        if clipped > 0 {
+            lines.push(chrome(row(padded(vec![Span::styled(
+                format!("… {} more lines · /export for full message", clipped),
+                styles.meta(),
+            )]))));
+        }
+    }
+    lines.push(spacer());
+    lines
 }

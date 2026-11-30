@@ -43,6 +43,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
     let detail_open = *detail_open;
 
     app.task_inspector.hit.reset(ITEM_HEIGHT);
+    app.task_inspector.inbox_hit = None;
 
     let (
         title,
@@ -55,10 +56,14 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         preview_usage,
         preview_mode,
         needs_input_banner,
+        selected_agent,
+        selected_agent_short,
+        selected_role,
+        selected_inbox,
         fallback_lines,
     ) = {
         let all = async_tasks(app);
-        let matched = matching_async_tasks(&all, &filter);
+        let matched = matching_async_tasks(app, &all, &filter);
         let needs_input = all.iter().filter(|item| item.needs_input()).count();
         let running = all
             .iter()
@@ -105,7 +110,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             .iter()
             .map(|item| {
                 let (glyph, glyph_style) = item.glyph(styles);
-                let mut subtitle = item.subtitle();
+                let mut subtitle = item.subtitle(app);
                 if let Some(by) = item.dispatched_by(root_ref.as_ref(), &task_names) {
                     subtitle = format!("{subtitle} · {by}");
                 }
@@ -150,6 +155,12 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             _ => (TokenTotals::default(), None),
         };
         let needs_input_banner = current.is_some_and(|item| item.needs_input());
+        let selected_agent = current.and_then(|item| item.agent_name(app));
+        let selected_agent_short = current
+            .and_then(|item| item.agent_short_id())
+            .map(str::to_owned);
+        let selected_role = current.and_then(|item| item.role_name(app));
+        let selected_inbox = current.map_or((0, 0), |item| item.pending_inbox(app));
         let fallback_lines = current.and_then(|item| match item {
             AsyncTaskItem::StandaloneDelegated { summary, .. } => {
                 Some(crate::ui::delegated::detail_lines(
@@ -174,6 +185,10 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             preview_usage,
             preview_mode,
             needs_input_banner,
+            selected_agent,
+            selected_agent_short,
+            selected_role,
+            selected_inbox,
             fallback_lines,
         )
     };
@@ -196,6 +211,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             ("↑↓/jk", "scroll"),
             ("ctrl+o", "fold"),
             ("enter", "message"),
+            ("ctrl+i", "inbox"),
             ("ctrl+e", "full view"),
             ("ctrl+x", "stop child"),
             ("ctrl+y", "copy"),
@@ -207,6 +223,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                 ("↑↓", "select"),
                 ("→/tab", "scroll"),
                 ("enter", "message"),
+                ("ctrl+i", "inbox"),
                 ("ctrl+e", "full view"),
                 ("ctrl+g", "goto"),
                 ("ctrl+y", "copy"),
@@ -320,9 +337,16 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         state.map(|(mode, _)| mode).or(preview_mode),
         state.map(|(_, residency)| residency),
     );
-    if transcript_area.height >= 5 + u16::from(needs_input_banner) {
+    let has_inbox = selected_inbox.0 > 0 || selected_inbox.1 > 0;
+    let inbox_reason = target.map(|t| crate::app::inbox::wait_reason_for(app, t));
+    if transcript_area.height >= 5 + u16::from(needs_input_banner) + u16::from(has_inbox) {
         let buffer = frame.buffer_mut();
         for line in detail_facts(
+            (
+                selected_agent.as_deref(),
+                selected_agent_short.as_deref(),
+                selected_role.as_deref(),
+            ),
             config,
             (usage, usage_label),
             mode,
@@ -335,6 +359,24 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                 &line,
                 transcript_area.width,
             );
+            transcript_area.y += 1;
+            transcript_area.height -= 1;
+        }
+        if has_inbox && transcript_area.height > 1 {
+            let line = inbox_fact_line(
+                selected_inbox,
+                inbox_reason.unwrap_or("queued"),
+                transcript_area.width,
+                styles,
+            );
+            let row_rect = Rect {
+                x: transcript_area.x,
+                y: transcript_area.y,
+                width: transcript_area.width,
+                height: 1,
+            };
+            buffer.set_line(row_rect.x, row_rect.y, &line, row_rect.width);
+            app.task_inspector.inbox_hit = Some(row_rect);
             transcript_area.y += 1;
             transcript_area.height -= 1;
         }
@@ -495,12 +537,29 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
 }
 
 fn detail_facts(
+    identity: (Option<&str>, Option<&str>, Option<&str>),
     config: Option<(&str, ReasoningPreference)>,
     usage: (TokenTotals, &str),
     mode: (Option<StorageMode>, Option<Residency>),
     width: u16,
     styles: Styles,
 ) -> [Line<'static>; 4] {
+    let (agent_name, agent_short, role_name) = identity;
+    let agent_display = match (agent_name, agent_short) {
+        (Some(name), Some(short)) => format!("Agent {} ({short})", wrap::sanitize(name)),
+        (Some(name), None) => format!("Agent {}", wrap::sanitize(name)),
+        (None, Some(short)) => format!("Agent #{short}"),
+        (None, None) => "Agent —".to_owned(),
+    };
+    let role_display = role_name
+        .map(|role| format!(" · Role {}", wrap::sanitize(role)))
+        .unwrap_or_else(|| " · Role —".to_owned());
+    let agent_room = usize::from(width).saturating_sub(wrap::width(&role_display));
+    let agent_line = Line::from(vec![
+        Span::styled(wrap::truncate(&agent_display, agent_room), styles.text()),
+        Span::styled(role_display, styles.dim()),
+    ]);
+
     let (model, reasoning) = config
         .map(|(model, level)| (model, crate::ui::sheets::reasoning_label(level)))
         .unwrap_or(("—", "—"));
@@ -530,17 +589,42 @@ fn detail_facts(
         None => "—",
     };
     [
+        agent_line,
         Line::from(vec![
             Span::styled(model, styles.text()),
             Span::styled(suffix, styles.dim()),
         ]),
         Line::styled(format!("Storage {storage} · {residency}"), styles.dim()),
         Line::styled(
-            format!("{usage_label} · In {input} · Out {output}"),
+            wrap::truncate(
+                &format!("{usage_label} · In {input} · Out {output} · Cache {cache}"),
+                usize::from(width),
+            ),
             styles.dim(),
         ),
-        Line::styled(format!("Cache · {cache}"), styles.dim()),
     ]
+}
+
+fn inbox_fact_line(
+    counts: (usize, usize),
+    reason: &str,
+    width: u16,
+    styles: Styles,
+) -> Line<'static> {
+    let mut parts = Vec::new();
+    if counts.0 > 0 {
+        parts.push(format!("{} steer", counts.0));
+    }
+    if counts.1 > 0 {
+        parts.push(format!("{} follow-up", counts.1));
+    }
+    let summary = format!("Inbox · {} ({reason}) · ", parts.join(" · "));
+    let hint = "ctrl+i";
+    let room = usize::from(width).saturating_sub(wrap::width(hint));
+    Line::from(vec![
+        Span::styled(wrap::truncate(&summary, room), styles.warning()),
+        Span::styled(hint, styles.accent()),
+    ])
 }
 
 fn detail_header(
@@ -614,7 +698,7 @@ fn render_list(frame: &mut Frame, area: Rect, styles: Styles, list: &ListView<'_
         focused,
     } = *list;
     let placeholder = if focused {
-        "type to filter tasks…"
+        "filter by member, agent, role…"
     } else {
         "esc to search tasks…"
     };

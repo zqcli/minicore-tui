@@ -297,21 +297,40 @@ fn append_record(
             source: sender,
             ..
         } => {
-            let at = transcript.push(Block::User {
-                text: text.clone(),
-                kind: match mode {
-                    _ if matches!(sender, Some(MessageSource::Agent { .. }))
-                        && crate::ui::delegated::is_result(text) =>
-                    {
-                        UserKind::Delegated
-                    }
-                    Some(MessageMode::Steer) => UserKind::Steering,
-                    Some(MessageMode::FollowUp) => UserKind::FollowUp,
-                    None => UserKind::Prompt,
-                },
-                at: Some(received_at.unwrap_or(record.recorded_at)),
-                expanded: None,
-            });
+            let is_delegated_result = match sender {
+                Some(MessageSource::Agent { message_kind, .. }) => {
+                    *message_kind == Some(minicore_host_protocol::AgentMessageKind::Result)
+                        || (message_kind.is_none() && crate::ui::delegated::is_result(text))
+                }
+                _ => false,
+            };
+            let at = if is_delegated_result {
+                transcript.push(Block::User {
+                    text: text.clone(),
+                    kind: UserKind::Delegated,
+                    at: Some(received_at.unwrap_or(record.recorded_at)),
+                    expanded: None,
+                })
+            } else if let Some(sender @ MessageSource::Agent { .. }) = sender {
+                transcript.push(Block::AgentMessage {
+                    text: text.clone(),
+                    source: sender.clone(),
+                    mode: *mode,
+                    at: Some(received_at.unwrap_or(record.recorded_at)),
+                    expanded: None,
+                })
+            } else {
+                transcript.push(Block::User {
+                    text: text.clone(),
+                    kind: match mode {
+                        Some(MessageMode::Steer) => UserKind::Steering,
+                        Some(MessageMode::FollowUp) => UserKind::FollowUp,
+                        None => UserKind::Prompt,
+                    },
+                    at: Some(received_at.unwrap_or(record.recorded_at)),
+                    expanded: None,
+                })
+            };
             transcript.identify_user(at, record.turn_id.clone(), message_id.clone());
             index.source(transcript, at, source(record, 0));
         }
@@ -341,6 +360,7 @@ fn append_record(
             });
             if let Block::Tool(call) = &mut transcript.blocks[at] {
                 call.response_index = record.response_index.or(call.response_index);
+                call.recorded_at = call.recorded_at.or(Some(record.recorded_at));
                 if preview {
                     call.apply_preview_result(result);
                 } else {
@@ -525,6 +545,7 @@ fn append_response(
         });
         if let Block::Tool(card) = &mut transcript.blocks[at] {
             card.response_index = record.response_index.or(card.response_index);
+            card.recorded_at = Some(record.recorded_at);
             if preview {
                 card.set_preview_arguments(call.arguments());
             } else {
@@ -607,16 +628,26 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
         }
         writeln!(writer, " -->\n")?;
         match &record.item {
-            HistoryItemData::User { text, mode, .. } => {
-                writeln!(
-                    writer,
-                    "**{}**\n\n{text}\n",
-                    if *mode == Some(MessageMode::Steer) {
-                        "Steering"
-                    } else {
-                        "You"
+            HistoryItemData::User {
+                text, mode, source, ..
+            } => {
+                let heading = match source {
+                    Some(sender @ MessageSource::Agent { .. }) => {
+                        let mode_label = match mode {
+                            Some(MessageMode::Steer) => "steer",
+                            Some(MessageMode::FollowUp) => "follow-up",
+                            None => "message",
+                        };
+                        format!(
+                            "Agent {} ({})",
+                            mode_label,
+                            crate::ui::blocks::agent_sender_label(sender)
+                        )
                     }
-                )?;
+                    _ if *mode == Some(MessageMode::Steer) => "Steering".to_owned(),
+                    _ => "You".to_owned(),
+                };
+                writeln!(writer, "**{heading}**\n\n{text}\n")?;
             }
             HistoryItemData::Assistant { response } => {
                 write_parts(writer, &response.content, false)?

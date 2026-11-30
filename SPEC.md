@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.0` · **Updated**: `2026-11-30`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -139,16 +139,17 @@ One row directly above the editor, present only with content.
   active flash (`✓ <message>` while busy so shortcut confirmations stay visible);
   `↰ esc back`; one of `paused · enter resumes`,
   `enter steer · alt+enter follow-up`, `ctrl+b · stop in Tasks` (when a child is busy) or
-  `esc interrupt`; `N queued · alt+↑ edit`; `N agent results` (when child
-  delegation notifications wait in the queue); async task status
-  (`⚠ N needs input · M running · ctrl+b` or `N running · ctrl+b`).
+  `esc interrupt`; clickable Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
+  messages wait across the collaboration scope, clicking opens `/inbox` on `Agent`);
+  async task status (`⚠ N needs input · M running · ctrl+b` or `N running · ctrl+b`).
 - **Narrow terminals:** the left keeps at least 28 columns (or its own width).
   Key hints are dropped from the front, so the mode hint goes before the counts.
-- **Queued messages** follow under it in the content column, oldest first:
-  `↗` a steer for the next step, `↳` a follow-up for the next Turn, three at
-  most and then `… N more queued`. Internal child-Agent JSON result
-  notifications stay out of this preview and are never removed by `alt+↑`;
-  `alt+↑` recalls only user-authored queued messages to edit.
+- **User queued message bar** appears as a single line directly above the editor
+  for **User-origin queued messages only**: `↗` steer or `↳` follow-up for the
+  latest pending User message plus `(+N more · click)` or `· click / alt+↑ edit`.
+  Clicking opens the unified bottom `Inbox` sheet pre-filtered to `User`; `alt+↑`
+  recalls only user-authored queued messages. Agent-origin messages never appear
+  in this lane and live in `/inbox`.
 
 Elapsed time is whole minutes (`0m`, `42m`, `1h5m`). The line redraws with the
 spinner; there is no per-second timer and no timer when idle.
@@ -186,6 +187,7 @@ spinner; there is no per-second timer and no timer when idle.
 | Block | Shape |
 |---|---|
 | User message | Accent rail on the composer surface: pad row, the text with its own line breaks, a meta row with the time and `↗ steering`, pad row. More than 12 lines fold to `… N more lines` |
+| Agent message | Neutral thin rail (`│`) with no accent surface: header row with mode glyph (`⇥` steer / `↳` follow-up / `◆`), authoritative sender identity (`member` / `agent_name` / `role` / `relation`), and `HH:MM:SS` timestamp; body lines fold beyond 6 lines and split `Worked` runs cleanly |
 | Assistant answer | Markdown in the content column, no rail |
 | Thinking (folded) | `∴ newest heading  +N` in dim italic; click or Ctrl+O opens it |
 | Thinking (open) | Neutral rail, dim italic, bold headings, original line breaks; click folds it |

@@ -102,16 +102,30 @@ impl App {
             .iter()
             .filter_map(|(key, observer)| {
                 let card = agent_card(&self.resident, observer)?;
-                let name = &self
+                let agent = self
                     .agents
                     .iter()
-                    .find(|agent| agent.id == key.child.agent_id)?
-                    .name;
-                (card.agent_name.as_ref() != Some(name)).then(|| (key.clone(), name.clone()))
+                    .find(|agent| agent.id == key.child.agent_id)?;
+                let name = (!agent.name.is_empty()).then(|| agent.name.clone());
+                let role = self
+                    .session_summary(&key.child)
+                    .map(|session| session.role.clone())
+                    .filter(|role| !role.is_empty())
+                    .or_else(|| (!agent.role.is_empty()).then(|| agent.role.clone()));
+                let name_diff = name.is_some() && card.agent_name != name;
+                let role_diff = role.is_some() && card.role_name != role;
+                (name_diff || role_diff).then(|| (key.clone(), name, role))
             })
             .collect();
-        for (key, name) in changed {
-            self.edit_agent_card(&key, |_, _, card| card.agent_name = Some(name));
+        for (key, name, role) in changed {
+            self.edit_agent_card(&key, |_, _, card| {
+                if let Some(name) = name {
+                    card.agent_name = Some(name);
+                }
+                if let Some(role) = role {
+                    card.role_name = Some(role);
+                }
+            });
         }
     }
 
@@ -296,11 +310,22 @@ impl App {
         // The child may be gone (a released temporary Agent/Session) or its
         // invocation record may arrive on an earlier history page; backfill
         // task and fallback agent name whenever the origin arguments appear.
-        let catalog_name = self
+        let catalog_agent = self
             .agents
             .iter()
-            .find(|agent| agent.id == key.child.agent_id)
-            .map(|agent| agent.name.clone());
+            .find(|agent| agent.id == key.child.agent_id);
+        let catalog_name = catalog_agent
+            .map(|agent| agent.name.clone())
+            .filter(|name| !name.is_empty());
+        let catalog_role = self
+            .session_summary(&key.child)
+            .map(|session| session.role.clone())
+            .filter(|role| !role.is_empty())
+            .or_else(|| {
+                catalog_agent
+                    .map(|agent| agent.role.clone())
+                    .filter(|role| !role.is_empty())
+            });
         let origin_args = self
             .origin_arguments(&association.parent, &association.origin)
             .cloned();
@@ -310,10 +335,33 @@ impl App {
             } else if card.agent_name.is_none()
                 && let Some(name) = origin_args
                     .as_ref()
-                    .and_then(|args| args.get("name")?.as_str())
+                    .and_then(|args| {
+                        args.get("agent")
+                            .or_else(|| args.get("name"))
+                            .and_then(serde_json::Value::as_str)
+                    })
                     .filter(|name| !name.trim().is_empty())
             {
                 card.agent_name = Some(name.trim().to_owned());
+            }
+            if let Some(role) = catalog_role {
+                card.role_name = Some(role);
+            } else if card.role_name.is_none()
+                && let Some(role) = origin_args
+                    .as_ref()
+                    .and_then(|args| args.pointer("/settings/role/name"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|role| !role.trim().is_empty())
+            {
+                card.role_name = Some(role.trim().to_owned());
+            }
+            if card.association.name.is_none()
+                && let Some(member) = origin_args
+                    .as_ref()
+                    .and_then(|args| args.get("member")?.as_str())
+                    .filter(|member| !member.trim().is_empty())
+            {
+                card.association.name = Some(member.trim().to_owned());
             }
             // The optional display name is not the task prompt.
             if card.task.is_empty()

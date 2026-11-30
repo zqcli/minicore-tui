@@ -57,7 +57,8 @@ impl Uses {
                 kind: super::UserKind::Delegated,
                 expanded,
                 ..
-            } => Self::expanded(expanded.is_none()),
+            }
+            | Block::AgentMessage { expanded, .. } => Self::expanded(expanded.is_none()),
             Block::Compaction { .. } | Block::Summary { .. } => Self::expanded(true),
             Block::TurnEnd { reason, .. } => Self::expanded(reason.is_some()),
             _ => Self::expanded(false),

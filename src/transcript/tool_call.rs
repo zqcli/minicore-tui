@@ -6,7 +6,7 @@ use minicore_host_core::{
     DelegationAssociation, ToolCallState, ToolCallStateData, ToolInvocationData, ToolResultData,
 };
 use minicore_host_local_tools::{CommandResult, OutputData};
-use minicore_host_protocol::{ToolCallId, ToolCallRef, TurnId};
+use minicore_host_protocol::{Timestamp, ToolCallId, ToolCallRef, TurnId};
 use minicore_host_runtime::tools::ToolResultOutcome;
 use serde_json::Value;
 
@@ -55,6 +55,7 @@ pub struct ToolCall {
     pub progress: Option<String>,
     /// A native local-tool operation error, distinct from its execution outcome.
     pub result_error: Option<String>,
+    pub recorded_at: Option<Timestamp>,
     pub started_at: Option<Instant>,
     pub duration: Option<Duration>,
     pub exit_code: Option<i64>,
@@ -116,6 +117,7 @@ impl ToolCall {
             agent_card: None,
             progress: None,
             result_error: None,
+            recorded_at: None,
             started_at: None,
             duration: None,
             exit_code: None,
@@ -175,12 +177,34 @@ impl ToolCall {
             {
                 card.task = super::agent_card::head(text, 512).to_owned();
             }
+            if card.association.name.is_none()
+                && let Some(member) = string("member").filter(|member| !member.trim().is_empty())
+            {
+                card.association.name = Some(member.trim().to_owned());
+            }
             if card.agent_name.is_none()
-                && let Some(name) = string("name").filter(|name| !name.trim().is_empty())
+                && let Some(name) = string("agent")
+                    .or_else(|| string("name"))
+                    .filter(|name| !name.trim().is_empty())
             {
                 card.agent_name = Some(name.trim().to_owned());
             }
+            if card.role_name.is_none()
+                && let Some(role) = arguments
+                    .pointer("/settings/role/name")
+                    .and_then(Value::as_str)
+                    .filter(|role| !role.trim().is_empty())
+            {
+                card.role_name = Some(role.trim().to_owned());
+            }
         }
+    }
+
+    /// For `agent` tool calls, returns the action name (`create`, `send`, `inspect`, `wait`, …).
+    pub fn agent_action(&self) -> Option<&str> {
+        (self.name == "agent")
+            .then(|| self.arguments.as_ref()?.get("action")?.as_str())
+            .flatten()
     }
 
     /// What an `agent` wait returned, in words; other results keep their body.
@@ -218,6 +242,9 @@ impl ToolCall {
         self.set_state(ToolState::Running);
         if !self.state.is_terminal() && self.started_at.is_none() {
             self.started_at = Some(Instant::now());
+        }
+        if self.recorded_at.is_none() {
+            self.recorded_at = Some(Timestamp::now());
         }
     }
 
@@ -718,18 +745,77 @@ fn agent_subject(arguments: &Value) -> String {
             .trim()
             .to_owned()
     };
+    let target_label = || -> Option<String> {
+        let target = arguments.get("target")?;
+        if let Some(member) = target.get("member").and_then(Value::as_str)
+            && !member.trim().is_empty()
+        {
+            return Some(member.trim().to_owned());
+        }
+        match target.get("kind").and_then(Value::as_str) {
+            Some("parent") => Some("parent".to_owned()),
+            Some("children") => Some("children".to_owned()),
+            _ => target
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .map(|id| format!("#{}", crate::app::overlay::short_session_id(id.trim()))),
+        }
+    };
     match field("action") {
-        "wait" => "wait for delegated results".into(),
+        "wait" => {
+            if let Some(members) = arguments.get("members").and_then(Value::as_array) {
+                let names: Vec<&str> = members.iter().filter_map(Value::as_str).collect();
+                if !names.is_empty() {
+                    return format!("wait for {}", names.join(", "));
+                }
+            }
+            "wait for delegated results".into()
+        }
         "create" => {
             let task = first_line(field("text"));
-            let what = format!("create {}", field("resource"));
+            let member = field("member").trim();
+            let what = if !member.is_empty() {
+                format!("create {member}")
+            } else {
+                let resource = field("resource").trim();
+                if resource.is_empty() {
+                    "create".to_owned()
+                } else {
+                    format!("create {resource}")
+                }
+            };
             if task.is_empty() {
                 what
             } else {
                 format!("{what} · {task}")
             }
         }
-        "send" => format!("send · {}", first_line(field("text"))),
+        "send" => {
+            let line = first_line(field("text"));
+            let mode = match field("mode") {
+                "follow_up" => "follow-up",
+                _ => "steer",
+            };
+            match target_label() {
+                Some(label) if !line.is_empty() => format!("send → {label} [{mode}] · {line}"),
+                Some(label) => format!("send → {label} [{mode}]"),
+                None if !line.is_empty() => format!("send [{mode}] · {line}"),
+                None => format!("send [{mode}]"),
+            }
+        }
+        "inspect" => match target_label() {
+            Some(label) => format!("inspect {label}"),
+            None => "inspect".to_owned(),
+        },
+        "control" => {
+            let op = field("operation");
+            match (op, target_label()) {
+                ("", _) => "control".to_owned(),
+                (op, Some(label)) => format!("{op} {label}"),
+                (op, None) => op.to_owned(),
+            }
+        }
         "" => String::new(),
         action => action.to_owned(),
     }
