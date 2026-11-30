@@ -196,8 +196,12 @@ pub fn format_session_summary_text(stats: &SessionStats) -> String {
             Some(api) => format!("{} ({api})", f.model),
             None => f.model.clone(),
         };
+        let outbound_part = match &f.outbound {
+            Some(outbound) => format!(" | outbound {outbound}"),
+            None => String::new(),
+        };
         lines.push(format!(
-            "Features: model {model_desc} | reasoning {} | web search {} | approval {} | remote {} | storage {} | compaction {}",
+            "Features: model {model_desc} | reasoning {} | web search {} | approval {}{outbound_part} | remote {} | storage {} | compaction {}",
             f.reasoning,
             f.web_search,
             f.approval,

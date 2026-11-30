@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.13.10` · **Updated**: `2026-11-30`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)

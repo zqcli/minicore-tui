@@ -516,6 +516,8 @@ fn fixture(root: &Path, endpoint: &str, api: OpenAiModelApi) -> ConfigDirectory 
             request_timeout_ms: None,
             stream: None,
             web_search: None,
+            outbound: None,
+            headers: Vec::new(),
         }],
         logging: LogSettings {
             output: LogOutput::File {

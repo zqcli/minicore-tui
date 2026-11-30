@@ -140,6 +140,7 @@ pub enum Msg {
 
 pub struct Ready {
     pub models: Option<Vec<ModelDescription>>,
+    pub host_config: Option<minicore_host_core::HostConfig>,
     pub agents: Vec<AgentSummary>,
     pub selected_agent: Option<AgentId>,
 }
@@ -213,6 +214,7 @@ pub struct App {
     pub(super) catalog_due: bool,
     pub(super) model_catalog_due: bool,
     pub models: Vec<ModelDescription>,
+    pub host_config: Option<minicore_host_core::HostConfig>,
     pub launch: LaunchSettings,
     pub composer: composer::Composer,
     pub local_inputs: VecDeque<unconfirmed::LocalInput>,
@@ -295,6 +297,7 @@ impl App {
             catalog_due: false,
             model_catalog_due: false,
             models: Vec::new(),
+            host_config: None,
             launch: LaunchSettings::default(),
             composer: composer::Composer::new(),
             local_inputs: VecDeque::new(),
@@ -576,6 +579,9 @@ impl App {
     fn install_catalogs(&mut self, ready: Ready) {
         if let Some(models) = ready.models {
             self.models = models;
+        }
+        if let Some(host_config) = ready.host_config {
+            self.host_config = Some(host_config);
         }
         self.agents = ready.agents;
         if self

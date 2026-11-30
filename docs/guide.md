@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.13.10` · **Updated**: `2026-11-30`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -108,9 +108,18 @@ Key embedded-Host rules for TUI users:
   so Host logs never corrupt the fullscreen terminal.
 - For Responses models with hosted search, set `"web_search": "live"` or
   `"cached"` on the model entry, or override per Session via `/search`.
+- Outbound model proxies (`http`, `https`, `socks5`, `socks5h`), `no_proxy`,
+  custom CA bundles (`ca_cert_file`), and custom model request `headers` (Map or
+  List, with `$ENV_VAR` support) are configured in `host.json` under
+  `network.outbounds`, `network.default_outbound`, `providers.<key>.outbound`,
+  and `headers` (`../minicore-host/docs/guide.md`). Local tools (`bash`, `read`,
+  `write`, `edit`) stay direct and strip referenced `$ENV_VAR` secrets, while
+  `agent` subagent model turns follow each child Session's configured model
+  provider outbound. Active non-default outbound profiles and custom header
+  counts appear in `/usage` (`Session` → `ACTIVE FEATURES`).
 - `/reload` rereads the startup-bound directory without sending a candidate,
-  refreshes catalogs and local templates, and leaves restart-only changes
-  (logging, listener) untouched until restart.
+  refreshes catalogs, outbound profiles, custom headers and local templates, and
+  leaves restart-only changes (logging, listener) untouched until restart.
 
 ## Prompt templates
 

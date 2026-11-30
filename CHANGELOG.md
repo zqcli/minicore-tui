@@ -1,8 +1,26 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.13.10` · **Updated**: `2026-11-30`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.13.10 — 2026-11-30
+
+- Surface active non-default outbound transport profiles (`Outbound`) and custom
+  model header counts in `/usage` (`Session` tab `ACTIVE FEATURES` and `c`
+  clipboard summary export), kept synchronized on startup and `/reload` without
+  performing Host calls during rendering.
+- Embed MiniCore Host 0.13.10 (`8c8ea11`):
+  - Trust OS system root certificates (`rustls-native-certs`) merged with
+    `webpki-roots` and optional per-outbound `ca_cert_file` PEM bundles across
+    HTTP/SSE and Responses WebSockets.
+  - Add named `network.outbounds` profiles, `network.default_outbound`, and
+    per-provider `outbound` supporting `http://`, `https://`, `socks5://` and
+    `socks5h://` proxies, `no_proxy` bypass rules, and `"$ENV_VAR"` indirection.
+  - Support optional `providers.<key>.headers` and `models[].headers` (Map or
+    key-omitted List forms with `"$ENV_VAR"` support, case-insensitive same-name
+    overwrite, and framing-header protection) while keeping local `bash` and
+    file tools isolated from proxy settings and secret environment variables.
 
 ## 0.13.9 — 2026-11-30
 

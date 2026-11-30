@@ -188,6 +188,8 @@ async fn configured_host(
             request_timeout_ms: None,
             stream: None,
             web_search: None,
+            outbound: None,
+            headers: Vec::new(),
         }],
         tools: selection.clone(),
         ..HostConfig::default()

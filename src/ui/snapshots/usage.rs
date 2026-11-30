@@ -802,3 +802,59 @@ fn dump_usage_frames_for_visual_qa() {
         std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
     }
 }
+
+#[test]
+fn usage_session_renders_active_outbound_and_custom_header_count() {
+    use minicore_host_core::{
+        HeaderStringSource, HeaderValueSource, HostConfig, ModelHeaderEntry, OpenAiModelApi,
+        OpenAiModelSettings, OutboundSettings,
+    };
+
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    let active_model = app.resident.current().unwrap().info.config.model.clone();
+    let mut host_cfg = HostConfig {
+        models: vec![OpenAiModelSettings {
+            model: active_model,
+            api: OpenAiModelApi::Responses,
+            endpoint: "https://api.example.com/v1/responses".into(),
+            provider_model: "gpt-6".into(),
+            api_key_env: "TEST_KEY".into(),
+            context_window: 200_000,
+            supported_reasoning: vec![minicore_host_protocol::ReasoningPreference::Auto],
+            supports_tools: true,
+            request_timeout_ms: None,
+            stream: None,
+            web_search: None,
+            outbound: Some("edge_socks".into()),
+            headers: vec![
+                ModelHeaderEntry::Pair {
+                    name: HeaderStringSource::Literal("X-Team".into()),
+                    value: HeaderValueSource::Env("TEAM_ENV".into()),
+                },
+                ModelHeaderEntry::EnvLine {
+                    env: "RAW_HEADER_ENV".into(),
+                },
+            ],
+        }],
+        ..HostConfig::default()
+    };
+    host_cfg.network.outbounds.insert(
+        "edge_socks".into(),
+        OutboundSettings {
+            proxy: Some("$EDGE_SOCKS_PROXY".into()),
+            ..OutboundSettings::default()
+        },
+    );
+    app.host_config = Some(host_cfg);
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+
+    let rendered = render(&mut app, 120, 36);
+    assert!(
+        rendered.contains("Outbound")
+            && rendered.contains("edge_socks ($EDGE_SOCKS_PROXY) · 2 headers"),
+        "expected outbound and header count in /usage Session:\n{rendered}"
+    );
+}

@@ -413,6 +413,7 @@ pub struct SessionFeatures {
     pub web_search_active: bool,
     pub approval: String,
     pub approval_auto: bool,
+    pub outbound: Option<String>,
     pub remote: Option<String>,
     pub storage: String,
     pub compaction: String,

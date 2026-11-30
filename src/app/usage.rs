@@ -675,6 +675,16 @@ impl App {
                         .hash(&mut h);
                     std::mem::discriminant(&cfg.execution.approval).hash(&mut h);
                     self.remote.as_ref().map(|r| r.tls).hash(&mut h);
+                    if let Some(hc) = &self.host_config
+                        && let Some(m) = hc.models.iter().find(|m| m.model == cfg.model)
+                    {
+                        hc.effective_outbound(m).hash(&mut h);
+                        m.headers.len().hash(&mut h);
+                        if let Some(ob) = hc.network.outbounds.get(hc.effective_outbound(m)) {
+                            ob.proxy.hash(&mut h);
+                            ob.ca_cert_file.is_some().hash(&mut h);
+                        }
+                    }
                     std::mem::discriminant(&session.info.mode).hash(&mut h);
                     cfg.execution.compaction.enabled.hash(&mut h);
                     cfg.execution.compaction.target_percent.hash(&mut h);
@@ -766,6 +776,30 @@ impl App {
             };
         let approval_auto = cfg.execution.approval == ApprovalMode::Auto;
         let approval = crate::app::overlay::approval_label(cfg.execution.approval).to_owned();
+        let outbound = self.host_config.as_ref().and_then(|hc| {
+            let m = hc.models.iter().find(|m| m.model == cfg.model)?;
+            let name = hc.effective_outbound(m);
+            let headers = m.headers.len();
+            if name == minicore_host_core::DIRECT_OUTBOUND && headers == 0 {
+                return None;
+            }
+            let base = if name == minicore_host_core::DIRECT_OUTBOUND {
+                "direct".to_owned()
+            } else if let Some(ob) = hc.network.outbounds.get(name) {
+                match &ob.proxy {
+                    Some(proxy) => format!("{name} ({proxy})"),
+                    None if ob.ca_cert_file.is_some() => format!("{name} (custom CA)"),
+                    None => name.to_owned(),
+                }
+            } else {
+                name.to_owned()
+            };
+            Some(match headers {
+                0 => base,
+                1 => format!("{base} · 1 header"),
+                n => format!("{base} · {n} headers"),
+            })
+        });
         let remote = self.remote.as_ref().map(|r| {
             if r.tls {
                 "on (wss)".to_owned()
@@ -788,6 +822,7 @@ impl App {
             web_search_active,
             approval,
             approval_auto,
+            outbound,
             remote,
             storage,
             compaction,

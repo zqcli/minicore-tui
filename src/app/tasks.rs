@@ -131,15 +131,18 @@ pub async fn catalogs(
     selected: Option<AgentId>,
     include_models: bool,
 ) -> Result<Ready, String> {
-    let models = if include_models {
-        Some(client.models(options()).await.map_err(|e| e.to_string())?)
+    let (models, host_config) = if include_models {
+        let models = client.models(options()).await.map_err(|e| e.to_string())?;
+        let host_config = client.config(options()).await.ok().map(|s| s.config);
+        (Some(models), host_config)
     } else {
-        None
+        (None, None)
     };
     let agents = client.agents(options()).await.map_err(|e| e.to_string())?;
     let selected_agent = selected.or_else(|| agents.first().map(|agent| agent.id.clone()));
     Ok(Ready {
         models,
+        host_config,
         agents,
         selected_agent,
     })
