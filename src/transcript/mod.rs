@@ -1354,17 +1354,15 @@ mod tests {
         assert_eq!(ui_parent.changes, 1);
         assert_eq!(ui_parent.waits, 0);
         // `send` and `inspect` remain visible first-class tool rows; `wait` and `control` fold.
-        for idx in 2..=4 {
+        for (offset, meta) in transcript.metadata[2..=4].iter().enumerate() {
             assert!(
-                !transcript.metadata[idx].absorbed,
-                "send/inspect row {idx} should remain visible"
+                !meta.absorbed,
+                "send/inspect row {} should remain visible",
+                offset + 2
             );
         }
-        for idx in 5..=6 {
-            assert!(
-                transcript.metadata[idx].absorbed,
-                "wait/control row {idx} should fold"
-            );
+        for (offset, meta) in transcript.metadata[5..=6].iter().enumerate() {
+            assert!(meta.absorbed, "wait/control row {} should fold", offset + 5);
         }
     }
 }
