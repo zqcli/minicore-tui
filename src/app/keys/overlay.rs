@@ -1,6 +1,7 @@
 //! Keys for pickers, sheets and views.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use minicore_host_protocol::MessageSource;
 
 use crate::app::overlay::{
     TaskFocus, async_tasks, matching_agents, matching_async_tasks, matching_models, session_label,
@@ -902,10 +903,10 @@ impl App {
             KeyCode::PageDown => self.overlay_move(10),
             KeyCode::Char('e') => {
                 if let Some(item) = current_item {
-                    if item.is_result_notification() {
+                    if matches!(item.record.source, MessageSource::Agent { .. }) {
                         self.notice(
                             crate::app::NoticeLevel::Info,
-                            "Delegation result handoffs cannot be edited",
+                            "Agent messages cannot be edited; use c to copy",
                         );
                         return;
                     }

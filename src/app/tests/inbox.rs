@@ -424,6 +424,70 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
 }
 
 #[tokio::test]
+async fn inbox_rejects_agent_edits_without_removing_or_resending_messages() {
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    h.app.composer.set_text("Coordinate worker");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (mut parent, child_call, child_ref) =
+        launch_member(&mut h, root, "launch-edit", "worker", "Keep working").await;
+
+    for (id, mode) in [("steer-edit", "steer"), ("follow-edit", "follow_up")] {
+        parent.tool(
+            id,
+            json!({"action": "send", "target": target(&child_ref), "mode": mode, "text": id}),
+        );
+        parent = h.next_call().await;
+        assert_eq!(
+            parent.tool_result().unwrap()["result"]["delivery"],
+            "accepted"
+        );
+    }
+
+    h.until(|app| crate::app::inbox::agent_inbox_counts(app) == (1, 1))
+        .await;
+    h.app.composer.set_text("Keep my draft");
+    h.app.open_inbox(InboxTab::Agent, None);
+    h.until(|app| {
+        app.inbox_queues.get(&child_ref).is_some_and(|queue| {
+            queue.agent_next_step.len() == 1 && queue.agent_next_turn.len() == 1
+        })
+    })
+    .await;
+    let client = h.native.client.session(child_ref.clone());
+    let before = client.inputs(crate::app::tasks::options()).await.unwrap();
+    for _ in 0..2 {
+        h.app.notices.clear();
+        h.press(KeyCode::Char('e'));
+        assert_eq!(
+            h.notices(),
+            ["Agent messages cannot be edited; use c to copy"]
+        );
+        assert!(h.app.inbox_edit.is_none());
+        assert!(matches!(h.app.overlay, Overlay::Inbox { .. }));
+        assert_eq!(h.app.composer.text(), "Keep my draft");
+
+        let after = client.inputs(crate::app::tasks::options()).await.unwrap();
+        assert_eq!(after, before);
+        assert!(after.next_step.is_empty() && after.next_turn.is_empty());
+        h.press(KeyCode::Down);
+    }
+
+    child_call.text("First pass complete");
+    child_call.finish();
+    let child_steer = h.next_call().await;
+    child_steer.text("Steer complete");
+    child_steer.finish();
+    let child_followup = h.next_call().await;
+    child_followup.text("Follow-up complete");
+    child_followup.finish();
+    parent.text("Done");
+    parent.finish();
+    settle(&mut h).await;
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_confirm() {
     let mut h = Harness::opened().await;
     // Pause session so user messages stay safely queued on Host.

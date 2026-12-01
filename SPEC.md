@@ -149,7 +149,9 @@ One row directly above the editor, present only with content.
   latest pending User message plus `(+N more · click)` or `· click / alt+↑ edit`.
   Clicking opens the unified bottom `Inbox` sheet pre-filtered to `User`; `alt+↑`
   recalls only user-authored queued messages. Agent-origin messages never appear
-  in this lane and live in `/inbox`.
+  in this lane and live in `/inbox`. Inbox editing is User-only; Agent messages
+  retain their source and queue until consumed or explicitly removed, and can
+  still be copied.
 
 Elapsed time is whole minutes (`0m`, `42m`, `1h5m`). The line redraws with the
 spinner; there is no per-second timer and no timer when idle.

@@ -241,8 +241,9 @@ queues a follow-up (`↳ next turn`).
   `Ctrl+G` jumps to origin, `Ctrl+Y` copies result).
 - **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
-  filters; `e` removes from Host and loads into the bottom multi-line Composer
-  for editing without ever auto-resending on `Esc`; `d` + `y` removes; `c` copies;
+  filters; `e` removes a User message from Host and loads it into the bottom
+  multi-line Composer for editing without ever auto-resending on `Esc`.
+  Agent messages cannot be edited; `d` + `y` removes; `c` copies either origin;
   `Enter` jumps to the target Session). Clicking the 1-line User queue preview
   above the editor opens `User`; clicking the status bar Agent inbox badge
   (`N⇥ M↳ · /inbox`) opens `Agent`.
