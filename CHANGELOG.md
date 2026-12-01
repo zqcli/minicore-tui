@@ -1,8 +1,13 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.2` · **Updated**: `2026-12-01`
+> - **Baseline**: `0.14.3` · **Updated**: `2026-12-01`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.3 — 2026-12-01
+
+- Keep queued Agent messages read-only in the Inbox editor; user messages are still editable.
+- Embed MiniCore Host 0.14.3 (`af77510`).
 
 ## 0.14.2 — 2026-12-01
 
