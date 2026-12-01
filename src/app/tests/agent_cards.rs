@@ -1630,3 +1630,118 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     assert!(has_initial, "expected earliest child turn after Home");
     h.finish().await;
 }
+
+#[tokio::test]
+async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
+    use crate::app::Panel;
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let child = h.another_session().await;
+    let long_reply = (1..=60)
+        .map(|i| format!("Line {i:02}: detailed child verification output for scrollbar drag test"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    h.app.composer.set_text("Delegate long output child");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (parent, working) =
+        launch(&mut h, root, &child, "scroll-child", "Produce long report").await;
+    working.text(&long_reply);
+    working.finish();
+    parent.text("Parent launched long child.");
+    parent.finish();
+    real_bounded(async {
+        loop {
+            let parent = h.app.resident.current().unwrap();
+            let has_delegated = parent.transcript.blocks().iter().any(|b| {
+                matches!(
+                    b,
+                    Block::User {
+                        kind: crate::transcript::UserKind::Delegated,
+                        ..
+                    }
+                )
+            });
+            if has_delegated && !parent.is_busy() {
+                break;
+            }
+            tokio::select! {
+                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(call) = h.native.calls.recv() => {
+                    call.text("Acknowledged");
+                    call.finish();
+                }
+            }
+        }
+    })
+    .await;
+
+    h.app.open_panel(Panel::Delegations);
+    h.until(|app| app.inspected_session().is_some()).await;
+
+    let initial = h.render_text(130, 24);
+    assert!(
+        initial.contains("┃"),
+        "expected visible Tasks right scrollbar:\n{initial}"
+    );
+    let viewport = h.app.task_inspector.layout.viewport;
+    let total = h.app.task_inspector.layout.total_rows();
+    assert!(
+        total > viewport.height,
+        "child transcript must overflow viewport (total={total}, height={})",
+        viewport.height
+    );
+    let bottom_top = viewport.top;
+    assert!(
+        bottom_top > 0,
+        "initially following at bottom: {bottom_top}"
+    );
+
+    // Press near top of scrollbar track -> jumps toward top and grabs thumb.
+    let bar_x = viewport.scrollbar_x;
+    let top_y = viewport.origin.1;
+    let handled = h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: bar_x,
+        row: top_y,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(handled);
+    assert!(h.app.task_inspector.scrollbar_grab.is_some());
+    let grabbed_frame = h.render_text(130, 24);
+    assert!(
+        grabbed_frame.contains("█"),
+        "grabbed Tasks scrollbar thumb must thicken to █:\n{grabbed_frame}"
+    );
+    let after_top_click = h.app.task_inspector.layout.viewport.top;
+    assert!(
+        after_top_click < bottom_top,
+        "clicking top of Tasks scrollbar must scroll up (before={bottom_top}, after={after_top_click})"
+    );
+
+    // Drag partway down (even with pointer drifting horizontally off the bar).
+    let mid_y = top_y + (viewport.height as u16 / 2);
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: bar_x.saturating_sub(5),
+        row: mid_y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    let _ = h.render_text(130, 24);
+    let after_mid_drag = h.app.task_inspector.layout.viewport.top;
+    assert!(
+        after_mid_drag > after_top_click,
+        "dragging Tasks scrollbar downward must advance scroll top (top={after_top_click}, mid={after_mid_drag})"
+    );
+
+    // Release clears grab state.
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: bar_x.saturating_sub(5),
+        row: mid_y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(h.app.task_inspector.scrollbar_grab.is_none());
+    h.finish().await;
+}

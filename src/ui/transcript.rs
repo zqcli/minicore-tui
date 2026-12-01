@@ -280,8 +280,15 @@ pub(super) struct Pane<'a> {
 
 impl Pane<'_> {
     /// A child conversation has no welcome header or Find highlights; its
-    /// scrollbar stays visible and resizing clears its screen-cell selection.
-    pub(super) fn draw_embedded(self, frame: &mut Frame, area: Rect, styles: Styles) {
+    /// scrollbar stays visible (thickened while grabbed) and resizing clears
+    /// its screen-cell selection.
+    pub(super) fn draw_embedded(
+        self,
+        frame: &mut Frame,
+        area: Rect,
+        styles: Styles,
+        scrollbar_grabbed: bool,
+    ) {
         if !area.is_empty() {
             let scrollbar_x = area.right().saturating_sub(1);
             self.draw(
@@ -291,7 +298,7 @@ impl Pane<'_> {
                 PaneChrome {
                     welcome: None,
                     find: None,
-                    scrollbar: Some("┃"),
+                    scrollbar: Some(if scrollbar_grabbed { "█" } else { "┃" }),
                     scrollbar_x,
                 },
             );

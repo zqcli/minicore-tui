@@ -755,6 +755,7 @@ fn agent_subject(arguments: &Value) -> String {
         match target.get("kind").and_then(Value::as_str) {
             Some("parent") => Some("parent".to_owned()),
             Some("children") => Some("children".to_owned()),
+            Some("team") => Some("team".to_owned()),
             _ => target
                 .get("session_id")
                 .and_then(Value::as_str)

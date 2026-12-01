@@ -62,8 +62,13 @@ pub struct TaskInspector {
     pub loading: Option<SessionRef>,
     pub scroll: Scroll,
     pub held: bool,
+    /// Active scrollbar thumb grab offset (rows below thumb top) while dragging
+    /// the Tasks right-hand detail scrollbar.
+    pub scrollbar_grab: Option<usize>,
     /// Fallback line scroll used only for non-Session read-only items.
     pub fallback_scroll: usize,
+    /// Scrollbar geometry `(area, total_lines)` when rendering fallback lines.
+    pub fallback_scrollbar: Option<(ratatui::layout::Rect, usize)>,
     pub composer: composer::Composer,
     /// Unsent drafts keyed by child SessionRef so switching tasks never leaks text.
     pub drafts: HashMap<SessionRef, composer::Entry>,
@@ -80,7 +85,9 @@ impl Default for TaskInspector {
             loading: None,
             scroll: Scroll::Follow,
             held: false,
+            scrollbar_grab: None,
             fallback_scroll: 0,
+            fallback_scrollbar: None,
             composer: composer::Composer::new(),
             drafts: HashMap::new(),
             hit: crate::ui::views::split::SplitHitAreas::default(),
@@ -929,7 +936,9 @@ impl App {
             self.task_inspector.layout.clear();
             self.task_inspector.scroll = Scroll::Follow;
             self.task_inspector.held = false;
+            self.task_inspector.scrollbar_grab = None;
             self.task_inspector.fallback_scroll = 0;
+            self.task_inspector.fallback_scrollbar = None;
         }
         let Some(target) = next else {
             return;

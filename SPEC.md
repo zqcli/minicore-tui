@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.14.0` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.1` · **Updated**: `2026-12-01`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -304,9 +304,10 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     conversation through the same `Working`/`Worked` transcript renderer
     (collapsible work groups, live thinking spinners, indented tool cards,
     Markdown, scrollbar and `Jump to latest message · End`). Scroll with
-    `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End` or mouse wheel; click `Working`,
-    `Worked`, tool or thinking rows (or press `Ctrl+O`) to toggle folds in
-    place; `←`/`Esc` returns to the task list.
+    `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`, mouse wheel, or clicking and
+    dragging the right-edge scrollbar (`┃` thickens to `█` while grabbed); click
+    `Working`, `Worked`, tool or thinking rows (or press `Ctrl+O`) to toggle
+    folds in place; `←`/`Esc` returns to the task list.
   - **Bottom composer (Composer focus):** directly sends `Steer` (`Enter`) or
     `FollowUp` (`Alt+Enter`) messages to the selected child `Session` using an
     isolated draft buffer so the parent's draft is never disturbed (`Esc`

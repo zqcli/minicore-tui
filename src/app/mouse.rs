@@ -90,6 +90,7 @@ impl App {
                 self.press = None;
                 self.selection = None;
                 self.scrollbar_grab = None;
+                self.task_inspector.scrollbar_grab = None;
                 self.place_composer_cursor(cell, mouse.modifiers.contains(KeyModifiers::SHIFT));
                 self.composer_dragging = true;
                 return true;
@@ -114,6 +115,9 @@ impl App {
                 self.active_editor_mut().clear_selection();
             }
             _ => {}
+        }
+        if !matches!(self.overlay, Overlay::Delegations { .. }) {
+            self.task_inspector.scrollbar_grab = None;
         }
         // A full-screen view hides the transcript the press would land on.
         let view = self.overlay.is_view();
@@ -158,7 +162,28 @@ impl App {
             MouseEventKind::Down(MouseButton::Left)
                 if matches!(self.overlay, Overlay::Delegations { .. }) =>
             {
-                if self.task_inspector.hit.in_detail(cell.0, cell.1)
+                if let Some((origin_y, start, len)) = self.inspector_scrollbar_thumb(cell) {
+                    if let Overlay::Delegations {
+                        focus, detail_open, ..
+                    } = &mut self.overlay
+                    {
+                        *focus = super::overlay::TaskFocus::Detail;
+                        *detail_open = true;
+                    }
+                    self.press = None;
+                    self.selection = None;
+                    let at = (cell.1 - origin_y) as usize;
+                    // Clicking on the track jumps the thumb's centre there;
+                    // pressing on the thumb grabs it at the clicked offset.
+                    let grab = if (start..start + len).contains(&at) {
+                        at - start
+                    } else {
+                        len / 2
+                    };
+                    self.task_inspector.scrollbar_grab = Some(grab);
+                    self.drag_inspector_scrollbar(cell.1, grab);
+                    true
+                } else if self.task_inspector.hit.in_detail(cell.0, cell.1)
                     && self
                         .task_inspector
                         .layout
@@ -166,6 +191,7 @@ impl App {
                         .area()
                         .contains(cell.into())
                 {
+                    self.task_inspector.scrollbar_grab = None;
                     if let Overlay::Delegations {
                         focus, detail_open, ..
                     } = &mut self.overlay
@@ -176,11 +202,28 @@ impl App {
                     self.press_at(cell);
                     true
                 } else {
+                    self.task_inspector.scrollbar_grab = None;
                     self.press = None;
                     self.selection = None;
                     self.click_task_inspector(cell);
                     true
                 }
+            }
+            MouseEventKind::Drag(MouseButton::Left)
+                if matches!(self.overlay, Overlay::Delegations { .. })
+                    && self.task_inspector.scrollbar_grab.is_some() =>
+            {
+                if let Some(grab) = self.task_inspector.scrollbar_grab {
+                    self.drag_inspector_scrollbar(cell.1, grab);
+                }
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left)
+                if matches!(self.overlay, Overlay::Delegations { .. })
+                    && self.task_inspector.scrollbar_grab.take().is_some() =>
+            {
+                self.scrolled_at = Some(tokio::time::Instant::now());
+                true
             }
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
                 if matches!(self.overlay, Overlay::Delegations { .. })
@@ -360,6 +403,64 @@ impl App {
         };
         let first = row as isize - viewport.origin.1 as isize - grab as isize;
         self.scroll_to(scrollbar::thumb_top(viewport.height, total, len, first));
+    }
+
+    /// The Tasks inspector detail scrollbar's `(origin_y, thumb_start, thumb_len)`
+    /// when `cell` lies on its right-hand scrollbar column and the pane overflows.
+    fn inspector_scrollbar_thumb(&self, (column, row): (u16, u16)) -> Option<(u16, usize, usize)> {
+        if let Some((area, total)) = self.task_inspector.fallback_scrollbar {
+            let scrollbar_x = area.right().saturating_sub(1);
+            let on_bar = column == scrollbar_x && row >= area.y && row < area.bottom();
+            return on_bar
+                .then(|| {
+                    scrollbar::thumb(
+                        usize::from(area.height),
+                        total,
+                        self.task_inspector.fallback_scroll,
+                    )
+                    .map(|(start, len)| (area.y, start, len))
+                })
+                .flatten();
+        }
+        let viewport = self.task_inspector.layout.viewport;
+        let area = viewport.area();
+        let on_bar = !area.is_empty()
+            && column == viewport.scrollbar_x
+            && row >= area.y
+            && row < area.bottom();
+        on_bar
+            .then(|| {
+                scrollbar::thumb(
+                    viewport.height,
+                    self.task_inspector.layout.total_rows(),
+                    viewport.top,
+                )
+                .map(|(start, len)| (viewport.origin.1, start, len))
+            })
+            .flatten()
+    }
+
+    /// Scrolls the Tasks inspector detail pane so the held scrollbar thumb
+    /// tracks the pointer row.
+    fn drag_inspector_scrollbar(&mut self, row: u16, grab: usize) {
+        if let Some((area, total)) = self.task_inspector.fallback_scrollbar {
+            let height = usize::from(area.height);
+            let Some((_, len)) =
+                scrollbar::thumb(height, total, self.task_inspector.fallback_scroll)
+            else {
+                return;
+            };
+            let first = row as isize - area.y as isize - grab as isize;
+            self.task_inspector.fallback_scroll = scrollbar::thumb_top(height, total, len, first);
+            return;
+        }
+        let viewport = self.task_inspector.layout.viewport;
+        let total = self.task_inspector.layout.total_rows();
+        let Some((_, len)) = scrollbar::thumb(viewport.height, total, viewport.top) else {
+            return;
+        };
+        let first = row as isize - viewport.origin.1 as isize - grab as isize;
+        self.inspector_scroll_to(scrollbar::thumb_top(viewport.height, total, len, first));
     }
 
     /// Whether `cell` is on the jump label, which shows while the view is

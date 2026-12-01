@@ -1,8 +1,30 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.0` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.1` · **Updated**: `2026-12-01`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.1 — 2026-12-01
+
+- **Tasks (`Ctrl+B` / `/tasks`) right-side scrollbar click & drag**:
+  - Enable mouse click-to-jump and thumb drag on the right-hand detail scrollbar
+    for both live embedded child transcripts and fallback detail views, matching
+    main transcript scrollbar physics (thickening `┃` → `█` while grabbed,
+    tracking vertical drags even when the pointer drifts horizontally, and
+    triggering lazy older-page loads near the top).
+- **Compact `[delegation result]` parsing & `agent inspect team` display**:
+  - Update `ui::delegated` to parse Host 0.14.1's compact unescaped
+    `[delegation result] member=<m> outcome=<o> session=<sid>` final message
+    format seamlessly alongside legacy JSON notifications from older persisted
+    histories.
+  - Render `agent(inspect, target: {"kind": "team"})` tool calls cleanly as
+    `inspect team`.
+- **Embed MiniCore Host 0.14.1 (`9458ecf`)**:
+  - Static Turn-frozen `[System 4]` with on-demand `agent(inspect, target:{"kind":"team"})`
+    for zero Prefix Prompt Cache invalidation, subagent hosted `web_search`
+    inheritance & `settings.web_search` override, compact unescaped final
+    delegation handoffs, and hybrid upstream-anchored denoised context
+    compaction estimation.
 
 ## 0.14.0 — 2026-11-30
 
