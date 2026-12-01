@@ -1,8 +1,42 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.1` · **Updated**: `2026-12-01`
+> - **Baseline**: `0.14.2` · **Updated**: `2026-12-01`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.2 — 2026-12-01
+
+- **Interactive Workspace Switcher (`/workspace [path|clear]`) & `/new [path]`**:
+  - Add `/workspace` bottom `ui::panel::Sheet` directory switcher (also opened
+    by clicking `◆ dir@branch` in the footer) with current/recent workspaces,
+    configured `workspace_roots` or local directory browsing (`→`/`Tab` descend,
+    `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear,
+    direct `~`/relative/absolute path entry and paste).
+  - Support `/new <path>` to bind a newly created Session directly to another
+    workspace, and dual-state `/workspace` updates (draft `launch_workspace` vs
+    live `session.update` + `launch_workspace`).
+- **Footer Current-Request Usage & Context Window Percentage**:
+  - Replace cumulative footer token totals with latest-request prompt occupancy
+    and declared context window percentage (`used/limit (pct%) ↓out Rcache`, or
+    `—/limit` after compaction), sharing `usage::CurrentRequestUsage`,
+    `ContextUsage`, `format_compact_tokens`, and `styles.ctx_bar(pct)` with
+    `/usage` for 100% consistent numbers and progressive narrow-width folding.
+- **Tasks (`Ctrl+B`) Auto-Hiding Right Scrollbar**:
+  - Reuse the main transcript's `App::scrolled_at` / `FLASH_TTL` /
+    `scrollbar_glyph` contract in `Ctrl+B` Async Tasks (live embedded transcript
+    and fallback views) so the right-edge scrollbar hides after 1 s of idle and
+    reappears on scroll, drag, or pointer hover over the scrollbar column.
+- **Reliable `/pause` & Explicit `/continue` Feedback**:
+  - Remove accidental blank-Enter auto-resume; require explicit `/continue`
+    (`paused · /continue resumes`), show usage notice when running `/pause` on a
+    draft screen, emit `✓` flash confirmations, and display static
+    `⏸ Paused · /continue to resume` (with zero idle spinner ticks) when an
+    active Turn pauses at Host's safe step boundary.
+- **Embed MiniCore Host 0.14.2 (`4c15e41`)**:
+  - Safe-boundary `/pause` for active multi-step Turns (halting before next
+    model request or tool batch) and refined `SUBAGENT_PROTOCOL` guidance
+    preventing redundant `agent(send)` + final reply duplication via
+    `message_id` references.
 
 ## 0.14.1 — 2026-12-01
 

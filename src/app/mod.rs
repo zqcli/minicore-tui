@@ -30,6 +30,7 @@ mod tests;
 pub mod tree;
 pub mod unconfirmed;
 pub mod usage;
+pub mod workspace;
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -121,6 +122,20 @@ pub enum Msg {
     Reloaded(Result<Box<Reloaded>, String>),
     Session(u64, Box<SessionOp>),
     Files(u64, Result<DirectoryListResult, String>),
+    WorkspaceListed {
+        request: u64,
+        roots: Vec<String>,
+        result: Result<DirectoryListResult, String>,
+    },
+    WorkspaceCreated {
+        request: u64,
+        result: Result<String, String>,
+    },
+    WorkspaceValidated {
+        request: u64,
+        start_new_session: bool,
+        result: Result<PathBuf, String>,
+    },
     ClipboardPasted(
         paste::PasteTarget,
         Result<crate::clipboard::PastePayload, String>,
@@ -217,9 +232,10 @@ pub struct App {
     pub(super) tasks: tasks::Tasks,
     pub local_files: local_files::LocalFiles,
     pub workspace: PathBuf,
-    /// `--workspace` or the startup directory. New Sessions use it; opening
-    /// another Session only changes `workspace`.
-    pub launch_workspace: PathBuf,
+    /// `--workspace`, the startup directory, or the user's `/workspace` selection.
+    /// New Sessions use it (`None` = cleared / no workspace); opening another
+    /// Session only changes `workspace`.
+    pub launch_workspace: Option<PathBuf>,
     /// A child Session opened from its delegation card, and the parent that
     /// Esc returns to while that child is current.
     pub return_to: Option<(SessionRef, SessionRef)>,
@@ -246,6 +262,7 @@ pub struct App {
     pub sheet_click: Option<(usize, tokio::time::Instant)>,
     pub user_queue_hit: ratatui::layout::Rect,
     pub inbox_badge_hit: ratatui::layout::Rect,
+    pub workspace_hit: ratatui::layout::Rect,
     pub inbox_queues: HashMap<SessionRef, InputList>,
     pub inbox_edit: Option<inbox::InboxEditTarget>,
     pub usage_hit: crate::ui::views::usage::UsageHitAreas,
@@ -307,7 +324,7 @@ impl App {
             tx,
             tasks: tasks::Tasks::default(),
             local_files: local_files::LocalFiles::default(),
-            launch_workspace: workspace.clone(),
+            launch_workspace: Some(workspace.clone()),
             return_to: None,
             workspace,
             resident: resident::Sessions::default(),
@@ -332,6 +349,7 @@ impl App {
             sheet_click: None,
             user_queue_hit: ratatui::layout::Rect::default(),
             inbox_badge_hit: ratatui::layout::Rect::default(),
+            workspace_hit: ratatui::layout::Rect::default(),
             inbox_queues: HashMap::new(),
             inbox_edit: None,
             usage_hit: crate::ui::views::usage::UsageHitAreas::default(),
@@ -575,6 +593,17 @@ impl App {
             }
             Msg::TreeChanged { id, source, result } => self.on_tree_changed(id, source, result),
             Msg::Files(request, result) => self.on_files(request, result),
+            Msg::WorkspaceListed {
+                request,
+                roots,
+                result,
+            } => self.on_workspace_listed(request, roots, result),
+            Msg::WorkspaceCreated { request, result } => self.on_workspace_created(request, result),
+            Msg::WorkspaceValidated {
+                request,
+                start_new_session,
+                result,
+            } => self.on_workspace_validated(request, start_new_session, result),
             Msg::ClipboardPasted(target, result) => self.on_clipboard_pasted(target, result),
             Msg::Notice(level, text) => self.notice(level, text),
             Msg::DraftEdited(draft) => self.composer.restore_text(&draft),
@@ -681,8 +710,24 @@ impl App {
             .chain(self.scrolled_at.map(|at| at + FLASH_TTL))
             .min()
     }
+    pub fn declared_context_window(&self, session: &Session) -> Option<u64> {
+        self.models
+            .iter()
+            .find(|m| m.model == session.info.config.model)
+            .map(|m| m.context_window)
+    }
+
     pub fn scrollbar_shown(&self) -> bool {
-        self.scrollbar_grab.is_some() || self.scrolled_at.is_some_and(|at| at.elapsed() < FLASH_TTL)
+        self.scrollbar_grab.is_some()
+            || self.task_inspector.scrollbar_grab.is_some()
+            || self.scrolled_at.is_some_and(|at| at.elapsed() < FLASH_TTL)
+    }
+
+    /// Scrollbar thumb glyph shared by the main transcript and Tasks detail pane:
+    /// thickened while grabbed, shown briefly after scrolling/hovering, hidden when idle.
+    pub fn scrollbar_glyph(&self, grabbed: bool) -> Option<&'static str> {
+        self.scrollbar_shown()
+            .then_some(if grabbed { "█" } else { "┃" })
     }
     pub fn notice(&mut self, level: NoticeLevel, text: impl Into<String>) {
         let text = text.into();
@@ -979,6 +1024,7 @@ impl App {
                 .task_inspector
                 .fallback_scroll
                 .saturating_add_signed(delta);
+            self.scrolled_at = Some(tokio::time::Instant::now());
             return;
         }
         if total <= height {
@@ -1021,6 +1067,7 @@ impl App {
     pub fn inspector_jump_to_top(&mut self) {
         self.task_inspector.held = false;
         self.task_inspector.fallback_scroll = 0;
+        self.scrolled_at = Some(tokio::time::Instant::now());
         self.task_inspector.scroll = Scroll::Anchor {
             block: 0,
             offset: 0,

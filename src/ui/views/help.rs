@@ -28,7 +28,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Conversation & Queue",
         keys: "enter",
-        action: "send, or steer while a turn runs; with no draft, resume a paused queue",
+        action: "send, or steer while a turn runs",
     },
     KeyRow {
         category: "Conversation & Queue",

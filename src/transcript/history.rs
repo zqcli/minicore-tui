@@ -101,7 +101,16 @@ impl Transcript {
         self.tokens
     }
 
+    /// Usage reported by the highest-positioned Assistant response observed in
+    /// this transcript, used as a live fallback while `session.context` refreshes.
+    pub fn latest_usage(&self) -> Option<Usage> {
+        self.latest_usage.map(|(_, usage)| usage)
+    }
+
     pub(crate) fn record_usage(&mut self, position: u64, usage: Usage) {
+        if self.latest_usage.is_none_or(|(prev, _)| position >= prev) {
+            self.latest_usage = Some((position, usage));
+        }
         if self.usage_positions.insert(position) {
             self.tokens.add(usage);
         }

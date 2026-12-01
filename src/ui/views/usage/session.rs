@@ -302,16 +302,7 @@ fn push_context_section(
     styles: Styles,
 ) {
     let left = "CONTEXT WINDOW (LAST REQ)";
-    let right = match (ctx.used, ctx.limit, ctx.pct) {
-        (Some(u), Some(l), Some(p)) => format!(
-            "{} / {} ({:.1}%)",
-            format_compact_tokens(Some(u)),
-            format_compact_tokens(Some(l)),
-            p
-        ),
-        (None, Some(l), _) => format!("— / {}", format_compact_tokens(Some(l))),
-        _ => "—".to_owned(),
-    };
+    let right = ctx.format_ratio(true).unwrap_or_else(|| "—".to_owned());
     lines.push(two_sided_header(
         left,
         &right,

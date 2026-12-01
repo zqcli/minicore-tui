@@ -25,4 +25,4 @@
  ──────────────────────────────────────────────────────────── │
  BY MODEL  [k]                                                │
  tab tab  1-5 range  m metric  k view  d tasks  c copy
- ◆ minic… · gpt-6-luna/max · web · ask · Cac…  ↑10.4k ↓800 R50k
+ gpt-6-luna/max · web · ask        68.4k/200k (34.2%) ↓800 R50k

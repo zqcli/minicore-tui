@@ -26,6 +26,8 @@ pub struct Dock {
     pub user_queue_row: Option<usize>,
     /// `(row_in_above, start_col, end_col)` of the clickable Agent inbox badge.
     pub inbox_badge_hit: Option<(usize, usize, usize)>,
+    /// `(start_col, end_col)` of the clickable workspace identity in `footer`.
+    pub workspace_cols: Option<(usize, usize)>,
     /// The editor body, then the completion rows.
     pub editor: Vec<Line<'static>>,
     pub editor_rows: u16,
@@ -184,14 +186,16 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16) -> Dock {
         editor_mode,
     );
     let editor_rows = editor.len() as u16;
+    let (footer, workspace_cols) = footer(app, styles, width);
     Dock {
         above,
         user_queue_row,
         inbox_badge_hit,
+        workspace_cols,
         editor,
         editor_rows,
         cursor,
-        footer: footer(app, styles, width),
+        footer,
     }
 }
 
@@ -340,7 +344,7 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
             if drafting {
                 "paused · enter sends"
             } else {
-                "paused · enter resumes"
+                "paused · /continue resumes"
             }
             .into(),
         ));
@@ -631,6 +635,14 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
         }
     } else if interrupting {
         "Interrupting…"
+    } else if session.is_some_and(Session::is_paused_at_boundary) {
+        return Some(vec![
+            Span::styled("⏸", styles.warning()),
+            Span::raw(" "),
+            Span::styled("Paused · /continue to resume", styles.dim()),
+        ]);
+    } else if session.is_some_and(|s| s.paused() && s.is_busy()) {
+        "Pausing after current step"
     } else if session.is_some_and(Session::is_busy) {
         "Working"
     } else {
@@ -710,12 +722,12 @@ fn notice_spans(notice: &Notice, styles: Styles) -> Vec<Span<'static>> {
     spans
 }
 
-/// Left-to-right footer: `▸ dir@branch · model/reasoning · web · auto/ask ·
-/// title · 1 running`, with cumulative session token usage (`↑in ↓out Rcache`)
-/// pinned on the right. Short of room: title goes first, then `dir@branch`
-/// shrinks, then secondary single-word badges fold into `+N`; model and usage
-/// stay visible.
-fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
+/// Left-to-right footer: `◆ dir@branch · model/reasoning · web · auto/ask ·
+/// title · 1 running`, with current-request usage & context window occupancy
+/// (`used/limit (pct%) ↓out Rcache`, matching `/usage`) pinned on the right.
+/// Short of room: cache/output fold first, then title, then `dir@branch`, then
+/// secondary single-word badges fold into `+N`; model and context % stay visible.
+fn footer(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usize, usize)>) {
     let width = usize::from(width);
     let session = app.resident.current();
 
@@ -726,7 +738,7 @@ fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
             .workspace
             .as_ref()
             .map(|workspace| std::path::Path::new(&workspace.path)),
-        None => Some(app.workspace.as_path()),
+        None => app.launch_workspace.as_deref(),
     };
     let workspace = workspace_path.map_or_else(
         || "no workspace".to_owned(),
@@ -739,18 +751,6 @@ fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
     let branch = session
         .filter(|session| session.info.config.workspace.is_some())
         .and_then(|session| session.branch.as_deref());
-
-    // Right side: cumulative session token totals (`↑in ↓out Rcache`).
-    let right = session.map_or_else(Vec::new, |session| session_usage_spans(session, styles));
-    let right_width = spans_width(&right);
-    if right_width > 0 && right_width + 2 >= width {
-        return Line::from(fit(right, width));
-    }
-    let room = if right_width == 0 {
-        width
-    } else {
-        width.saturating_sub(right_width + 2)
-    };
 
     // P0: `model/reasoning` (preserves hyphens verbatim).
     let model_group = app.model_id().map_or_else(Vec::new, |id| {
@@ -842,6 +842,44 @@ fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
         join(&groups, styles)
     };
 
+    // Right side: latest-request usage + context window percentage (reusing `/usage`).
+    // Progressively drop `Rcache` and `↓out` on narrow terminals so `model/reasoning`
+    // and `used/limit (pct%)` both remain readable.
+    let mandatory_badges: Vec<_> = badges
+        .iter()
+        .filter(|(foldable, _)| !*foldable)
+        .cloned()
+        .collect();
+    let foldable_count = badges.len() - mandatory_badges.len();
+    let min_left_width = spans_width(&assemble(
+        &[],
+        &model_group,
+        &mandatory_badges,
+        foldable_count,
+        &[],
+        &[],
+    ));
+    let right = session.map_or_else(Vec::new, |session| {
+        let full = session_usage_spans(app, session, styles, true, true);
+        if full.is_empty() || min_left_width + spans_width(&full) + 2 <= width {
+            return full;
+        }
+        let medium = session_usage_spans(app, session, styles, true, false);
+        if min_left_width + spans_width(&medium) + 2 <= width {
+            return medium;
+        }
+        session_usage_spans(app, session, styles, false, false)
+    });
+    let right_width = spans_width(&right);
+    if right_width > 0 && right_width + 2 >= width {
+        return (Line::from(fit(right, width)), None);
+    }
+    let room = if right_width == 0 {
+        width
+    } else {
+        width.saturating_sub(right_width + 2)
+    };
+
     let mut folded = 0usize;
     let fixed_without_ident = spans_width(&assemble(
         &[],
@@ -914,6 +952,8 @@ fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
         }
     }
 
+    let ident_width = spans_width(&ident);
+    let workspace_cols = (ident_width > 0).then(|| (0, ident_width.min(room)));
     let mut spans = fit(
         assemble(&ident, &model_group, &badges, folded, &title, &background),
         room,
@@ -925,43 +965,54 @@ fn footer(app: &App, styles: Styles, width: u16) -> Line<'static> {
         }
         spans.extend(right);
     }
-    Line::from(spans)
+    (Line::from(spans), workspace_cols)
 }
 
-/// Cumulative session token totals (`↑in ↓out Rcache`) for the footer right edge.
-/// Falls back to latest-response usage only when transcript totals have no counts yet.
-fn session_usage_spans(session: &Session, styles: Styles) -> Vec<Span<'static>> {
-    let counts = session.transcript.token_totals().counts();
-    let (input, output, cache_read) = if counts.iter().any(|(v, _)| v.is_some()) {
-        (counts[0].0, counts[1].0, counts[2].0)
-    } else if let Some(usage) = session
-        .context
-        .as_ref()
-        .and_then(|ctx| ctx.data.history.as_ref())
-        .and_then(|hist| hist.latest_response.as_ref())
-        .map(|resp| resp.usage)
-    {
-        let out = usage.output_tokens().or(usage.reasoning_tokens()).map(|_| {
-            usage
-                .output_tokens()
-                .unwrap_or(0)
-                .saturating_add(usage.reasoning_tokens().unwrap_or(0))
-        });
-        (usage.input_tokens(), out, usage.cache_read_tokens())
-    } else {
-        return Vec::new();
-    };
-    if input.is_none() && output.is_none() && cache_read.is_none() {
+/// Latest-request usage and context window occupancy (`used/limit (pct%) ↓out Rcache`)
+/// for the footer right edge, reusing `usage::CurrentRequestUsage` and `styles.ctx_bar`
+/// so footer numbers stay identical to `/usage`.
+fn session_usage_spans(
+    app: &App,
+    session: &Session,
+    styles: Styles,
+    include_output: bool,
+    include_cache: bool,
+) -> Vec<Span<'static>> {
+    use crate::usage::{CurrentRequestUsage, format_compact_tokens};
+
+    let current = CurrentRequestUsage::from_context_and_fallback(
+        session.context.as_ref(),
+        app.declared_context_window(session),
+        session.transcript.latest_usage(),
+    );
+    if !current.has_displayable_data() {
         return Vec::new();
     }
-    let fmt = |v: Option<u64>| v.map_or_else(|| "—".to_owned(), super::format_tokens);
-    let mut spans = vec![Span::styled(
-        format!("↑{} ↓{}", fmt(input), fmt(output)),
-        styles.meta(),
-    )];
-    if let Some(cached) = cache_read.filter(|&v| v > 0) {
+
+    let mut spans = Vec::with_capacity(3);
+    if let Some(ratio) = current.context.format_ratio(false) {
+        let style = current
+            .context
+            .pct
+            .map_or_else(|| styles.meta(), |pct| styles.ctx_bar(pct));
+        spans.push(Span::styled(ratio, style));
+    } else if let Some(used) = current.context.used {
         spans.push(Span::styled(
-            format!(" R{}", super::format_tokens(cached)),
+            format!("↑{}", format_compact_tokens(Some(used))),
+            styles.meta(),
+        ));
+    }
+    if include_output && let Some(out) = current.output {
+        let prefix = if spans.is_empty() { "↓" } else { " ↓" };
+        spans.push(Span::styled(
+            format!("{prefix}{}", format_compact_tokens(Some(out))),
+            styles.meta(),
+        ));
+    }
+    if include_cache && let Some(cached) = current.cache_read.filter(|&v| v > 0) {
+        let prefix = if spans.is_empty() { "R" } else { " R" };
+        spans.push(Span::styled(
+            format!("{prefix}{}", format_compact_tokens(Some(cached))),
             styles.dim(),
         ));
     }

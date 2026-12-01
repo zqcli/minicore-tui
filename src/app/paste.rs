@@ -19,6 +19,10 @@ pub enum PasteTarget {
         id: u64,
         filter: String,
     },
+    Workspace {
+        id: u64,
+        filter: String,
+    },
 }
 
 impl App {
@@ -37,6 +41,13 @@ impl App {
             Overlay::Files { browser, .. } => Some(PasteTarget::Files {
                 id: browser.id,
                 filter: browser.filter.clone(),
+            }),
+            Overlay::Workspace { picker, .. } => Some(PasteTarget::Workspace {
+                id: picker.id,
+                filter: picker
+                    .creating
+                    .clone()
+                    .unwrap_or_else(|| picker.filter.clone()),
             }),
             _ => None,
         }
@@ -78,6 +89,13 @@ impl App {
                 PasteTarget::Files { .. } => self.notice(
                     NoticeLevel::Usage,
                     "Paste one path here, or close the browser to paste multiple files",
+                ),
+                PasteTarget::Workspace { .. } if paths.len() == 1 => {
+                    self.edit_workspace_filter(&paths[0].to_string_lossy())
+                }
+                PasteTarget::Workspace { .. } => self.notice(
+                    NoticeLevel::Usage,
+                    "Paste a single directory path in the workspace switcher",
                 ),
             },
         }

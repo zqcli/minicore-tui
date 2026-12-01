@@ -204,6 +204,18 @@ impl Session {
     pub fn is_busy(&self) -> bool {
         self.state.data.active_turn_id.is_some() || self.state.data.preparing
     }
+    /// True when an active Turn has reached a safe paused step boundary in Host
+    /// (`scheduling == Paused` and `live.state.phase == None`).
+    pub fn is_paused_at_boundary(&self) -> bool {
+        self.paused()
+            && self.state.data.active_turn_id.is_some()
+            && !self.state.data.preparing
+            && self.live.as_ref().is_some_and(|live| {
+                !live.interrupting
+                    && live.state.state == TurnState::Running
+                    && live.state.phase.is_none()
+            })
+    }
     pub fn compacting(&self) -> bool {
         self.state
             .data
@@ -231,6 +243,8 @@ impl Session {
             Some("Saving")
         } else if self.state.data.preparing {
             Some("Preparing")
+        } else if self.is_paused_at_boundary() {
+            None
         } else if self.is_busy() {
             Some(match self.live.as_ref().map(|live| live.state.state) {
                 Some(TurnState::Cancelling) => "Cancelling",

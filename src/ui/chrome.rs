@@ -213,6 +213,20 @@ pub fn render_scrollable_lines(
     scroll: usize,
     styles: Styles,
 ) -> usize {
+    render_scrollable_lines_with_scrollbar(frame, area, lines, scroll, true, styles)
+}
+
+/// Renders scrollable `lines` into `area`, reserving the scrollbar column on
+/// overflow so text never reflows, while painting the scrollbar only when
+/// `show_scrollbar` is true.
+pub fn render_scrollable_lines_with_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    lines: &[Line<'static>],
+    scroll: usize,
+    show_scrollbar: bool,
+    styles: Styles,
+) -> usize {
     if area.is_empty() {
         return 0;
     }
@@ -228,7 +242,7 @@ pub fn render_scrollable_lines(
     for (offset, line) in lines.iter().skip(start).take(visible).enumerate() {
         buf.set_line(area.x, area.y + offset as u16, line, content_width);
     }
-    if let Some(thumb) = thumb {
+    if show_scrollbar && let Some(thumb) = thumb {
         draw_scrollbar(
             buf,
             area.right().saturating_sub(1),

@@ -145,6 +145,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             Vec::new()
         }),
         Overlay::Reasoning { selected } => reasoning_sheet(app, *selected),
+        Overlay::Workspace { selected, picker } => workspace_sheet(app, picker, *selected, styles),
         Overlay::Find {
             query,
             matches,
@@ -630,6 +631,102 @@ pub fn reasoning_description(level: ReasoningPreference) -> &'static str {
         ReasoningPreference::Max => "Maximum reasoning",
         ReasoningPreference::Ultra => "Beyond maximum reasoning",
     }
+}
+
+fn workspace_sheet(
+    app: &App,
+    picker: &crate::app::workspace::WorkspacePicker,
+    selected: usize,
+    styles: Styles,
+) -> Sheet {
+    use crate::app::workspace::{display_path, looks_like_path};
+
+    let active = app.active_workspace_path();
+    let current_label = active.map_or_else(|| "no workspace".to_owned(), display_path);
+    let browsing_label = if picker.directory.is_empty() {
+        "—".to_owned()
+    } else {
+        display_path(&picker.directory)
+    };
+    let mut body = vec![Line::from(vec![
+        Span::styled("  Current ", styles.meta()),
+        Span::styled(
+            crate::wrap::sanitize(&current_label).into_owned(),
+            styles.text(),
+        ),
+        Span::styled(" · Browsing ", styles.meta()),
+        Span::styled(
+            crate::wrap::sanitize(&browsing_label).into_owned(),
+            styles.dim(),
+        ),
+    ])];
+
+    if let Some(name) = &picker.creating {
+        body.push(Line::from(vec![
+            Span::styled("  New folder: ", styles.accent()),
+            Span::styled(crate::wrap::sanitize(name).into_owned(), styles.text()),
+            Span::styled("▌", styles.accent()),
+        ]));
+        let mut sheet = Sheet::new("Workspace · New folder", "enter create · esc cancel")
+            .body(body)
+            .status(if picker.pending.is_some() {
+                "Creating…".to_owned()
+            } else {
+                "mkdir".to_owned()
+            });
+        if let Some(error) = &picker.error {
+            sheet = sheet.notes(vec![Line::styled(
+                format!("  {}", crate::wrap::sanitize(error)),
+                styles.failure(),
+            )]);
+        }
+        return sheet;
+    }
+
+    let entries = picker.rows(active);
+    let rows: Vec<Row> = entries
+        .iter()
+        .map(|row| Row::new(row.label.clone(), row.detail.clone()).mark(row.is_active))
+        .collect();
+    let status = if picker.pending.is_some() {
+        "Loading…".into()
+    } else {
+        plural(rows.len() as u64, "directory")
+    };
+    let title = if app.resident.current().is_some() {
+        "Workspace"
+    } else {
+        "Workspace (new session)"
+    };
+    let mut sheet = Sheet::new(
+        title,
+        "↑↓ select · → open · ← parent · enter apply · ctrl+n mkdir · ctrl+d clear · esc close",
+    )
+    .kind(Kind::Column)
+    .max_rows(COMPLETION_ROWS)
+    .status(status)
+    .search(&picker.filter)
+    .body(body);
+
+    if let Some(error) = &picker.error {
+        sheet = sheet.notes(vec![Line::styled(
+            format!("  {}", crate::wrap::sanitize(error)),
+            styles.failure(),
+        )]);
+    } else if looks_like_path(&picker.filter) {
+        sheet = sheet.notes(vec![Line::styled(
+            "  Enter to apply this path · Tab/→ to browse",
+            styles.dim(),
+        )]);
+    } else if rows.is_empty() && picker.pending.is_none() {
+        sheet = sheet.notes(vec![Line::styled(
+            "  No matching directories · type a path (e.g. ~/project) to jump",
+            styles.dim(),
+        )]);
+    }
+    sheet
+        .rows(rows)
+        .selected((!entries.is_empty()).then_some(selected.min(entries.len().saturating_sub(1))))
 }
 
 fn interaction_sheet(app: &App, styles: Styles) -> Option<Sheet> {

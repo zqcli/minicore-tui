@@ -19,8 +19,13 @@ pub struct Command<'a> {
 pub const COMMANDS: &[Command<'static>] = &[
     Command {
         name: "new",
-        args: "",
-        description: "Start a new session in the selected Agent",
+        args: "[path]",
+        description: "Start a new session in the selected Agent (optionally in a workspace path)",
+    },
+    Command {
+        name: "workspace",
+        args: "[path|clear]",
+        description: "Switch, browse or clear the workspace directory",
     },
     Command {
         name: "sessions",
@@ -120,7 +125,7 @@ pub const COMMANDS: &[Command<'static>] = &[
     Command {
         name: "pause",
         args: "",
-        description: "Pause input consumption in this session",
+        description: "Pause this session before the next step or turn",
     },
     Command {
         name: "continue",
@@ -252,7 +257,10 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
     Some(match name {
         "command" => Executed::Prefill(format!("/cmd {arg}")),
         "new" if arg.is_empty() => Executed::Action(Action::NewSession),
-        "new" => Executed::Noop,
+        "new" => Executed::Action(Action::NewSessionIn(arg.to_owned())),
+        "workspace" if arg.is_empty() => Executed::Panel(super::Panel::Workspace),
+        "workspace" if arg == "clear" => Executed::Action(Action::ClearWorkspace),
+        "workspace" => Executed::Action(Action::SetWorkspace(arg.to_owned())),
         "agents" => Executed::Panel(super::Panel::Agents),
         "agent-start" => Executed::Action(Action::StartAgent),
         "agent-stop" => Executed::Action(Action::StopAgent),
@@ -670,10 +678,25 @@ mod tests {
             execute("model", "luna"),
             Some(Executed::Action(Action::SwitchModel("luna".into())))
         );
-        assert_eq!(execute("new", "ask"), Some(Executed::Noop));
+        assert_eq!(
+            execute("new", "../other"),
+            Some(Executed::Action(Action::NewSessionIn("../other".into())))
+        );
         assert_eq!(
             execute("new", ""),
             Some(Executed::Action(Action::NewSession))
+        );
+        assert!(matches!(
+            execute("workspace", ""),
+            Some(Executed::Panel(crate::app::Panel::Workspace))
+        ));
+        assert_eq!(
+            execute("workspace", "clear"),
+            Some(Executed::Action(Action::ClearWorkspace))
+        );
+        assert_eq!(
+            execute("workspace", "/tmp/repo"),
+            Some(Executed::Action(Action::SetWorkspace("/tmp/repo".into())))
         );
         assert!(matches!(
             execute("session", ""),

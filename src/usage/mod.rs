@@ -383,6 +383,84 @@ impl ContextUsage {
         };
         Self { used, limit, pct }
     }
+
+    /// Formats context window occupancy consistently across `/usage` (`spaced = true`:
+    /// `68.4k / 200k (34.2%)`, `— / 200k`) and the footer (`spaced = false`:
+    /// `68.4k/200k (34.2%)`, `—/200k`).
+    pub fn format_ratio(self, spaced: bool) -> Option<String> {
+        let sep = if spaced { " / " } else { "/" };
+        match (self.used, self.limit, self.pct) {
+            (Some(u), Some(l), Some(p)) => Some(format!(
+                "{}{sep}{} ({p:.1}%)",
+                format_compact_tokens(Some(u)),
+                format_compact_tokens(Some(l)),
+            )),
+            (None, Some(l), _) => Some(format!("—{sep}{}", format_compact_tokens(Some(l)))),
+            _ => None,
+        }
+    }
+}
+
+/// Latest-request usage and declared context window occupancy, shared by `/usage`
+/// and the bottom footer so both surfaces always report identical numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CurrentRequestUsage {
+    pub context: ContextUsage,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    /// True when the latest response was already covered by compaction (so
+    /// context occupancy is intentionally shown as `—/limit`).
+    pub covered_by_compaction: bool,
+}
+
+impl CurrentRequestUsage {
+    pub fn from_context_and_fallback(
+        context: Option<&SessionContextSnapshot>,
+        declared_window: Option<u64>,
+        fallback_usage: Option<minicore_host_runtime::model::Usage>,
+    ) -> Self {
+        let mut ctx = ContextUsage::from_context(context, declared_window);
+        let latest = context
+            .and_then(|c| c.data.history.as_ref())
+            .and_then(|h| h.latest_response.as_ref());
+        let covered_by_compaction = latest.is_some_and(|resp| resp.covered_by_compaction);
+        let usage = match latest {
+            Some(resp) if !resp.covered_by_compaction => Some(resp.usage),
+            Some(_) => None,
+            None => fallback_usage,
+        };
+        if ctx.used.is_none()
+            && latest.is_none()
+            && let Some(u) = usage
+        {
+            ctx.used = sum_optional([
+                u.input_tokens(),
+                u.cache_read_tokens(),
+                u.cache_write_tokens(),
+            ]);
+            ctx.pct = match (ctx.used, ctx.limit) {
+                (Some(used), Some(limit)) if limit > 0 => {
+                    Some((used as f64 / limit as f64) * 100.0)
+                }
+                _ => None,
+            };
+        }
+        let output = usage.and_then(generated_output_tokens);
+        let cache_read = usage.and_then(|u| u.cache_read_tokens());
+        Self {
+            context: ctx,
+            output,
+            cache_read,
+            covered_by_compaction,
+        }
+    }
+
+    pub fn has_displayable_data(self) -> bool {
+        self.context.used.is_some()
+            || self.output.is_some()
+            || self.cache_read.is_some()
+            || (self.covered_by_compaction && self.context.limit.is_some())
+    }
 }
 
 /// One row in `BY MODEL`.

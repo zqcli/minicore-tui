@@ -82,6 +82,11 @@ pub enum Overlay {
         selected: usize,
         browser: Box<super::files::FileBrowser>,
     },
+    /// Interactive workspace directory switcher (`/workspace` or footer click).
+    Workspace {
+        selected: usize,
+        picker: Box<super::workspace::WorkspacePicker>,
+    },
     Context {
         scroll: usize,
     },
@@ -159,6 +164,7 @@ pub enum Panel {
     Reasoning,
     Delegations,
     Files,
+    Workspace,
     Context,
     SessionInfo,
     Help,
@@ -883,6 +889,10 @@ impl App {
             self.open_files();
             return;
         }
+        if panel == Panel::Workspace {
+            self.open_workspace_picker();
+            return;
+        }
         if self.resident.current().is_none() {
             let hint = match panel {
                 _ if panel.needs_session() => Some("No session is open"),
@@ -896,7 +906,7 @@ impl App {
             }
         }
         self.overlay = match panel {
-            Panel::Unconfirmed | Panel::AgentDelete | Panel::Files => {
+            Panel::Unconfirmed | Panel::AgentDelete | Panel::Files | Panel::Workspace => {
                 unreachable!("confirmation panels open before session panels")
             }
             Panel::Delegations => Overlay::Delegations {

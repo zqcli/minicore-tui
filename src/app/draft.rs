@@ -97,9 +97,12 @@ impl App {
             model: self.launch.model.clone(),
             reasoning: self.launch.reasoning,
             web_search: self.launch.web_search,
-            workspace: NullablePatch::Set(WorkspaceRef {
-                path: self.launch_workspace.to_string_lossy().into_owned(),
-            }),
+            workspace: match &self.launch_workspace {
+                Some(path) => NullablePatch::Set(WorkspaceRef {
+                    path: path.to_string_lossy().into_owned(),
+                }),
+                None => NullablePatch::Clear,
+            },
             ..Default::default()
         })
     }

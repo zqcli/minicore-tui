@@ -111,11 +111,23 @@ impl App {
                         if workspace_changed {
                             session.branch = None;
                         }
+                        let new_workspace = session
+                            .info
+                            .config
+                            .workspace
+                            .as_ref()
+                            .map(|ws| std::path::PathBuf::from(&ws.path));
                         if workspace_changed
                             || (session.workspace_due && !session.workspace_loading)
                         {
                             session.workspace_due = false;
                             self.refresh_workspace_for(epoch);
+                        }
+                        if workspace_changed
+                            && self.resident.is_current(epoch)
+                            && let Some(path) = new_workspace
+                        {
+                            self.workspace = path;
                         }
                     }
                 }
@@ -338,6 +350,19 @@ impl App {
             SessionOp::Mutation { label, result } => {
                 if let Err(error) = result {
                     self.error(format!("{label}: {error}"));
+                } else {
+                    match label.as_str() {
+                        "pause" => {
+                            let message = if self.session_mut(epoch).is_busy() {
+                                "Session paused (pauses before next step)"
+                            } else {
+                                "Session paused"
+                            };
+                            self.flash_text(message);
+                        }
+                        "resume" => self.flash_text("Session resumed"),
+                        _ => {}
+                    }
                 }
                 self.refresh_control_for(epoch);
                 self.refresh_inputs(epoch);

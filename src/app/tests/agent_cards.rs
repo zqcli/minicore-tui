@@ -1682,8 +1682,8 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
 
     let initial = h.render_text(130, 24);
     assert!(
-        initial.contains("┃"),
-        "expected visible Tasks right scrollbar:\n{initial}"
+        !initial.contains("┃") && !initial.contains("█"),
+        "idle Tasks right scrollbar must stay hidden until scroll/hover:\n{initial}"
     );
     let viewport = h.app.task_inspector.layout.viewport;
     let total = h.app.task_inspector.layout.total_rows();
@@ -1698,9 +1698,22 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
         "initially following at bottom: {bottom_top}"
     );
 
-    // Press near top of scrollbar track -> jumps toward top and grabs thumb.
+    // Hovering over the scrollbar track reveals it cleanly (reusing main transcript behavior).
     let bar_x = viewport.scrollbar_x;
     let top_y = viewport.origin.1;
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: bar_x,
+        row: top_y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    let hovered = h.render_text(130, 24);
+    assert!(
+        hovered.contains("┃"),
+        "hovering Tasks scrollbar column must reveal ┃:\n{hovered}"
+    );
+
+    // Press near top of scrollbar track -> jumps toward top and grabs thumb.
     let handled = h.app.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: bar_x,
@@ -1735,7 +1748,7 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
         "dragging Tasks scrollbar downward must advance scroll top (top={after_top_click}, mid={after_mid_drag})"
     );
 
-    // Release clears grab state.
+    // Release clears grab state and keeps scrollbar visible until idle expiry.
     assert!(h.app.on_mouse(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column: bar_x.saturating_sub(5),
@@ -1743,5 +1756,19 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
         modifiers: KeyModifiers::NONE,
     }));
     assert!(h.app.task_inspector.scrollbar_grab.is_none());
+    let after_release = h.render_text(130, 24);
+    assert!(
+        after_release.contains("┃"),
+        "Tasks scrollbar stays briefly visible right after release:\n{after_release}"
+    );
+
+    // Once idle TTL elapses and tick runs, scrollbar hides again cleanly.
+    h.app.scrolled_at = None;
+    h.app.tick();
+    let idle_again = h.render_text(130, 24);
+    assert!(
+        !idle_again.contains("┃") && !idle_again.contains("█"),
+        "Tasks scrollbar must hide again once idle:\n{idle_again}"
+    );
     h.finish().await;
 }

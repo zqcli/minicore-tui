@@ -449,7 +449,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             );
             return;
         }
-        let grabbed = app.task_inspector.scrollbar_grab.is_some();
+        let scrollbar = app.scrollbar_glyph(app.task_inspector.scrollbar_grab.is_some());
         crate::ui::transcript::Pane {
             transcript,
             layout: &mut app.task_inspector.layout,
@@ -459,7 +459,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             fold,
             elapsed,
         }
-        .draw_embedded(frame, transcript_area, styles, grabbed);
+        .draw_embedded(frame, transcript_area, styles, scrollbar);
         return;
     }
 
@@ -503,7 +503,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                     ..transcript_area
                 };
             }
-            let grabbed = app.task_inspector.scrollbar_grab.is_some();
+            let scrollbar = app.scrollbar_glyph(app.task_inspector.scrollbar_grab.is_some());
             crate::ui::transcript::Pane {
                 transcript: &card.transcript,
                 layout: &mut app.task_inspector.layout,
@@ -513,29 +513,33 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                 fold,
                 elapsed,
             }
-            .draw_embedded(frame, transcript_area, styles, grabbed);
+            .draw_embedded(frame, transcript_area, styles, scrollbar);
             return;
         }
         let lines =
             crate::ui::agent_cards::detail_lines(card, styles, usize::from(transcript_area.width));
+        let show_scrollbar = app.scrollbar_shown();
         app.task_inspector.fallback_scrollbar = Some((transcript_area, lines.len()));
-        app.task_inspector.fallback_scroll = chrome::render_scrollable_lines(
+        app.task_inspector.fallback_scroll = chrome::render_scrollable_lines_with_scrollbar(
             frame,
             transcript_area,
             &lines,
             app.task_inspector.fallback_scroll,
+            show_scrollbar,
             styles,
         );
         return;
     }
 
     if let Some(lines) = fallback_lines {
+        let show_scrollbar = app.scrollbar_shown();
         app.task_inspector.fallback_scrollbar = Some((transcript_area, lines.len()));
-        app.task_inspector.fallback_scroll = chrome::render_scrollable_lines(
+        app.task_inspector.fallback_scroll = chrome::render_scrollable_lines_with_scrollbar(
             frame,
             transcript_area,
             &lines,
             app.task_inspector.fallback_scroll,
+            show_scrollbar,
             styles,
         );
     }

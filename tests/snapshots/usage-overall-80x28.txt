@@ -25,4 +25,4 @@
 
 
  tab tab  1-5 range  m metric  k view  d tasks  c copy  esc back
- ◆ minicore-… · gpt-6-luna/max · web · ask · Cache the parser  ↑10.4k ↓800 R50k
+ ◆ minic… · gpt-6-luna/max · web · ask · Cache t…  68.4k/200k (34.2%) ↓800 R50k

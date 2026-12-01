@@ -43,6 +43,10 @@ impl App {
                 self.open_inbox(super::inbox::InboxTab::Agent, None);
                 return true;
             }
+            if !self.workspace_hit.is_empty() && self.workspace_hit.contains(pos) {
+                self.open_workspace_picker();
+                return true;
+            }
         }
         let uncertain_edit = matches!(
             self.overlay,
@@ -251,6 +255,13 @@ impl App {
                 }
                 true
             }
+            MouseEventKind::Moved if matches!(self.overlay, Overlay::Delegations { .. }) => {
+                let on_thumb = self.inspector_scrollbar_thumb(cell).is_some();
+                if on_thumb {
+                    self.scrolled_at = Some(tokio::time::Instant::now());
+                }
+                on_thumb
+            }
             MouseEventKind::Down(MouseButton::Left) if matches!(self.overlay, Overlay::Diff(_)) => {
                 self.click_diff_view(cell)
             }
@@ -452,6 +463,7 @@ impl App {
             };
             let first = row as isize - area.y as isize - grab as isize;
             self.task_inspector.fallback_scroll = scrollbar::thumb_top(height, total, len, first);
+            self.scrolled_at = Some(tokio::time::Instant::now());
             return;
         }
         let viewport = self.task_inspector.layout.viewport;
@@ -631,6 +643,7 @@ impl App {
         match &mut self.overlay {
             Overlay::Palette { selected }
             | Overlay::Files { selected, .. }
+            | Overlay::Workspace { selected, .. }
             | Overlay::Sessions { selected, .. }
             | Overlay::Models { selected, .. }
             | Overlay::Agents { selected, .. }
@@ -659,6 +672,7 @@ impl App {
                     self.on_action(action);
                 }
             }
+            Overlay::Workspace { .. } => self.accept_workspace(),
             Overlay::Sessions { .. }
             | Overlay::Models { .. }
             | Overlay::Agents { .. }

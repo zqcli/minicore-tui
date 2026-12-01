@@ -178,7 +178,7 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
             .workspace
             .as_ref()
             .map(|workspace| Path::new(&workspace.path)),
-        None => Some(app.workspace.as_path()),
+        None => app.launch_workspace.as_deref(),
     };
     let earlier = app.resident.current().and_then(|session| {
         if session.loading_older {
@@ -225,13 +225,7 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         frame.render_widget(Paragraph::new(lines), area);
         return;
     };
-    let scrollbar = app
-        .scrollbar_shown()
-        .then_some(if app.scrollbar_grab.is_some() {
-            "█"
-        } else {
-            "┃"
-        });
+    let scrollbar = app.scrollbar_glyph(app.scrollbar_grab.is_some());
     let find = match &app.overlay {
         Overlay::Find { query, .. } => Some(query.as_str()),
         _ => None,
@@ -280,14 +274,14 @@ pub(super) struct Pane<'a> {
 
 impl Pane<'_> {
     /// A child conversation has no welcome header or Find highlights; its
-    /// scrollbar stays visible (thickened while grabbed) and resizing clears
-    /// its screen-cell selection.
+    /// scrollbar follows the same visibility and grab-thickening contract as
+    /// the main transcript and resizing clears its screen-cell selection.
     pub(super) fn draw_embedded(
         self,
         frame: &mut Frame,
         area: Rect,
         styles: Styles,
-        scrollbar_grabbed: bool,
+        scrollbar: Option<&str>,
     ) {
         if !area.is_empty() {
             let scrollbar_x = area.right().saturating_sub(1);
@@ -298,7 +292,7 @@ impl Pane<'_> {
                 PaneChrome {
                     welcome: None,
                     find: None,
-                    scrollbar: Some(if scrollbar_grabbed { "█" } else { "┃" }),
+                    scrollbar,
                     scrollbar_x,
                 },
             );

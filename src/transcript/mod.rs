@@ -68,6 +68,7 @@ pub struct Transcript {
     metadata: Vec<BlockMeta>,
     tokens: TokenTotals,
     usage_positions: std::collections::HashSet<u64>,
+    latest_usage: Option<(u64, minicore_host_runtime::model::Usage)>,
     last_preview_usage: Option<u64>,
 }
 

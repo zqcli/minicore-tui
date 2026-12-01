@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.14.0` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.2` · **Updated**: `2026-12-01`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -256,11 +256,12 @@ queues a follow-up (`↳ next turn`).
 | Command | Effect |
 |---|---|
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
-| `/new`, `/sessions`, `/session`, `/default-session`, `/rename [title]` | Create, open, inspect, set default, or rename Sessions |
+| `/new [path]`, `/sessions`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), open, inspect, set default, or rename Sessions |
+| `/workspace [path\|clear]` | Open the interactive workspace switcher sheet (also clickable on footer `◆ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
 | `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace (`Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
-| `/pause`, `/continue` | Pause or resume input queue consumption (`Esc` cancels Turn while preserving queued inputs) |
+| `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary, or resume (`Esc` cancels Turn while preserving queued inputs; blank Enter never auto-resumes) |
 | `/model [ref]`, `/reasoning [level]` | Switch Session model or reasoning preference (omit arg for picker) |
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |

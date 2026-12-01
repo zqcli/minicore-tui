@@ -12,3 +12,4 @@ mod paste;
 mod remote;
 
 mod tree;
+mod workspace;

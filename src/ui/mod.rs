@@ -40,6 +40,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     app.sheet_hit = panel::SheetHitArea::default();
     app.user_queue_hit = Rect::default();
     app.inbox_badge_hit = Rect::default();
+    app.workspace_hit = Rect::default();
     app.usage_hit = views::usage::UsageHitAreas::default();
     if let Some(fatal) = &app.fatal
         && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
@@ -145,11 +146,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     if let Some(popup_sheet) = completion {
         app.sheet_hit = panel::render_hit(frame, gutter(popup_area), styles, &popup_sheet);
     }
-    draw_rows(
-        frame,
-        gutter(footer_area),
-        std::slice::from_ref(&dock.footer),
-    );
+    let footer_band = gutter(footer_area);
+    draw_rows(frame, footer_band, std::slice::from_ref(&dock.footer));
+    if let Some((c0, c1)) = dock.workspace_cols
+        && !footer_band.is_empty()
+        && c1 > c0
+    {
+        let x = footer_band.x.saturating_add(c0 as u16);
+        let w = ((c1 - c0) as u16).min(footer_band.right().saturating_sub(x));
+        app.workspace_hit = Rect {
+            x,
+            y: footer_band.y,
+            width: w,
+            height: 1,
+        };
+    }
     let slot_area = gutter(slot_area);
     if let Some(sheet) = sheet {
         app.sheet_hit = panel::render_hit(frame, slot_area, styles, &sheet);

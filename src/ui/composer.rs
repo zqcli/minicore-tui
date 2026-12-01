@@ -43,7 +43,7 @@ impl Editor {
         match self {
             Self::Live => Some("Message… · / commands · @ files"),
             Self::LiveBusy => Some("Steer… · alt+enter follow-up"),
-            Self::LivePaused => Some("Session paused · enter resumes or type to send"),
+            Self::LivePaused => Some("Session paused · /continue resumes or type to queue"),
             Self::View => Some("view open · esc back"),
             Self::TaskInactive => Some("enter or click here to message this agent…"),
             Self::Closed => Some("session closed · /new starts a new one"),

@@ -24,6 +24,9 @@ pub enum Action {
         follow: bool,
     },
     NewSession,
+    NewSessionIn(String),
+    SetWorkspace(String),
+    ClearWorkspace,
     OpenTree(super::tree::TreeMode),
     DuplicateSession,
     SelectAgent(AgentId),
@@ -86,6 +89,9 @@ impl App {
         match action {
             Action::Submit { follow } => self.submit_composer(follow),
             Action::NewSession => self.create_session(),
+            Action::NewSessionIn(path) => self.request_workspace_change(path, true),
+            Action::SetWorkspace(path) => self.request_workspace_change(path, false),
+            Action::ClearWorkspace => self.clear_workspace(),
             Action::OpenTree(mode) => self.open_tree(mode),
             Action::DuplicateSession => self.duplicate_session(),
             Action::SelectAgent(id) => {
@@ -419,8 +425,6 @@ impl App {
             }
             let entry = self.composer.take_submission();
             self.submit_entry(entry, follow, None);
-        } else if !follow && self.resident.current().is_some_and(|s| s.paused()) {
-            self.session_control("resume");
         }
     }
     pub(super) fn submit_entry(
@@ -579,6 +583,7 @@ impl App {
             return;
         }
         let Some(session) = self.resident.current() else {
+            self.notice(NoticeLevel::Usage, format!("No active session to {kind}"));
             return;
         };
         let epoch = session.epoch;

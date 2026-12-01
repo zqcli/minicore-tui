@@ -661,7 +661,7 @@ impl App {
                     }
                     let cfg = &session.info.config;
                     let model_desc = self.models.iter().find(|m| m.model == cfg.model);
-                    let declared_window = model_desc.map(|m| m.context_window);
+                    let declared_window = self.declared_context_window(session);
                     let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window);
                     ctx.used.hash(&mut h);
                     ctx.limit.hash(&mut h);

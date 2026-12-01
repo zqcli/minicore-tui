@@ -38,6 +38,10 @@ impl App {
             self.edit_file_filter(text);
             return true;
         }
+        if matches!(self.overlay, Overlay::Workspace { .. }) {
+            self.edit_workspace_filter(text);
+            return true;
+        }
         if let Overlay::Delegations { focus, .. } = self.overlay {
             match focus {
                 TaskFocus::Composer => {
@@ -101,6 +105,10 @@ impl App {
         }
         if matches!(self.overlay, Overlay::Inbox { .. }) {
             self.on_inbox_key(key);
+            return None;
+        }
+        if matches!(self.overlay, Overlay::Workspace { .. }) {
+            self.on_workspace_key(key);
             return None;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -331,6 +339,7 @@ impl App {
         self.sync_inspector_selection();
         let len = match &self.overlay {
             Overlay::Palette { .. } | Overlay::Files { .. } => self.completion_len(),
+            Overlay::Workspace { picker, .. } => picker.rows(self.active_workspace_path()).len(),
             Overlay::Sessions { rows, filter, .. } => self.picker_sessions(rows, filter).len(),
             Overlay::Models { filter, .. } => matching_models(&self.models, filter).len(),
             Overlay::Agents { filter, .. } => matching_agents(&self.agents, filter).len(),
@@ -360,6 +369,7 @@ impl App {
             | Overlay::AgentDelete { selected, .. }
             | Overlay::Reasoning { selected }
             | Overlay::Files { selected, .. }
+            | Overlay::Workspace { selected, .. }
             | Overlay::Inbox { selected, .. } => *selected = picker::step(*selected, delta, len),
             Overlay::Delegations { selected, .. } => {
                 let next = picker::step(*selected, delta, len);
@@ -1103,6 +1113,7 @@ impl App {
             Overlay::Palette { .. }
             | Overlay::Delegations { .. }
             | Overlay::Files { .. }
+            | Overlay::Workspace { .. }
             | Overlay::Context { .. }
             | Overlay::Help { .. }
             | Overlay::Error { .. }

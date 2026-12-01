@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.14.1` · **Updated**: `2026-12-01`
+> - **Baseline**: `0.14.2` · **Updated**: `2026-12-01`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -137,7 +137,7 @@ One row directly above the editor, present only with content.
   otherwise the latest notice (errors add ` · /error`), in the content column.
 - **Right, keys that work now**, separated by two spaces, in this order:
   active flash (`✓ <message>` while busy so shortcut confirmations stay visible);
-  `↰ esc back`; one of `paused · enter resumes`,
+  `↰ esc back`; one of `paused · /continue resumes`,
   `enter steer · alt+enter follow-up`, `ctrl+b · stop in Tasks` (when a child is busy) or
   `esc interrupt`; clickable Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
   messages wait across the collaboration scope, clicking opens `/inbox` on `Agent`);
@@ -157,20 +157,23 @@ spinner; there is no per-second timer and no timer when idle.
 ### Footer
 
 ```
- ◆ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   ↑24.8k ↓8.4k R148.6k
+ ◆ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   68.4k/200k (34.2%) ↓800 R50k
 ```
 
-- Left (left-to-right): workspace folder (`@branch` when known), configured
-  model with hyphens preserved and `/reasoning` (`gpt-6-luna/max`), compact
-  lowercase single-word status badges (`web` when live/cached, `auto`/`ask`
-  always shown with `auto` in `warning`, `remote` when active, `paused` when
-  paused), the Session title, then background work (`N running`, `N needs input`).
-- Right: cumulative Session token usage in compact symbol form
-  (`↑<in> ↓<out> R<cache_read>`). Exact context window facts and enabled feature
-  / tool details live in `/usage` (`Session` tab) and `/context`. No elapsed time.
-- On a narrow terminal the Session title is cut first, then `dir@branch`
-  shrinks, then secondary single-word badges fold into `+N`; the model and
-  right-edge usage stay visible.
+- Left (left-to-right): clickable workspace folder (`@branch` when known; clicking
+  opens `/workspace`), configured model with hyphens preserved and `/reasoning`
+  (`gpt-6-luna/max`), compact lowercase single-word status badges (`web` when
+  live/cached, `auto`/`ask` always shown with `auto` in `warning`, `remote` when
+  active, `paused` when paused), the Session title, then background work
+  (`N running`, `N needs input`).
+- Right: latest-request prompt occupancy against the model's declared context
+  window (`used/limit (pct%)` colored with `styles.ctx_bar(pct)` and matching
+  `/usage`'s `ContextUsage`, or `—/limit` after compaction) followed by latest
+  `↓<out>` and `R<cache_read>`. Cumulative totals and full telemetry live in
+  `/usage` (`Session` tab) and `/context`. No elapsed time.
+- On a narrow terminal `R<cache_read>` and `↓<out>` fold first, then the Session
+  title is cut, then `dir@branch` shrinks, then secondary single-word badges fold
+  into `+N`; the model and `used/limit (pct%)` stay visible.
 
 ### Editor
 
@@ -178,7 +181,7 @@ spinner; there is no per-second timer and no timer when idle.
   pad after `▎` and 1-cell right pad) of the second row, and pad rows below.
   It grows with the draft up to its cap and scrolls beyond it.
 - An empty Live editor shows a faint contextual placeholder (`Message… · / commands · @ files`,
-  `Steer… · alt+enter follow-up` while busy, or `Session paused · enter resumes or type to send`
+  `Steer… · alt+enter follow-up` while busy, or `Session paused · /continue resumes or type to queue`
   when paused); a closed Session says `session closed · /new starts a new one`.
 - Large pastes become `[paste #N +K lines]` chips on the paste surface.
 
@@ -304,8 +307,9 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     conversation through the same `Working`/`Worked` transcript renderer
     (collapsible work groups, live thinking spinners, indented tool cards,
     Markdown, scrollbar and `Jump to latest message · End`). Scroll with
-    `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`, mouse wheel, or clicking and
-    dragging the right-edge scrollbar (`┃` thickens to `█` while grabbed); click
+    `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`, mouse wheel, or hovering, clicking
+    and dragging the right-edge scrollbar (auto-hides after 1 s of idle just
+    like the main transcript; `┃` thickens to `█` while grabbed); click
     `Working`, `Worked`, tool or thinking rows (or press `Ctrl+O`) to toggle
     folds in place; `←`/`Esc` returns to the task list.
   - **Bottom composer (Composer focus):** directly sends `Steer` (`Enter`) or

@@ -116,6 +116,7 @@ impl App {
                         },
                     }],
                 );
+                self.refresh_context_for(epoch);
             }
             ObservationEvent::Activity(ActivityEvent::ToolStarted { source, data }) => {
                 let key = tool_ref(&source);

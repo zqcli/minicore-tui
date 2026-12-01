@@ -406,7 +406,7 @@ fn the_footer_reports_model_and_reasoning_without_duplicate_status() {
 }
 
 #[test]
-fn the_footer_shows_cumulative_session_usage_on_the_right_and_folds_overflow_badges() {
+fn the_footer_shows_current_request_usage_and_context_percent_and_folds_overflow_badges() {
     let mut app = app();
     app.models.push(
         serde_json::from_value(json!({
@@ -430,16 +430,22 @@ fn the_footer_shows_cumulative_session_usage_on_the_right_and_folds_overflow_bad
     let footer = rendered.lines().last().unwrap();
     assert!(footer.contains("minicore-tui@main"), "{footer}");
     assert!(footer.contains("gpt-6-luna/max · web · auto"), "{footer}");
+    // 50,500 + 33,800 = 84,300 / 200,000 = 42.2% (reuses ContextUsage::from_context + format_compact_tokens)
+    let expected_ratio = crate::usage::ContextUsage::from_context(
+        app.resident.current().unwrap().context.as_ref(),
+        Some(200_000),
+    )
+    .format_ratio(false)
+    .unwrap();
     assert!(
-        footer.ends_with("↑50.5k ↓1.8k R33.8k"),
-        "cumulative session usage pinned at bottom-right: {footer}"
+        footer.ends_with(&format!("{expected_ratio} ↓1.8k R33.8k")),
+        "latest request usage + context % pinned at bottom-right: {footer}"
     );
-    assert!(!footer.contains("ctx") && !footer.contains('%'), "{footer}");
 
-    // On a tight 49-col terminal (47 symmetric inner cols), title and secondary
-    // `web` badge fold into `+1` while `gpt-6-luna/max`, `auto`, and right-edge
-    // usage stay readable.
-    let narrow = render(&mut app, 49, 12);
+    // On a tight 48-col terminal (46 symmetric inner cols), cache/output fold first,
+    // then title and secondary `web` badge fold into `+1` while `gpt-6-luna/max`,
+    // `auto`, and `used/limit (pct%)` stay readable.
+    let narrow = render(&mut app, 48, 12);
     let narrow_footer = narrow.lines().last().unwrap();
     assert!(narrow_footer.contains("gpt-6-luna/max"), "{narrow_footer}");
     assert!(narrow_footer.contains("auto"), "{narrow_footer}");
@@ -448,8 +454,8 @@ fn the_footer_shows_cumulative_session_usage_on_the_right_and_folds_overflow_bad
         "overflow badge should fold into +1: {narrow_footer}"
     );
     assert!(
-        narrow_footer.ends_with("↑50.5k ↓1.8k R33.8k"),
-        "{narrow_footer}"
+        narrow_footer.ends_with(&expected_ratio),
+        "compact footer keeps context occupancy ratio visible: {narrow_footer}"
     );
     assert_eq!(crate::wrap::width(footer), 109);
     for columns in [60, 50, 30] {
@@ -460,6 +466,60 @@ fn the_footer_shows_cumulative_session_usage_on_the_right_and_folds_overflow_bad
                 .all(|row| crate::wrap::width(row) <= columns as usize)
         );
     }
+}
+
+#[test]
+fn the_footer_uses_latest_request_not_cumulative_totals_and_handles_post_compaction() {
+    let mut app = app();
+    app.models.push(
+        serde_json::from_value(json!({
+            "model": "gpt-6-luna",
+            "api": "responses",
+            "context_window": 372_000,
+            "supported_reasoning": ["auto", "max"],
+            "supports_tools": true
+        }))
+        .unwrap(),
+    );
+    let session = app.resident.current_mut().unwrap();
+    // Simulate cumulative transcript totals (e.g. 500k input across 10 older turns)
+    // vs latest single request (18k total prompt = 1.5k uncached + 16.5k cache_read).
+    session.transcript.record_usage(
+        1,
+        serde_json::from_value(json!({"input_tokens":500_000,"output_tokens":9_000})).unwrap(),
+    );
+    session.context = Some(context(
+        session,
+        json!({"input_tokens":1500,"output_tokens":55,"cache_read_tokens":16500}),
+    ));
+    let rendered = render(&mut app, 110, 12);
+    let footer = rendered.lines().last().unwrap();
+    assert!(
+        footer.ends_with("18k/372k (4.8%) ↓55 R16.5k"),
+        "footer must show latest request + context %, not cumulative 500k: {footer}"
+    );
+    assert!(!footer.contains("500k"), "{footer}");
+
+    // Post-compaction: latest_response is covered by compaction -> shows `—/372k` matching `/usage`.
+    let session = app.resident.current_mut().unwrap();
+    session
+        .context
+        .as_mut()
+        .unwrap()
+        .data
+        .history
+        .as_mut()
+        .unwrap()
+        .latest_response
+        .as_mut()
+        .unwrap()
+        .covered_by_compaction = true;
+    let post = render(&mut app, 110, 12);
+    let post_footer = post.lines().last().unwrap();
+    assert!(
+        post_footer.ends_with("—/372k"),
+        "post-compaction footer must match /usage (—/372k): {post_footer}"
+    );
 }
 
 pub(super) fn context(
@@ -708,7 +768,7 @@ fn a_paused_queue_says_how_to_go_on() {
         paused.contains("after the stop · click / alt+↑ edit"),
         "{paused}"
     );
-    assert_eq!(hint_row(&paused), Some("paused · enter resumes"));
+    assert_eq!(hint_row(&paused), Some("paused · /continue resumes"));
     app.composer.set_text("draft");
     let drafting = render(&mut app, 70, 12);
     assert_eq!(hint_row(&drafting), Some("paused · enter sends"));
@@ -764,7 +824,7 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     assert!(!rendered.contains("discarded_inputs"), "{rendered}");
     assert!(!rendered.contains(&child_a), "{rendered}");
     let hints = hint_row(&rendered).unwrap();
-    assert!(hints.contains("paused · enter resumes"), "{hints}");
+    assert!(hints.contains("paused · /continue resumes"), "{hints}");
     assert!(hints.contains("2⇥ · /inbox"), "{hints}");
 }
 
