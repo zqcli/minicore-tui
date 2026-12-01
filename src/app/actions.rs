@@ -582,12 +582,20 @@ impl App {
         if !self.require_control() {
             return;
         }
-        let Some(session) = self.resident.current() else {
+        let Some(epoch) = self.resident.current().map(|session| session.epoch) else {
             self.notice(NoticeLevel::Usage, format!("No active session to {kind}"));
             return;
         };
-        let epoch = session.epoch;
-        let client = session.client.clone();
+        self.session_control_for(epoch, kind);
+    }
+    pub(super) fn session_control_for(&mut self, epoch: u64, kind: &'static str) {
+        if !self.require_control() {
+            return;
+        }
+        let Some(client) = self.resident.get(epoch).map(|s| s.client.clone()) else {
+            self.notice(NoticeLevel::Usage, format!("No active session to {kind}"));
+            return;
+        };
         self.mutate(epoch, kind, async move {
             let request = SessionControlRequest {
                 operation_id: tasks::operation_id()?,
@@ -712,10 +720,19 @@ impl App {
         }
     }
     pub(super) fn compact(&mut self) {
+        let Some(epoch) = self.resident.current().map(|session| session.epoch) else {
+            return;
+        };
+        self.compact_for(epoch);
+    }
+    pub(super) fn compact_for(&mut self, epoch: u64) {
         if !self.require_control() {
             return;
         }
-        if self.is_busy() {
+        let Some(session) = self.resident.get(epoch) else {
+            return;
+        };
+        if session.is_busy() {
             // Host rejects it as SESSION_BUSY; say what to do instead.
             self.notice(
                 NoticeLevel::Usage,
@@ -723,10 +740,6 @@ impl App {
             );
             return;
         }
-        let Some(session) = self.resident.current() else {
-            return;
-        };
-        let epoch = session.epoch;
         let client = session.client.clone();
         self.mutate(epoch, "compact", async move {
             client
@@ -741,7 +754,7 @@ impl App {
                 .map_err(|e| e.to_string())
         });
     }
-    fn rename_target(&mut self, target: SessionRef, title: String) {
+    pub(super) fn rename_target(&mut self, target: SessionRef, title: String) {
         if !self.require_control() {
             return;
         }
@@ -772,13 +785,18 @@ impl App {
         });
     }
     pub(super) fn update_session(&mut self, config: SessionConfigPatch) {
+        let Some(epoch) = self.resident.current().map(|session| session.epoch) else {
+            return;
+        };
+        self.update_session_for(epoch, config);
+    }
+    pub(super) fn update_session_for(&mut self, epoch: u64, config: SessionConfigPatch) {
         if !self.require_control() {
             return;
         }
-        let Some(session) = self.resident.current() else {
+        let Some(session) = self.resident.get(epoch) else {
             return;
         };
-        let epoch = session.epoch;
         let client = session.client.clone();
         let revision = session.info.config_revision;
         self.mutate(epoch, "update Session", async move {

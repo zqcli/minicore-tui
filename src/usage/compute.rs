@@ -45,6 +45,122 @@ pub fn compute_session_stats(
     }
 }
 
+/// Projects a scoped Host `UsageQueryResult` (for a reclaimed ephemeral subagent
+/// or a combined main+subagents rollup) into the exact same `SessionStats` shape.
+pub fn session_stats_from_host(
+    result: &UsageQueryResult,
+    context: Option<&SessionContextSnapshot>,
+    declared_window: Option<u64>,
+) -> SessionStats {
+    let output = match (result.tokens.output, result.tokens.reasoning) {
+        (None, None) => None,
+        (o, r) => Some(o.unwrap_or(0).saturating_add(r.unwrap_or(0))),
+    };
+    let tokens = TokenSummary {
+        total: result.tokens.total,
+        input: result.tokens.input,
+        output,
+        cache_read: result.tokens.cache_read,
+        cache_write: result.tokens.cache_write,
+        cost: None,
+    };
+    let rates = RateSummary {
+        active_rpm: result.rates.active_rpm,
+        peak_rpm: result.rates.peak_rpm,
+        active_tpm: result.rates.active_tpm,
+        peak_tpm: result.rates.peak_tpm,
+        success_pct: result.rates.success_pct,
+        avg_ttft_ms: result.rates.avg_ttft_ms,
+        speed_tok_s: result.rates.speed_tok_s,
+    };
+
+    let mut suffix_counts: HashMap<&str, usize> = HashMap::new();
+    for m in &result.by_model {
+        let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
+        *suffix_counts.entry(short).or_default() += 1;
+    }
+    let max_model_tokens = result.by_model.first().map(|m| m.total).unwrap_or(0);
+    let mut models = Vec::new();
+    let top_n = 4usize;
+    if result.by_model.len() > top_n {
+        let mut other = 0u64;
+        for (idx, m) in result.by_model.iter().enumerate() {
+            if idx < top_n {
+                let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
+                let label = if suffix_counts.get(short).copied().unwrap_or(0) == 1 {
+                    short.to_owned()
+                } else {
+                    m.model.clone()
+                };
+                models.push(ModelRow {
+                    label,
+                    tokens: m.total,
+                    share: model_share(m.total, max_model_tokens, 0),
+                    cost: None,
+                });
+            } else {
+                other = other.saturating_add(m.total);
+            }
+        }
+        models.push(ModelRow {
+            label: "other".to_owned(),
+            tokens: other,
+            share: model_share(other, max_model_tokens, 0),
+            cost: None,
+        });
+    } else {
+        for m in &result.by_model {
+            let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
+            let label = if suffix_counts.get(short).copied().unwrap_or(0) == 1 {
+                short.to_owned()
+            } else {
+                m.model.clone()
+            };
+            models.push(ModelRow {
+                label,
+                tokens: m.total,
+                share: model_share(m.total, max_model_tokens, 0),
+                cost: None,
+            });
+        }
+    }
+
+    let mut tools: Vec<ToolRow> = result
+        .by_tool
+        .iter()
+        .take(4)
+        .map(|tool| {
+            let ok_pct = tool
+                .ok
+                .saturating_mul(100)
+                .saturating_add(tool.calls / 2)
+                .checked_div(tool.calls)
+                .map_or(100, |pct| pct.min(100));
+            ToolRow {
+                name: tool.name.clone(),
+                calls: tool.calls,
+                ok_pct,
+            }
+        })
+        .collect();
+    tools.truncate(4);
+
+    SessionStats {
+        tokens,
+        rates,
+        context: ContextUsage::from_context(context, declared_window),
+        messages: super::MessageCounts {
+            user: result.messages.user,
+            assistant: result.messages.assistant,
+            tool: result.messages.tool,
+            err: result.messages.err,
+        },
+        models,
+        tools,
+        features: None,
+    }
+}
+
 /// Computes `OverallStats` across all session rollups in the given timezone and reference time.
 pub fn compute_overall_stats(
     rollups: &[&SessionRollup],

@@ -76,6 +76,10 @@ pub struct TaskInspector {
     pub hit: crate::ui::views::split::SplitHitAreas,
     /// Clickable `Inbox · ... · ctrl+i` row inside the detail facts header.
     pub inbox_hit: Option<ratatui::layout::Rect>,
+    /// Selected row index inside the Tasks composer `/` command completion sheet.
+    pub slash_selected: usize,
+    /// Set by `Esc` while editing a `/` command in Tasks so the popup stays hidden until re-triggered.
+    pub slash_dismissed: bool,
 }
 
 impl Default for TaskInspector {
@@ -93,6 +97,8 @@ impl Default for TaskInspector {
             drafts: HashMap::new(),
             hit: crate::ui::views::split::SplitHitAreas::default(),
             inbox_hit: None,
+            slash_selected: 0,
+            slash_dismissed: false,
         }
     }
 }
@@ -158,6 +164,19 @@ pub enum Msg {
     UsageOverallLoaded {
         generation: u64,
         result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
+    },
+    UsageSessionTreeLoaded {
+        generation: u64,
+        root: SessionRef,
+        result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
+    },
+    UsageSubagentLoaded {
+        generation: u64,
+        target: SessionRef,
+        info: Option<Box<minicore_host_core::SessionInfo>>,
+        context: Option<Box<minicore_host_core::SessionContextSnapshot>>,
+        rollup: Option<Box<crate::usage::SessionRollup>>,
+        host_fallback: Option<Box<minicore_host_core::UsageQueryResult>>,
     },
     UsageScanDone {
         generation: u64,
@@ -260,6 +279,8 @@ pub struct App {
     pub sheet_hit: crate::ui::panel::SheetHitArea,
     /// Last clicked row in a bottom sheet or completion popup, for double-click confirm.
     pub sheet_click: Option<(usize, tokio::time::Instant)>,
+    /// True while dragging the right-edge scrollbar of an open bottom sheet.
+    pub sheet_scrollbar_dragging: bool,
     pub user_queue_hit: ratatui::layout::Rect,
     pub inbox_badge_hit: ratatui::layout::Rect,
     pub workspace_hit: ratatui::layout::Rect,
@@ -347,6 +368,7 @@ impl App {
             composer_dragging: false,
             sheet_hit: crate::ui::panel::SheetHitArea::default(),
             sheet_click: None,
+            sheet_scrollbar_dragging: false,
             user_queue_hit: ratatui::layout::Rect::default(),
             inbox_badge_hit: ratatui::layout::Rect::default(),
             workspace_hit: ratatui::layout::Rect::default(),
@@ -632,6 +654,26 @@ impl App {
             Msg::UsageOverallLoaded { generation, result } => {
                 self.on_usage_overall_loaded(generation, result)
             }
+            Msg::UsageSessionTreeLoaded {
+                generation,
+                root,
+                result,
+            } => self.on_usage_session_tree_loaded(generation, root, result),
+            Msg::UsageSubagentLoaded {
+                generation,
+                target,
+                info,
+                context,
+                rollup,
+                host_fallback,
+            } => self.on_usage_subagent_loaded(
+                generation,
+                target,
+                info.map(|v| *v),
+                context.map(|v| *v),
+                rollup.map(|v| *v),
+                host_fallback.map(|v| *v),
+            ),
             Msg::UsageScanDone { generation } => self.on_usage_scan_done(generation),
         }
         self.retire_removed_sessions();
@@ -666,16 +708,12 @@ impl App {
             self.project_catalog_state(&snapshot);
         }
         if matches!(self.overlay, Overlay::Sessions { .. }) {
-            let order: Vec<_> = self
-                .session_order()
-                .into_iter()
-                .map(overlay::session_target)
-                .collect();
-            let filter = match &self.overlay {
-                Overlay::Sessions { filter, .. } => filter.clone(),
-                _ => String::new(),
+            let order = self.session_rows();
+            let (filter, scope) = match &self.overlay {
+                Overlay::Sessions { filter, scope, .. } => (filter.clone(), *scope),
+                _ => (String::new(), overlay::SessionScope::All),
             };
-            let visible = self.picker_sessions(&order, &filter).len();
+            let visible = self.picker_sessions_scoped(&order, scope, &filter).len();
             if let Overlay::Sessions { rows, selected, .. } = &mut self.overlay {
                 *rows = order;
                 *selected = (*selected).min(visible.saturating_sub(1));
@@ -984,6 +1022,8 @@ impl App {
             self.task_inspector.scrollbar_grab = None;
             self.task_inspector.fallback_scroll = 0;
             self.task_inspector.fallback_scrollbar = None;
+            self.task_inspector.slash_selected = 0;
+            self.task_inspector.slash_dismissed = false;
         }
         let Some(target) = next else {
             return;
@@ -1095,9 +1135,28 @@ impl App {
         self.task_inspector.held = true;
     }
 
-    /// Sends the `Ctrl+B` bottom composer text directly to the selected child Session.
+    /// Sends the `Ctrl+B` bottom composer text directly to the selected child Session,
+    /// or runs a child-scoped `/` slash command when the input starts with `/`.
     pub fn submit_inspector_composer(&mut self, follow: bool) {
-        if !self.ready || !self.require_control() {
+        if !self.ready {
+            return;
+        }
+        let trimmed = self.task_inspector.composer.text().trim();
+        if !follow
+            && let Some((name, arg)) = commands::parse(trimmed)
+            && (commands::is_task_command(name)
+                || commands::is_builtin(name)
+                || commands::bare_word(trimmed).is_some())
+        {
+            let name = name.to_owned();
+            let arg = arg.to_owned();
+            let _ = self.task_inspector.composer.take_submission();
+            self.task_inspector.slash_selected = 0;
+            self.task_inspector.slash_dismissed = false;
+            self.execute_task_command(&name, &arg);
+            return;
+        }
+        if !self.require_control() {
             return;
         }
         let Some((target, unavailable)) = self.inspected_target() else {
@@ -1146,6 +1205,8 @@ impl App {
             return;
         }
         let entry = self.task_inspector.composer.take_submission();
+        self.task_inspector.slash_selected = 0;
+        self.task_inspector.slash_dismissed = false;
         if !busy {
             self.task_inspector.scroll = Scroll::Follow;
         }
@@ -1159,6 +1220,234 @@ impl App {
             },
             None,
         );
+    }
+
+    /// Executes a slash command entered inside the `Ctrl+B` Tasks child composer.
+    pub(super) fn execute_task_command(&mut self, name: &str, arg: &str) {
+        let prefill = |app: &mut Self, text: &str| {
+            app.task_inspector.composer.clear();
+            app.task_inspector.composer.insert(text);
+            app.task_inspector.slash_selected = 0;
+            app.task_inspector.slash_dismissed = false;
+        };
+
+        // Global UI / navigation commands that do not require an open child session.
+        match name {
+            "theme" => {
+                match arg {
+                    "" => prefill(self, "/theme "),
+                    "dark" => self.on_action(Action::SetTheme(crate::config::ThemeKind::Dark)),
+                    "light" => self.on_action(Action::SetTheme(crate::config::ThemeKind::Light)),
+                    _ => self.notice(NoticeLevel::Usage, "Usage: /theme [dark|light]"),
+                }
+                return;
+            }
+            "help" => {
+                self.open_panel(Panel::Help);
+                return;
+            }
+            "error" => {
+                self.open_panel(Panel::Error);
+                return;
+            }
+            "copy" => {
+                self.copy_selected_delegation();
+                return;
+            }
+            "open" => {
+                self.open_selected_delegation();
+                return;
+            }
+            "inbox" => {
+                match arg {
+                    "" | "all" => self.open_inbox_for_selected_task(),
+                    "agent" => {
+                        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+                        self.open_inbox(inbox::InboxTab::Agent, Some(Box::new(parent)));
+                    }
+                    "user" => {
+                        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+                        self.open_inbox(inbox::InboxTab::User, Some(Box::new(parent)));
+                    }
+                    _ => self.notice(NoticeLevel::Usage, "Usage: /inbox [all|agent|user]"),
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        if !commands::is_task_command(name) {
+            if commands::is_builtin(name) {
+                self.notice(
+                    NoticeLevel::Usage,
+                    format!("/{name} is only available in the main view (Esc to leave Tasks)"),
+                );
+            } else {
+                let known = commands::task_commands().into_iter().map(|cmd| cmd.name);
+                let hint = match commands::closest(name, known) {
+                    Some(suggestion) => format!("Did you mean /{suggestion}?"),
+                    None => "Type / to see commands available in Tasks".to_owned(),
+                };
+                self.notice(
+                    NoticeLevel::Usage,
+                    format!("Unknown command /{name} · {hint}"),
+                );
+            }
+            return;
+        }
+
+        let Some((target, unavailable)) = self.inspected_target() else {
+            self.notice(NoticeLevel::Usage, "Select a task first");
+            return;
+        };
+        if unavailable {
+            self.notice(NoticeLevel::Error, "Selected child session is unavailable");
+            return;
+        }
+        if name == "rename" {
+            if arg.is_empty() {
+                prefill(self, "/rename ");
+            } else {
+                self.rename_target(target, arg.to_owned());
+            }
+            return;
+        }
+        let Some((epoch, client, config, lifecycle)) = self.resident.find(&target).map(|session| {
+            (
+                session.epoch,
+                session.client.clone(),
+                session.info.config.clone(),
+                session.state.data.lifecycle,
+            )
+        }) else {
+            self.sync_inspector_selection();
+            self.ensure_inspector_session();
+            self.notice(
+                NoticeLevel::Info,
+                "Loading child Session; try again in a moment",
+            );
+            return;
+        };
+
+        match name {
+            "export" => {
+                self.spawn_msg(tasks::export(
+                    client,
+                    (!arg.is_empty()).then(|| arg.to_owned()),
+                ));
+            }
+            "pause" => {
+                if lifecycle != SessionLifecycle::Open {
+                    self.notice(NoticeLevel::Error, "Child session is closed");
+                } else {
+                    self.session_control_for(epoch, "pause");
+                }
+            }
+            "continue" => {
+                if lifecycle != SessionLifecycle::Open {
+                    self.notice(NoticeLevel::Error, "Child session is closed");
+                } else {
+                    self.session_control_for(epoch, "resume");
+                }
+            }
+            "cancel" => {
+                self.interrupt_session(epoch);
+            }
+            "compact" => {
+                self.compact_for(epoch);
+            }
+            "model" => {
+                if arg.is_empty() {
+                    prefill(self, "/model ");
+                } else {
+                    match commands::resolve_model(&self.models, arg) {
+                        Ok(model) => self.update_session_for(
+                            epoch,
+                            SessionConfigPatch {
+                                model: Some(model.model.clone()),
+                                ..Default::default()
+                            },
+                        ),
+                        Err(error) => self.notice(NoticeLevel::Error, error),
+                    }
+                }
+            }
+            "reasoning" => {
+                if arg.is_empty() {
+                    prefill(self, "/reasoning ");
+                } else if let Some(level) = commands::parse_reasoning(arg) {
+                    self.update_session_for(
+                        epoch,
+                        SessionConfigPatch {
+                            reasoning: Some(level),
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    self.notice(
+                        NoticeLevel::Usage,
+                        "Usage: /reasoning [auto|disabled|low|medium|high|xhigh|max|ultra]",
+                    );
+                }
+            }
+            "search" => {
+                let model_desc = self.models.iter().find(|m| m.model == config.model);
+                let mode = match arg {
+                    "" => match config.web_search {
+                        Some(WebSearchMode::Live | WebSearchMode::Cached) => WebSearchMode::Off,
+                        _ => WebSearchMode::Live,
+                    },
+                    "live" => WebSearchMode::Live,
+                    "cached" => WebSearchMode::Cached,
+                    "off" => WebSearchMode::Off,
+                    _ => {
+                        self.notice(NoticeLevel::Usage, "Usage: /search [live|cached|off]");
+                        return;
+                    }
+                };
+                if mode != WebSearchMode::Off
+                    && model_desc
+                        .is_some_and(|m| m.api != minicore_host_core::OpenAiModelApi::Responses)
+                {
+                    self.notice(NoticeLevel::Usage, "Web search requires a Responses model");
+                    return;
+                }
+                self.update_session_for(
+                    epoch,
+                    SessionConfigPatch {
+                        web_search: Some(mode),
+                        ..Default::default()
+                    },
+                );
+            }
+            "approval" => match arg {
+                "" => prefill(self, "/approval "),
+                "ask" => {
+                    let mut execution = config.execution;
+                    execution.approval = ApprovalMode::Ask;
+                    self.update_session_for(
+                        epoch,
+                        SessionConfigPatch {
+                            execution: Some(execution),
+                            ..Default::default()
+                        },
+                    );
+                }
+                "auto" => {
+                    let mut execution = config.execution;
+                    execution.approval = ApprovalMode::Auto;
+                    self.update_session_for(
+                        epoch,
+                        SessionConfigPatch {
+                            execution: Some(execution),
+                            ..Default::default()
+                        },
+                    );
+                }
+                _ => self.notice(NoticeLevel::Usage, "Usage: /approval [ask|auto]"),
+            },
+            _ => {}
+        }
     }
 
     pub fn has_interaction(&self) -> bool {

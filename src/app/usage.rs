@@ -1,11 +1,13 @@
 //! `/usage` full-screen view state, native `HostClient::usage_query` loading,
 //! per-session telemetry rollup, and keyboard/mouse input handlers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use minicore_host_core::{HistoryRecordData, UsageQueryRequest, UsageQueryResult};
+use minicore_host_core::{
+    HistoryRecordData, SessionContextSnapshot, SessionInfo, UsageQueryRequest, UsageQueryResult,
+};
 use minicore_host_protocol::{CallOptions, SessionRef, Timestamp};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -15,15 +17,49 @@ use crate::history::HistoryWindow;
 use crate::ui::theme::Styles;
 use crate::ui::views::usage::{
     OverallRender, UsageChrome, UsageLayout, UsageLayoutKey, body_metrics, build_overall_lines,
-    build_session_lines, heatmap_weeks_for_area, render_lines,
+    build_session_lines_scoped, heatmap_weeks_for_area, render_lines,
 };
 use crate::usage::{
     ContextUsage, OverallPane, OverallStats, SessionFeatures, SessionRollup, SessionStats,
     UsageMetric, UsageRange, UsageTab, compute_overall_stats, compute_session_stats,
     format_overall_summary_text, format_session_summary_text, overall_stats_from_host,
+    session_stats_from_host,
 };
 
 const SCAN_PAGE_SIZE: u64 = 200;
+
+/// Selectable target inside the `/usage` `Session` tab when delegated subagents exist.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum UsageSessionTarget {
+    /// Current foreground main session (default).
+    Main,
+    /// One specific delegated subagent belonging to the current main session.
+    Subagent {
+        target: SessionRef,
+        label: String,
+        ephemeral: bool,
+    },
+    /// Combined rollup of main + all delegated subagents.
+    Combined { subagents: usize },
+}
+
+impl UsageSessionTarget {
+    pub fn chip_label(&self) -> String {
+        match self {
+            Self::Main => "Main".to_owned(),
+            Self::Subagent { label, .. } => label.clone(),
+            Self::Combined { subagents } => format!("All (+{subagents})"),
+        }
+    }
+}
+
+/// Cached live/fallback metadata for one inspected subagent in `/usage`.
+#[derive(Default)]
+pub struct SubagentUsageMeta {
+    pub info: Option<SessionInfo>,
+    pub context: Option<SessionContextSnapshot>,
+    pub host_fallback: Option<UsageQueryResult>,
+}
 
 /// State owned by `Overlay::Usage`.
 #[derive(Clone, Debug)]
@@ -34,6 +70,7 @@ pub struct UsageOverlay {
     pub pane: OverallPane,
     pub include_delegated: bool,
     pub selected_session: usize,
+    pub selected_target: usize,
     pub scroll: usize,
 }
 
@@ -46,23 +83,27 @@ impl UsageOverlay {
             pane: OverallPane::Models,
             include_delegated: true,
             selected_session: 0,
+            selected_target: 0,
             scroll: 0,
         }
     }
 }
 
-/// Cached per-session numeric rollups, Host `usage.query` snapshot,
-/// laid-out `/usage` body cache, and cancellable background query handle.
+/// Cached per-session numeric rollups, Host `usage.query` snapshots,
+/// laid-out `/usage` body cache, and cancellable background query handles.
 #[derive(Default)]
 pub struct UsageCache {
     pub rollups: HashMap<SessionRef, (Timestamp, SessionRollup)>,
     pub overall_host: Option<UsageQueryResult>,
+    pub session_tree_host: Option<(SessionRef, UsageQueryResult)>,
+    pub subagent_meta: HashMap<SessionRef, SubagentUsageMeta>,
     pub overall_loading: bool,
     pub session_loading: bool,
     pub generation: u64,
     pub revision: u64,
     pub layout: UsageLayout,
     pub scan_task: Option<tokio::task::AbortHandle>,
+    pub tree_task: Option<tokio::task::AbortHandle>,
     #[cfg(test)]
     pub clock_override: Option<(jiff::Timestamp, jiff::tz::TimeZone)>,
 }
@@ -76,6 +117,9 @@ impl UsageCache {
 impl Drop for UsageCache {
     fn drop(&mut self) {
         if let Some(task) = self.scan_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.tree_task.take() {
             task.abort();
         }
     }
@@ -109,8 +153,278 @@ impl App {
         if let Some(task) = self.usage_cache.scan_task.take() {
             task.abort();
         }
+        if let Some(task) = self.usage_cache.tree_task.take() {
+            task.abort();
+        }
         self.usage_cache.overall_loading = false;
         self.usage_cache.session_loading = false;
+    }
+
+    /// Returns the ordered selectable targets on `/usage` `Session` tab:
+    /// `[Main]` when no delegated subagents exist, or
+    /// `[Main, subagent_1, ..., subagent_N, All (+N)]` when subagents exist.
+    pub fn session_usage_targets(&self) -> Vec<UsageSessionTarget> {
+        let Some(current) = self.resident.current() else {
+            return Vec::new();
+        };
+        let root = current.address();
+        let mut seen = HashSet::new();
+        seen.insert(root.clone());
+
+        let mut raw_children: Vec<(SessionRef, String, bool)> = Vec::new();
+
+        // 1. Live & historical delegated tasks observed in the current conversation.
+        for item in super::overlay::async_tasks(self) {
+            if let Some((target, unavailable)) = item.open_target()
+                && seen.insert(target.clone())
+            {
+                let label = item
+                    .task_name()
+                    .map(|name| crate::wrap::sanitize(name).into_owned())
+                    .or_else(|| item.agent_name(self))
+                    .unwrap_or_else(|| format!("#{}", item.short_id()));
+                let ephemeral = unavailable
+                    || self.resident.find(&target).is_some_and(|s| {
+                        s.info.mode == minicore_host_protocol::StorageMode::Memory
+                    });
+                raw_children.push((target, label, ephemeral));
+            }
+        }
+
+        // 2. Catalog sessions attributed to this main session.
+        for summary in self.sessions() {
+            let belongs = summary.delegation_root.as_ref() == Some(&root)
+                || summary.delegated_by.as_ref() == Some(&root);
+            if !belongs {
+                continue;
+            }
+            let target = super::overlay::session_target(summary);
+            if seen.insert(target.clone()) {
+                let label = summary
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| crate::wrap::sanitize(s).into_owned())
+                    .unwrap_or_else(|| {
+                        format!("#{}", super::overlay::short_session_id(summary.id.as_str()))
+                    });
+                let ephemeral = summary.mode == minicore_host_protocol::StorageMode::Memory;
+                raw_children.push((target, label, ephemeral));
+            }
+        }
+
+        // 3. Reclaimed ephemeral (Memory) and historical children from Host's native usage ledger.
+        if let Some((cached_root, tree)) = &self.usage_cache.session_tree_host
+            && cached_root == &root
+        {
+            for row in &tree.top_sessions {
+                if !row.is_delegated {
+                    continue;
+                }
+                let target = SessionRef {
+                    agent_id: row.agent_id.clone(),
+                    session_id: row.session_id.clone(),
+                };
+                if seen.insert(target.clone()) {
+                    let label = row
+                        .member_name
+                        .as_deref()
+                        .or(row.title.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| crate::wrap::sanitize(s).into_owned())
+                        .unwrap_or_else(|| {
+                            format!(
+                                "#{}",
+                                super::overlay::short_session_id(row.session_id.as_str())
+                            )
+                        });
+                    raw_children.push((target, label, row.ephemeral));
+                }
+            }
+        }
+
+        // Disambiguate duplicate labels with short session id suffix.
+        let mut label_counts: HashMap<String, usize> = HashMap::new();
+        for (_, label, _) in &raw_children {
+            *label_counts.entry(label.to_lowercase()).or_default() += 1;
+        }
+
+        let mut targets = Vec::with_capacity(raw_children.len() + 2);
+        targets.push(UsageSessionTarget::Main);
+        for (target, label, ephemeral) in raw_children {
+            let final_label = if label_counts
+                .get(&label.to_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1
+            {
+                format!(
+                    "{label} #{}",
+                    super::overlay::short_session_id(target.session_id.as_str())
+                )
+            } else {
+                label
+            };
+            targets.push(UsageSessionTarget::Subagent {
+                target,
+                label: final_label,
+                ephemeral,
+            });
+        }
+        let subagents = targets.len().saturating_sub(1);
+        if subagents > 0 {
+            targets.push(UsageSessionTarget::Combined { subagents });
+        }
+        targets
+    }
+
+    fn selected_usage_target(&self) -> (Vec<UsageSessionTarget>, usize) {
+        let targets = self.session_usage_targets();
+        let idx = match &self.overlay {
+            Overlay::Usage(u) if !targets.is_empty() => u.selected_target.min(targets.len() - 1),
+            _ => 0,
+        };
+        (targets, idx)
+    }
+
+    fn scan_selected_session_target(&mut self) {
+        let (targets, idx) = self.selected_usage_target();
+        match targets.get(idx).cloned() {
+            Some(UsageSessionTarget::Main) | None => self.start_session_usage_scan(),
+            Some(UsageSessionTarget::Subagent { target, .. }) => {
+                self.start_subagent_usage_scan(target);
+            }
+            Some(UsageSessionTarget::Combined { .. }) => {
+                if let Some(root) = self.resident.current().map(|s| s.address()) {
+                    self.abort_usage_scan();
+                    self.usage_cache.generation += 1;
+                    let generation = self.usage_cache.generation;
+                    self.usage_cache.session_loading = true;
+                    self.spawn_session_tree_query(generation, root, true);
+                }
+            }
+        }
+    }
+
+    fn spawn_session_tree_query(&mut self, generation: u64, root: SessionRef, finish_scan: bool) {
+        let (now, tz) = self.usage_clock();
+        let tz_offset_minutes = now.to_zoned(tz).offset().seconds() / 60;
+        let request = UsageQueryRequest {
+            range: minicore_host_core::UsageRangeKind::AllTime,
+            model: None,
+            key_profile: None,
+            include_delegated: true,
+            tz_offset_minutes,
+            date: None,
+            top_sessions_limit: Some(200),
+            root_session: Some(root.clone()),
+            session: None,
+        };
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        let handle = tokio::spawn(async move {
+            let result = client
+                .usage_query(request, CallOptions::default())
+                .await
+                .map(Box::new)
+                .map_err(|error| error.to_string());
+            let _ = tx
+                .send(Msg::UsageSessionTreeLoaded {
+                    generation,
+                    root,
+                    result,
+                })
+                .await;
+            if finish_scan {
+                let _ = tx.send(Msg::UsageScanDone { generation }).await;
+            }
+        })
+        .abort_handle();
+        self.usage_cache.tree_task = Some(handle);
+    }
+
+    fn start_subagent_usage_scan(&mut self, target: SessionRef) {
+        // Seed immediately if resident in memory so switching is zero-flicker.
+        let fallback_model = self
+            .resident
+            .find(&target)
+            .map(|s| {
+                let model = s.info.config.model.as_str().to_owned();
+                if let Some(window) = &s.history {
+                    let entry = self
+                        .usage_cache
+                        .rollups
+                        .entry(target.clone())
+                        .or_insert_with(|| (s.info.last_activity_at, SessionRollup::default()));
+                    entry.0 = s.info.last_activity_at;
+                    entry.1.ingest(&window.items, Some(&model));
+                    self.usage_cache.bump();
+                }
+                model
+            })
+            .or_else(|| {
+                self.session_summary(&target)
+                    .map(|summary| summary.model.as_str().to_owned())
+            })
+            .unwrap_or_else(|| "unknown".to_owned());
+
+        let (now, tz) = self.usage_clock();
+        let tz_offset_minutes = now.to_zoned(tz).offset().seconds() / 60;
+        self.abort_usage_scan();
+        self.usage_cache.generation += 1;
+        let generation = self.usage_cache.generation;
+        self.usage_cache.session_loading = true;
+
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        let handle = tokio::spawn(async move {
+            let session_client = client.session(target.clone());
+            let info = session_client.info(CallOptions::default()).await.ok();
+            let model_for_scan = info
+                .as_ref()
+                .map(|i| i.config.model.as_str().to_owned())
+                .unwrap_or(fallback_model);
+            let context = session_client.context(CallOptions::default()).await.ok();
+            let rollup = scan_single_session(&session_client, &model_for_scan)
+                .await
+                .ok();
+            let host_fallback = if rollup.is_none() {
+                client
+                    .usage_query(
+                        UsageQueryRequest {
+                            range: minicore_host_core::UsageRangeKind::AllTime,
+                            model: None,
+                            key_profile: None,
+                            include_delegated: true,
+                            tz_offset_minutes,
+                            date: None,
+                            top_sessions_limit: Some(1),
+                            root_session: None,
+                            session: Some(target.clone()),
+                        },
+                        CallOptions::default(),
+                    )
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let _ = tx
+                .send(Msg::UsageSubagentLoaded {
+                    generation,
+                    target,
+                    info: info.map(Box::new),
+                    context: context.map(Box::new),
+                    rollup: rollup.map(Box::new),
+                    host_fallback: host_fallback.map(Box::new),
+                })
+                .await;
+            let _ = tx.send(Msg::UsageScanDone { generation }).await;
+        })
+        .abort_handle();
+        self.usage_cache.scan_task = Some(handle);
     }
 
     /// Seeds the current resident session's rollup from any already-loaded history window
@@ -162,6 +476,7 @@ impl App {
         self.usage_cache.generation += 1;
         let generation = self.usage_cache.generation;
         self.usage_cache.session_loading = true;
+        self.spawn_session_tree_query(generation, target.clone(), false);
         let tx = self.tx.clone();
         let handle = tokio::spawn(async move {
             if let Ok(rollup) = scan_single_session(&client, &fallback_model).await {
@@ -197,6 +512,8 @@ impl App {
             tz_offset_minutes,
             date: None,
             top_sessions_limit: Some(12),
+            root_session: None,
+            session: None,
         };
 
         self.usage_cache.generation += 1;
@@ -254,6 +571,56 @@ impl App {
         }
     }
 
+    pub(super) fn on_usage_session_tree_loaded(
+        &mut self,
+        generation: u64,
+        root: SessionRef,
+        result: Result<Box<UsageQueryResult>, String>,
+    ) {
+        if generation != self.usage_cache.generation {
+            return;
+        }
+        self.usage_cache.tree_task = None;
+        if let Ok(snapshot) = result {
+            self.usage_cache.session_tree_host = Some((root, *snapshot));
+            self.usage_cache.bump();
+        }
+    }
+
+    pub(super) fn on_usage_subagent_loaded(
+        &mut self,
+        generation: u64,
+        target: SessionRef,
+        info: Option<SessionInfo>,
+        context: Option<SessionContextSnapshot>,
+        rollup: Option<SessionRollup>,
+        host_fallback: Option<UsageQueryResult>,
+    ) {
+        if generation != self.usage_cache.generation {
+            return;
+        }
+        let last_activity = info
+            .as_ref()
+            .map(|i| i.last_activity_at)
+            .unwrap_or_else(Timestamp::now);
+        if let Some(rollup) = rollup {
+            self.usage_cache
+                .rollups
+                .insert(target.clone(), (last_activity, rollup));
+        }
+        let meta = self.usage_cache.subagent_meta.entry(target).or_default();
+        if info.is_some() {
+            meta.info = info;
+        }
+        if context.is_some() {
+            meta.context = context;
+        }
+        if host_fallback.is_some() {
+            meta.host_fallback = host_fallback;
+        }
+        self.usage_cache.bump();
+    }
+
     pub(super) fn on_usage_scan_done(&mut self, generation: u64) {
         if generation != self.usage_cache.generation {
             return;
@@ -265,10 +632,18 @@ impl App {
 
     pub(super) fn on_usage_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let session_targets_len = if matches!(
+            &self.overlay,
+            Overlay::Usage(u) if u.tab == UsageTab::Session
+        ) {
+            self.session_usage_targets().len()
+        } else {
+            0
+        };
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') if !ctrl => self.close_usage(),
             KeyCode::Char('c') if ctrl => self.close_usage(),
-            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right if !ctrl => {
+            KeyCode::Tab | KeyCode::BackTab if !ctrl => {
                 let next_tab = if let Overlay::Usage(u) = &mut self.overlay {
                     u.tab = u.tab.toggle();
                     u.scroll = 0;
@@ -278,9 +653,76 @@ impl App {
                 };
                 if let Some(tab) = next_tab {
                     match tab {
-                        UsageTab::Session => self.start_session_usage_scan(),
+                        UsageTab::Session => self.scan_selected_session_target(),
                         UsageTab::Overall => self.start_overall_usage_scan(),
                     }
+                }
+            }
+            KeyCode::Left | KeyCode::Char('[') if !ctrl && session_targets_len > 1 => {
+                if let Overlay::Usage(u) = &mut self.overlay {
+                    let cur = u.selected_target.min(session_targets_len - 1);
+                    u.selected_target = if cur == 0 {
+                        session_targets_len - 1
+                    } else {
+                        cur - 1
+                    };
+                    u.scroll = 0;
+                }
+                self.scan_selected_session_target();
+            }
+            KeyCode::Right | KeyCode::Char(']') if !ctrl && session_targets_len > 1 => {
+                if let Overlay::Usage(u) = &mut self.overlay {
+                    let cur = u.selected_target.min(session_targets_len - 1);
+                    u.selected_target = (cur + 1) % session_targets_len;
+                    u.scroll = 0;
+                }
+                self.scan_selected_session_target();
+            }
+            KeyCode::Left | KeyCode::Right if !ctrl => {
+                let next_tab = if let Overlay::Usage(u) = &mut self.overlay {
+                    u.tab = u.tab.toggle();
+                    u.scroll = 0;
+                    Some(u.tab)
+                } else {
+                    None
+                };
+                if let Some(tab) = next_tab {
+                    match tab {
+                        UsageTab::Session => self.scan_selected_session_target(),
+                        UsageTab::Overall => self.start_overall_usage_scan(),
+                    }
+                }
+            }
+            KeyCode::Char('a') if !ctrl && session_targets_len > 1 => {
+                let all_idx = session_targets_len - 1;
+                if let Overlay::Usage(u) = &mut self.overlay {
+                    u.selected_target = if u.selected_target == all_idx {
+                        0
+                    } else {
+                        all_idx
+                    };
+                    u.scroll = 0;
+                }
+                self.scan_selected_session_target();
+            }
+            KeyCode::Char('0') if !ctrl && session_targets_len > 1 => {
+                if let Overlay::Usage(u) = &mut self.overlay
+                    && u.selected_target != 0
+                {
+                    u.selected_target = 0;
+                    u.scroll = 0;
+                    self.scan_selected_session_target();
+                }
+            }
+            KeyCode::Char(ch @ '1'..='9') if !ctrl && session_targets_len > 1 => {
+                let target_idx = (ch as u8 - b'0') as usize;
+                if target_idx < session_targets_len
+                    && let Overlay::Usage(u) = &mut self.overlay
+                    && u.selected_target != target_idx
+                {
+                    u.selected_target = target_idx;
+                    u.scroll = 0;
+                    self.scan_selected_session_target();
                 }
             }
             KeyCode::Char('m') if !ctrl => {
@@ -358,7 +800,7 @@ impl App {
                 };
                 if let Some(tab) = tab {
                     match tab {
-                        UsageTab::Session => self.start_session_usage_scan(),
+                        UsageTab::Session => self.scan_selected_session_target(),
                         UsageTab::Overall => self.start_overall_usage_scan(),
                     }
                 }
@@ -459,19 +901,39 @@ impl App {
             return false;
         }
         let pos = Position::new(cell.0, cell.1);
-        let hit = self.usage_hit;
-        if hit.session_tab.contains(pos) {
+        let back_btn = self.usage_hit.back_btn;
+        let session_tab = self.usage_hit.session_tab;
+        let overall_tab = self.usage_hit.overall_tab;
+        if let Some((_, target_idx)) = self
+            .usage_hit
+            .target_hits
+            .iter()
+            .find(|(rect, _)| rect.contains(pos))
+            .copied()
+        {
+            if let Overlay::Usage(u) = &mut self.overlay
+                && u.tab == UsageTab::Session
+                && u.selected_target != target_idx
+            {
+                u.selected_target = target_idx;
+                u.scroll = 0;
+                self.scan_selected_session_target();
+                return true;
+            }
+            return true;
+        }
+        if session_tab.contains(pos) {
             if let Overlay::Usage(u) = &mut self.overlay
                 && u.tab != UsageTab::Session
             {
                 u.tab = UsageTab::Session;
                 u.scroll = 0;
-                self.start_session_usage_scan();
+                self.scan_selected_session_target();
                 return true;
             }
             return false;
         }
-        if hit.overall_tab.contains(pos) {
+        if overall_tab.contains(pos) {
             if let Overlay::Usage(u) = &mut self.overlay
                 && u.tab != UsageTab::Overall
             {
@@ -482,7 +944,7 @@ impl App {
             }
             return false;
         }
-        if hit.back_btn.contains(pos) {
+        if back_btn.contains(pos) {
             self.close_usage();
             return true;
         }
@@ -497,7 +959,14 @@ impl App {
         let metric = state.metric;
         let range = state.range;
         let text = match tab {
-            UsageTab::Session => format_session_summary_text(&self.compute_current_session_stats()),
+            UsageTab::Session => {
+                let (targets, idx) = self.selected_usage_target();
+                let target = targets
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or(UsageSessionTarget::Main);
+                format_session_summary_text(&self.compute_session_target_stats(&target))
+            }
             UsageTab::Overall => {
                 let stats = self.compute_current_overall_stats(metric, range, 24);
                 format_overall_summary_text(&stats, metric, range)
@@ -522,7 +991,21 @@ impl App {
         let selected_session = state.selected_session;
         let scroll = state.scroll;
         let has_session = self.resident.current().is_some();
-        let session_title = self.resident.current().map(|s| {
+
+        let (targets, selected_target) = if tab == UsageTab::Session {
+            self.selected_usage_target()
+        } else {
+            (Vec::new(), 0)
+        };
+        let target_labels: Vec<String> =
+            targets.iter().map(UsageSessionTarget::chip_label).collect();
+        let active_target = targets
+            .get(selected_target)
+            .cloned()
+            .unwrap_or(UsageSessionTarget::Main);
+        let has_target_bar = tab == UsageTab::Session && target_labels.len() > 1;
+
+        let main_title = self.resident.current().map(|s| {
             s.info
                 .title
                 .as_deref()
@@ -530,6 +1013,38 @@ impl App {
                 .unwrap_or(s.info.id.as_str())
                 .to_owned()
         });
+        let session_title = match &active_target {
+            UsageSessionTarget::Main => main_title,
+            UsageSessionTarget::Subagent {
+                target,
+                label,
+                ephemeral,
+            } => {
+                let released = *ephemeral
+                    && self.resident.find(target).is_none()
+                    && self
+                        .usage_cache
+                        .subagent_meta
+                        .get(target)
+                        .is_none_or(|m| m.info.is_none());
+                Some(if released {
+                    format!("{label} · subagent (memory released)")
+                } else {
+                    format!("{label} · subagent")
+                })
+            }
+            UsageSessionTarget::Combined { subagents } => {
+                let base = main_title.unwrap_or_else(|| "Session".to_owned());
+                Some(format!(
+                    "{base} · Main + {subagents} {}",
+                    if *subagents == 1 {
+                        "subagent"
+                    } else {
+                        "subagents"
+                    }
+                ))
+            }
+        };
 
         let loading_label = match tab {
             UsageTab::Session if self.usage_cache.session_loading => Some("Loading…"),
@@ -543,16 +1058,19 @@ impl App {
             pane,
             include_delegated,
             session_title: session_title.as_deref(),
+            session_targets: if has_target_bar { &target_labels } else { &[] },
+            selected_target,
             loading_label,
             feedback: fb.as_ref(),
             scroll,
         };
 
-        let Some((content_w, compact_v)) = body_metrics(area, tab) else {
+        let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar) else {
             let (hit, clamped) = render_lines(frame, area, styles, &chrome, &[]);
             self.usage_hit = hit;
             if let Overlay::Usage(u) = &mut self.overlay {
                 u.scroll = clamped;
+                u.selected_target = selected_target;
             }
             return;
         };
@@ -566,7 +1084,7 @@ impl App {
                 Some((d.year(), d.month(), d.day(), z.hour().clamp(0, 23) as u8))
             }
         };
-        let data_fingerprint = self.usage_data_fingerprint(tab);
+        let data_fingerprint = self.usage_data_fingerprint(tab, &active_target);
         let key = UsageLayoutKey {
             cache_revision: self.usage_cache.revision,
             tab,
@@ -575,6 +1093,8 @@ impl App {
             pane,
             include_delegated,
             selected_session,
+            selected_target,
+            targets_count: target_labels.len(),
             has_session,
             data_fingerprint,
             day_hour,
@@ -586,9 +1106,39 @@ impl App {
         if !self.usage_cache.layout.matches(&key) {
             let (lines, clamped_selected) = match tab {
                 UsageTab::Session => {
-                    let stats = self.compute_current_session_stats();
+                    let stats = self.compute_session_target_stats(&active_target);
+                    let context_label = match &active_target {
+                        UsageSessionTarget::Combined { .. } => "MAIN CONTEXT WINDOW (LAST REQ)",
+                        _ => "CONTEXT WINDOW (LAST REQ)",
+                    };
+                    let ephemeral_note = match &active_target {
+                        UsageSessionTarget::Subagent {
+                            target,
+                            ephemeral: true,
+                            ..
+                        } if self.resident.find(target).is_none()
+                            && self
+                                .usage_cache
+                                .subagent_meta
+                                .get(target)
+                                .is_none_or(|m| m.info.is_none()) =>
+                        {
+                            Some(
+                                "Memory subagent already released; retained usage metrics shown from Host ledger.",
+                            )
+                        }
+                        _ => None,
+                    };
                     (
-                        build_session_lines(has_session, &stats, content_w, compact_v, styles),
+                        build_session_lines_scoped(
+                            has_session,
+                            &stats,
+                            context_label,
+                            ephemeral_note,
+                            content_w,
+                            compact_v,
+                            styles,
+                        ),
                         selected_session,
                     )
                 }
@@ -628,69 +1178,66 @@ impl App {
         if let Overlay::Usage(u) = &mut self.overlay {
             u.scroll = clamped;
             u.selected_session = clamped_selected;
+            u.selected_target = selected_target;
         }
     }
 
-    fn usage_data_fingerprint(&self, tab: UsageTab) -> u64 {
+    fn usage_data_fingerprint(&self, tab: UsageTab, active_target: &UsageSessionTarget) -> u64 {
         let mut h = DefaultHasher::new();
         match tab {
             UsageTab::Session => {
-                if let Some(session) = self.resident.current() {
-                    session.epoch.hash(&mut h);
-                    crate::usage::host_timestamp_to_jiff(session.info.last_activity_at)
-                        .as_nanosecond()
-                        .hash(&mut h);
-                    session
-                        .history
-                        .as_ref()
-                        .map_or(0usize, |w| w.items.len())
-                        .hash(&mut h);
-                    let target = session.address();
-                    if let Some((ts, rollup)) = self.usage_cache.rollups.get(&target) {
-                        crate::usage::host_timestamp_to_jiff(*ts)
-                            .as_nanosecond()
-                            .hash(&mut h);
-                        rollup.requests.len().hash(&mut h);
-                        rollup.llm_ok.hash(&mut h);
-                        rollup.llm_failed.hash(&mut h);
-                        rollup.tools.len().hash(&mut h);
-                        rollup.messages.user.hash(&mut h);
-                        rollup.messages.assistant.hash(&mut h);
-                        rollup.messages.tool.hash(&mut h);
-                        rollup.messages.err.hash(&mut h);
-                    }
-                    let cfg = &session.info.config;
-                    let model_desc = self.models.iter().find(|m| m.model == cfg.model);
-                    let declared_window = self.declared_context_window(session);
-                    let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window);
-                    ctx.used.hash(&mut h);
-                    ctx.limit.hash(&mut h);
-                    cfg.model.as_str().hash(&mut h);
-                    model_desc
-                        .map(|m| std::mem::discriminant(&m.api))
-                        .hash(&mut h);
-                    crate::ui::sheets::reasoning_label(cfg.reasoning).hash(&mut h);
-                    self.web_search()
-                        .map(|w| std::mem::discriminant(&w))
-                        .hash(&mut h);
-                    std::mem::discriminant(&cfg.execution.approval).hash(&mut h);
-                    self.remote.as_ref().map(|r| r.tls).hash(&mut h);
-                    if let Some(hc) = &self.host_config
-                        && let Some(m) = hc.models.iter().find(|m| m.model == cfg.model)
-                    {
-                        hc.effective_outbound(m).hash(&mut h);
-                        m.headers.len().hash(&mut h);
-                        if let Some(ob) = hc.network.outbounds.get(hc.effective_outbound(m)) {
-                            ob.proxy.hash(&mut h);
-                            ob.ca_cert_file.is_some().hash(&mut h);
+                active_target.hash(&mut h);
+                match active_target {
+                    UsageSessionTarget::Main => {
+                        if let Some(session) = self.resident.current() {
+                            self.hash_session_usage_facts(&mut h, session);
                         }
                     }
-                    std::mem::discriminant(&session.info.mode).hash(&mut h);
-                    cfg.execution.compaction.enabled.hash(&mut h);
-                    cfg.execution.compaction.target_percent.hash(&mut h);
-                    cfg.tools.len().hash(&mut h);
-                    for tool in &cfg.tools {
-                        tool.name.hash(&mut h);
+                    UsageSessionTarget::Subagent { target, .. } => {
+                        if let Some(session) = self.resident.find(target) {
+                            self.hash_session_usage_facts(&mut h, session);
+                        } else {
+                            if let Some((ts, rollup)) = self.usage_cache.rollups.get(target) {
+                                crate::usage::host_timestamp_to_jiff(*ts)
+                                    .as_nanosecond()
+                                    .hash(&mut h);
+                                rollup.requests.len().hash(&mut h);
+                                rollup.llm_ok.hash(&mut h);
+                                rollup.llm_failed.hash(&mut h);
+                                rollup.tools.len().hash(&mut h);
+                                rollup.messages.user.hash(&mut h);
+                                rollup.messages.assistant.hash(&mut h);
+                                rollup.messages.tool.hash(&mut h);
+                                rollup.messages.err.hash(&mut h);
+                            }
+                            if let Some(meta) = self.usage_cache.subagent_meta.get(target) {
+                                meta.info
+                                    .as_ref()
+                                    .map(|i| i.config.model.as_str())
+                                    .hash(&mut h);
+                                let ctx = ContextUsage::from_context(meta.context.as_ref(), None);
+                                ctx.used.hash(&mut h);
+                                ctx.limit.hash(&mut h);
+                                meta.host_fallback
+                                    .as_ref()
+                                    .map(|f| (f.tokens.total, f.requests_total, f.by_tool.len()))
+                                    .hash(&mut h);
+                            }
+                        }
+                    }
+                    UsageSessionTarget::Combined { subagents } => {
+                        subagents.hash(&mut h);
+                        if let Some(session) = self.resident.current() {
+                            self.hash_session_usage_facts(&mut h, session);
+                        }
+                        if let Some((root, tree)) = &self.usage_cache.session_tree_host {
+                            root.hash(&mut h);
+                            tree.tokens.total.hash(&mut h);
+                            tree.requests_total.hash(&mut h);
+                            tree.sessions_total.hash(&mut h);
+                            tree.by_tool.len().hash(&mut h);
+                            tree.by_model.len().hash(&mut h);
+                        }
                     }
                 }
             }
@@ -722,6 +1269,143 @@ impl App {
         h.finish()
     }
 
+    fn hash_session_usage_facts(&self, h: &mut DefaultHasher, session: &super::Session) {
+        session.epoch.hash(h);
+        crate::usage::host_timestamp_to_jiff(session.info.last_activity_at)
+            .as_nanosecond()
+            .hash(h);
+        session
+            .history
+            .as_ref()
+            .map_or(0usize, |w| w.items.len())
+            .hash(h);
+        let target = session.address();
+        if let Some((ts, rollup)) = self.usage_cache.rollups.get(&target) {
+            crate::usage::host_timestamp_to_jiff(*ts)
+                .as_nanosecond()
+                .hash(h);
+            rollup.requests.len().hash(h);
+            rollup.llm_ok.hash(h);
+            rollup.llm_failed.hash(h);
+            rollup.tools.len().hash(h);
+            rollup.messages.user.hash(h);
+            rollup.messages.assistant.hash(h);
+            rollup.messages.tool.hash(h);
+            rollup.messages.err.hash(h);
+        }
+        let cfg = &session.info.config;
+        let model_desc = self.models.iter().find(|m| m.model == cfg.model);
+        let declared_window = self.declared_context_window(session);
+        let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window);
+        ctx.used.hash(h);
+        ctx.limit.hash(h);
+        cfg.model.as_str().hash(h);
+        model_desc.map(|m| std::mem::discriminant(&m.api)).hash(h);
+        crate::ui::sheets::reasoning_label(cfg.reasoning).hash(h);
+        cfg.web_search.map(|w| std::mem::discriminant(&w)).hash(h);
+        std::mem::discriminant(&cfg.execution.approval).hash(h);
+        self.remote.as_ref().map(|r| r.tls).hash(h);
+        if let Some(hc) = &self.host_config
+            && let Some(m) = hc.models.iter().find(|m| m.model == cfg.model)
+        {
+            hc.effective_outbound(m).hash(h);
+            m.headers.len().hash(h);
+            if let Some(ob) = hc.network.outbounds.get(hc.effective_outbound(m)) {
+                ob.proxy.hash(h);
+                ob.ca_cert_file.is_some().hash(h);
+            }
+        }
+        std::mem::discriminant(&session.info.mode).hash(h);
+        cfg.execution.compaction.enabled.hash(h);
+        cfg.execution.compaction.target_percent.hash(h);
+        cfg.tools.len().hash(h);
+        for tool in &cfg.tools {
+            tool.name.hash(h);
+        }
+    }
+
+    fn compute_session_target_stats(&self, target: &UsageSessionTarget) -> SessionStats {
+        match target {
+            UsageSessionTarget::Main => self.compute_current_session_stats(),
+            UsageSessionTarget::Subagent { target, .. } => {
+                if let Some(session) = self.resident.find(target) {
+                    let declared_window = self
+                        .models
+                        .iter()
+                        .find(|m| m.model == session.info.config.model)
+                        .map(|m| m.context_window);
+                    let fallback_rollup;
+                    let rollup = match self.usage_cache.rollups.get(target) {
+                        Some((_, cached)) => cached,
+                        None => {
+                            fallback_rollup = session
+                                .history
+                                .as_ref()
+                                .map(|w| {
+                                    SessionRollup::from_records(
+                                        &w.items,
+                                        Some(session.info.config.model.as_str()),
+                                    )
+                                })
+                                .unwrap_or_default();
+                            &fallback_rollup
+                        }
+                    };
+                    let ctx = session.context.as_ref().or_else(|| {
+                        self.usage_cache
+                            .subagent_meta
+                            .get(target)
+                            .and_then(|m| m.context.as_ref())
+                    });
+                    let mut stats = compute_session_stats(rollup, ctx, declared_window);
+                    stats.features = Some(self.session_features_for(&session.info, false));
+                    return stats;
+                }
+                let meta = self.usage_cache.subagent_meta.get(target);
+                let info = meta.and_then(|m| m.info.as_ref());
+                let ctx = meta.and_then(|m| m.context.as_ref());
+                let declared_window = info.and_then(|i| {
+                    self.models
+                        .iter()
+                        .find(|m| m.model == i.config.model)
+                        .map(|m| m.context_window)
+                });
+                let mut stats = if let Some((_, rollup)) = self.usage_cache.rollups.get(target) {
+                    compute_session_stats(rollup, ctx, declared_window)
+                } else if let Some(host_result) = meta.and_then(|m| m.host_fallback.as_ref()) {
+                    session_stats_from_host(host_result, ctx, declared_window)
+                } else {
+                    SessionStats::default()
+                };
+                if let Some(info) = info {
+                    stats.features = Some(self.session_features_for(info, false));
+                }
+                stats
+            }
+            UsageSessionTarget::Combined { .. } => {
+                let Some(main) = self.resident.current() else {
+                    return SessionStats::default();
+                };
+                let root = main.address();
+                let declared_window = self
+                    .models
+                    .iter()
+                    .find(|m| m.model == main.info.config.model)
+                    .map(|m| m.context_window);
+                let mut stats = if let Some((cached_root, tree)) =
+                    &self.usage_cache.session_tree_host
+                    && cached_root == &root
+                {
+                    session_stats_from_host(tree, main.context.as_ref(), declared_window)
+                } else {
+                    self.compute_current_session_stats()
+                };
+                stats.features = Some(self.session_features_for(&main.info, true));
+                stats
+            }
+        }
+    }
+
     fn compute_current_session_stats(&self) -> SessionStats {
         let Some(session) = self.resident.current() else {
             return SessionStats::default();
@@ -750,15 +1434,15 @@ impl App {
             }
         };
         let mut stats = compute_session_stats(rollup, session.context.as_ref(), declared_window);
-        stats.features = Some(self.current_session_features(session));
+        stats.features = Some(self.session_features_for(&session.info, true));
         stats
     }
 
-    fn current_session_features(&self, session: &super::Session) -> SessionFeatures {
+    fn session_features_for(&self, info: &SessionInfo, is_main: bool) -> SessionFeatures {
         use minicore_host_core::OpenAiModelApi;
         use minicore_host_protocol::{ApprovalMode, WebSearchMode};
 
-        let cfg = &session.info.config;
+        let cfg = &info.config;
         let model_desc = self.models.iter().find(|m| m.model == cfg.model);
         let model_api = model_desc.map(|m| match m.api {
             OpenAiModelApi::Responses => "responses",
@@ -768,7 +1452,17 @@ impl App {
             if model_desc.is_some_and(|m| m.api != OpenAiModelApi::Responses) {
                 ("n/a".to_owned(), false)
             } else {
-                match self.web_search() {
+                let effective = if is_main {
+                    self.web_search()
+                } else {
+                    cfg.web_search.or_else(|| {
+                        model_desc?.web_search.map(|m| match m {
+                            minicore_host_core::OpenAiWebSearch::Live => WebSearchMode::Live,
+                            minicore_host_core::OpenAiWebSearch::Cached => WebSearchMode::Cached,
+                        })
+                    })
+                };
+                match effective {
                     Some(WebSearchMode::Live) => ("live (hosted)".to_owned(), true),
                     Some(WebSearchMode::Cached) => ("cached (hosted)".to_owned(), true),
                     _ => ("off".to_owned(), false),
@@ -807,7 +1501,7 @@ impl App {
                 "on (ws)".to_owned()
             }
         });
-        let storage = crate::ui::sheets::storage_label(session.info.mode).to_owned();
+        let storage = crate::ui::sheets::storage_label(info.mode).to_owned();
         let compaction = if cfg.execution.compaction.enabled {
             format!("on (target {}%)", cfg.execution.compaction.target_percent)
         } else {

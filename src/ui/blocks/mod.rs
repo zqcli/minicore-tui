@@ -752,12 +752,17 @@ pub fn reasoning_source(reasoning: &str) -> String {
     reasoning.trim().replace('\n', "  \n")
 }
 
-/// `1 request`, `2 requests`.
+/// `1 request`, `2 requests`, `2 directories`.
 pub fn plural(count: u64, noun: &str) -> String {
-    match count {
-        1 => format!("1 {noun}"),
-        _ => format!("{count} {noun}s"),
+    if count == 1 {
+        return format!("1 {noun}");
     }
+    if let Some(stem) = noun.strip_suffix('y')
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        return format!("{count} {stem}ies");
+    }
+    format!("{count} {noun}s")
 }
 
 /// A short duration: `0.4s`, `12s`, `3m07s`.

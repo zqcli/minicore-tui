@@ -1772,3 +1772,175 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
     );
     h.finish().await;
 }
+
+#[tokio::test]
+async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
+    use crate::app::{Overlay, Panel, overlay::TaskFocus};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use minicore_host_protocol::{PauseReason, Scheduling};
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let child_ref = h.another_session().await;
+
+    h.app.composer.set_text("Audit the routes in parallel");
+    h.app.on_action(Action::Submit { follow: false });
+
+    let root = h.next_call().await;
+    let (parent, working) = launch(
+        &mut h,
+        root,
+        &child_ref,
+        "edge_audit_worker",
+        "Inspect HTTP routes and verify edge handling",
+    )
+    .await;
+    working.text("Found 3 API routes.");
+    working.finish();
+    parent.text("Delegated audit complete.");
+    parent.finish();
+    real_bounded(async {
+        loop {
+            let parent_s = h.app.resident.current().unwrap();
+            if !parent_s.is_busy()
+                && parent_s.state.data.next_step.is_empty()
+                && parent_s.state.data.next_turn.is_empty()
+                && parent_s.state.data.agent_next_step.is_empty()
+                && parent_s.state.data.agent_next_turn.is_empty()
+            {
+                break;
+            }
+            tokio::select! {
+                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(call) = h.native.calls.recv() => {
+                    call.text("Recorded completion");
+                    call.finish();
+                }
+            }
+        }
+    })
+    .await;
+
+    // Open Ctrl+B Tasks and wait for child resident open.
+    h.app.open_panel(Panel::Delegations);
+    h.until(|app| app.resident.find(&child_ref).is_some()).await;
+
+    // 1. 3-line left list preserves full task text/name without `[agent]` prefix eating row 1.
+    let list_screen = h.render_text(124, 26);
+    assert!(
+        list_screen.contains("Inspect HTTP routes"),
+        "expected full task title on 3-line Tasks list:\n{list_screen}"
+    );
+    assert!(
+        !list_screen.contains("[agent] Inspect HTTP"),
+        "row 1 must not prefix [agent] before task title:\n{list_screen}"
+    );
+
+    // 2. Enter focuses composer; typing `/` opens unified Task Commands completion sheet.
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Delegations {
+            focus: TaskFocus::Composer,
+            ..
+        }
+    ));
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    assert!(h.app.task_palette_open());
+    let palette_screen = h.render_text(124, 28);
+    assert!(
+        palette_screen.contains("Task Commands") && palette_screen.contains("/pause"),
+        "expected Task Commands completion sheet:\n{palette_screen}"
+    );
+
+    // 3. `/pause` pauses the inspected child session directly (never sent to child LLM).
+    for ch in "pause".chars() {
+        h.app
+            .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    h.until(|app| {
+        app.resident.find(&child_ref).is_some_and(|s| {
+            s.state.data.scheduling == Scheduling::Paused
+                && s.state.data.pause_reasons.contains(&PauseReason::Explicit)
+        })
+    })
+    .await;
+
+    // 4. `/continue` resumes the inspected child session.
+    for ch in "/continue".chars() {
+        h.app
+            .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    h.until(|app| {
+        app.resident
+            .find(&child_ref)
+            .is_some_and(|s| s.state.data.scheduling == Scheduling::Auto)
+    })
+    .await;
+
+    // 5. Main-view-only command `/sessions` is cleanly blocked with a notice (never sent as chat).
+    for ch in "/sessions".chars() {
+        h.app
+            .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        h.app
+            .notices
+            .back()
+            .is_some_and(|n| n.text.contains("only available in the main view")),
+        "expected main-view-only notice, got: {:?}",
+        h.app.notices.back().map(|n| &n.text)
+    );
+
+    // 6. Parent `/pause` cascades `PauseReason::ParentPaused` to the child and displays `paused (parent)`.
+    h.app.on_action(Action::Pause);
+    h.until(|app| {
+        app.resident.find(&child_ref).is_some_and(|s| {
+            s.state.data.scheduling == Scheduling::Paused
+                && s.state
+                    .data
+                    .pause_reasons
+                    .contains(&PauseReason::ParentPaused)
+        })
+    })
+    .await;
+    let paused_screen = h.render_text(124, 26);
+    assert!(
+        paused_screen.contains("paused (parent)"),
+        "expected `paused (parent)` in Tasks list:\n{paused_screen}"
+    );
+
+    // Parent `/continue` clears `ParentPaused` on the child.
+    h.app.on_action(Action::Resume);
+    h.until(|app| {
+        app.resident
+            .find(&child_ref)
+            .is_some_and(|s| s.state.data.scheduling == Scheduling::Auto)
+    })
+    .await;
+
+    // 7. Active compaction on the inspected child surfaces `compacting` in the 3-line Tasks list.
+    if let Some(child_session) = h.app.resident.find_mut(&child_ref) {
+        child_session.state.data.compaction =
+            Some(Box::new(minicore_host_core::CompactionActivity {
+                source: minicore_host_core::CompactionSource::Manual {
+                    operation_id: "00000000000000000099".parse().unwrap(),
+                },
+                state: minicore_host_protocol::CompactionState::Summarizing {},
+                cancellation_requested: false,
+                utility_usage: Vec::new(),
+            }));
+    }
+    let compacting_screen = h.render_text(124, 26);
+    assert!(
+        compacting_screen.contains("compacting"),
+        "expected `compacting` in Tasks list:\n{compacting_screen}"
+    );
+}

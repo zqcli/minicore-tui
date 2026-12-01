@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.14.3` · **Updated**: `2026-12-01`
+> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -96,6 +96,11 @@ top divider rule, scrollable body with tracked scrollbar, uppercase section
 headers and bottom key hints (bold-dim key, faint verb, two spaces between pairs).
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
 tiles (distinct shades for no-date/future, quiet dates and 4 active levels).
+On the `/usage` `Session` tab, the main session is shown by default; whenever
+delegated subagents exist (live, persistent, or reclaimed memory tasks), a
+pinned `Agent` switcher strip (`chrome::render_tabs`) lets the user switch
+between `Main`, each individual subagent, and `All (+N)` (`←`/`→`, `[`/`]`,
+`0`–`9`, `a`, or click) using the exact same `Session` layout.
 
 ### Welcome card
 
@@ -114,11 +119,17 @@ recent Sessions (Ctrl+R does).
 ### Session picker
 
 `/sessions` / Ctrl+R uses the explicit nonblank title, then Host's bounded
-first-user-prompt preview, then the short ID. Manual titles use the theme accent;
-prompt previews use secondary text; empty Sessions' IDs are fainter. Selection
-adds its background and bold weight without replacing these label colors, and
-the current-session check remains a separate marker. State text (including
-`failed`) stays in the detail column, as does the short ID for titled/preview rows.
+first-user-prompt preview, then the short ID. Explicit titles use neutral
+primary text (`text`), prompt previews use secondary text (`dim`), and empty
+Sessions' IDs are fainter (`faint`) so semantic color stays reserved for compact
+status indicators (`● running`, `● paused`, `● failed`, `○ unloaded`/`○ idle`)
+and current-item checkmarks (`✓`). Selection paints `selection_bg` with
+high-contrast `selection_fg` + bold weight across the list content band.
+Subtree-ranked DFS ordering keeps forked child Sessions directly beneath their
+`tree_parent`, and multi-workspace catalogs expose clickable/`Tab` scope tabs
+(`[All (N)]  <workspace> (M)`) on the shared toolbar row. Short ID, left-elided
+workspace path, model/reasoning, copy provenance, and first prompt live in the
+selected-row preview below a hairline divider.
 
 The catalog provides the one-line preview; opening the picker never reads every
 Session's history. It ignores Agent/system/tool input and stays separate from
@@ -293,7 +304,12 @@ buried in earlier collapsed runs when the user steers or starts later turns:
   two-pane view (`≥96` columns; single-pane list ↔ child conversation on
   narrower terminals) ordered by urgency (`needs input` → `running` → `failed`
   → completed):
-  - **Left pane (List focus):** type or paste to filter across task text, kind,
+  - **Left pane (List focus):** adaptive width (`38` cols on `96..119`, `38..=46`
+    on `≥120`) with 3-line cards (`ITEM_HEIGHT = 3`): Row 1 carries the status
+    glyph, full member/task name (no fixed `[agent]` prefix), and right-aligned
+    elapsed time; Row 2 carries `Agent/Role · #short_id · dispatch source`; Row 3
+    carries semantic live status (`paused (parent)` when cascaded from parent,
+    `compacting` while compacting), tool rounds, and inbox badges. Type or paste to filter across task text, kind,
     Agent name, Session ID and status (`Ctrl+U` clears); `↑↓` selects a task;
     `→`/`Tab` focuses the right conversation pane; `Enter` focuses the bottom
     message composer for that child; `Ctrl+E` opens the full-screen child
@@ -317,7 +333,13 @@ buried in earlier collapsed runs when the user steers or starts later turns:
   - **Bottom composer (Composer focus):** directly sends `Steer` (`Enter`) or
     `FollowUp` (`Alt+Enter`) messages to the selected child `Session` using an
     isolated draft buffer so the parent's draft is never disturbed (`Esc`
-    returns to the task list).
+    returns to the task list). Leading `/` commands target the inspected child
+    session (`/pause`, `/continue`, `/cancel`, `/compact`, `/model`,
+    `/reasoning`, `/search`, `/approval`, `/inbox`, `/rename`, `/copy`,
+    `/export`, `/open`, `/theme`, `/help`, `/error`) with the unified
+    `ui::panel::Sheet` autocomplete popup floating above the composer; unknown
+    or main-view-only `/commands` show a usage notice and are never forwarded to
+    the child model.
 - The parent's later dealings with the child are part of the card, not rows of
   their own: sends, `inspect`, `update` and `control` calls aimed at it and
   the parent's `wait` calls in the same Turn. The facts line counts them:
@@ -344,6 +366,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 | `warning` | Usage notices, risk labels, an Agent waiting for input |
 | `border` | Sheet rules, the welcome card |
 | `composer_bg` | Editor and user-message surface |
+| `sheet_bg` | Subtle surface fill for bottom sheets and floating completion popups |
 | `card_bg` | Expanded card surface (success uses the same surface) |
 | `card_failure_bg` | Failed expanded card surface |
 | `thinking_rail`, `notice_rail`, `status_rail`, `card_rail` | One neutral grey |
@@ -380,38 +403,55 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 ### Bottom sheet and semi-popup template
 
 ```
-─ Title ─────────────────────────────────────── status ─
- / type to filter…
-▎ selected row                                   detail
-  other row                                      detail
-
-  preview notes
-─ enter open · ctrl+d delete · esc close ───────────────
+─ Title ──────────────────────────────────── 1/18 · 18 sessions ─
+  / type to filter…                             [All]  workspace
+▎ ✓ primary label                     ● paused   Agent      now ┃
+    other label                       ○ idle     Agent       1m │
+  ─────────────────────────────────────────────────────────────
+  preview metadata / details (no duplication of row columns)
+─ enter open  ctrl+n rename  ctrl+d delete ────────── esc close ─
 ```
 
-- Shared by every picker (`Ctrl+R`, `Ctrl+L`, `/agents`, `/reasoning`),
-  approval/choice prompt, confirmation, `F8`, find bar, and the floating `/`
-  command and `@` file completion semi-popups.
+- Shared by every bottom sheet (`Sessions`, `Agents`, `Inbox`, `Workspace`,
+  `Models`, `Reasoning`, `/tree`, `Approval`/`Question`, `Confirm`, `F8`,
+  `Find`) and by the floating `/` command and `@` file completion semi-popups.
+- Subtle `sheet_bg` surface fill separates every sheet from the transcript and
+  footer (dropping cleanly to terminal default on `NO_COLOR`).
 - `/` and `@` completion popups float directly **above the pinned composer**
   (and below the Activity Line so long-running task status stays visible).
-- `@` has its own filter, leaving the draft unchanged while browsing. Show the
-  current directory below the filter, folders with a trailing `/`, and an
-  authorized `../` row. Enter opens a folder or inserts a file reference; an
-  absolute path in the filter is resolved by Host. Loading and failures stay
-  in the popup. Esc closes it without submitting or changing the draft.
-- Title in the top rule, count or state at the right of the rule.
-- Unified `/ query▌` filter bar directly under the title when filterable (`Ctrl+U` clears).
-- Rows: `▎` accent bar + selection highlight surface on the selected row, `✓`
-  on current items, optional dim structural tree prefix (`├─ `, `└─ `, `│  ` for
-  forked child Sessions under their `tree_parent` in `Ctrl+R`, sorted by most
-  recent subtree activity and never drawing dangling lines when filtered),
-  optional dim argument hint (`[id]`), aligned detail, and optional right-aligned
-  current value or hotkey badge (`● dark`, `ctrl+b`).
-- Mouse: single-click highlights a row; double-clicking the same row confirms.
-- Notes (a preview of the selected row, including `Copied from` provenance for
-  forked/duplicated Sessions, or zero-match hint) under the list.
-- Structured key/verb hints in the bottom rule (`key` faint, verb dim).
-- Long lists window around the selection with a `(k/n)` counter.
+- `@` has its own filter, leaving the draft unchanged while browsing. Both
+  `/workspace` and `@` display paths consistently using `~` and left-elision
+  (`…/parent/dir`). Folders show a trailing `/`; an authorized `../` row moves
+  up. Loading and failures stay in the popup. Esc closes without changing draft.
+- Top rule carries the title on the left and count/progress (`k/n · N items`
+  when scrolling) on the right.
+- Unified single-row toolbar directly under the top rule combines the left
+  `/ filter` prompt (active input or quiet shortcut hint, never causing layout
+  shifts) with optional right-aligned clickable `chrome::render_tabs` tabs
+  (`Inbox` scope tabs, `Sessions` multi-workspace tabs, `/tree` view tabs).
+- Rows use neutral primary text (`text`/`dim`/`faint`) and reserve semantic
+  color for compact glyphs/badges (`●`/`○` state dots, `↗ steer` / `⇥ steer` /
+  `✓ result` channel badges, `✓` current marker, `▎` selection rail). Aligned
+  structured columns (`ColumnSpec`) adaptively drop low-priority columns on
+  narrow terminals so primary text stays legible at 60–80 columns. Selected rows
+  paint `selection_bg` (or `REVERSED` on `NO_COLOR`) with high-contrast
+  `selection_fg` foreground so text never clashes with the highlight surface.
+- Overflowing lists draw a tracked right-edge scrollbar (`┃`/`│`) supporting
+  mouse wheel, click-to-jump, and drag, replacing the old `(k/n)` text row.
+- Preview/notes sit beneath a quiet inset hairline divider (`  ───…`) and carry
+  supplementary metadata only (full path/model/ID/provenance/message body)
+  without repeating row columns. Sheets whose items vary in preview length
+  (`Sessions`: fixed 2 lines, `Inbox`: fixed 3 lines, `Agents`: locked per
+  list) use `Sheet::notes_height` so rapid `↑`/`↓` navigation never bounces the
+  sheet height vertically.
+- Mouse: single-click highlights a row; double-click confirms; clicking tabs
+  switches scope/view; clicking `/ filter` focuses filter mode; clicking or
+  dragging the right-edge scrollbar scrubs selection.
+- Bottom rule uses structured `FooterItem` entries: semantic prompts (e.g.
+  destructive confirmation warnings) stay intact without bolding prose words as
+  keys, inactive actions are hidden in empty states, and `esc` pins cleanly to
+  the right edge on wide terminals while dropping middle hints gracefully when
+  narrow.
 
 ### Full-screen views
 
@@ -464,8 +504,9 @@ confirms; Enter, `n` and Esc cancel.
 - **Esc** closes the innermost thing: view or sheet, then selection, then back
   to the parent from a child, then interrupts the Turn (queue kept), then clears
   an idle draft (Ctrl+Z restores).
-- **Enter** in the editor steers (or resumes a paused Session when empty);
-  **Alt+Enter** sends a follow-up. A slash command runs instead of being sent.
+- **Enter** in the editor steers (blank Enter never auto-resumes a paused Session;
+  use `/continue`); **Alt+Enter** sends a follow-up. A slash command runs instead
+  of being sent.
 - **Click** toggles what it hits: a step row or card, a thinking row, a group
   row, a failure. It folds in place: the row clicked stays where it is.
   Dragging always selects instead of toggling.

@@ -20,6 +20,7 @@ use minicore_host_runtime::tools::ToolResultOutcome;
 
 pub use compute::{
     compute_overall_stats, compute_session_stats, overall_stats_from_host, quantile_thresholds,
+    session_stats_from_host,
 };
 pub use format::{
     format_compact_tokens, format_cost, format_overall_peak_rpm, format_overall_peak_tpm,

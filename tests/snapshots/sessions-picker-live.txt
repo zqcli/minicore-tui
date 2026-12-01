@@ -1,20 +1,20 @@
 
- ╭─ minicore-tui 0.14.3 ────────────────────────────────────────────────────╮
+ ╭─ minicore-tui 0.14.7 ────────────────────────────────────────────────────╮
  │ /work/minicore-tui                                                       │
  │ f1 keys and commands · / commands · @ files                              │
  ╰──────────────────────────────────────────────────────────────────────────╯
 
 
 
-
- ─ Resume Session ──────────────────────────────────────────────────────────────────── 5 sessions ─
+ ─ Sessions ────────────────────────────────────────────────────────────────────────── 5 sessions ─
    / type to filter…
- ▎ ✓ Cache the parser                                                          000000 · Coder · now
-     Port the lexer                                               000000 · Coder · running 0m · now
-     Clean the build                                          000000 · Coder · needs approval · now
-     Write the docs                                                      000000 · Coder · new · now
-     Review the parser                                           000000 · Reviewer · unloaded · now
-
-   /work/minicore-tui · gpt-6-luna · max
- ─ enter open  ctrl+n rename  ctrl+d delete  esc close ────────────────────────────────────────────
+ ▎ ✓ Cache the parser                                       ○ idle            Coder     000000  now
+     Port the lexer                                         ● running 0m      Coder     000000  now
+     Clean the build                                        ● needs approval  Coder     000000  now
+     Write the docs                                         ● new             Coder     000000  now
+     Review the parser                                      ○ unloaded        Reviewer  000000  now
+   ──────────────────────────────────────────────────────────────────────────────────────────────
+   /work/minicore-tui · gpt-6-luna/max · id 000000
+   No messages yet
+ ─ enter open  ctrl+n rename  ctrl+d delete ─────────────────────────────────────────── esc close ─
  ◆ minicore-tui · gpt-6-luna/max · ask · Cache the parser · 1 running · 1 needs input

@@ -305,7 +305,9 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
     if let crate::app::Overlay::Delegations { focus, .. } = &app.overlay {
         match focus {
             crate::app::TaskFocus::Composer if app.inspected_can_send() => {
-                keys.push(plain("enter steer · alt+enter follow-up".into()));
+                keys.push(plain(
+                    "enter send · / commands · alt+enter follow-up".into(),
+                ));
                 keys.push(plain("esc list".into()));
             }
             crate::app::TaskFocus::Detail => {

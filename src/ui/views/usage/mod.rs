@@ -18,14 +18,16 @@ use crate::usage::{OverallPane, OverallStats, UsageMetric, UsageRange, UsageTab}
 use super::ViewFeedback;
 
 pub use overall::build_overall_lines;
-pub use session::build_session_lines;
+pub use session::{build_session_lines, build_session_lines_scoped};
 
 /// Click hit-test targets for the full-screen `/usage` view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UsageHitAreas {
     pub back_btn: Rect,
     pub session_tab: Rect,
     pub overall_tab: Rect,
+    /// Clickable `(rect, target_index)` chips in the Session subagent switcher bar.
+    pub target_hits: Vec<(Rect, usize)>,
 }
 
 /// Chrome inputs needed to paint the top bar, rule, and bottom hints for `/usage`.
@@ -35,6 +37,8 @@ pub struct UsageChrome<'a> {
     pub pane: OverallPane,
     pub include_delegated: bool,
     pub session_title: Option<&'a str>,
+    pub session_targets: &'a [String],
+    pub selected_target: usize,
     pub loading_label: Option<&'a str>,
     pub feedback: Option<&'a ViewFeedback>,
     pub scroll: usize,
@@ -62,6 +66,8 @@ pub struct UsageLayoutKey {
     pub pane: OverallPane,
     pub include_delegated: bool,
     pub selected_session: usize,
+    pub selected_target: usize,
+    pub targets_count: usize,
     pub has_session: bool,
     pub data_fingerprint: u64,
     pub day_hour: Option<(i16, i8, i8, u8)>,
@@ -118,11 +124,16 @@ impl UsageLayout {
 
 /// Returns `(content_w, compact_v)` for the scrollable body of `/usage`, or
 /// `None` when the viewport is too small to show any body rows.
-pub fn body_metrics(area: Rect, tab: UsageTab) -> Option<(usize, bool)> {
+pub fn body_metrics(area: Rect, tab: UsageTab, has_target_bar: bool) -> Option<(usize, bool)> {
     if area.width < 12 || area.height < 4 {
         return None;
     }
-    let body_h = area.height.saturating_sub(3);
+    let chrome_rows = 3 + if tab == UsageTab::Session && has_target_bar {
+        2
+    } else {
+        0
+    };
+    let body_h = area.height.saturating_sub(chrome_rows);
     if body_h == 0 {
         return None;
     }
@@ -206,7 +217,23 @@ pub fn render_lines(
 
     // Bottom row: standard key hints + transient `✓ Copied` confirmation on right.
     let compact_hints = chrome_w < 92;
+    let has_target_bar = chrome.tab == UsageTab::Session && chrome.session_targets.len() > 1;
     let hints: &[(&str, &str)] = match chrome.tab {
+        UsageTab::Session if has_target_bar && compact_hints => &[
+            ("tab", "tab"),
+            ("←/→", "agent"),
+            ("a", "total"),
+            ("c", "copy"),
+            ("esc", "back"),
+        ],
+        UsageTab::Session if has_target_bar => &[
+            ("tab", "switch"),
+            ("←/→", "agent"),
+            ("a", "total"),
+            ("c", "copy"),
+            ("↑/↓", "scroll"),
+            ("esc", "back"),
+        ],
         UsageTab::Session => &[
             ("tab", "switch"),
             ("c", "copy"),
@@ -252,11 +279,29 @@ pub fn render_lines(
     };
     super::draw_bottom_bar(frame, area, hints, chrome.feedback, styles);
 
+    let mut body_y = area.y + 2;
+    let mut target_hits = Vec::new();
+    if has_target_bar && area.height >= 6 {
+        target_hits = draw_target_switcher_bar(
+            frame,
+            Rect {
+                x: area.x,
+                y: body_y,
+                width: area.width,
+                height: 1,
+            },
+            chrome.session_targets,
+            chrome.selected_target,
+            styles,
+        );
+        body_y += 2;
+    }
+
     let body = Rect {
         x: area.x,
-        y: area.y + 2,
+        y: body_y,
         width: area.width,
-        height: area.height.saturating_sub(3),
+        height: area.bottom().saturating_sub(1).saturating_sub(body_y),
     };
     if body.is_empty() {
         return (
@@ -264,6 +309,7 @@ pub fn render_lines(
                 back_btn,
                 session_tab,
                 overall_tab,
+                target_hits,
             },
             0,
         );
@@ -275,9 +321,111 @@ pub fn render_lines(
             back_btn,
             session_tab,
             overall_tab,
+            target_hits,
         },
         clamped,
     )
+}
+
+/// Renders the pinned 1-row `Agent` target switcher strip on `/usage` `Session` tab
+/// whenever delegated subagents exist (`Main`, each subagent, and `All (+N)`).
+fn draw_target_switcher_bar(
+    frame: &mut Frame,
+    area: Rect,
+    targets: &[String],
+    selected: usize,
+    styles: Styles,
+) -> Vec<(Rect, usize)> {
+    let mut hits = Vec::new();
+    if area.is_empty() || targets.is_empty() {
+        return hits;
+    }
+    let buf = frame.buffer_mut();
+    let active = selected.min(targets.len() - 1);
+    let prefix = "Agent  ";
+    let prefix_w = crate::wrap::width(prefix);
+    let counter = format!("{}/{}", active + 1, targets.len());
+    let counter_w = crate::wrap::width(&counter);
+
+    let total_w = usize::from(area.width);
+    let show_counter = total_w >= prefix_w + counter_w + 16;
+    let chips_limit = if show_counter {
+        total_w.saturating_sub(prefix_w + counter_w + 2)
+    } else {
+        total_w.saturating_sub(prefix_w)
+    };
+
+    // Format each chip cleanly; cap long subagent names so multiple chips fit nicely.
+    let chip_labels: Vec<String> = targets
+        .iter()
+        .map(|label| truncate_plain(label, 22))
+        .collect();
+    let chip_widths: Vec<usize> = chip_labels
+        .iter()
+        .map(|label| crate::wrap::width(label) + 2)
+        .collect();
+
+    // Window the chip strip around `active` when total width exceeds the bar.
+    let mut start = active;
+    let mut end = active + 1;
+    let mut used = chip_widths[active];
+    loop {
+        let mut grew = false;
+        if end < targets.len() {
+            let need = chip_widths[end] + 1;
+            let reserve = usize::from(start > 0) * 2 + usize::from(end + 1 < targets.len()) * 2;
+            if used + need + reserve <= chips_limit {
+                used += need;
+                end += 1;
+                grew = true;
+            }
+        }
+        if start > 0 {
+            let need = chip_widths[start - 1] + 1;
+            let reserve = usize::from(start > 1) * 2 + usize::from(end < targets.len()) * 2;
+            if used + need + reserve <= chips_limit {
+                used += need;
+                start -= 1;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let mut x = area.x;
+    buf.set_string(x, area.y, prefix, styles.dim());
+    x = x.saturating_add(prefix_w as u16);
+
+    if start > 0 && x + 2 <= area.right() {
+        buf.set_string(x, area.y, "‹ ", styles.meta());
+        x = x.saturating_add(2);
+    }
+
+    let max_x = if show_counter {
+        area.right().saturating_sub(counter_w as u16 + 1)
+    } else {
+        area.right()
+    };
+
+    let visible_items: Vec<(usize, &str)> = (start..end)
+        .map(|idx| (idx, chip_labels[idx].as_str()))
+        .collect();
+    let (end_x, rendered_hits) =
+        chrome::render_tabs(buf, x, area.y, max_x, &visible_items, active, styles);
+    hits.extend(rendered_hits);
+
+    if end < targets.len() && end_x < max_x {
+        buf.set_string(end_x + 1, area.y, "›", styles.meta());
+    }
+
+    if show_counter {
+        let cx = area.right().saturating_sub(counter_w as u16);
+        buf.set_string(cx, area.y, &counter, styles.faint());
+    }
+
+    hits
 }
 
 fn draw_top_bar(

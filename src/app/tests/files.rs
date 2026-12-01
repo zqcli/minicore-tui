@@ -76,7 +76,7 @@ async fn file_browser_navigates_filters_and_inserts_reference_without_reading_or
     assert_directory(&h, &root);
     h.type_text("source");
     h.screen(100, 28);
-    let hit = h.app.sheet_hit;
+    let hit = h.app.sheet_hit.clone();
     for _ in 0..2 {
         assert!(h.app.on_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

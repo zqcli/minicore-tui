@@ -207,9 +207,12 @@ impl App {
                     }
                 }
                 let visible = match &self.overlay {
-                    Overlay::Sessions { rows, filter, .. } => {
-                        self.picker_sessions(rows, filter).len()
-                    }
+                    Overlay::Sessions {
+                        rows,
+                        scope,
+                        filter,
+                        ..
+                    } => self.picker_sessions_scoped(rows, *scope, filter).len(),
                     _ => 0,
                 };
                 if let Overlay::Sessions { selected, .. } = &mut self.overlay {

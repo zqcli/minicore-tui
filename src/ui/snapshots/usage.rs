@@ -729,6 +729,9 @@ fn dump_usage_frames_for_visual_qa() {
                 cache_hit_pct: Some(92.4),
                 last_activity_ms: 1_795_852_800_000,
                 ephemeral: false,
+                delegated_by: None,
+                delegation_root: None,
+                member_name: None,
             },
             minicore_host_core::SessionUsageRow {
                 agent_id: native_id(1).parse().unwrap(),
@@ -743,6 +746,9 @@ fn dump_usage_frames_for_visual_qa() {
                 cache_hit_pct: Some(84.0),
                 last_activity_ms: 1_795_842_000_000,
                 ephemeral: true,
+                delegated_by: None,
+                delegation_root: None,
+                member_name: None,
             },
             minicore_host_core::SessionUsageRow {
                 agent_id: native_id(1).parse().unwrap(),
@@ -757,10 +763,15 @@ fn dump_usage_frames_for_visual_qa() {
                 cache_hit_pct: Some(80.1),
                 last_activity_ms: 1_795_830_000_000,
                 ephemeral: false,
+                delegated_by: None,
+                delegation_root: None,
+                member_name: None,
             },
         ],
         available_models: vec!["cus-resp/gpt-6.1-sol".into()],
         available_keys: vec!["cus-resp · CUS_RESP_API_KEY".into()],
+        messages: Default::default(),
+        by_tool: Vec::new(),
     });
     for (name, pane) in [
         ("overall_120x34_keys_dark", crate::usage::OverallPane::Keys),
@@ -859,4 +870,207 @@ fn usage_session_renders_active_outbound_and_custom_header_count() {
             && rendered.contains("edge_socks ($EDGE_SOCKS_PROXY) · 2 headers"),
         "expected outbound and header count in /usage Session:\n{rendered}"
     );
+}
+
+#[test]
+fn usage_session_switches_between_main_subagents_and_combined() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use minicore_host_core::{
+        ModelUsageRow, SessionUsageRow, ToolUsageRow, UsageMessageTotals, UsageQueryResult,
+        UsageRateTotals, UsageTokenTotals,
+    };
+    use minicore_host_protocol::{SessionId, SessionRef, Timestamp};
+
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    let main_ref = app.resident.current().unwrap().address();
+    let child_a_id: SessionId = native_id(101).parse().unwrap();
+    let child_b_id: SessionId = native_id(102).parse().unwrap();
+    let child_a = SessionRef {
+        agent_id: main_ref.agent_id.clone(),
+        session_id: child_a_id.clone(),
+    };
+    let child_b = SessionRef {
+        agent_id: main_ref.agent_id.clone(),
+        session_id: child_b_id.clone(),
+    };
+
+    // Add one catalog subagent (`edge_audit`) and one reclaimed ephemeral subagent (`reviewer`).
+    let mut child_a_summary = super::catalog(app.resident.current().unwrap());
+    child_a_summary.id = child_a_id.clone();
+    child_a_summary.title = Some("edge_audit".into());
+    child_a_summary.delegated_by = Some(main_ref.clone());
+    child_a_summary.delegation_root = Some(main_ref.clone());
+    app.agents[0].sessions.push(child_a_summary);
+
+    let mut child_a_rollup = crate::usage::SessionRollup::default();
+    child_a_rollup.llm_ok = 2;
+    child_a_rollup.messages = crate::usage::MessageCounts {
+        user: 1,
+        assistant: 2,
+        tool: 3,
+        err: 0,
+    };
+    child_a_rollup
+        .tools
+        .insert("bash".into(), crate::usage::ToolStat { calls: 3, ok: 3 });
+    child_a_rollup.requests.push(crate::usage::RequestSample {
+        position: 1,
+        recorded_at_ms: 1_795_860_000_000,
+        model: "openai/gpt-5.4".into(),
+        input_tokens: Some(4_000),
+        output_tokens: Some(1_000),
+        cache_read_tokens: Some(10_000),
+        cache_write_tokens: Some(500),
+        first_token_ms: Some(400),
+        duration_ms: Some(2_400),
+        aborted: false,
+    });
+    app.usage_cache
+        .rollups
+        .insert(child_a.clone(), (Timestamp::now(), child_a_rollup));
+
+    // Reclaimed Memory subagent (`reviewer`) comes purely from Host's scoped usage ledger.
+    let reviewer_host = UsageQueryResult {
+        tokens: UsageTokenTotals {
+            total: Some(9_000),
+            input: Some(2_000),
+            output: Some(1_000),
+            reasoning: None,
+            cache_read: Some(6_000),
+            cache_write: None,
+            cache_hit_pct: Some(75.0),
+        },
+        rates: UsageRateTotals {
+            success_pct: Some(100.0),
+            ..UsageRateTotals::default()
+        },
+        sessions_total: 1,
+        delegated_sessions: 1,
+        requests_total: 1,
+        by_model: vec![ModelUsageRow {
+            model: "openai/gpt-5.4-mini".into(),
+            requests: 1,
+            input: 2_000,
+            output: 1_000,
+            reasoning: 0,
+            cache_read: 6_000,
+            cache_write: 0,
+            total: 9_000,
+            cache_hit_pct: Some(75.0),
+            sessions: 1,
+        }],
+        messages: UsageMessageTotals {
+            user: 1,
+            assistant: 1,
+            tool: 2,
+            err: 0,
+        },
+        by_tool: vec![ToolUsageRow {
+            name: "read".into(),
+            calls: 2,
+            ok: 2,
+        }],
+        ..UsageQueryResult::default()
+    };
+    app.usage_cache.subagent_meta.insert(
+        child_b.clone(),
+        crate::app::usage::SubagentUsageMeta {
+            info: None,
+            context: None,
+            host_fallback: Some(reviewer_host),
+        },
+    );
+    app.usage_cache.session_tree_host = Some((
+        main_ref.clone(),
+        UsageQueryResult {
+            tokens: UsageTokenTotals {
+                total: Some(88_000),
+                input: Some(20_000),
+                output: Some(8_000),
+                reasoning: None,
+                cache_read: Some(60_000),
+                cache_write: None,
+                cache_hit_pct: Some(75.0),
+            },
+            sessions_total: 3,
+            main_sessions: 1,
+            delegated_sessions: 2,
+            requests_total: 6,
+            top_sessions: vec![SessionUsageRow {
+                agent_id: child_b.agent_id.clone(),
+                session_id: child_b.session_id.clone(),
+                title: None,
+                preview: None,
+                model: "openai/gpt-5.4-mini".into(),
+                is_delegated: true,
+                delegated_tasks: 0,
+                requests: 1,
+                total: 9_000,
+                cache_hit_pct: Some(75.0),
+                last_activity_ms: 1_795_860_010_000,
+                ephemeral: true,
+                delegated_by: Some(main_ref.clone()),
+                delegation_root: Some(main_ref.clone()),
+                member_name: Some("reviewer".into()),
+            }],
+            ..UsageQueryResult::default()
+        },
+    ));
+
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+
+    // Default selection is Main, with switcher strip listing Main, subagents, and All (+2).
+    let main_screen = render(&mut app, 120, 36);
+    assert!(main_screen.contains("[Main]"), "{main_screen}");
+    assert!(main_screen.contains("edge_audit"), "{main_screen}");
+    assert!(main_screen.contains("reviewer"), "{main_screen}");
+    assert!(main_screen.contains("All (+2)"), "{main_screen}");
+    assert!(main_screen.contains("←/→ agent"), "{main_screen}");
+
+    // Right arrow switches to first subagent (`edge_audit`) using the exact same Session layout.
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    let child_a_screen = render(&mut app, 120, 36);
+    assert!(child_a_screen.contains("[edge_audit]"), "{child_a_screen}");
+    assert!(
+        child_a_screen.contains("edge_audit · subagent"),
+        "{child_a_screen}"
+    );
+    assert!(child_a_screen.contains("15.5k"), "{child_a_screen}");
+    assert!(child_a_screen.contains("TOP TOOLS"), "{child_a_screen}");
+    assert!(child_a_screen.contains("bash"), "{child_a_screen}");
+
+    // Next right arrow switches to reclaimed Memory subagent (`reviewer`).
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    let child_b_screen = render(&mut app, 120, 36);
+    assert!(child_b_screen.contains("[reviewer]"), "{child_b_screen}");
+    assert!(
+        child_b_screen.contains("memory released"),
+        "{child_b_screen}"
+    );
+    assert!(child_b_screen.contains("9k"), "{child_b_screen}");
+    assert!(child_b_screen.contains("read"), "{child_b_screen}");
+
+    // `a` jumps to combined `All (+2)` rollup and labels context window as Main.
+    app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    let combined_screen = render(&mut app, 120, 36);
+    assert!(combined_screen.contains("[All (+2)]"), "{combined_screen}");
+    assert!(
+        combined_screen.contains("MAIN CONTEXT WINDOW (LAST REQ)"),
+        "{combined_screen}"
+    );
+    assert!(combined_screen.contains("88k"), "{combined_screen}");
+
+    // Clicking the `Main` chip switches back cleanly.
+    let main_rect = app.usage_hit.target_hits[0].0;
+    assert!(app.on_mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: main_rect.x + 1,
+        row: main_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    let back_to_main = render(&mut app, 120, 36);
+    assert!(back_to_main.contains("[Main]"), "{back_to_main}");
 }

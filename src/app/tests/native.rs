@@ -382,7 +382,10 @@ async fn session_picker_names_stay_stable_after_opening_history() {
     h.ctrl(KeyCode::Char('r'));
     h.ctrl(KeyCode::Char('n'));
     assert_eq!(sheet(&h.app).status.as_deref(), Some(PROMPT));
-    assert_eq!(sheet(&h.app).search.as_deref(), Some(""));
+    assert_eq!(
+        sheet(&h.app).filter_bar.as_ref().map(|f| f.query.as_str()),
+        Some("")
+    );
     h.type_text(TITLE);
     h.press(KeyCode::Enter);
     h.until(|app| {
@@ -404,7 +407,10 @@ async fn session_picker_names_stay_stable_after_opening_history() {
     .await;
     h.ctrl(KeyCode::Char('r'));
     h.ctrl(KeyCode::Char('n'));
-    assert_eq!(sheet(&h.app).search.as_deref(), Some(TITLE));
+    assert_eq!(
+        sheet(&h.app).filter_bar.as_ref().map(|f| f.query.as_str()),
+        Some(TITLE)
+    );
     for _ in TITLE.chars() {
         h.press(KeyCode::Backspace);
     }

@@ -21,9 +21,17 @@ use super::chrome as draw_chrome;
 use super::split;
 pub use super::split::MIN_SPLIT_WIDTH;
 
-/// Width in cells of the searchable task list beside the child conversation.
+/// Base width in cells of the searchable task list beside the child conversation.
 const LIST_COLUMN: u16 = 38;
-pub const ITEM_HEIGHT: usize = 2;
+pub const ITEM_HEIGHT: usize = 3;
+
+fn list_column_width(viewport_width: u16) -> u16 {
+    if viewport_width >= 120 {
+        ((u32::from(viewport_width) * 30) / 100).clamp(38, 46) as u16
+    } else {
+        LIST_COLUMN
+    }
+}
 
 /// Renders the `Ctrl+B` Async Tasks workspace directly from `&mut App` so its
 /// right pane updates the incremental child transcript cache and hit geometry.
@@ -107,33 +115,33 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         let selected = app.inspector_index(&matched, selected);
         let current = selected.map(|index| matched[index]);
 
+        let list_col = list_column_width(area.width);
         let rows: Vec<ListRow> = matched
             .iter()
             .map(|item| {
                 let (glyph, glyph_style) = item.glyph(styles);
-                let mut subtitle = item.subtitle(app);
-                if let Some(by) = item.dispatched_by(root_ref.as_ref(), &task_names) {
-                    subtitle = format!("{subtitle} · {by}");
-                }
-                if item.is_running()
+                let elapsed = if item.is_running()
+                    && !item.is_paused(app)
                     && let Some((target, false)) = item.open_target()
                     && let Some(session) = app.resident.find(&target)
                     && let Some(live) = &session.live
                 {
-                    let elapsed = crate::ui::status::minutes(live.started.elapsed());
-                    if !elapsed.is_empty() {
-                        subtitle = format!("{elapsed} · {subtitle}");
-                    }
-                }
+                    crate::ui::status::minutes(live.started.elapsed())
+                } else {
+                    String::new()
+                };
                 ListRow {
                     glyph,
                     glyph_style,
-                    kind: item.kind_label(),
                     title: item.title(),
-                    short_id: item.short_id().to_owned(),
-                    subtitle,
+                    elapsed,
+                    meta_line: item.meta_line(app, root_ref.as_ref(), &task_names),
+                    status_line: item.status_line(app),
                     needs_input: item.needs_input(),
                     is_failed: item.is_failed(),
+                    is_paused: item.is_paused(app),
+                    is_compacting: item.is_compacting(app),
+                    is_completed: item.is_completed(),
                 }
             })
             .collect();
@@ -168,7 +176,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                     summary,
                     styles,
                     usize::from(area.width)
-                        .saturating_sub(LIST_COLUMN as usize + 4)
+                        .saturating_sub(usize::from(list_col) + 4)
                         .max(20),
                 ))
             }
@@ -203,6 +211,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
     let hints: Vec<(&str, &str)> = match focus {
         TaskFocus::Composer => vec![
             ("enter", "send"),
+            ("/", "commands"),
             ("alt+enter", "follow-up"),
             ("pgup/pgdn", "scroll"),
             ("ctrl+o", "fold"),
@@ -242,7 +251,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
     let panes = split::layout_panes(
         frame,
         body,
-        LIST_COLUMN,
+        list_column_width(area.width),
         detail_open || focus != TaskFocus::List,
         focus == TaskFocus::Detail,
         styles,
@@ -680,12 +689,15 @@ fn detail_header(
 struct ListRow {
     glyph: &'static str,
     glyph_style: Style,
-    kind: &'static str,
     title: String,
-    short_id: String,
-    subtitle: String,
+    elapsed: String,
+    meta_line: String,
+    status_line: String,
     needs_input: bool,
     is_failed: bool,
+    is_paused: bool,
+    is_compacting: bool,
+    is_completed: bool,
 }
 
 struct ListView<'a> {
@@ -783,52 +795,77 @@ fn render_list(frame: &mut Frame, area: Rect, styles: Styles, list: &ListView<'_
             styles.text()
         };
         let meta_style = if is_selected {
-            styles.text()
-        } else {
             styles.meta()
+        } else {
+            styles.dim()
         };
-        let id_style = if is_selected {
+        let elapsed_style = if is_selected {
             styles.text()
         } else {
             styles.faint()
         };
-        let id_width = wrap::width(&item.short_id);
-        let fixed = 1 + 1 + wrap::width(item.glyph) + 1 + wrap::width(item.kind) + 3 + id_width + 1;
-        let title_room = width.saturating_sub(fixed).max(4);
+        let elapsed_width = wrap::width(&item.elapsed);
+        let right_reserve = if elapsed_width > 0 {
+            elapsed_width + 1
+        } else {
+            0
+        };
+        // Row 1: `▎ ● <full task/member title>   <elapsed>`
+        let leading = 1 + 1 + wrap::width(item.glyph) + 1;
+        let title_room = width.saturating_sub(leading + right_reserve).max(4);
         let title = truncate(&item.title, title_room);
-        let used =
-            1 + 1 + wrap::width(item.glyph) + 1 + wrap::width(item.kind) + 3 + wrap::width(&title);
-        let pad = width.saturating_sub(used + id_width);
-
-        let line1 = Line::from(vec![
+        let used = leading + wrap::width(&title);
+        let mut line1_spans = vec![
             Span::styled(prefix, prefix_style),
             Span::raw(" "),
             Span::styled(item.glyph, item.glyph_style),
             Span::raw(" "),
-            Span::styled(format!("[{}] ", item.kind), meta_style),
             Span::styled(title, title_style),
-            Span::raw(" ".repeat(pad)),
-            Span::styled(item.short_id.clone(), id_style),
-        ]);
-        buf.set_line(list_body.x, y, &line1, list_body.width);
+        ];
+        if elapsed_width > 0 {
+            let pad = width.saturating_sub(used + elapsed_width).max(1);
+            line1_spans.push(Span::raw(" ".repeat(pad)));
+            line1_spans.push(Span::styled(item.elapsed.clone(), elapsed_style));
+        }
+        buf.set_line(list_body.x, y, &Line::from(line1_spans), list_body.width);
 
+        // Row 2: `▎   <Agent/Role · #short_id · from parent>`
         if y + 1 < list_body.bottom() {
-            let status_style = if item.needs_input {
-                styles.warning()
-            } else if item.is_failed {
-                styles.failure()
-            } else if is_selected {
-                styles.text()
-            } else {
-                styles.dim()
-            };
-            let sub = truncate(&item.subtitle, width.saturating_sub(4));
+            let meta = truncate(&item.meta_line, width.saturating_sub(4));
             let line2 = Line::from(vec![
                 Span::styled(prefix, prefix_style),
                 Span::raw("   "),
-                Span::styled(sub, status_style),
+                Span::styled(meta, meta_style),
             ]);
             buf.set_line(list_body.x, y + 1, &line2, list_body.width);
+        }
+
+        // Row 3: `▎   <live status · tool rounds · inbox badge>`
+        if y + 2 < list_body.bottom() {
+            let status_style = if item.needs_input || item.is_paused {
+                styles.warning()
+            } else if item.is_failed {
+                styles.failure()
+            } else if item.is_compacting {
+                styles.accent()
+            } else if item.is_completed {
+                if is_selected {
+                    styles.success()
+                } else {
+                    styles.dim()
+                }
+            } else if is_selected {
+                styles.text()
+            } else {
+                styles.accent()
+            };
+            let status = truncate(&item.status_line, width.saturating_sub(4));
+            let line3 = Line::from(vec![
+                Span::styled(prefix, prefix_style),
+                Span::raw("   "),
+                Span::styled(status, status_style),
+            ]);
+            buf.set_line(list_body.x, y + 2, &line3, list_body.width);
         }
     }
     first

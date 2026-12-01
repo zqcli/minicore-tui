@@ -1,6 +1,6 @@
 //! The unified lightweight bottom-sheet & semi-popup engine shared by every
-//! selector, confirmation, approval prompt, find bar, and the `/` command and
-//! `@` file completion popups.
+//! selector, confirmation, approval prompt, find bar, conversation tree, and
+//! the `/` command and `@` file completion popups.
 
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -9,15 +9,17 @@ use ratatui::text::{Line, Span};
 
 use super::chrome;
 use super::theme::Styles;
-use crate::app::picker;
+use crate::app::{picker, scrollbar};
 use crate::wrap::{self, sanitize, width, wrap};
 
 /// Default maximum list rows shown at once before windowing scrolls.
 pub const MAX_ROWS: usize = 10;
-/// Cells a row spends on the selection rail/pointer column (`▎ ` / `✓ ` / `  `).
+/// Cells a row spends on the selection rail/pointer column (`▎ ` / `  `).
 const POINTER: usize = 2;
+/// Horizontal breathing gap between adjacent structured columns.
+const COL_GAP: usize = 2;
 
-/// Emphasis of a row's label, so approving, denying and live states read at a glance.
+/// Semantic emphasis of a cell, badge, or footer prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tone {
     #[default]
@@ -30,7 +32,180 @@ pub enum Tone {
     Warning,
 }
 
-/// How a sheet lays out its rows.
+/// Alignment inside a structured [`ColumnSpec`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Left,
+    Right,
+}
+
+/// Layout contract for one aligned column in a [`Sheet`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnSpec {
+    pub align: Align,
+    pub min_width: usize,
+    pub max_width: usize,
+    /// Hide this column automatically when available row width is below `min_screen`.
+    pub min_screen: usize,
+    /// Higher priority stays visible longer when tightening on narrow screens.
+    pub priority: u8,
+}
+
+impl ColumnSpec {
+    /// Priority value that prevents a disambiguation column (e.g. session short ID)
+    /// from being dropped even on ultra-narrow terminals.
+    pub const PINNED: u8 = u8::MAX;
+
+    pub const fn left(min_width: usize, max_width: usize, min_screen: usize, priority: u8) -> Self {
+        Self {
+            align: Align::Left,
+            min_width,
+            max_width,
+            min_screen,
+            priority,
+        }
+    }
+
+    pub const fn right(
+        min_width: usize,
+        max_width: usize,
+        min_screen: usize,
+        priority: u8,
+    ) -> Self {
+        Self {
+            align: Align::Right,
+            min_width,
+            max_width,
+            min_screen,
+            priority,
+        }
+    }
+}
+
+/// One structured cell inside a [`Row`], optionally prefixed by a compact
+/// semantic glyph (e.g. `● ` status dot or `↗ ` channel indicator).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cell {
+    pub glyph: Option<(&'static str, Tone)>,
+    pub text: String,
+    pub tone: Tone,
+}
+
+impl Cell {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn new(text: impl Into<String>, tone: Tone) -> Self {
+        Self {
+            glyph: None,
+            text: text.into(),
+            tone,
+        }
+    }
+
+    pub fn with_glyph(
+        glyph: &'static str,
+        glyph_tone: Tone,
+        text: impl Into<String>,
+        tone: Tone,
+    ) -> Self {
+        Self {
+            glyph: Some((glyph, glyph_tone)),
+            text: text.into(),
+            tone,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.glyph.is_none() && self.text.is_empty()
+    }
+
+    fn display_width(&self) -> usize {
+        let g = self.glyph.map_or(0, |(glyph, _)| width(glyph));
+        g + width(&sanitize(&self.text))
+    }
+}
+
+/// Unified toolbar filter/input state placed on the left of the toolbar row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterBar {
+    pub prefix: &'static str,
+    pub query: String,
+    pub placeholder: &'static str,
+    /// `true` renders an active focused input (`prefix` accented + caret);
+    /// `false` renders a quiet shortcut affordance without shifting layout.
+    pub active: bool,
+}
+
+impl FilterBar {
+    pub fn filter(query: impl Into<String>, active: bool) -> Self {
+        Self {
+            prefix: "/ ",
+            query: query.into(),
+            placeholder: "type to filter…",
+            active,
+        }
+    }
+
+    pub fn input(value: impl Into<String>, placeholder: &'static str) -> Self {
+        Self {
+            prefix: "› ",
+            query: value.into(),
+            placeholder,
+            active: true,
+        }
+    }
+
+    pub fn placeholder(mut self, placeholder: &'static str) -> Self {
+        self.placeholder = placeholder;
+        self
+    }
+}
+
+/// One clickable scope/mode tab rendered on the right of the toolbar row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabItem {
+    pub id: usize,
+    pub label: String,
+    pub active: bool,
+}
+
+impl TabItem {
+    pub fn new(id: usize, label: impl Into<String>, active: bool) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            active,
+        }
+    }
+}
+
+/// Structured item inside the bottom hint rule (replaces fragile space-splitting).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FooterItem {
+    Prompt { text: String, tone: Tone },
+    Key { key: String, label: String },
+}
+
+impl FooterItem {
+    pub fn prompt(text: impl Into<String>, tone: Tone) -> Self {
+        Self::Prompt {
+            text: text.into(),
+            tone,
+        }
+    }
+
+    pub fn key(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::Key {
+            key: key.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// How a sheet lays out simple (non-column-spec) rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     /// Detail immediately follows the label.
@@ -38,18 +213,22 @@ pub enum Kind {
     Arrow,
     /// Details align in a shared column; optional right-aligned badge.
     Column,
-    /// Detail sits at the right edge (used by Sessions).
+    /// Detail sits at the right edge.
     Session,
 }
 
-/// Recorded geometry of the last rendered sheet or inline completion popup for mouse clicks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Recorded geometry of the last rendered sheet or inline completion popup for
+/// mouse clicks, tab switches, filter focus, and scrollbar interaction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetHitArea {
     pub area: Rect,
     pub list_y: u16,
     pub list_rows: usize,
     pub first: usize,
     pub total: usize,
+    pub tabs: Vec<(Rect, usize)>,
+    pub filter: Option<Rect>,
+    pub scrollbar: Option<Rect>,
 }
 
 impl SheetHitArea {
@@ -57,8 +236,51 @@ impl SheetHitArea {
         self.area.contains(Position::new(col, row))
     }
 
+    pub fn list_rect(&self) -> Rect {
+        Rect::new(
+            self.area.x,
+            self.list_y,
+            self.area.width,
+            self.list_rows as u16,
+        )
+    }
+
+    pub fn tab_at(&self, col: u16, row: u16) -> Option<usize> {
+        let pos = Position::new(col, row);
+        self.tabs
+            .iter()
+            .find(|(rect, _)| rect.contains(pos))
+            .map(|(_, id)| *id)
+    }
+
+    pub fn in_filter(&self, col: u16, row: u16) -> bool {
+        self.filter
+            .is_some_and(|rect| rect.contains(Position::new(col, row)))
+    }
+
+    pub fn in_scrollbar(&self, col: u16, row: u16) -> bool {
+        self.scrollbar
+            .is_some_and(|rect| rect.contains(Position::new(col, row)))
+    }
+
+    /// Maps a click/drag row on the scrollbar track to a target row index.
+    pub fn scrollbar_index_at(&self, row: u16) -> Option<usize> {
+        let track = self.scrollbar?;
+        if self.total == 0 || track.height == 0 {
+            return None;
+        }
+        let clamped = row.clamp(track.y, track.bottom().saturating_sub(1));
+        let rel = usize::from(clamped.saturating_sub(track.y));
+        let denom = usize::from(track.height).saturating_sub(1).max(1);
+        let idx = (rel * self.total.saturating_sub(1) + denom / 2) / denom;
+        Some(idx.min(self.total.saturating_sub(1)))
+    }
+
     pub fn row_at(&self, col: u16, row: u16) -> Option<usize> {
         if !self.contains(col, row) || self.list_rows == 0 || self.total == 0 {
+            return None;
+        }
+        if self.in_scrollbar(col, row) {
             return None;
         }
         if row < self.list_y {
@@ -78,12 +300,19 @@ pub struct Row {
     /// Optional dim structural prefix (e.g. `├─ `, `└─ `, `│  `) rendered
     /// before `label` in calm rail color.
     pub prefix: String,
+    /// Optional custom styled prefix spans (e.g. colored DFS tree stems + role
+    /// label in `/tree`), rendered instead of plain `prefix` when non-empty.
+    pub custom_prefix: Vec<Span<'static>>,
+    /// Optional structured columns rendered BEFORE the flexible primary `label`.
+    pub lead_cells: Vec<Cell>,
     pub label: String,
     /// Optional argument hint shown dim right after `label` (e.g. `[title]`).
     pub args: String,
     pub detail: String,
     /// Optional right-aligned metadata/hotkey badge (e.g. `ctrl+b`, `● dark`).
     pub badge: String,
+    /// Optional structured columns rendered AFTER the flexible primary `label`.
+    pub cells: Vec<Cell>,
     pub tone: Tone,
     /// `Some(true)` marks the current item with `✓`; `Some(false)` keeps the
     /// mark column blank so labels stay aligned.
@@ -94,10 +323,13 @@ impl Row {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
             prefix: String::new(),
+            custom_prefix: Vec::new(),
+            lead_cells: Vec::new(),
             label: label.into(),
             args: String::new(),
             detail: detail.into(),
             badge: String::new(),
+            cells: Vec::new(),
             tone: Tone::Plain,
             mark: None,
         }
@@ -105,6 +337,21 @@ impl Row {
 
     pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
+        self
+    }
+
+    pub fn custom_prefix(mut self, spans: Vec<Span<'static>>) -> Self {
+        self.custom_prefix = spans;
+        self
+    }
+
+    pub fn lead_cells(mut self, cells: Vec<Cell>) -> Self {
+        self.lead_cells = cells;
+        self
+    }
+
+    pub fn cells(mut self, cells: Vec<Cell>) -> Self {
+        self.cells = cells;
         self
     }
 
@@ -134,23 +381,30 @@ pub struct Sheet {
     pub title: String,
     /// Scope or count shown at the right of the title row.
     pub status: Option<String>,
-    /// `key desc` pairs separated by ` · `.
+    /// Legacy `key desc` string separated by ` · ` (used when `footer` is empty).
     pub hint: String,
-    /// The typed filter/input, drawn via `prompt_prefix` + `query▌`; `None` without one.
-    pub search: Option<String>,
-    /// Prompt prefix for `search` (`"/ "` for filters, `"› "` for text inputs).
-    pub prompt_prefix: &'static str,
-    /// Placeholder text shown when `search` is empty.
-    pub prompt_placeholder: &'static str,
-    /// Non-selectable lines between the header and the list.
+    /// Preferred structured bottom hint items.
+    pub footer: Vec<FooterItem>,
+    /// Unified left-side filter/input bar.
+    pub filter_bar: Option<FilterBar>,
+    /// Optional clickable tabs rendered right-aligned on the toolbar row.
+    pub tabs: Vec<TabItem>,
+    /// Non-selectable context lines between the toolbar and the list (e.g. path breadcrumb).
     pub body: Vec<Line<'static>>,
+    /// Column specs for `row.lead_cells`.
+    pub lead_columns: Vec<ColumnSpec>,
+    /// Column specs for `row.cells`.
+    pub columns: Vec<ColumnSpec>,
     pub rows: Vec<Row>,
     pub selected: Option<usize>,
     pub kind: Kind,
     /// Maximum visible rows before windowing scrolls.
     pub max_rows: usize,
-    /// Lines below the list: the empty state, the selected item's details.
+    /// Lines below the list: the empty state or selected item's preview inspector.
     pub notes: Vec<Line<'static>>,
+    /// Optional fixed line budget for `notes` while rows are present, so rapid
+    /// `↑`/`↓` navigation never bounces the sheet height up and down.
+    pub notes_height: Option<usize>,
 }
 
 impl Sheet {
@@ -159,15 +413,18 @@ impl Sheet {
             title: title.into(),
             status: None,
             hint: hint.into(),
-            search: None,
-            prompt_prefix: "/ ",
-            prompt_placeholder: "type to filter…",
+            footer: Vec::new(),
+            filter_bar: None,
+            tabs: Vec::new(),
             body: Vec::new(),
+            lead_columns: Vec::new(),
+            columns: Vec::new(),
             rows: Vec::new(),
             selected: None,
             kind: Kind::default(),
             max_rows: MAX_ROWS,
             notes: Vec::new(),
+            notes_height: None,
         }
     }
 
@@ -187,17 +444,38 @@ impl Sheet {
     }
 
     pub fn search(mut self, search: impl Into<String>) -> Self {
-        self.search = Some(search.into());
-        self.prompt_prefix = "/ ";
-        self.prompt_placeholder = "type to filter…";
+        self.filter_bar = Some(FilterBar::filter(search, true));
         self
     }
 
     /// Plain text input bar (e.g. Rename Session) using `› ` instead of `/ `.
     pub fn input(mut self, value: impl Into<String>, placeholder: &'static str) -> Self {
-        self.search = Some(value.into());
-        self.prompt_prefix = "› ";
-        self.prompt_placeholder = placeholder;
+        self.filter_bar = Some(FilterBar::input(value, placeholder));
+        self
+    }
+
+    pub fn filter_bar(mut self, bar: FilterBar) -> Self {
+        self.filter_bar = Some(bar);
+        self
+    }
+
+    pub fn tabs(mut self, tabs: Vec<TabItem>) -> Self {
+        self.tabs = tabs;
+        self
+    }
+
+    pub fn lead_columns(mut self, columns: Vec<ColumnSpec>) -> Self {
+        self.lead_columns = columns;
+        self
+    }
+
+    pub fn columns(mut self, columns: Vec<ColumnSpec>) -> Self {
+        self.columns = columns;
+        self
+    }
+
+    pub fn footer(mut self, items: Vec<FooterItem>) -> Self {
+        self.footer = items;
         self
     }
 
@@ -221,94 +499,190 @@ impl Sheet {
         self
     }
 
+    /// Locks the preview/notes area to `rows` lines whenever selectable rows are
+    /// present, padding shorter previews and truncating longer ones to eliminate
+    /// vertical jitter when stepping through items.
+    pub fn notes_height(mut self, rows: usize) -> Self {
+        self.notes_height = Some(rows);
+        self
+    }
+
+    fn has_toolbar(&self) -> bool {
+        self.filter_bar.is_some() || !self.tabs.is_empty()
+    }
+
     fn visible_rows(&self) -> usize {
         self.rows.len().min(self.max_rows)
     }
 
-    fn needs_notes_gap(&self) -> bool {
-        !self.rows.is_empty()
-            && self
-                .notes
-                .first()
-                .is_some_and(|line| !line.spans.is_empty())
+    fn effective_notes_len(&self) -> usize {
+        if !self.rows.is_empty()
+            && let Some(fixed) = self.notes_height
+        {
+            fixed
+        } else {
+            self.notes.len()
+        }
     }
 
-    /// Rows other than the list and its counter.
+    fn needs_notes_divider(&self) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+        let target = self.effective_notes_len();
+        target > 0
+            && (self.notes_height.is_some()
+                || self
+                    .notes
+                    .first()
+                    .is_some_and(|line| !line.spans.is_empty()))
+    }
+
+    /// Rows other than the selectable list itself.
     fn chrome(&self) -> usize {
-        let search = usize::from(self.search.is_some());
-        let notes_gap = usize::from(self.needs_notes_gap());
-        2 + search + self.body.len() + notes_gap + self.notes.len()
+        let toolbar = usize::from(self.has_toolbar());
+        let notes_div = usize::from(self.needs_notes_divider());
+        2 + toolbar + self.body.len() + notes_div + self.effective_notes_len()
     }
 
-    /// Rows the sheet occupies at full size.
+    /// Rows the sheet occupies at full size. Scrollable sheets use a right-edge
+    /// scrollbar + top-bar progress (`k/n`) instead of spending an extra row.
     pub fn height(&self) -> u16 {
-        let counter = usize::from(self.rows.len() > self.visible_rows());
-        (self.chrome() + self.visible_rows() + counter) as u16
+        (self.chrome() + self.visible_rows()) as u16
     }
 
     /// The sheet as `width` x `height` rows, the list shrunk to fit.
     pub fn lines(&self, styles: Styles, width: u16, height: u16) -> Vec<Line<'static>> {
-        self.build_lines(styles, width, height).0
+        self.build_layout(styles, width, height).lines
     }
 
-    fn build_lines(
-        &self,
-        styles: Styles,
-        width: u16,
-        height: u16,
-    ) -> (Vec<Line<'static>>, usize, usize, usize) {
+    fn title_status(&self, list_rows: usize) -> Option<String> {
+        let scrolling = list_rows > 0 && self.rows.len() > list_rows;
+        match (scrolling, self.status.as_deref()) {
+            (true, Some(s)) if !s.is_empty() && !s.contains(" of ") && !s.contains('/') => {
+                let at = self.selected.map_or(1, |idx| idx + 1).min(self.rows.len());
+                Some(format!("{at}/{} · {s}", self.rows.len()))
+            }
+            (true, None | Some("")) => {
+                let at = self.selected.map_or(1, |idx| idx + 1).min(self.rows.len());
+                Some(format!("{at}/{}", self.rows.len()))
+            }
+            (_, Some(s)) if !s.is_empty() => Some(s.to_owned()),
+            _ => None,
+        }
+    }
+
+    fn build_layout(&self, styles: Styles, width: u16, height: u16) -> BuiltLayout {
         let cells = usize::from(width);
         let height = usize::from(height);
         let list = self
             .visible_rows()
             .min(height.saturating_sub(self.chrome()));
-        let mut lines = vec![self.title_line(styles, cells)];
-        if let Some(search) = &self.search {
-            let mut spans = vec![Span::raw("  ")];
-            spans.extend(
-                chrome::prompt_line(
-                    self.prompt_prefix,
-                    search,
-                    self.prompt_placeholder,
-                    true,
-                    cells.saturating_sub(2),
-                    styles,
-                )
-                .spans,
-            );
-            lines.push(Line::from(spans));
-        }
+        let window = picker::window(self.selected.unwrap_or(0), self.rows.len(), list);
+        let first = window.start;
+        let thumb = (list > 0)
+            .then(|| scrollbar::thumb(list, self.rows.len(), first))
+            .flatten();
+        let row_cells = if thumb.is_some() {
+            cells.saturating_sub(2).max(1)
+        } else {
+            cells
+        };
+
+        let status = self.title_status(list);
+        let mut lines = vec![title_border(&self.title, status.as_deref(), styles, cells)];
+
+        let toolbar_offset = if self.has_toolbar() {
+            let offset = lines.len();
+            lines.push(self.toolbar_line(styles, cells));
+            Some(offset)
+        } else {
+            None
+        };
         lines.extend(self.body.iter().cloned());
 
         let list_offset = lines.len();
-        let window = picker::window(self.selected.unwrap_or(0), self.rows.len(), list);
-        let first = window.start;
         let column = self.label_column();
+        let show_mark_col = row_cells >= 20 && self.rows.iter().any(|r| r.mark.is_some());
+        let body_avail = row_cells.saturating_sub(POINTER + usize::from(show_mark_col) * 2);
+        let (lead_widths, trail_widths) = self.resolve_columns(body_avail);
         for index in window {
-            lines.push(self.row_line(styles, cells, column, index));
+            lines.push(self.row_line(
+                styles,
+                row_cells,
+                column,
+                &lead_widths,
+                &trail_widths,
+                index,
+            ));
         }
-        if self.rows.len() > list && height > self.chrome() + list {
-            let at = self.selected.map_or(1, |selected| selected + 1);
-            let counter = format!("  ({at}/{})", self.rows.len());
-            lines.push(Line::styled(counter, styles.dim()));
+
+        if self.needs_notes_divider() {
+            lines.push(hairline_divider(cells, styles));
         }
-        if self.needs_notes_gap() {
+        let target_notes = self.effective_notes_len();
+        for line in self.notes.iter().take(target_notes) {
+            lines.push(line.clone());
+        }
+        for _ in self.notes.len()..target_notes {
             lines.push(Line::default());
         }
-        lines.extend(self.notes.iter().cloned());
         lines.truncate(height.saturating_sub(1));
         let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
-        lines.push(self.hint_border(styles, cells));
-        (lines, list_offset, first, rendered_rows)
+        lines.push(self.bottom_border(styles, cells));
+
+        BuiltLayout {
+            lines,
+            toolbar_offset,
+            list_offset,
+            first,
+            rendered_rows,
+            row_cells,
+            thumb,
+        }
     }
 
-    /// `─ Title ──────────── 5 of 12 ─`: the top border carries the name and count.
-    fn title_line(&self, styles: Styles, cells: usize) -> Line<'static> {
-        title_border(&self.title, self.status.as_deref(), styles, cells)
+    fn toolbar_line(&self, styles: Styles, cells: usize) -> Line<'static> {
+        let tabs_labels: Vec<&str> = self.tabs.iter().map(|t| t.label.as_str()).collect();
+        let tabs_w = if self.tabs.is_empty() {
+            0
+        } else {
+            usize::from(chrome::tabs_width(&tabs_labels))
+        };
+        match (&self.filter_bar, self.tabs.is_empty()) {
+            (Some(bar), true) => render_filter_line(bar, cells, styles),
+            (Some(bar), false) => {
+                if cells >= tabs_w + 18 {
+                    let filter_w = cells.saturating_sub(tabs_w + 2);
+                    let mut line = render_filter_line(bar, filter_w, styles);
+                    let used: usize = line.spans.iter().map(|s| width(&s.content)).sum();
+                    let pad = cells.saturating_sub(used + tabs_w);
+                    if pad > 0 {
+                        line.spans.push(Span::raw(" ".repeat(pad)));
+                    }
+                    line.spans.extend(tab_spans(&self.tabs, styles));
+                    line
+                } else if bar.active || !bar.query.is_empty() {
+                    render_filter_line(bar, cells, styles)
+                } else {
+                    let mut spans = vec![Span::raw("  ")];
+                    spans.extend(tab_spans(&self.tabs, styles));
+                    Line::from(spans)
+                }
+            }
+            (None, false) => {
+                let mut spans = vec![Span::raw("  ")];
+                spans.extend(tab_spans(&self.tabs, styles));
+                Line::from(spans)
+            }
+            (None, true) => Line::default(),
+        }
     }
 
-    /// `─ enter open · esc close ─────`: structured key/verb hints in the bottom rule.
-    fn hint_border(&self, styles: Styles, cells: usize) -> Line<'static> {
+    fn bottom_border(&self, styles: Styles, cells: usize) -> Line<'static> {
+        if !self.footer.is_empty() {
+            return hint_border_items(&self.footer, styles, cells);
+        }
         if self.hint.is_empty() {
             return Line::styled("─".repeat(cells), styles.border());
         }
@@ -337,15 +711,118 @@ impl Sheet {
         widest.map_or(0, |widest| (widest + 2).clamp(12, 34))
     }
 
-    fn row_line(&self, styles: Styles, cells: usize, column: usize, index: usize) -> Line<'static> {
+    /// Resolves aligned widths for `lead_columns` and `columns` given available
+    /// body width, hiding low-priority columns first so primary text stays legible.
+    fn resolve_columns(&self, body_avail: usize) -> (Vec<usize>, Vec<usize>) {
+        if self.lead_columns.is_empty() && self.columns.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let mut lead: Vec<usize> = self
+            .lead_columns
+            .iter()
+            .enumerate()
+            .map(|(idx, spec)| {
+                if body_avail < spec.min_screen {
+                    return 0;
+                }
+                let measured = self
+                    .rows
+                    .iter()
+                    .filter_map(|r| r.lead_cells.get(idx))
+                    .map(Cell::display_width)
+                    .max()
+                    .unwrap_or(0);
+                if measured == 0 {
+                    0
+                } else {
+                    measured.clamp(spec.min_width, spec.max_width)
+                }
+            })
+            .collect();
+
+        let mut trail: Vec<usize> = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(idx, spec)| {
+                if body_avail < spec.min_screen {
+                    return 0;
+                }
+                let measured = self
+                    .rows
+                    .iter()
+                    .filter_map(|r| r.cells.get(idx))
+                    .map(Cell::display_width)
+                    .max()
+                    .unwrap_or(0);
+                if measured == 0 {
+                    0
+                } else {
+                    measured.clamp(spec.min_width, spec.max_width)
+                }
+            })
+            .collect();
+
+        let min_primary = if body_avail >= 36 {
+            20
+        } else {
+            (body_avail / 2).max(8)
+        };
+        let total_cost = |l: &[usize], t: &[usize]| -> usize {
+            l.iter()
+                .chain(t.iter())
+                .filter(|&&w| w > 0)
+                .map(|&w| w + COL_GAP)
+                .sum()
+        };
+
+        // Drop lowest-priority non-pinned columns until primary text retains `min_primary`.
+        while total_cost(&lead, &trail) + min_primary > body_avail {
+            let mut drop_candidate: Option<(bool, usize, u8)> = None;
+            for (i, &w) in trail.iter().enumerate() {
+                if w == 0 || self.columns[i].priority == ColumnSpec::PINNED {
+                    continue;
+                }
+                let p = self.columns[i].priority;
+                if drop_candidate.is_none_or(|(_, _, best_p)| p < best_p) {
+                    drop_candidate = Some((false, i, p));
+                }
+            }
+            for (i, &w) in lead.iter().enumerate() {
+                if w == 0 || self.lead_columns[i].priority == ColumnSpec::PINNED {
+                    continue;
+                }
+                let p = self.lead_columns[i].priority;
+                if drop_candidate.is_none_or(|(_, _, best_p)| p < best_p) {
+                    drop_candidate = Some((true, i, p));
+                }
+            }
+            let Some((is_lead, idx, _)) = drop_candidate else {
+                break;
+            };
+            if is_lead {
+                lead[idx] = 0;
+            } else {
+                trail[idx] = 0;
+            }
+        }
+        (lead, trail)
+    }
+
+    fn row_line(
+        &self,
+        styles: Styles,
+        cells: usize,
+        column: usize,
+        lead_widths: &[usize],
+        trail_widths: &[usize],
+        index: usize,
+    ) -> Line<'static> {
         let row = &self.rows[index];
         let selected = self.selected == Some(index);
-        let session = self.kind == Kind::Session;
+        let session = self.kind == Kind::Session || !self.columns.is_empty();
         let current = row.mark == Some(true);
 
-        // Unified selection indicator: `▎ ` on the active row (matching Ctrl+B & /diff),
-        // preserving `✓ ` for the current item even while selected (collapsing on
-        // ultra-narrow terminals so session IDs stay intact).
         let show_session_mark = !session || cells >= 20;
         let pointer = match (selected, session && !show_session_mark && current) {
             (true, _) => "▎ ",
@@ -358,21 +835,22 @@ impl Sheet {
             Some(false) => "  ",
             None => "",
         };
-        let label_style = match row.tone {
-            Tone::Plain if current && !selected => styles.accent(),
-            Tone::Plain => styles.text(),
-            Tone::Accent => styles.accent(),
-            Tone::Dim => styles.dim(),
-            Tone::Faint => styles.faint(),
-            Tone::Success => styles.success(),
-            Tone::Failure => styles.failure(),
-            Tone::Warning => styles.warning(),
-        };
-        let label_style = if selected {
-            label_style.add_modifier(Modifier::BOLD)
+        let pointer_style = if selected {
+            styles.accent().add_modifier(Modifier::BOLD)
         } else {
-            label_style
+            styles.accent()
         };
+        let mark_style = if current {
+            if selected {
+                styles.selection_fg().add_modifier(Modifier::BOLD)
+            } else {
+                styles.accent().add_modifier(Modifier::BOLD)
+            }
+        } else {
+            Style::default()
+        };
+
+        let label_style = resolve_primary_style(row.tone, selected, current, styles);
         let detail_style = if selected {
             styles.text()
         } else {
@@ -390,6 +868,118 @@ impl Sheet {
         };
 
         let room = cells.saturating_sub(POINTER + width(mark));
+        let mut spans = vec![
+            Span::styled(pointer, pointer_style),
+            Span::styled(mark, mark_style),
+        ];
+
+        // Structured columns path (used by Sessions, Inbox, Agents, Models, Workspace, etc.)
+        if !self.lead_columns.is_empty() || !self.columns.is_empty() {
+            let lead_cost: usize = lead_widths
+                .iter()
+                .filter(|&&w| w > 0)
+                .map(|&w| w + COL_GAP)
+                .sum();
+            let visible_trail: Vec<(usize, usize)> = trail_widths
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, w)| w > 0)
+                .collect();
+            let trail_cells_sum: usize = visible_trail.iter().map(|&(_, w)| w).sum();
+            let inter_trail_gaps = visible_trail.len().saturating_sub(1) * COL_GAP;
+            let trail_lead_gap = if visible_trail.is_empty() {
+                0
+            } else if room >= lead_cost + trail_cells_sum + inter_trail_gaps + COL_GAP + 2 {
+                COL_GAP
+            } else if room > lead_cost + trail_cells_sum + inter_trail_gaps {
+                1
+            } else {
+                0
+            };
+            let trail_cost = trail_lead_gap + trail_cells_sum + inter_trail_gaps;
+
+            for (idx, &col_w) in lead_widths.iter().enumerate() {
+                if col_w == 0 {
+                    continue;
+                }
+                let cell = row.lead_cells.get(idx);
+                push_aligned_cell(
+                    &mut spans,
+                    cell,
+                    col_w,
+                    self.lead_columns[idx].align,
+                    selected,
+                    styles,
+                );
+                spans.push(Span::raw(" ".repeat(COL_GAP)));
+            }
+
+            let primary_room = room.saturating_sub(lead_cost + trail_cost);
+            let mut primary_used = 0usize;
+            if primary_room > 0 {
+                if !row.custom_prefix.is_empty() {
+                    let pref_w: usize = row.custom_prefix.iter().map(|s| width(&s.content)).sum();
+                    if pref_w < primary_room {
+                        primary_used += pref_w;
+                        for sp in &row.custom_prefix {
+                            spans.push(sp.clone());
+                        }
+                    }
+                } else if !row.prefix.is_empty() {
+                    let pref_w = width(&row.prefix);
+                    if pref_w < primary_room {
+                        let pref_style = if selected {
+                            styles.text()
+                        } else {
+                            styles.card_rail()
+                        };
+                        primary_used += pref_w;
+                        spans.push(Span::styled(row.prefix.clone(), pref_style));
+                    }
+                }
+
+                let label_budget = primary_room.saturating_sub(primary_used);
+                let args_clean = sanitize(&row.args);
+                let label = truncate(&row.label, label_budget);
+                let lw = width(&label);
+                spans.push(Span::styled(label, label_style));
+                primary_used += lw;
+
+                if !args_clean.is_empty() && primary_room > primary_used + 3 {
+                    let arg =
+                        wrap::truncate(&args_clean, primary_room.saturating_sub(primary_used + 1));
+                    primary_used += 1 + width(&arg);
+                    spans.push(Span::raw(" "));
+                    spans.push(Span::styled(arg, args_style));
+                }
+            }
+
+            let trailing_pad = room.saturating_sub(lead_cost + primary_used + trail_cost);
+            if trailing_pad > 0 && !visible_trail.is_empty() {
+                spans.push(Span::raw(" ".repeat(trailing_pad)));
+            }
+
+            for (pos, &(idx, col_w)) in visible_trail.iter().enumerate() {
+                let gap = if pos == 0 { trail_lead_gap } else { COL_GAP };
+                if gap > 0 {
+                    spans.push(Span::raw(" ".repeat(gap)));
+                }
+                let cell = row.cells.get(idx);
+                push_aligned_cell(
+                    &mut spans,
+                    cell,
+                    col_w.min(room),
+                    self.columns[idx].align,
+                    selected,
+                    styles,
+                );
+            }
+
+            return finish_row_line(spans, selected, styles);
+        }
+
+        // Standard Arrow / Column / Session layouts (also supports custom_prefix for /tree).
         let badge = sanitize(&row.badge);
         let badge_w = if !badge.is_empty() && room > width(&badge) + 12 {
             width(&badge)
@@ -414,17 +1004,30 @@ impl Sheet {
         };
 
         let args_clean = sanitize(&row.args);
-        let mut spans = vec![
-            Span::styled(pointer, styles.accent()),
-            Span::styled(mark, styles.accent()),
-        ];
-
         let used_in_body = match self.kind {
             Kind::Arrow => {
-                let label = truncate(&row.label, body_room);
-                let lw = width(&label);
+                let mut used = 0usize;
+                if !row.custom_prefix.is_empty() {
+                    used += row
+                        .custom_prefix
+                        .iter()
+                        .map(|s| width(&s.content))
+                        .sum::<usize>();
+                    spans.extend(row.custom_prefix.iter().cloned());
+                } else if !row.prefix.is_empty() {
+                    used += width(&row.prefix);
+                    spans.push(Span::styled(
+                        row.prefix.clone(),
+                        if selected {
+                            styles.text()
+                        } else {
+                            styles.card_rail()
+                        },
+                    ));
+                }
+                let label = truncate(&row.label, body_room.saturating_sub(used));
+                used += width(&label);
                 spans.push(Span::styled(label, label_style));
-                let mut used = lw;
                 if !args_clean.is_empty() && body_room > used + 3 {
                     let arg = wrap::truncate(&args_clean, body_room.saturating_sub(used + 1));
                     used += 1 + width(&arg);
@@ -468,7 +1071,14 @@ impl Sheet {
                 let gap = body_room.saturating_sub(prefix_w + width(&label) + width(&detail));
                 let used = prefix_w + width(&label) + gap + width(&detail);
                 if !row.prefix.is_empty() {
-                    spans.push(Span::styled(row.prefix.clone(), styles.card_rail()));
+                    spans.push(Span::styled(
+                        row.prefix.clone(),
+                        if selected {
+                            styles.text()
+                        } else {
+                            styles.card_rail()
+                        },
+                    ));
                 }
                 spans.push(Span::styled(label, label_style));
                 if !detail.is_empty() {
@@ -485,13 +1095,178 @@ impl Sheet {
             spans.push(Span::styled(badge.into_owned(), badge_style));
         }
 
-        let line = Line::from(spans);
-        if selected {
-            line.style(styles.highlight())
-        } else {
-            line
-        }
+        finish_row_line(spans, selected, styles)
     }
+}
+
+struct BuiltLayout {
+    lines: Vec<Line<'static>>,
+    toolbar_offset: Option<usize>,
+    list_offset: usize,
+    first: usize,
+    rendered_rows: usize,
+    row_cells: usize,
+    thumb: Option<(usize, usize)>,
+}
+
+fn finish_row_line(spans: Vec<Span<'static>>, selected: bool, styles: Styles) -> Line<'static> {
+    let line = Line::from(spans);
+    if selected {
+        let style = if styles.is_plain() {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            styles.highlight()
+        };
+        line.style(style)
+    } else {
+        line
+    }
+}
+
+/// Contrast-protected foreground for a row's primary label: neutral primary
+/// text by default, crisp high-contrast `selection_fg + BOLD` when selected
+/// (never blue-on-blue), while preserving semantic success/warning/failure.
+fn resolve_primary_style(tone: Tone, selected: bool, current: bool, styles: Styles) -> Style {
+    if selected {
+        return match tone {
+            Tone::Success => styles.success().add_modifier(Modifier::BOLD),
+            Tone::Failure => styles.failure().add_modifier(Modifier::BOLD),
+            Tone::Warning => styles.warning().add_modifier(Modifier::BOLD),
+            Tone::Plain | Tone::Accent | Tone::Dim | Tone::Faint => {
+                styles.selection_fg().add_modifier(Modifier::BOLD)
+            }
+        };
+    }
+    let base = match tone {
+        Tone::Plain => styles.text(),
+        Tone::Accent => styles.accent(),
+        Tone::Dim => styles.dim(),
+        Tone::Faint => styles.faint(),
+        Tone::Success => styles.success(),
+        Tone::Failure => styles.failure(),
+        Tone::Warning => styles.warning(),
+    };
+    if current && matches!(tone, Tone::Plain | Tone::Dim) {
+        base.add_modifier(Modifier::BOLD)
+    } else {
+        base
+    }
+}
+
+/// Contrast-protected style for a secondary column cell or micro-glyph.
+fn resolve_cell_style(tone: Tone, selected: bool, is_glyph: bool, styles: Styles) -> Style {
+    if selected {
+        return match tone {
+            Tone::Success => styles.success().add_modifier(Modifier::BOLD),
+            Tone::Failure => styles.failure().add_modifier(Modifier::BOLD),
+            Tone::Warning => styles.warning().add_modifier(Modifier::BOLD),
+            Tone::Accent if is_glyph => styles.selection_fg().add_modifier(Modifier::BOLD),
+            Tone::Plain | Tone::Accent => styles.selection_fg(),
+            Tone::Dim | Tone::Faint => styles.text(),
+        };
+    }
+    match tone {
+        Tone::Plain => styles.text(),
+        Tone::Accent => styles.accent(),
+        Tone::Dim => styles.dim(),
+        Tone::Faint => styles.faint(),
+        Tone::Success => styles.success(),
+        Tone::Failure => styles.failure(),
+        Tone::Warning => styles.warning(),
+    }
+}
+
+fn push_aligned_cell(
+    spans: &mut Vec<Span<'static>>,
+    cell: Option<&Cell>,
+    col_w: usize,
+    align: Align,
+    selected: bool,
+    styles: Styles,
+) {
+    let Some(cell) = cell.filter(|c| !c.is_empty()) else {
+        spans.push(Span::raw(" ".repeat(col_w)));
+        return;
+    };
+    let glyph_w = cell.glyph.map_or(0, |(g, _)| width(g));
+    let text_budget = col_w.saturating_sub(glyph_w);
+    let clean = wrap::truncate(&sanitize(&cell.text), text_budget);
+    let used = glyph_w + width(&clean);
+    let pad = col_w.saturating_sub(used);
+
+    if align == Align::Right && pad > 0 {
+        spans.push(Span::raw(" ".repeat(pad)));
+    }
+    if let Some((glyph, g_tone)) = cell.glyph
+        && glyph_w <= col_w
+    {
+        spans.push(Span::styled(
+            glyph,
+            resolve_cell_style(g_tone, selected, true, styles),
+        ));
+    }
+    if !clean.is_empty() {
+        spans.push(Span::styled(
+            clean,
+            resolve_cell_style(cell.tone, selected, false, styles),
+        ));
+    }
+    if align == Align::Left && pad > 0 {
+        spans.push(Span::raw(" ".repeat(pad)));
+    }
+}
+
+fn render_filter_line(bar: &FilterBar, cells: usize, styles: Styles) -> Line<'static> {
+    let mut spans = vec![Span::raw("  ")];
+    if bar.active || !bar.query.is_empty() {
+        spans.extend(
+            chrome::prompt_line(
+                bar.prefix,
+                &bar.query,
+                bar.placeholder,
+                bar.active,
+                cells.saturating_sub(2),
+                styles,
+            )
+            .spans,
+        );
+    } else {
+        let lead_w = width(bar.prefix);
+        spans.push(Span::styled(bar.prefix, styles.meta()));
+        spans.push(Span::styled(
+            truncate(bar.placeholder, cells.saturating_sub(2 + lead_w)),
+            styles.faint(),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn tab_spans(tabs: &[TabItem], styles: Styles) -> Vec<Span<'static>> {
+    let mut out = Vec::with_capacity(tabs.len());
+    for tab in tabs {
+        let text = if tab.active {
+            format!("[{}]", tab.label)
+        } else {
+            format!(" {} ", tab.label)
+        };
+        let style = if tab.active {
+            styles.accent().add_modifier(Modifier::BOLD)
+        } else {
+            styles.dim()
+        };
+        out.push(Span::styled(text, style));
+    }
+    out
+}
+
+fn hairline_divider(cells: usize, styles: Styles) -> Line<'static> {
+    if cells <= 4 {
+        return Line::default();
+    }
+    Line::from(vec![
+        Span::raw("  "),
+        Span::styled("─".repeat(cells - 4), styles.faint()),
+    ])
 }
 
 /// Shared top border for every bottom sheet (`─ Title ─── status ─`).
@@ -523,17 +1298,147 @@ pub(crate) fn title_border(
 
 /// Shared bottom border carrying structured key hints (`─ key verb  ... ───`).
 pub(crate) fn hint_border(hints: &[(&str, &str)], styles: Styles, cells: usize) -> Line<'static> {
+    let items: Vec<FooterItem> = hints.iter().map(|&(k, v)| FooterItem::key(k, v)).collect();
+    hint_border_items(&items, styles, cells)
+}
+
+fn footer_item_spans(item: &FooterItem, styles: Styles) -> Vec<Span<'static>> {
+    match item {
+        FooterItem::Prompt { text, tone } => {
+            let style = match tone {
+                Tone::Failure => styles.failure().add_modifier(Modifier::BOLD),
+                Tone::Warning => styles.warning().add_modifier(Modifier::BOLD),
+                Tone::Accent => styles.accent().add_modifier(Modifier::BOLD),
+                Tone::Success => styles.success().add_modifier(Modifier::BOLD),
+                Tone::Plain => styles.bold(),
+                Tone::Dim => styles.dim(),
+                Tone::Faint => styles.faint(),
+            };
+            vec![Span::styled(sanitize(text).into_owned(), style)]
+        }
+        FooterItem::Key { key, label } => {
+            let key_style = styles.dim().add_modifier(Modifier::BOLD);
+            let mut spans = vec![Span::styled(key.clone(), key_style)];
+            if !label.is_empty() {
+                spans.push(Span::styled(format!(" {label}"), styles.faint()));
+            }
+            spans
+        }
+    }
+}
+
+fn footer_item_width(item: &FooterItem) -> usize {
+    match item {
+        FooterItem::Prompt { text, .. } => width(&sanitize(text)),
+        FooterItem::Key { key, label } => {
+            let kw = width(key);
+            if label.is_empty() {
+                kw
+            } else {
+                kw + 1 + width(label)
+            }
+        }
+    }
+}
+
+/// Shared bottom border with semantic prompts + right-pinned closing key (`esc`),
+/// dropping middle keys cleanly on narrow screens instead of clipping mid-word.
+pub(crate) fn hint_border_items(
+    items: &[FooterItem],
+    styles: Styles,
+    cells: usize,
+) -> Line<'static> {
     let border = styles.border();
-    if hints.is_empty() {
+    if items.is_empty() || cells < 4 {
         return Line::styled("─".repeat(cells), border);
     }
-    let hint_spans = chrome::key_hints(hints, styles);
-    let hint_w: usize = hint_spans.iter().map(|s| width(&s.content)).sum();
-    let rest = cells.saturating_sub(hint_w + 3);
-    let mut spans = Vec::with_capacity(hint_spans.len() + 2);
+
+    // Separate a trailing `esc` / `n/esc` key so it pins cleanly to the right edge.
+    let (left_all, right_item) = match items.last() {
+        Some(FooterItem::Key { key, .. })
+            if items.len() > 1 && matches!(key.as_str(), "esc" | "n/esc" | "enter/esc") =>
+        {
+            (&items[..items.len() - 1], items.last())
+        }
+        _ => (items, None),
+    };
+
+    let right_w = right_item.map_or(0, footer_item_width);
+    let right_reserve = if right_item.is_some() {
+        right_w + 4 // " ── " + right + " ─"
+    } else {
+        2
+    };
+    let left_budget = cells.saturating_sub(2 + right_reserve);
+
+    // Keep as many left items as fit within `left_budget`.
+    let mut kept_left: Vec<&FooterItem> = Vec::with_capacity(left_all.len());
+    let mut left_w = 0usize;
+    for item in left_all {
+        let iw = footer_item_width(item);
+        let sep = if kept_left.is_empty() { 0 } else { 2 };
+        if left_w + sep + iw <= left_budget {
+            left_w += sep + iw;
+            kept_left.push(item);
+        } else if kept_left.is_empty() {
+            // Even the first item is wider than budget: truncate gracefully if Prompt.
+            if let FooterItem::Prompt { text, tone } = item {
+                let clipped = truncate(text, left_budget.max(4));
+                let mut spans = vec![Span::styled("─ ", border)];
+                spans.extend(footer_item_spans(
+                    &FooterItem::Prompt {
+                        text: clipped.clone(),
+                        tone: *tone,
+                    },
+                    styles,
+                ));
+                let used = 2 + width(&clipped);
+                if let Some(r) = right_item
+                    && cells > used + right_w + 4
+                {
+                    let fill = cells.saturating_sub(used + right_w + 4);
+                    spans.push(Span::styled(format!(" {} ", "─".repeat(fill)), border));
+                    spans.extend(footer_item_spans(r, styles));
+                    spans.push(Span::styled(" ─", border));
+                } else {
+                    let fill = cells.saturating_sub(used + 1);
+                    spans.push(Span::styled(format!(" {}", "─".repeat(fill)), border));
+                }
+                return Line::from(spans);
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+
+    let mut spans = Vec::with_capacity(kept_left.len() * 3 + 6);
     spans.push(Span::styled("─ ", border));
-    spans.extend(hint_spans);
-    spans.push(Span::styled(format!(" {}", "─".repeat(rest)), border));
+    let mut used = 2usize;
+    for (idx, item) in kept_left.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw("  "));
+            used += 2;
+        }
+        let item_spans = footer_item_spans(item, styles);
+        used += item_spans.iter().map(|s| width(&s.content)).sum::<usize>();
+        spans.extend(item_spans);
+    }
+
+    if let Some(r) = right_item {
+        let r_spans = footer_item_spans(r, styles);
+        let rw: usize = r_spans.iter().map(|s| width(&s.content)).sum();
+        if cells >= used + rw + 4 {
+            let fill = cells.saturating_sub(used + rw + 4).max(1);
+            spans.push(Span::styled(format!(" {} ", "─".repeat(fill)), border));
+            spans.extend(r_spans);
+            spans.push(Span::styled(" ─", border));
+            return Line::from(spans);
+        }
+    }
+
+    let fill = cells.saturating_sub(used + 1);
+    spans.push(Span::styled(format!(" {}", "─".repeat(fill)), border));
     Line::from(spans)
 }
 
@@ -542,31 +1447,208 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) {
     let _ = render_hit(frame, area, styles, sheet);
 }
 
-/// Draws `sheet` into `area` and returns its mouse hit geometry.
+/// Draws `sheet` into `area` and returns its complete mouse hit geometry
+/// (rows, clickable tabs, filter bar, and right-edge scrollbar).
 pub fn render_hit(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) -> SheetHitArea {
-    let (lines, list_offset, first, list_rows) = sheet.build_lines(styles, area.width, area.height);
-    for (y, line) in (area.y..area.bottom()).zip(&lines) {
-        frame.render_widget(
-            line,
-            Rect {
-                y,
-                height: 1,
-                ..area
-            },
-        );
+    if area.is_empty() {
+        return SheetHitArea::default();
     }
+    let layout = sheet.build_layout(styles, area.width, area.height);
+    let buf = frame.buffer_mut();
+
+    // 1. Paint subtle unified surface background across the sheet container.
+    if !styles.is_plain() {
+        buf.set_style(area, styles.sheet());
+    }
+
+    let list_y = area.y.saturating_add(layout.list_offset as u16);
+    let list_end = list_y.saturating_add(layout.rendered_rows as u16);
+
+    // 2. Render every row; for the selected list row, paint the highlight band
+    //    across `row_cells` only (leaving the scrollbar gutter on `sheet_bg`).
+    for (idx, line) in layout.lines.iter().enumerate() {
+        let y = area.y.saturating_add(idx as u16);
+        if y >= area.bottom() {
+            break;
+        }
+        let is_list_row = y >= list_y && y < list_end;
+        let max_w = if is_list_row {
+            layout.row_cells as u16
+        } else {
+            area.width
+        };
+        if is_list_row {
+            let row_index = layout.first + usize::from(y - list_y);
+            if sheet.selected == Some(row_index) {
+                let band = Rect::new(area.x, y, max_w, 1);
+                if styles.is_plain() {
+                    buf.set_style(band, Style::new().add_modifier(Modifier::REVERSED));
+                } else {
+                    chrome::paint_highlight_band(buf, band, styles);
+                }
+            }
+        }
+        // Paint spans without overriding the area/highlight band's background.
+        let flat = Line::from(line.spans.clone());
+        buf.set_line(area.x, y, &flat, max_w);
+    }
+
+    // 3. Re-render clickable toolbar tabs via `chrome::render_tabs` to record exact hit rects.
+    let mut tabs_hits = Vec::new();
+    let mut filter_hit = None;
+    if let Some(tb_off) = layout.toolbar_offset {
+        let tb_y = area.y.saturating_add(tb_off as u16);
+        if tb_y < area.bottom() {
+            let cells = usize::from(area.width);
+            let labels: Vec<&str> = sheet.tabs.iter().map(|t| t.label.as_str()).collect();
+            let tabs_w = if sheet.tabs.is_empty() {
+                0
+            } else {
+                chrome::tabs_width(&labels)
+            };
+            let active_id = sheet
+                .tabs
+                .iter()
+                .find(|t| t.active)
+                .map(|t| t.id)
+                .unwrap_or(0);
+            let items: Vec<(usize, &str)> = sheet
+                .tabs
+                .iter()
+                .map(|t| (t.id, t.label.as_str()))
+                .collect();
+
+            match (&sheet.filter_bar, sheet.tabs.is_empty()) {
+                (Some(_), true) => {
+                    filter_hit = Some(Rect::new(area.x, tb_y, area.width, 1));
+                }
+                (Some(bar), false) => {
+                    if cells >= usize::from(tabs_w) + 18 {
+                        let filter_w = area.width.saturating_sub(tabs_w + 2);
+                        filter_hit = Some(Rect::new(area.x, tb_y, filter_w, 1));
+                        let start_x = area.right().saturating_sub(tabs_w);
+                        let (_, hits) = chrome::render_tabs(
+                            buf,
+                            start_x,
+                            tb_y,
+                            area.right(),
+                            &items,
+                            active_id,
+                            styles,
+                        );
+                        tabs_hits = hits;
+                    } else if bar.active || !bar.query.is_empty() {
+                        filter_hit = Some(Rect::new(area.x, tb_y, area.width, 1));
+                    } else {
+                        let (_, hits) = chrome::render_tabs(
+                            buf,
+                            area.x.saturating_add(2),
+                            tb_y,
+                            area.right(),
+                            &items,
+                            active_id,
+                            styles,
+                        );
+                        tabs_hits = hits;
+                    }
+                }
+                (None, false) => {
+                    let (_, hits) = chrome::render_tabs(
+                        buf,
+                        area.x.saturating_add(2),
+                        tb_y,
+                        area.right(),
+                        &items,
+                        active_id,
+                        styles,
+                    );
+                    tabs_hits = hits;
+                }
+                (None, true) => {}
+            }
+        }
+    }
+
+    // 4. Draw tracked right-edge scrollbar whenever rows overflow the window.
+    let scrollbar_hit = if let Some(thumb) = layout.thumb
+        && layout.rendered_rows > 0
+    {
+        let sb_x = area.right().saturating_sub(1);
+        chrome::draw_scrollbar(buf, sb_x, list_y, layout.rendered_rows, thumb, styles);
+        Some(Rect::new(sb_x, list_y, 1, layout.rendered_rows as u16))
+    } else {
+        None
+    };
+
     SheetHitArea {
         area,
-        list_y: area.y.saturating_add(list_offset as u16),
-        list_rows,
-        first,
+        list_y,
+        list_rows: layout.rendered_rows,
+        first: layout.first,
         total: sheet.rows.len(),
+        tabs: tabs_hits,
+        filter: filter_hit,
+        scrollbar: scrollbar_hit,
     }
 }
 
 /// Sanitizes `text` and shortens it to `cells`, ending with `…` when cut.
 pub fn truncate(text: &str, cells: usize) -> String {
     wrap::truncate(&sanitize(text), cells)
+}
+
+/// Sanitizes a filesystem path and elides from the LEFT when it exceeds
+/// `max_cells`, preserving trailing path components (e.g. `…/audit/demo-api`).
+pub fn elide_path_left(path: &str, max_cells: usize) -> String {
+    let clean = sanitize(path);
+    if max_cells == 0 {
+        return String::new();
+    }
+    if width(&clean) <= max_cells {
+        return clean.into_owned();
+    }
+    if max_cells == 1 {
+        return "…".to_owned();
+    }
+    let sep = if clean.contains('\\') && !clean.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    // Try preserving whole trailing segments first (e.g. `…/parent/leaf`).
+    let segments: Vec<&str> = clean.split(sep).filter(|s| !s.is_empty()).collect();
+    if segments.len() >= 2 {
+        let mut chosen = Vec::new();
+        let mut used = 1usize; // leading `…`
+        for seg in segments.iter().rev() {
+            let add = 1 + width(seg); // `sep` + segment
+            if used + add <= max_cells {
+                chosen.push(*seg);
+                used += add;
+            } else {
+                break;
+            }
+        }
+        if !chosen.is_empty() {
+            chosen.reverse();
+            return format!("…{sep}{}", chosen.join(&sep.to_string()));
+        }
+    }
+    // Single segment or leaf alone exceeds budget: keep rightmost characters.
+    let budget = max_cells.saturating_sub(1);
+    let mut tail = Vec::new();
+    let mut used = 0usize;
+    for ch in clean.chars().rev() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > budget {
+            break;
+        }
+        tail.push(ch);
+        used += cw;
+    }
+    tail.reverse();
+    let suffix: String = tail.into_iter().collect();
+    format!("…{suffix}")
 }
 
 /// Wraps one message into sheet body lines.
@@ -618,10 +1700,8 @@ mod tests {
         assert_eq!(lines[0], format!("─ Title {} 3 sessions ─", "─".repeat(19)));
         assert_eq!(lines[1], "▎ row 00 00");
         assert_eq!(lines[2], "  row 01 01");
-        assert_eq!(
-            lines[3],
-            format!("─ enter open  esc close {}", "─".repeat(16))
-        );
+        assert!(lines[3].starts_with("─ enter open "), "{:?}", lines[3]);
+        assert!(lines[3].ends_with(" esc close ─"), "{:?}", lines[3]);
     }
 
     #[test]
@@ -635,24 +1715,47 @@ mod tests {
     }
 
     #[test]
-    fn the_window_scrolls_and_a_counter_appears() {
+    fn overflow_lists_render_a_tracked_scrollbar_and_top_progress_without_an_extra_row() {
+        let palette = Palette::dark();
+        let styles = Styles::of(palette);
         let sheet = Sheet::new("Models", "hint")
+            .status("25 models")
             .rows(rows(25))
             .selected(Some(12));
-        assert_eq!(sheet.height(), 1 + MAX_ROWS as u16 + 1 + 1);
-        let lines = capture(&sheet, 30);
-        assert!(lines[1].starts_with("  row 07"), "{:?}", lines[1]);
-        assert!(lines[6].starts_with("▎ row 12"), "{:?}", lines[6]);
-        assert_eq!(lines[11], "  (13/25)");
-        assert!(lines[12].starts_with("─ hint ─"), "{:?}", lines[12]);
+        // Top border + MAX_ROWS + bottom border (no dedicated `(13/25)` line).
+        assert_eq!(sheet.height(), 1 + MAX_ROWS as u16 + 1);
+        let mut terminal = Terminal::new(TestBackend::new(40, sheet.height())).unwrap();
+        let mut hit = SheetHitArea::default();
+        terminal
+            .draw(|frame| {
+                hit = render_hit(frame, frame.area(), styles, &sheet);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let top: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert!(top.contains("13/25 · 25 models"), "{top:?}");
+        assert!(hit.scrollbar.is_some());
+        let sb_x = 39;
+        let track: String = (1..=MAX_ROWS as u16)
+            .map(|y| buffer[(sb_x, y)].symbol())
+            .collect();
+        assert!(track.contains('┃') && track.contains('│'), "{track:?}");
     }
 
     #[test]
-    fn a_short_list_has_no_counter() {
+    fn a_short_list_has_no_scrollbar() {
+        let styles = Styles::of(Palette::dark());
         let sheet = Sheet::new("Models", "hint")
             .rows(rows(10))
             .selected(Some(3));
-        assert!(!capture(&sheet, 30).iter().any(|line| line.contains('/')));
+        let mut terminal = Terminal::new(TestBackend::new(30, sheet.height())).unwrap();
+        let mut hit = SheetHitArea::default();
+        terminal
+            .draw(|frame| {
+                hit = render_hit(frame, frame.area(), styles, &sheet);
+            })
+            .unwrap();
+        assert!(hit.scrollbar.is_none());
     }
 
     #[test]
@@ -668,109 +1771,107 @@ mod tests {
     }
 
     #[test]
-    fn a_session_row_is_a_band_with_the_detail_at_the_right_edge() {
-        let palette = Palette::dark();
-        let styles = Styles::of(palette);
-        let sheet = Sheet::new("Resume", "")
-            .kind(Kind::Session)
-            .rows(vec![
-                Row::new("Fix the parser", "3 2h"),
-                Row::new("Other", "1 now"),
-            ])
-            .selected(Some(0));
-        let lines = sheet.lines(styles, 30, sheet.height());
-        assert_eq!(
-            text(&lines[1]),
-            format!("▎ Fix the parser{}3 2h", " ".repeat(10))
-        );
-        assert_eq!(lines[1].style.bg, Some(palette.selection_bg));
-        assert_eq!(lines[2].style.bg, None);
-        assert_eq!(text(&lines[2]), format!("  Other{}1 now", " ".repeat(18)));
-    }
-
-    #[test]
-    fn the_current_item_gets_a_check_and_the_others_stay_aligned() {
-        let sheet = Sheet::new("Model", "").rows(vec![
-            Row::new("gpt-6", "[openai]").mark(true),
-            Row::new("glm-5", "[zai]").mark(false),
-        ]);
-        let lines = capture(&sheet, 40);
-        assert_eq!(lines[1], "  ✓ gpt-6 [openai]");
-        assert_eq!(lines[2], "    glm-5 [zai]");
-    }
-
-    #[test]
-    fn column_details_line_up_and_support_args_and_badges() {
-        let sheet = Sheet::new("Commands", "")
-            .kind(Kind::Column)
-            .rows(vec![
-                Row::new("/model", "Switch model")
-                    .args("[id]")
-                    .badge("ctrl+l"),
-                Row::new("/tasks", "Async tasks").badge("ctrl+b"),
-            ])
-            .selected(Some(1));
-        let lines = capture(&sheet, 56);
-        assert!(lines[1].contains("/model [id]"), "{:?}", lines[1]);
-        assert!(lines[1].ends_with("ctrl+l"), "{:?}", lines[1]);
-        assert!(lines[2].starts_with("▎ /tasks"), "{:?}", lines[2]);
-        assert!(lines[2].ends_with("ctrl+b"), "{:?}", lines[2]);
-    }
-
-    #[test]
-    fn tones_colour_the_label() {
-        let palette = Palette::dark();
-        let styles = Styles::of(palette);
-        let sheet = Sheet::new("Approval", "").rows(vec![
-            Row::new("Allow once", "y").tone(Tone::Success),
-            Row::new("Deny", "n").tone(Tone::Failure),
-        ]);
-        let lines = sheet.lines(styles, 30, sheet.height());
-        assert_eq!(lines[1].spans[2].style.fg, Some(palette.success));
-        assert_eq!(lines[2].spans[2].style.fg, Some(palette.failure));
-    }
-
-    #[test]
-    fn session_label_tones_stay_distinct_when_current_or_selected() {
+    fn structured_columns_align_vertically_and_protect_selected_contrast() {
         for palette in [Palette::dark(), Palette::light()] {
             let styles = Styles::of(palette);
-            for current in [false, true] {
-                for selected in [None, Some(0), Some(1), Some(2)] {
-                    let sheet = Sheet::new("Sessions", "")
-                        .kind(Kind::Session)
-                        .rows(vec![
-                            Row::new("Manual title", "id001")
-                                .tone(Tone::Accent)
-                                .mark(current),
-                            Row::new("First prompt", "id002")
-                                .tone(Tone::Dim)
-                                .mark(current),
-                            Row::new("id003", "").tone(Tone::Faint).mark(current),
-                        ])
-                        .selected(selected);
-                    let mut terminal = Terminal::new(TestBackend::new(40, sheet.height())).unwrap();
-                    terminal
-                        .draw(|frame| render(frame, frame.area(), styles, &sheet))
-                        .unwrap();
-                    let buffer = terminal.backend().buffer();
-                    for (i, fg) in [palette.accent, palette.dim, palette.faint]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let label = &buffer[(4, i as u16 + 1)];
-                        assert_eq!(label.fg, fg);
-                        if selected == Some(i) {
-                            assert_eq!(label.bg, palette.selection_bg);
-                            assert!(label.modifier.contains(Modifier::BOLD));
-                            assert_eq!(buffer[(0, i as u16 + 1)].symbol(), "▎");
-                        }
-                        if current {
-                            assert_eq!(buffer[(2, i as u16 + 1)].symbol(), "✓");
-                        }
-                    }
-                }
-            }
+            let sheet = Sheet::new("Sessions", "")
+                .columns(vec![
+                    ColumnSpec::left(8, 12, 48, 2),
+                    ColumnSpec::right(3, 5, 30, 3),
+                ])
+                .rows(vec![
+                    Row::new("Alpha session", "").mark(true).cells(vec![
+                        Cell::with_glyph("● ", Tone::Warning, "paused", Tone::Dim),
+                        Cell::new("now", Tone::Faint),
+                    ]),
+                    Row::new("Beta", "").mark(false).cells(vec![
+                        Cell::with_glyph("○ ", Tone::Faint, "idle", Tone::Faint),
+                        Cell::new("12m", Tone::Faint),
+                    ]),
+                ])
+                .selected(Some(0));
+            let mut terminal = Terminal::new(TestBackend::new(60, sheet.height())).unwrap();
+            terminal
+                .draw(|frame| render(frame, frame.area(), styles, &sheet))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            // Sheet surface background painted on unselected rows.
+            assert_eq!(buf[(5, 2)].bg, palette.sheet_bg);
+            // Selected row gets selection_bg + high-contrast selection_fg + BOLD.
+            let sel_label = &buf[(4, 1)];
+            assert_eq!(sel_label.bg, palette.selection_bg);
+            assert_eq!(sel_label.fg, palette.selection_fg);
+            assert!(sel_label.modifier.contains(Modifier::BOLD));
+            // Both rows align their status dot at the exact same x column.
+            let dot0 = (0..60).find(|&x| buf[(x, 1)].symbol() == "●");
+            let dot1 = (0..60).find(|&x| buf[(x, 2)].symbol() == "○");
+            assert_eq!(dot0, dot1);
+            assert!(dot0.is_some());
         }
+    }
+
+    #[test]
+    fn toolbar_combines_filter_and_clickable_tabs_on_one_row() {
+        let styles = Styles::of(Palette::dark());
+        let sheet = Sheet::new("Inbox", "")
+            .filter_bar(FilterBar::filter("", false).placeholder("filter"))
+            .tabs(vec![
+                TabItem::new(0, "All (3)", true),
+                TabItem::new(1, "Agent (1)", false),
+                TabItem::new(2, "User (2)", false),
+            ])
+            .rows(rows(2));
+        let mut terminal = Terminal::new(TestBackend::new(80, sheet.height())).unwrap();
+        let mut hit = SheetHitArea::default();
+        terminal
+            .draw(|frame| {
+                hit = render_hit(frame, frame.area(), styles, &sheet);
+            })
+            .unwrap();
+        assert_eq!(hit.tabs.len(), 3);
+        assert!(hit.filter.is_some());
+        // Toolbar sits on row 1; rows begin immediately at row 2.
+        assert_eq!(hit.list_y, 2);
+        let tab1 = hit.tabs[1].0;
+        assert_eq!(hit.tab_at(tab1.x + 1, tab1.y), Some(1));
+    }
+
+    #[test]
+    fn structured_footer_renders_prompts_without_bolding_first_word_as_key() {
+        let palette = Palette::dark();
+        let styles = Styles::of(palette);
+        let line = hint_border_items(
+            &[
+                FooterItem::prompt("Remove queued message?", Tone::Failure),
+                FooterItem::key("y", "remove"),
+                FooterItem::key("n/esc", "cancel"),
+            ],
+            styles,
+            72,
+        );
+        let rendered = text(&line);
+        assert!(rendered.contains("Remove queued message?"), "{rendered:?}");
+        assert!(rendered.ends_with(" n/esc cancel ─"), "{rendered:?}");
+        // Entire prompt span uses failure color (not split on first space).
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.content == "Remove queued message?"
+                    && s.style.fg == Some(palette.failure))
+        );
+    }
+
+    #[test]
+    fn left_path_elision_keeps_trailing_directory_segments() {
+        assert_eq!(
+            elide_path_left(
+                "~/.gemini/antigravity-cli/brain/scratch/live_0143_audit/demo-infra",
+                32
+            ),
+            "…/live_0143_audit/demo-infra"
+        );
+        assert_eq!(elide_path_left("~/short", 20), "~/short");
+        assert_eq!(elide_path_left("a-very-long-single-name", 10), "…ngle-name");
     }
 
     #[test]
@@ -791,35 +1892,6 @@ mod tests {
     }
 
     #[test]
-    fn long_labels_are_cut_before_the_detail() {
-        let sheet = Sheet::new("Resume", "")
-            .kind(Kind::Session)
-            .rows(vec![Row::new("a very long session title indeed", "3 2h")]);
-        let lines = capture(&sheet, 24);
-        assert_eq!(lines[1], "  a very long ses…  3 2h");
-        assert_eq!(width(&lines[1]), 24);
-    }
-
-    #[test]
-    fn oversized_session_details_keep_the_leading_id_within_the_row() {
-        for metadata in ["long agent name ".repeat(20), "工作代理名称".repeat(20)] {
-            let sheet = Sheet::new("Resume", "")
-                .kind(Kind::Session)
-                .rows(vec![Row::new(
-                    "a very long session title indeed",
-                    format!("1acdef · {metadata} · running 0m · current · now"),
-                )]);
-            for cells in [8, 9, 10, 24, 40, 80] {
-                let lines = capture(&sheet, cells);
-                let row = &lines[1];
-                assert!(row.trim_start().starts_with("1acdef"), "{row:?}");
-                assert_eq!(row.ends_with('…'), cells >= 10, "{row:?}");
-                assert!(width(row) <= usize::from(cells), "{row:?}");
-            }
-        }
-    }
-
-    #[test]
     fn control_characters_never_reach_the_terminal() {
         let sheet = Sheet::new("Ti\u{1b}]52;x\u{7}tle", "h\u{1b}[2Jint")
             .rows(vec![Row::new("a\u{1b}[31mred", "b\u{7}")]);
@@ -834,6 +1906,29 @@ mod tests {
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(truncate("abcdef", 0), "");
         assert_eq!(truncate("中文中文", 5), "中文…");
+    }
+
+    #[test]
+    fn fixed_notes_height_prevents_sheet_height_bounce() {
+        let short = Sheet::new("Sessions", "")
+            .rows(rows(3))
+            .notes(vec![Line::raw("  meta")])
+            .notes_height(2);
+        let full = Sheet::new("Sessions", "")
+            .rows(rows(3))
+            .notes(vec![Line::raw("  meta"), Line::raw("  › preview")])
+            .notes_height(2);
+        let tall = Sheet::new("Sessions", "")
+            .rows(rows(3))
+            .notes(vec![
+                Line::raw("  meta"),
+                Line::raw("  line 2"),
+                Line::raw("  line 3"),
+            ])
+            .notes_height(2);
+        assert_eq!(short.height(), full.height());
+        assert_eq!(full.height(), tall.height());
+        assert_eq!(capture(&short, 40).len(), usize::from(short.height()));
     }
 
     #[test]

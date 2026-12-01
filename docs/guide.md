@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.14.3` · **Updated**: `2026-12-01`
+> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -158,7 +158,7 @@ queues a follow-up (`↳ next turn`).
 
 | Key | Action |
 |---|---|
-| `Enter` | Send `Steer` (`next-step`), run slash command, or resume a paused Session when empty |
+| `Enter` | Send `Steer` (`next-step`) or run a slash command (blank Enter never auto-resumes a paused Session; use `/continue`) |
 | `Alt+Enter`, `Ctrl+Enter` | Send `FollowUp` (`next-turn`) |
 | `Shift+Enter`, `Ctrl+J` | Insert newline |
 | `Esc` | Close view/sheet → clear selection → back to parent from child → interrupt active Turn (queue kept) → clear idle draft (`Ctrl+Z` restores) |
@@ -202,10 +202,16 @@ queues a follow-up (`↳ next turn`).
 
 ## Pickers, views & interactions
 
-- **Bottom sheets** (`Ctrl+R`, `Ctrl+L`, `/agents`, `/reasoning`, `F8`, approvals,
-  confirmations): unified `/ ` filter (`Ctrl+U` clears; supports terminal paste),
-  `▎ ✓` selection & current-item markers, single-click highlight / double-click
-  confirm, `y`-only destructive confirmations.
+- **Unified bottom sheets** (`Ctrl+R` Sessions, `Ctrl+L` Models, `/agents`,
+  `/reasoning`, `/workspace`, `/inbox`, `/tree`, `F8`, `Find`, approvals,
+  confirmations, and floating `/` / `@` completion popups): shared
+  `ui::panel::Sheet` surface with aligned responsive columns, unified single-row
+  `/ ` filter + clickable scope tabs (`Tab` or click; `Sessions` shows
+  multi-workspace tabs, `Inbox` shows scope tabs, `/tree` shows view tabs),
+  `▎ ✓` selection & current-item markers, tracked right-edge scrollbars (wheel,
+  click, drag), fixed preview heights (`Sessions` 2 lines, `Inbox` 3 lines,
+  `Agents` locked per list) preventing height bounce during `↑`/`↓`, single-click
+  highlight / double-click confirm, and `y`-only destructive confirmations.
 - **Read-only full-screen views** (`/usage`, `/diff`, `F1` Help, `/context`,
   `/session`, `/remote`, `/error`): expand across the full height above the
   footer (hiding the inactive composer), sharing the `← Title` top bar, subtle
@@ -231,14 +237,27 @@ queues a follow-up (`↳ next turn`).
   refreshes, `Ctrl+Y`/`c` copies. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
 - **Interactive `Ctrl+B` / `/tasks` workspace**: searchable two-pane split
-  (`≥96` cols) or toggleable list ↔ child conversation (`<96` cols), ordered by
-  urgency (`needs input` → `running` → `failed` → completed), showing each task's
-  `Agent` and `Role` plus multi-word AND and `agent:`/`a:`, `role:`/`r:`,
+  (`≥96` cols; adaptive `38..=46` left pane with 3-line cards showing full task
+  name + elapsed time, `Agent/Role · #short_id · source`, and live status
+  including `paused (parent)` / `compacting` · tool rounds · inbox badges) or toggleable list ↔
+  child conversation (`<96` cols), ordered by urgency (`needs input` → `running`
+  → `failed` → completed), with multi-word AND and `agent:`/`a:`, `role:`/`r:`,
   `status:`/`s:` prefix filters. Press `Ctrl+I` (or click the Detail `Inbox` row)
   to inspect that task's pending queue in the unified bottom `Inbox` sheet (`Esc`
   returns to Tasks), or use the isolated bottom composer to `Steer`/`FollowUp`
-  directly (`Ctrl+X` stops child Turn, `Ctrl+E` opens full child Session,
-  `Ctrl+G` jumps to origin, `Ctrl+Y` copies result).
+  directly or run child-scoped `/` commands (`/pause`, `/continue`, `/cancel`,
+  `/compact`, `/model`, `/reasoning`, `/search`, `/approval`, `/inbox`,
+  `/rename`, `/copy`, `/export`, `/open`, `/theme`, `/help`, `/error`) with the
+  floating `ui::panel::Sheet` autocomplete popup (`Ctrl+X` stops child Turn,
+  `Ctrl+E` opens full child Session, `Ctrl+G` jumps to origin, `Ctrl+Y` copies
+  result).
+- **Usage telemetry (`/usage [overall]`)**: full-screen `Session` and
+  Host-backed `Overall` tabs (`Tab` switches tabs). On the `Session` tab, `Main`
+  is shown by default; whenever delegated subagents exist (live, persistent, or
+  reclaimed `memory` tasks), a pinned clickable `Agent` switcher strip appears
+  above the body (`[Main]  <subagent-1>  ...  All (+N)`) using the exact same
+  `Session` layout for every target (`←`/`→`, `[`/`]`, `0` Main, `1`–`9`
+  subagents, `a` combined `All (+N)`, or click).
 - **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
   filters; `e` removes a User message from Host and loads it into the bottom
@@ -260,15 +279,15 @@ queues a follow-up (`↳ next turn`).
 | `/new [path]`, `/sessions`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), open, inspect, set default, or rename Sessions |
 | `/workspace [path\|clear]` | Open the interactive workspace switcher sheet (also clickable on footer `◆ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
-| `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace (`Ctrl+I` opens selected task's Inbox) |
+| `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace (3-line cards, child-scoped `/` commands + autocomplete, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
-| `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary, or resume (`Esc` cancels Turn while preserving queued inputs; blank Enter never auto-resumes) |
+| `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (`Esc` cancels Turn while preserving queued inputs; blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
 | `/model [ref]`, `/reasoning [level]` | Switch Session model or reasoning preference (omit arg for picker) |
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
 | `/compact`, `/context` | Trigger manual compaction or inspect native history/compaction facts |
-| `/usage [overall]` | Open full-screen `Session` & Host-backed `Overall` telemetry and heatmap view (`Tab`/`←`/`→`, `1`–`5`/`t`, `m`, `k`, `d`, `Enter`, `r`, `c`) |
+| `/usage [overall]` | Open full-screen `Session` (`Main`/subagent/`All (+N)` switcher via `←`/`→`, `[`/`]`, `0`–`9`, `a`, click) & Host-backed `Overall` telemetry and heatmap view (`Tab`, `1`–`5`/`t`, `m`, `k`, `d`, `Enter`, `r`, `c`) |
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |
 | `/theme [dark\|light]`, `/reload` | Switch/save theme (`F4`) or reload bound Host config directory |

@@ -1,5 +1,5 @@
 
- ╭─ minicore-tui 0.14.3 ────────────────────────────────────────────────────╮
+ ╭─ minicore-tui 0.14.7 ────────────────────────────────────────────────────╮
  │ /work/minicore-tui                                                       │
  │ f1 keys and commands · / commands · @ files                              │
  ╰──────────────────────────────────────────────────────────────────────────╯
@@ -8,11 +8,11 @@
 
 
 
- ─ Select Agent ────────────────────────────────────────────────────────────── 2 agents ─
+ ─ Agents ──────────────────────────────────────────────────────────────────── 2 agents ─
    / type to filter…
- ▎ ✓ Coder                                                    active · memory · 1 session
-     Reviewer                                               stopped · memory · 0 sessions
-
-   Agent 00000000000000000001 · default session none
- ─ enter select  ctrl+d delete  esc close ───────────────────────────────────────────────
+ ▎ ✓ Coder                                                          ● active    1 session
+     Reviewer                                                       ○ stopped  0 sessions
+   ────────────────────────────────────────────────────────────────────────────────────
+   Storage memory · id 000000
+ ─ enter select  ctrl+d delete ────────────────────────────────────────────── esc close ─
  ◆ minicore-tui · gpt-6-luna/max · ask · Cache the parser

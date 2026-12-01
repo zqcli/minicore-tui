@@ -1,7 +1,7 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
@@ -39,8 +39,8 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | `src/app/commands.rs`, `picker.rs`, `overlay.rs`, `diff.rs`, `tree.rs`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
 | `src/app/agent_cards.rs`, `src/transcript/agent_card.rs`, `src/ui/agent_cards.rs`, `src/ui/delegated.rs` | Native delegation observation, bounded child previews and original-startup card rendering |
 | `src/history.rs`, `src/transcript/` (`block.rs`, `layout.rs`, `tool_call.rs`, `history.rs`) | Native history pagination/export, positioned blocks, tool cards, revisions and layout caching |
-| `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage.rs`, `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall snapshots, per-session rollups and cached `/usage` view |
-| `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `status.rs`, `panel.rs`, `rails.rs`, `sheets.rs`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, overlays and pickers |
+| `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage.rs`, `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall & scoped delegation (`root_session`/`session`) snapshots, per-session/subagent rollups and cached `/usage` view |
+| `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `status.rs`, `panel.rs`, `rails.rs`, `sheets.rs`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and main/Tasks `/` & `@` popups) |
 | `src/ui/` (`transcript.rs`, `blocks/` (`mod.rs`, `tool.rs`), `composer.rs`, `markdown.rs`, `markdown/stream.rs`) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
 | `src/ui/views/` (`help.rs`, `diff.rs`, `tree.rs`, `context.rs`, `tasks.rs`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & adaptive sheets (`/help`, `/diff`, `/tree`, `/context`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
 | `src/terminal.rs`, `src/terminal/` (`input.rs`, `windows_frames.rs`) | Raw-mode restoration, platform key/paste decoding and Windows frame batching |
@@ -296,10 +296,23 @@ percentage. `Persisted`, `Pending`, `Failed` and `NotApplicable` are different
 save states. A creation/control/reload receipt in progress is not a success
 notification.
 
-Pause/resume affect scheduling; load/unload affect residency; close is a
-lifecycle transition. Esc cancels its captured Turn with `keep_inbox: true`.
-It does not implicitly pause the Session or erase queued input. Approval allows
-one call or denies it; native Session policy changes use `/approval`.
+Pause/resume affect scheduling; Host cascades `PauseReason::ParentPaused` to
+delegated descendants when a parent pauses and clears `ParentPaused` on parent
+resume while preserving explicit child pauses (TUI projects `paused (parent)`
+distinctly in Tasks, dispatch cards and `/sessions`). Load/unload affect
+residency; close is a lifecycle transition. Esc cancels its captured Turn with
+`keep_inbox: true`. It does not implicitly pause the Session or erase queued
+input. Approval allows one call or denies it; native Session policy changes use
+`/approval`.
+
+In `Ctrl+B` Async Tasks, the isolated child composer parses child-scoped `/`
+commands targeting the inspected child's real `SessionRef` and epoch directly
+(with floating `ui::panel::Sheet` completion above the composer) rather than
+forwarding slash text to the child model. On `/usage`'s `Session` tab, the
+frontend defaults to `Main` and queries Host's native `usage.query` with
+`root_session` / `session` filters to discover and switch between live,
+persistent and reclaimed `memory` subagents or combined `All (+N)` totals using
+the same `Session` layout.
 
 ## Conversation branch views
 

@@ -1,7 +1,7 @@
 //! Dispatch cards and fallback task summaries; child transcripts use the shared viewport.
 
 use minicore_host_core::InteractionRequestData;
-use minicore_host_protocol::{Scheduling, TurnOutcome, TurnPhase, TurnState};
+use minicore_host_protocol::{PauseReason, Scheduling, TurnOutcome, TurnPhase, TurnState};
 use ratatui::text::{Line, Span};
 
 use super::{
@@ -474,7 +474,25 @@ pub(crate) fn status(card: &AgentCard) -> String {
             .into();
         }
         if state.data.scheduling == Scheduling::Paused {
-            return "paused".into();
+            return if state
+                .data
+                .pause_reasons
+                .contains(&PauseReason::ParentPaused)
+                && !state.data.pause_reasons.contains(&PauseReason::Explicit)
+            {
+                "paused (parent)"
+            } else {
+                "paused"
+            }
+            .into();
+        }
+        if state
+            .data
+            .compaction
+            .as_ref()
+            .is_some_and(|activity| !activity.state.finished())
+        {
+            return "compacting".into();
         }
         if state.data.preparing {
             return "preparing".into();

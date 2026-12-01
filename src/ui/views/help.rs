@@ -198,7 +198,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Navigation & Views",
         keys: "usage: /usage [overall]",
-        action: "full-screen usage & activity view; tab/←/→ switch tab · 1-5/t range · m metric · k models/keys/sessions · d tasks · enter open session · r refresh · c copy · ↑/↓ scroll · esc/q back",
+        action: "full-screen usage & activity view; tab switch Session/Overall · Session agents: ←/→, [/], 0-9, a · Overall: 1-5/t range, m metric, k models/keys/sessions, d tasks, enter open · r refresh · c copy · ↑/↓ scroll · esc/q back",
     },
     KeyRow {
         category: "Navigation & Views",
@@ -238,7 +238,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "ctrl+b, /tasks",
-        action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message child, ctrl+e full view, ctrl+g goto, ctrl+y copy",
+        action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message or run child /commands, ctrl+i inbox, ctrl+e full view, ctrl+g goto, ctrl+y copy",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",

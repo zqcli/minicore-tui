@@ -24,9 +24,27 @@ impl App {
                 _ => false,
             };
         }
+        // Dragging or releasing a sheet's right-edge scrollbar updates selection smoothly.
+        if self.sheet_scrollbar_dragging {
+            match mouse.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    if let Some(index) = self.sheet_hit.scrollbar_index_at(cell.1) {
+                        self.select_sheet_index(index);
+                    }
+                    return true;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.sheet_scrollbar_dragging = false;
+                    return true;
+                }
+                _ => {
+                    self.sheet_scrollbar_dragging = false;
+                }
+            }
+        }
         // Single-click selects and double-click confirms on any bottom sheet
-        // (Sessions, Models, Agents, Reasoning, Approval, Unconfirmed) and on
-        // the floating `/` command and `@` file semi-popups.
+        // (Sessions, Models, Agents, Reasoning, Approval, Unconfirmed, Inbox,
+        // Workspace) and on the floating `/` command and `@` file semi-popups.
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             && self.sheet_hit.contains(cell.0, cell.1)
         {
@@ -626,10 +644,100 @@ impl App {
         }
     }
 
+    fn select_sheet_index(&mut self, index: usize) -> bool {
+        if self.task_palette_open() {
+            self.task_inspector.slash_selected = index;
+            return true;
+        }
+        match &mut self.overlay {
+            Overlay::Palette { selected }
+            | Overlay::Files { selected, .. }
+            | Overlay::Workspace { selected, .. }
+            | Overlay::Sessions { selected, .. }
+            | Overlay::Models { selected, .. }
+            | Overlay::Agents { selected, .. }
+            | Overlay::AgentDelete { selected, .. }
+            | Overlay::Reasoning { selected }
+            | Overlay::Inbox { selected, .. }
+            | Overlay::Unconfirmed { selected, .. } => {
+                *selected = index;
+                true
+            }
+            Overlay::None => {
+                if let Some(session) = self.resident.current_mut()
+                    && let Some(interaction) = session.interaction.as_mut()
+                    && !interaction.submitted
+                {
+                    let last = interaction.options().len().saturating_sub(1);
+                    interaction.selected = index.min(last);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Handles left clicks on any bottom sheet or floating `/` / `@` completion
-    /// popup: single-click highlights a row; double-clicking the same row
-    /// confirms/runs it (preventing accidental switches during long tasks).
+    /// popup: toolbar tab switches, filter focus, right-edge scrollbar scrub,
+    /// and single-click select / double-click confirm on rows.
     fn click_sheet(&mut self, (column, row): (u16, u16)) -> bool {
+        if self.sheet_hit.in_scrollbar(column, row) {
+            self.sheet_click = None;
+            self.sheet_scrollbar_dragging = true;
+            if let Some(index) = self.sheet_hit.scrollbar_index_at(row) {
+                self.select_sheet_index(index);
+            }
+            return true;
+        }
+        if let Some(tab_id) = self.sheet_hit.tab_at(column, row) {
+            self.sheet_click = None;
+            match &mut self.overlay {
+                Overlay::Sessions {
+                    scope, selected, ..
+                } => {
+                    *scope = if tab_id == 0 {
+                        super::overlay::SessionScope::All
+                    } else {
+                        super::overlay::SessionScope::Workspace
+                    };
+                    *selected = 0;
+                }
+                Overlay::Inbox { target_scope, .. } => {
+                    let scope_clone = target_scope.clone();
+                    let all = super::inbox::collect_items(self, scope_clone.as_ref());
+                    let tabs = super::inbox::tabs_for(&all, scope_clone.as_ref());
+                    if let Some((next_tab, _, _)) = tabs.into_iter().nth(tab_id)
+                        && let Overlay::Inbox {
+                            tab,
+                            selected,
+                            confirm_delete,
+                            ..
+                        } = &mut self.overlay
+                    {
+                        *tab = next_tab;
+                        *selected = 0;
+                        *confirm_delete = None;
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if self.sheet_hit.in_filter(column, row) {
+            self.sheet_click = None;
+            if let Overlay::Inbox {
+                filtering,
+                confirm_delete,
+                ..
+            } = &mut self.overlay
+            {
+                *filtering = true;
+                *confirm_delete = None;
+            }
+            return true;
+        }
+
         let Some(index) = self.sheet_hit.row_at(column, row) else {
             self.sheet_click = None;
             return true;
@@ -640,27 +748,8 @@ impl App {
             .is_some_and(|(prev, at)| prev == index && now - at <= DOUBLE_CLICK);
         self.sheet_click = if confirmed { None } else { Some((index, now)) };
 
-        match &mut self.overlay {
-            Overlay::Palette { selected }
-            | Overlay::Files { selected, .. }
-            | Overlay::Workspace { selected, .. }
-            | Overlay::Sessions { selected, .. }
-            | Overlay::Models { selected, .. }
-            | Overlay::Agents { selected, .. }
-            | Overlay::AgentDelete { selected, .. }
-            | Overlay::Reasoning { selected }
-            | Overlay::Inbox { selected, .. } => *selected = index,
-            Overlay::Unconfirmed { selected, .. } => *selected = index,
-            Overlay::None => {
-                if let Some(session) = self.resident.current_mut()
-                    && let Some(interaction) = session.interaction.as_mut()
-                    && !interaction.submitted
-                {
-                    let last = interaction.options().len().saturating_sub(1);
-                    interaction.selected = index.min(last);
-                }
-            }
-            _ => return true,
+        if !self.select_sheet_index(index) {
+            return true;
         }
 
         if !confirmed {
@@ -671,6 +760,12 @@ impl App {
                 if let Some(action) = self.accept_completion() {
                     self.on_action(action);
                 }
+            }
+            Overlay::Delegations {
+                focus: super::overlay::TaskFocus::Composer,
+                ..
+            } if self.task_palette_open() => {
+                self.accept_task_completion(true);
             }
             Overlay::Workspace { .. } => self.accept_workspace(),
             Overlay::Sessions { .. }

@@ -14,6 +14,14 @@ use crate::ui::sheets;
 use minicore_host_core::{AgentSummary, ModelDescription, SessionSummary};
 use minicore_host_protocol::{AgentId, SessionId, SessionRef};
 
+/// Scope filter tab inside the `/sessions` (`Ctrl+R`) bottom sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionScope {
+    #[default]
+    All,
+    Workspace,
+}
+
 /// Active keyboard focus inside the `Ctrl+B` Async Tasks Inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskFocus {
@@ -46,6 +54,8 @@ pub enum Overlay {
         selected: usize,
         /// Display order, fixed when the picker opens.
         rows: Vec<SessionRef>,
+        /// Workspace filter tab (`All` vs current workspace when multiple exist).
+        scope: SessionScope,
         /// The new title being typed for the selected session.
         renaming: Option<(SessionRef, String)>,
     },
@@ -410,6 +420,130 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
+    pub fn is_paused(&self, app: &App) -> bool {
+        self.pause_label(app).is_some()
+    }
+
+    pub fn is_compacting(&self, app: &App) -> bool {
+        let Self::Agent(card) = self else {
+            return false;
+        };
+        if let Some(session) = app.resident.find(&card.key.child) {
+            return session.compacting();
+        }
+        card.state.as_ref().is_some_and(|state| {
+            state
+                .data
+                .compaction
+                .as_ref()
+                .is_some_and(|activity| !activity.state.finished())
+        })
+    }
+
+    pub fn pause_label(&self, app: &App) -> Option<&'static str> {
+        let Self::Agent(card) = self else {
+            return None;
+        };
+        let state = app
+            .resident
+            .find(&card.key.child)
+            .map(|session| &session.state)
+            .or(card.state.as_ref())?;
+        if state.data.scheduling != minicore_host_protocol::Scheduling::Paused {
+            return None;
+        }
+        Some(
+            if state
+                .data
+                .pause_reasons
+                .contains(&minicore_host_protocol::PauseReason::ParentPaused)
+                && !state
+                    .data
+                    .pause_reasons
+                    .contains(&minicore_host_protocol::PauseReason::Explicit)
+            {
+                "paused (parent)"
+            } else {
+                "paused"
+            },
+        )
+    }
+
+    /// Concise owner/identity metadata for row 2 of the 3-line Tasks card.
+    pub fn meta_line(
+        &self,
+        app: &App,
+        root: Option<&SessionRef>,
+        names: &HashMap<String, String>,
+    ) -> String {
+        let mut parts = Vec::new();
+        if self.kind_label() != "agent" {
+            parts.push(format!("[{}]", self.kind_label()));
+        }
+        let agent = self.agent_name(app);
+        let role = self.role_name(app);
+        match (agent.as_deref(), role.as_deref()) {
+            (Some(a), Some(r)) if !a.eq_ignore_ascii_case(r) => parts.push(format!("{a}/{r}")),
+            (Some(a), _) => parts.push(a.to_owned()),
+            (None, Some(r)) => parts.push(r.to_owned()),
+            (None, None) => {}
+        }
+        parts.push(format!("#{}", self.short_id()));
+        if let Some(by) = self.dispatched_by(root, names) {
+            parts.push(by);
+        }
+        parts.join(" · ")
+    }
+
+    /// Concise live status / tool rounds / inbox indicator for row 3 of the 3-line Tasks card.
+    pub fn status_line(&self, app: &App) -> String {
+        match self {
+            Self::Agent(card) => {
+                let mut detail = crate::ui::agent_cards::status(card);
+                if self.is_compacting(app) && !detail.contains("compacting") {
+                    if detail == "working" || detail == "waiting for child" || detail == "preparing"
+                    {
+                        detail = "compacting".to_owned();
+                    } else {
+                        detail.push_str(" · compacting");
+                    }
+                }
+                if let Some(pause) = self.pause_label(app)
+                    && !detail.contains("paused")
+                {
+                    if detail == "working" || detail == "waiting for child" {
+                        detail = pause.to_owned();
+                    } else {
+                        detail.push_str(&format!(" · {pause}"));
+                    }
+                }
+                if let Some((_, turn)) = &card.turn
+                    && turn.tool_rounds > 0
+                {
+                    detail.push_str(&format!(
+                        " · {}",
+                        crate::ui::blocks::plural(turn.tool_rounds, "tool round")
+                    ));
+                }
+                let (steer, follow) = self.pending_inbox(app);
+                if steer > 0 || follow > 0 {
+                    let mut badge = Vec::new();
+                    if steer > 0 {
+                        badge.push(format!("{steer}⇥"));
+                    }
+                    if follow > 0 {
+                        badge.push(format!("{follow}↳"));
+                    }
+                    detail.push_str(&format!(" · {}", badge.join(" ")));
+                }
+                detail
+            }
+            Self::StandaloneDelegated { summary, .. } => {
+                format!("{} · unloaded origin", summary.outcome)
+            }
+        }
+    }
+
     fn priority(&self) -> u8 {
         if self.needs_input() {
             0
@@ -691,7 +825,22 @@ pub fn matching_sessions<'a>(
 /// Each root family and sibling group is sorted by the most recent activity in
 /// its subtree so working inside a forked child keeps its family at the top.
 /// Missing parents and defensive cycles promote cleanly to top-level roots.
+#[cfg(test)]
 pub(crate) fn order_session_tree<'a>(sessions: &[&'a SessionSummary]) -> Vec<&'a SessionSummary> {
+    order_session_tree_by(sessions, |info| (usize::MAX, false, info.last_activity_at))
+}
+
+/// Orders `sessions` in DFS parent→child tree order while ranking every root
+/// and sibling subtree by its best `(live_rank, same_workspace, last_activity_at)`.
+/// Because sorting happens at the subtree level before DFS emission, forked
+/// children always remain grouped directly under their parent.
+pub(crate) fn order_session_tree_by<'a, F>(
+    sessions: &[&'a SessionSummary],
+    mut priority: F,
+) -> Vec<&'a SessionSummary>
+where
+    F: FnMut(&SessionSummary) -> (usize, bool, minicore_host_protocol::Timestamp),
+{
     let n = sessions.len();
     if n <= 1 {
         return sessions.to_vec();
@@ -751,33 +900,43 @@ pub(crate) fn order_session_tree<'a>(sessions: &[&'a SessionSummary]) -> Vec<&'a
         }
     }
 
-    let mut subtree_activity: Vec<Option<minicore_host_protocol::Timestamp>> = vec![None; n];
-    fn compute_activity(
+    type Rank = (usize, bool, minicore_host_protocol::Timestamp);
+    let node_rank: Vec<Rank> = sessions.iter().map(|s| priority(s)).collect();
+    let mut subtree_rank: Vec<Option<Rank>> = vec![None; n];
+
+    fn better(a: Rank, b: Rank) -> bool {
+        // Smaller live_rank wins; then same_workspace=true wins; then newer timestamp wins.
+        (a.0, std::cmp::Reverse((a.1, a.2))) < (b.0, std::cmp::Reverse((b.1, b.2)))
+    }
+
+    fn compute_rank(
         i: usize,
-        sessions: &[&SessionSummary],
+        node_rank: &[Rank],
         children: &[Vec<usize>],
-        memo: &mut [Option<minicore_host_protocol::Timestamp>],
-    ) -> minicore_host_protocol::Timestamp {
-        if let Some(ts) = memo[i] {
-            return ts;
+        memo: &mut [Option<Rank>],
+    ) -> Rank {
+        if let Some(rank) = memo[i] {
+            return rank;
         }
-        let mut best = sessions[i].last_activity_at;
+        let mut best = node_rank[i];
         for &c in &children[i] {
-            let child_ts = compute_activity(c, sessions, children, memo);
-            if child_ts > best {
-                best = child_ts;
+            let child_rank = compute_rank(c, node_rank, children, memo);
+            if better(child_rank, best) {
+                best = child_rank;
             }
         }
         memo[i] = Some(best);
         best
     }
     for i in 0..n {
-        compute_activity(i, sessions, &children, &mut subtree_activity);
+        compute_rank(i, &node_rank, &children, &mut subtree_rank);
     }
 
     let cmp = |&a: &usize, &b: &usize| {
-        subtree_activity[b]
-            .cmp(&subtree_activity[a])
+        let ra = subtree_rank[a].unwrap();
+        let rb = subtree_rank[b].unwrap();
+        (ra.0, std::cmp::Reverse((ra.1, ra.2)))
+            .cmp(&(rb.0, std::cmp::Reverse((rb.1, rb.2))))
             .then_with(|| {
                 sessions[b]
                     .last_activity_at
@@ -824,43 +983,69 @@ impl App {
             .find(|session| session.id == target.session_id)
     }
 
-    pub(crate) fn picker_sessions(
+    pub(crate) fn picker_sessions_scoped(
         &self,
         rows: &[SessionRef],
+        scope: SessionScope,
         filter: &str,
     ) -> Vec<&SessionSummary> {
+        let workspace = self.workspace.to_string_lossy();
         let catalog: HashMap<_, _> = self
             .sessions()
             .map(|info| ((&info.agent_id, &info.id), info))
             .collect();
         matching_sessions(
-            rows.iter().filter_map(|target| {
-                catalog
-                    .get(&(&target.agent_id, &target.session_id))
-                    .copied()
-            }),
+            rows.iter()
+                .filter_map(|target| {
+                    catalog
+                        .get(&(&target.agent_id, &target.session_id))
+                        .copied()
+                })
+                .filter(|info| match scope {
+                    SessionScope::All => true,
+                    SessionScope::Workspace => info
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|value| value.path == workspace),
+                }),
             filter,
         )
     }
 
-    pub(super) fn session_order(&self) -> Vec<&SessionSummary> {
-        let mut sessions = self
+    /// Returns `(total_count, current_workspace_count)` across `rows` and
+    /// whether multiple workspaces are represented (controlling the scope tabs).
+    pub(crate) fn sessions_workspace_counts(&self, rows: &[SessionRef]) -> (usize, usize, bool) {
+        let workspace = self.workspace.to_string_lossy();
+        let catalog: HashMap<_, _> = self
             .sessions()
-            .filter(|info| info.delegated_by.is_none())
-            .collect::<Vec<_>>();
-        sessions.sort_by(|a, b| {
-            b.last_activity_at
-                .cmp(&a.last_activity_at)
-                .then_with(|| a.agent_id.cmp(&b.agent_id))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        order_session_tree(&sessions)
+            .map(|info| ((&info.agent_id, &info.id), info))
+            .collect();
+        let mut total = 0usize;
+        let mut same_ws = 0usize;
+        let mut other_ws = false;
+        for target in rows {
+            let Some(info) = catalog.get(&(&target.agent_id, &target.session_id)) else {
+                continue;
+            };
+            total += 1;
+            if info
+                .workspace
+                .as_ref()
+                .is_some_and(|value| value.path == workspace)
+            {
+                same_ws += 1;
+            } else if info.workspace.is_some() {
+                other_ws = true;
+            }
+        }
+        (total, same_ws, other_ws && same_ws > 0)
     }
 
     /// The row the open sessions picker has selected.
     pub(super) fn selected_session(&self) -> Option<&SessionSummary> {
         let Overlay::Sessions {
             rows,
+            scope,
             filter,
             selected,
             ..
@@ -868,7 +1053,9 @@ impl App {
         else {
             return None;
         };
-        self.picker_sessions(rows, filter).get(*selected).copied()
+        self.picker_sessions_scoped(rows, *scope, filter)
+            .get(*selected)
+            .copied()
     }
 
     /// Opens a picker or view, seeding it from the current state.
@@ -915,12 +1102,22 @@ impl App {
                 focus: TaskFocus::List,
                 detail_open: false,
             },
-            Panel::Sessions => Overlay::Sessions {
-                filter: String::new(),
-                selected: 0,
-                rows: self.session_rows(),
-                renaming: None,
-            },
+            Panel::Sessions => {
+                let rows = self.session_rows();
+                let selected = self
+                    .resident
+                    .current()
+                    .map(super::Session::address)
+                    .and_then(|cur| rows.iter().position(|r| r == &cur))
+                    .unwrap_or(0);
+                Overlay::Sessions {
+                    filter: String::new(),
+                    selected,
+                    rows,
+                    scope: SessionScope::All,
+                    renaming: None,
+                }
+            }
             Panel::Agents => Overlay::Agents {
                 filter: String::new(),
                 selected: self
@@ -1192,6 +1389,226 @@ impl App {
         rows
     }
 
+    /// Leading `/name` query in the `Ctrl+B` Tasks composer when slash completion is open.
+    pub fn task_palette_query(&self) -> Option<&str> {
+        if !matches!(
+            self.overlay,
+            Overlay::Delegations {
+                focus: TaskFocus::Composer,
+                ..
+            }
+        ) || self.task_inspector.slash_dismissed
+        {
+            return None;
+        }
+        let text = self.task_inspector.composer.text();
+        if !commands::is_command_line(text) {
+            return None;
+        }
+        let rest = text.strip_prefix('/')?;
+        (!rest.contains(char::is_whitespace)).then_some(rest)
+    }
+
+    /// Active `/name arg` argument completion in the `Ctrl+B` Tasks composer.
+    pub fn task_palette_arg(&self) -> Option<(&str, &str)> {
+        if !matches!(
+            self.overlay,
+            Overlay::Delegations {
+                focus: TaskFocus::Composer,
+                ..
+            }
+        ) || self.task_inspector.slash_dismissed
+        {
+            return None;
+        }
+        let text = self.task_inspector.composer.text();
+        if !commands::is_command_line(text) {
+            return None;
+        }
+        let (name, rest) = text.strip_prefix('/')?.split_once(char::is_whitespace)?;
+        matches!(
+            name,
+            "model" | "reasoning" | "search" | "approval" | "inbox" | "theme"
+        )
+        .then_some((name, rest.trim()))
+    }
+
+    pub fn task_palette_open(&self) -> bool {
+        self.task_palette_query().is_some() || self.task_palette_arg().is_some()
+    }
+
+    /// The inspected child's current value for a setting command, shown in Tasks `/` completion.
+    pub(crate) fn task_current_value(&self, name: &str) -> Option<String> {
+        let child = self.inspected_session();
+        match name {
+            "model" => child.map(|s| s.info.config.model.as_str().to_owned()),
+            "reasoning" => {
+                child.map(|s| sheets::reasoning_label(s.info.config.reasoning).to_owned())
+            }
+            "approval" => {
+                child.map(|s| approval_label(s.info.config.execution.approval).to_owned())
+            }
+            "search" => child.map(|s| match s.info.config.web_search {
+                Some(minicore_host_protocol::WebSearchMode::Live) => "live".to_owned(),
+                Some(minicore_host_protocol::WebSearchMode::Cached) => "cached".to_owned(),
+                _ => "off".to_owned(),
+            }),
+            "theme" => self.current_value("theme"),
+            _ => None,
+        }
+    }
+
+    /// Completion rows for the Tasks `/` popup (either commands or command argument choices).
+    pub fn task_palette_rows(&self) -> Vec<(String, String)> {
+        if let Some((name, filter)) = self.task_palette_arg() {
+            return self.task_arg_rows(name, filter);
+        }
+        let Some(query) = self.task_palette_query() else {
+            return Vec::new();
+        };
+        commands::filter_task(query)
+            .into_iter()
+            .map(|command| (command.name.to_owned(), command.description.to_owned()))
+            .collect()
+    }
+
+    fn task_arg_rows(&self, name: &str, filter: &str) -> Vec<(String, String)> {
+        let described = |values: &[(&str, &str)]| -> Vec<(String, String)> {
+            values
+                .iter()
+                .map(|(value, detail)| ((*value).to_owned(), (*detail).to_owned()))
+                .collect()
+        };
+        let mut rows: Vec<(String, String)> = match name {
+            "model" => self
+                .models
+                .iter()
+                .map(|model| (model.model.to_string(), sheets::model_details(model)))
+                .collect(),
+            "reasoning" => self
+                .reasoning_levels()
+                .iter()
+                .map(|level| {
+                    (
+                        sheets::reasoning_label(*level).to_owned(),
+                        sheets::reasoning_description(*level).to_owned(),
+                    )
+                })
+                .collect(),
+            "search" => described(&[
+                ("live", "Enable live hosted web search"),
+                ("cached", "Enable cached hosted web search"),
+                ("off", "Disable hosted web search"),
+            ]),
+            "approval" => described(&[
+                ("ask", "Ask before mutating or outside-workspace tool calls"),
+                (
+                    "auto",
+                    "Run inside- and outside-workspace tool calls without asking",
+                ),
+            ]),
+            "inbox" => described(&[
+                ("all", "Inspect queued messages for this child session"),
+                ("agent", "Inspect agent inbox messages across sessions"),
+                ("user", "Inspect user inbox messages across sessions"),
+            ]),
+            "theme" => described(&[
+                ("dark", "Light text on a dark terminal"),
+                ("light", "Dark text on a light terminal"),
+            ]),
+            _ => Vec::new(),
+        };
+        if let Some(current) = self.task_current_value(name) {
+            for (value, detail) in &mut rows {
+                if *value == current {
+                    *detail = if detail.is_empty() {
+                        "✓ current".to_owned()
+                    } else {
+                        format!("✓ current · {detail}")
+                    };
+                }
+            }
+        }
+        rows.retain(|(value, _)| fuzzy_match(value, filter));
+        rows.sort_by_key(|(value, _)| (value != filter, !value.starts_with(filter)));
+        rows
+    }
+
+    /// Re-syncs Tasks `/` popup visibility and clamps selection after any edit.
+    pub fn sync_task_palette(&mut self) {
+        let text = self.task_inspector.composer.text();
+        if !text.starts_with('/') {
+            self.task_inspector.slash_dismissed = false;
+            self.task_inspector.slash_selected = 0;
+            return;
+        }
+        if text == "/" {
+            self.task_inspector.slash_dismissed = false;
+        }
+        let count = self.task_palette_rows().len();
+        if count == 0 {
+            self.task_inspector.slash_selected = 0;
+        } else {
+            self.task_inspector.slash_selected = self.task_inspector.slash_selected.min(count - 1);
+        }
+    }
+
+    /// Accepts the currently highlighted row in the Tasks `/` completion sheet.
+    pub fn accept_task_completion(&mut self, run: bool) {
+        if let Some((cmd, _)) = self
+            .task_palette_arg()
+            .map(|(c, f)| (c.to_owned(), f.to_owned()))
+        {
+            let rows = self.task_palette_rows();
+            let Some((value, _)) = rows.get(self.task_inspector.slash_selected) else {
+                if run {
+                    self.submit_inspector_composer(false);
+                }
+                return;
+            };
+            let line = format!("/{cmd} {value}");
+            self.task_inspector.composer.clear();
+            self.task_inspector.composer.insert(&line);
+            self.task_inspector.slash_selected = 0;
+            self.task_inspector.slash_dismissed = false;
+            if run {
+                self.submit_inspector_composer(false);
+            }
+            return;
+        }
+        let Some(query) = self.task_palette_query().map(str::to_owned) else {
+            if run {
+                self.submit_inspector_composer(false);
+            }
+            return;
+        };
+        let matches = commands::filter_task(&query);
+        let Some(cmd) = matches.get(self.task_inspector.slash_selected) else {
+            if run {
+                self.submit_inspector_composer(false);
+            }
+            return;
+        };
+        let needs_arg = matches!(
+            cmd.name,
+            "model" | "reasoning" | "approval" | "rename" | "theme"
+        );
+        self.task_inspector.composer.clear();
+        if needs_arg || !run {
+            let suffix = if cmd.args.is_empty() { "" } else { " " };
+            self.task_inspector
+                .composer
+                .insert(&format!("/{}{suffix}", cmd.name));
+            self.task_inspector.slash_selected = 0;
+            self.task_inspector.slash_dismissed = false;
+        } else {
+            self.task_inspector
+                .composer
+                .insert(&format!("/{}", cmd.name));
+            self.submit_inspector_composer(false);
+        }
+    }
+
     /// Copies the foreground session's id.
     pub(super) fn copy_session_id(&mut self) {
         if let Some(session) = self.resident.current() {
@@ -1263,9 +1680,10 @@ impl App {
             .unwrap_or(0)
     }
 
-    /// The known sessions: the live ones first (on screen, then the most
-    /// recently left), then the current workspace's, then newest first.
-    fn session_rows(&self) -> Vec<SessionRef> {
+    /// The known sessions ordered as intact parent→child trees: the live
+    /// session's tree first (on screen, then most recently left), then trees in
+    /// the current workspace, then newest subtree activity first.
+    pub(crate) fn session_rows(&self) -> Vec<SessionRef> {
         let workspace = self.workspace.to_string_lossy();
         let live = |info: &SessionSummary| match self.resident.current() {
             Some(session)
@@ -1281,17 +1699,20 @@ impl App {
                 })
                 .map_or(usize::MAX, |at| at + 1),
         };
-        let rank = |info: &SessionSummary| {
-            (
-                info.workspace
-                    .as_ref()
-                    .is_some_and(|value| value.path == workspace),
-                info.last_activity_at,
-            )
-        };
-        let mut rows = self.session_order();
-        rows.sort_by_cached_key(|info| (live(info), std::cmp::Reverse(rank(info))));
-        rows.into_iter().map(session_target).collect()
+        let sessions = self
+            .sessions()
+            .filter(|info| info.delegated_by.is_none())
+            .collect::<Vec<_>>();
+        order_session_tree_by(&sessions, |info| {
+            let same_ws = info
+                .workspace
+                .as_ref()
+                .is_some_and(|value| value.path == workspace);
+            (live(info), same_ws, info.last_activity_at)
+        })
+        .into_iter()
+        .map(session_target)
+        .collect()
     }
 }
 

@@ -24,6 +24,8 @@ pub struct Palette {
     pub notice_rail: Color,
     pub status_rail: Color,
     pub composer_bg: Color,
+    /// Subtle surface fill for bottom sheets and floating completion popups.
+    pub sheet_bg: Color,
     pub paste_bg: Color,
     pub selection_bg: Color,
     pub selection_fg: Color,
@@ -78,6 +80,7 @@ impl Palette {
             notice_rail: Color::Rgb(88, 91, 112),
             status_rail: Color::Rgb(88, 91, 112),
             composer_bg: Color::Rgb(49, 50, 68),
+            sheet_bg: Color::Rgb(35, 37, 52),
             paste_bg: Color::Rgb(69, 71, 90),
             selection_bg: Color::Rgb(0x4c, 0x5a, 0x86),
             selection_fg: Color::Rgb(245, 245, 250),
@@ -131,6 +134,7 @@ impl Palette {
             notice_rail: Color::Rgb(0xac, 0xb0, 0xbe),
             status_rail: Color::Rgb(0xac, 0xb0, 0xbe),
             composer_bg: Color::Rgb(0xe6, 0xe9, 0xef),
+            sheet_bg: Color::Rgb(0xf2, 0xf4, 0xf8),
             paste_bg: Color::Rgb(0xcc, 0xd0, 0xda),
             selection_bg: Color::Rgb(0xa8, 0xbd, 0xe8),
             selection_fg: Color::Rgb(0x2b, 0x2f, 0x38),
@@ -333,6 +337,16 @@ impl Styles {
         bg(self.palette.composer_bg)
     }
 
+    /// Subtle surface fill behind bottom sheets and floating completion popups.
+    pub fn sheet(&self) -> Style {
+        bg(self.palette.sheet_bg)
+    }
+
+    /// High-contrast foreground paired with [`Self::highlight`] on selected rows.
+    pub fn selection_fg(&self) -> Style {
+        fg(self.palette.selection_fg)
+    }
+
     /// The tool card band for a state that is neither done nor failed.
     pub fn card(&self) -> Style {
         bg(self.palette.card_bg)
@@ -430,6 +444,7 @@ mod tests {
             styles.accent(),
             styles.user_rail(),
             styles.composer(),
+            styles.sheet(),
             styles.card(),
             styles.card_failure(),
             styles.highlight(),

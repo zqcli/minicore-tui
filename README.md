@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -31,18 +31,22 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
 
 ## Highlights
 
-- **Clean rail-grid terminal UI**: unified 2-column grid, symmetric margins,
-  incremental Markdown streaming with chrome-free code-block rails, foldable
-  `Working`/`Worked` groups, anchored scrolling and dark/light Catppuccin themes.
-- **Full-screen workspaces**: searchable `Ctrl+B` Async Tasks inspector (live
-  child conversations + direct messaging), `/diff` live Git diff split view,
-  `/usage` telemetry & activity heatmap dashboard (`Session` + Host-backed
-  `Overall` tabs), `/remote` listener control, `/context`, `/session` and
-  categorized `F1` Help.
+- **Clean rail-grid terminal UI & unified sheets**: unified 2-column grid,
+  symmetric margins, unified `ui::panel::Sheet` bottom sheets and floating
+  `/` / `@` completion popups (with aligned columns, clickable scope tabs,
+  tracked scrollbars and fixed preview heights), incremental Markdown streaming
+  with chrome-free code-block rails, foldable `Working`/`Worked` groups,
+  anchored scrolling and dark/light Catppuccin themes.
+- **Full-screen workspaces**: searchable `Ctrl+B` Async Tasks inspector (3-line
+  cards, live child conversations, direct messaging and child-scoped `/`
+  commands with floating completion), `/diff` live Git & Session diff split
+  view, `/usage` telemetry & activity heatmap dashboard (`Session` tab with
+  `Main` / subagent / `All (+N)` switcher + Host-backed `Overall` tab),
+  `/remote` listener control, `/context`, `/session` and categorized `F1` Help.
 - **Safe native operations**: `Enter` steer vs `Alt+Enter`/`Ctrl+Enter`
-  follow-up, `/pause` & `/continue`, explicit `F8` confirmation review for
-  uncertain sends, `@` Host file picker, `/cmd` prompt templates and graceful
-  Host shutdown.
+  follow-up, `/pause` & `/continue` (cascading to delegated subagents),
+  explicit `F8` confirmation review for uncertain sends, `@` Host file picker,
+  `/cmd` prompt templates and graceful Host shutdown.
 
 ## Documentation
 

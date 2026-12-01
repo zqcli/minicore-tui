@@ -1,22 +1,31 @@
 //! Builders for the selectors and the inline completion list: the sessions,
-//! model and reasoning pickers, the approval prompt and the find bar each turn
-//! app state into one [`Sheet`]; the command and `@` file lists are plain rows.
+//! agents, inbox, workspace, model and reasoning pickers, approval prompt and
+//! find bar each turn app state into one unified [`Sheet`].
+
+use std::path::Path;
 
 use ratatui::text::{Line, Span};
 
 use crate::app::commands::COMMANDS;
-use crate::app::overlay::{self, matching_models, session_label, short_session_id, workspace_name};
+use crate::app::overlay::{
+    self, SessionScope, matching_models, session_label, short_session_id, workspace_name,
+};
 use crate::app::{App, LiveStatus, Overlay, Session};
 use crate::transcript::Block;
-use minicore_host_core::{InteractionRequestData, ModelDescription, SessionSummary};
+use minicore_host_core::{
+    InteractionRequestData, ModelDescription, OpenAiModelApi, SessionSummary,
+};
 use minicore_host_protocol::{
-    AgentLifecycle, ReasoningPreference, Residency, Scheduling, SessionLifecycle, StorageMode,
-    Timestamp, TurnOutcome,
+    AgentLifecycle, PauseReason, ReasoningPreference, Residency, Scheduling, SessionLifecycle,
+    StorageMode, Timestamp, TurnOutcome,
 };
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 
 use super::blocks::plural;
-use super::panel::{Kind, Row, Sheet, Tone, body_lines, truncate};
+use super::panel::{
+    Cell, ColumnSpec, FilterBar, FooterItem, Kind, Row, Sheet, TabItem, Tone, body_lines,
+    elide_path_left, truncate,
+};
 use super::theme::Styles;
 
 /// Rows of the completion list that show at once.
@@ -25,7 +34,11 @@ const COMPLETION_ROWS: usize = 8;
 /// The sheet for the current overlay; a pending interaction is one too, as it owns the keyboard.
 pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
     Some(match &app.overlay {
-        Overlay::Confirm { title, lines, .. } => Sheet::new(title, "y confirm · n/esc cancel")
+        Overlay::Confirm { title, lines, .. } => Sheet::new(title, "")
+            .footer(vec![
+                FooterItem::key("y", "confirm"),
+                FooterItem::key("n/esc", "cancel"),
+            ])
             .notes(
                 lines
                     .iter()
@@ -39,68 +52,102 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             }
             if app.local_inputs.is_empty() {
                 return Some(
-                    Sheet::new("Local input confirmations", "esc close").notes(vec![Line::styled(
-                        "  No unconfirmed input: every send was accepted",
-                        styles.dim(),
-                    )]),
+                    Sheet::new("Local input confirmations", "")
+                        .footer(vec![FooterItem::key("esc", "close")])
+                        .notes(vec![Line::styled(
+                            "  No unconfirmed input: every send was accepted",
+                            styles.dim(),
+                        )]),
                 );
             }
-            let mut sheet = Sheet::new(
-                "Local input confirmations",
-                "e edit · r resend · c copy · d forget · esc close",
-            )
-            .kind(Kind::Session)
-            .rows(
-                app.local_inputs
-                    .iter()
-                    .map(|input| {
-                        Row::new(
-                            format!("tui-{} · {}", input.id, input.status.label()),
-                            format!(
-                                "{} · {}",
-                                input.target.session.agent_id, input.target.session.session_id
-                            ),
-                        )
-                    })
-                    .collect(),
-            )
-            .selected(app.selected_local_input().and_then(|input| {
+            let selected_idx = app.selected_local_input().and_then(|input| {
                 app.local_inputs
                     .iter()
                     .position(|known| known.id == input.id)
-            }));
+            });
+            let mut sheet = Sheet::new("Local input confirmations", "")
+                .columns(vec![
+                    ColumnSpec::left(8, 12, 42, 4),
+                    ColumnSpec::right(12, 22, 60, 2),
+                ])
+                .rows(
+                    app.local_inputs
+                        .iter()
+                        .map(|input| {
+                            let status_tone = match input.status {
+                                crate::app::unconfirmed::Status::Rejected => Tone::Failure,
+                                _ => Tone::Warning,
+                            };
+                            Row::new(format!("tui-{}", input.id), "").cells(vec![
+                                Cell::with_glyph(
+                                    "● ",
+                                    status_tone,
+                                    input.status.label(),
+                                    status_tone,
+                                ),
+                                Cell::new(
+                                    format!(
+                                        "{} · {}",
+                                        short_session_id(input.target.session.agent_id.as_str()),
+                                        short_session_id(input.target.session.session_id.as_str())
+                                    ),
+                                    Tone::Faint,
+                                ),
+                            ])
+                        })
+                        .collect(),
+                )
+                .selected(selected_idx)
+                .status("Unconfirmed is not unsent; no automatic resend");
+
             if let Some(input) = app.selected_local_input() {
                 sheet = sheet.notes(vec![Line::styled(
                     format!("  › {}", truncate(input.entry.text(), 110)),
-                    styles.dim(),
+                    styles.text(),
                 )]);
             }
-            match mode {
-                ReviewMode::Resend(_)|ReviewMode::ResendEdited(_)=>sheet.hint="May already be accepted; sending again can duplicate input · y resend · enter/esc cancel".into(),
-                ReviewMode::Forget(_)=>sheet.hint="Forgetting does not cancel a possibly accepted input · y forget · enter/esc cancel".into(),
-                _=>{},
-            }
-            if matches!(mode, ReviewMode::Resend(_) | ReviewMode::ResendEdited(_))
-                && app
-                    .selected_local_input()
-                    .is_some_and(|input| input.status == crate::app::unconfirmed::Status::Rejected)
-            {
-                sheet.hint =
-                    "Rejected before acceptance · y send as a new operation · enter/esc cancel"
-                        .into();
-            }
-            sheet.status("Unconfirmed is not unsent; no automatic resend")
+
+            let rejected = app
+                .selected_local_input()
+                .is_some_and(|input| input.status == crate::app::unconfirmed::Status::Rejected);
+            let footer = match mode {
+                ReviewMode::Resend(_) | ReviewMode::ResendEdited(_) if rejected => vec![
+                    FooterItem::prompt("Rejected before acceptance", Tone::Warning),
+                    FooterItem::key("y", "send as new"),
+                    FooterItem::key("enter/esc", "cancel"),
+                ],
+                ReviewMode::Resend(_) | ReviewMode::ResendEdited(_) => vec![
+                    FooterItem::prompt("May already be accepted (can duplicate)", Tone::Warning),
+                    FooterItem::key("y", "resend"),
+                    FooterItem::key("enter/esc", "cancel"),
+                ],
+                ReviewMode::Forget(_) => vec![
+                    FooterItem::prompt("Forgetting does not cancel Host work", Tone::Warning),
+                    FooterItem::key("y", "forget"),
+                    FooterItem::key("enter/esc", "cancel"),
+                ],
+                _ => vec![
+                    FooterItem::key("e", "edit"),
+                    FooterItem::key("r", "resend"),
+                    FooterItem::key("c", "copy"),
+                    FooterItem::key("d", "forget"),
+                    FooterItem::key("esc", "close"),
+                ],
+            };
+            sheet.footer(footer)
         }
         Overlay::None => return interaction_sheet(app, styles),
         Overlay::Sessions {
             filter,
             selected,
             rows,
+            scope,
             renaming,
         } => {
             let state = SessionsState {
                 filter,
                 selected: *selected,
+                scope: *scope,
                 renaming: renaming.as_ref(),
             };
             sessions_sheet(app, rows, &state, styles)
@@ -113,37 +160,44 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             sessions,
             selected,
             ..
-        } => Sheet::new(
-            format!("Delete Agent: {name}"),
-            "↑↓ review sessions · y delete captured scope · esc cancel",
-        )
-        .kind(Kind::Session)
-        .status(format!(
-            "Permanently delete Agent and {}",
-            plural(sessions.len() as u64, "session")
-        ))
-        .body(vec![
-            Line::styled(format!("  Agent {agent_id}"), styles.failure()),
-            Line::styled(
-                "  This deletes the listed sessions and their stored history.",
+        } => Sheet::new(format!("Delete Agent: {name}"), "")
+            .columns(vec![ColumnSpec::right(6, 22, 40, 3)])
+            .status(format!(
+                "Permanently delete Agent and {}",
+                plural(sessions.len() as u64, "session")
+            ))
+            .body(vec![Line::styled(
+                format!(
+                    "  Agent {} · stored history will be deleted permanently",
+                    short_session_id(agent_id.as_str())
+                ),
                 styles.failure(),
-            ),
-        ])
-        .rows(
-            sessions
-                .iter()
-                .map(|(id, title)| Row::new(title.clone(), id.to_string()).tone(Tone::Failure))
-                .collect(),
-        )
-        .selected(Some(*selected))
-        .notes(if sessions.is_empty() {
-            vec![Line::styled(
-                "  No child sessions in the captured scope.",
-                styles.dim(),
-            )]
-        } else {
-            Vec::new()
-        }),
+            )])
+            .rows(
+                sessions
+                    .iter()
+                    .map(|(id, title)| {
+                        Row::new(title.clone(), "")
+                            .tone(Tone::Failure)
+                            .cells(vec![Cell::new(short_session_id(id.as_str()), Tone::Faint)])
+                    })
+                    .collect(),
+            )
+            .selected((!sessions.is_empty()).then_some(*selected))
+            .notes(if sessions.is_empty() {
+                vec![Line::styled(
+                    "  No child sessions in the captured scope",
+                    styles.dim(),
+                )]
+            } else {
+                Vec::new()
+            })
+            .footer(vec![
+                FooterItem::prompt("Permanent delete", Tone::Failure),
+                FooterItem::key("↑↓", "review"),
+                FooterItem::key("y", "delete scope"),
+                FooterItem::key("esc", "cancel"),
+            ]),
         Overlay::Reasoning { selected } => reasoning_sheet(app, *selected),
         Overlay::Workspace { selected, picker } => workspace_sheet(app, picker, *selected, styles),
         Overlay::Find {
@@ -208,11 +262,15 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     .into_iter()
                     .map(|(name, detail)| Row::new(name, detail))
                     .collect();
-                let sheet =
-                    Sheet::new("Prompt templates", "↑↓ select · tab/enter fill · esc close")
-                        .kind(Kind::Column)
-                        .max_rows(COMPLETION_ROWS)
-                        .status(plural(rows.len() as u64, "template"));
+                let sheet = Sheet::new("Prompt templates", "")
+                    .kind(Kind::Column)
+                    .max_rows(COMPLETION_ROWS)
+                    .status(plural(rows.len() as u64, "template"))
+                    .footer(vec![
+                        FooterItem::key("↑↓", "select"),
+                        FooterItem::key("tab/enter", "fill"),
+                        FooterItem::key("esc", "close"),
+                    ]);
                 return Some(if rows.is_empty() {
                     sheet.notes(vec![Line::styled("  No matching templates", styles.dim())])
                 } else {
@@ -234,13 +292,17 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                         Row::new(value, clean_detail).mark(is_current)
                     })
                     .collect();
-                let mut sheet = Sheet::new(
-                    format!("/{cmd}"),
-                    "↑↓ select · tab fill · enter run · pgup/pgdn · esc close",
-                )
-                .kind(Kind::Column)
-                .max_rows(COMPLETION_ROWS)
-                .status(plural(rows.len() as u64, "choice"));
+                let mut sheet = Sheet::new(format!("/{cmd}"), "")
+                    .kind(Kind::Column)
+                    .max_rows(COMPLETION_ROWS)
+                    .status(plural(rows.len() as u64, "choice"))
+                    .footer(vec![
+                        FooterItem::key("↑↓", "select"),
+                        FooterItem::key("tab", "fill"),
+                        FooterItem::key("enter", "run"),
+                        FooterItem::key("pgup/pgdn", "page"),
+                        FooterItem::key("esc", "close"),
+                    ]);
                 if rows.is_empty() {
                     sheet = sheet.notes(vec![Line::styled("  No matching value", styles.dim())]);
                 } else {
@@ -281,13 +343,17 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             } else {
                 format!("{} of {total}", rows.len())
             };
-            let mut sheet = Sheet::new(
-                "Commands",
-                "↑↓ select · tab complete · enter run · pgup/pgdn · esc close",
-            )
-            .kind(Kind::Column)
-            .max_rows(COMPLETION_ROWS)
-            .status(status);
+            let mut sheet = Sheet::new("Commands", "")
+                .kind(Kind::Column)
+                .max_rows(COMPLETION_ROWS)
+                .status(status)
+                .footer(vec![
+                    FooterItem::key("↑↓", "select"),
+                    FooterItem::key("tab", "complete"),
+                    FooterItem::key("enter", "run"),
+                    FooterItem::key("pgup/pgdn", "page"),
+                    FooterItem::key("esc", "close"),
+                ]);
             if rows.is_empty() {
                 sheet = sheet.notes(vec![Line::styled(
                     "  No matching command · enter sends as prompt",
@@ -303,14 +369,12 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 .rows()
                 .into_iter()
                 .map(|entry| {
-                    Row::new(
-                        if entry.is_file {
-                            entry.name.clone()
-                        } else {
-                            format!("{}/", entry.name)
-                        },
-                        if entry.is_file { "file" } else { "folder" },
-                    )
+                    let (label, kind_label, kind_tone) = if entry.is_file {
+                        (entry.name.clone(), "file", Tone::Faint)
+                    } else {
+                        (format!("{}/", entry.name), "folder", Tone::Dim)
+                    };
+                    Row::new(label, "").cells(vec![Cell::new(kind_label, kind_tone)])
                 })
                 .collect();
             let status = if browser.pending.is_some() {
@@ -318,34 +382,126 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             } else {
                 plural(rows.len() as u64, "item")
             };
-            let mut sheet = Sheet::new(
-                "Files",
-                "↑↓ select · enter/tab open or insert · ctrl+u clear · esc close",
-            )
-            .kind(Kind::Column)
-            .max_rows(COMPLETION_ROWS)
-            .status(status)
-            .search(&browser.filter)
-            .body(vec![Line::styled(
-                format!("  {}", crate::wrap::sanitize(&browser.directory)),
-                styles.dim(),
-            )]);
+            let dir_display = crate::app::workspace::display_path(&browser.directory);
+            let mut footer = vec![
+                FooterItem::key("↑↓", "select"),
+                FooterItem::key("enter/tab", "open or insert"),
+            ];
+            if !browser.filter.is_empty() {
+                footer.push(FooterItem::key("ctrl+u", "clear"));
+            }
+            footer.push(FooterItem::key("esc", "close"));
+
+            let mut sheet = Sheet::new("Files", "")
+                .columns(vec![ColumnSpec::right(4, 8, 32, 3)])
+                .max_rows(COMPLETION_ROWS)
+                .status(status)
+                .filter_bar(FilterBar::filter(&browser.filter, true))
+                .body(vec![Line::from(vec![
+                    Span::styled("  Dir ", styles.meta()),
+                    Span::styled(elide_path_left(&dir_display, 72), styles.dim()),
+                ])])
+                .footer(footer);
             let note = if let Some(error) = &browser.error {
-                Some(error.as_str())
-            } else if std::path::Path::new(&browser.filter).is_absolute() {
-                Some("Enter to open this path")
+                Some((error.as_str(), styles.failure()))
+            } else if Path::new(&browser.filter).is_absolute() {
+                Some(("Enter to open this path", styles.dim()))
             } else if rows.is_empty() && browser.pending.is_none() {
-                Some("No matching entries · type an absolute path to jump")
+                Some((
+                    "No matching entries · type an absolute path to jump",
+                    styles.dim(),
+                ))
             } else {
                 None
             };
-            if let Some(note) = note {
+            if let Some((note, style)) = note {
                 sheet = sheet.notes(vec![Line::styled(
                     format!("  {}", crate::wrap::sanitize(note)),
-                    styles.dim(),
+                    style,
                 )]);
             }
-            Some(sheet.rows(rows).selected(Some(*selected)))
+            Some(
+                sheet
+                    .rows(rows)
+                    .selected((!browser.rows().is_empty()).then_some(*selected)),
+            )
+        }
+        Overlay::Delegations {
+            focus: crate::app::TaskFocus::Composer,
+            ..
+        } if app.task_palette_open() => {
+            let selected = app.task_inspector.slash_selected;
+            if let Some((cmd, _)) = app.task_palette_arg() {
+                let current = app.task_current_value(cmd);
+                let items = app.task_palette_rows();
+                let rows: Vec<Row> = items
+                    .into_iter()
+                    .map(|(value, detail)| {
+                        let is_current = current.as_deref() == Some(value.as_str());
+                        let clean_detail = detail
+                            .strip_prefix("✓ current · ")
+                            .or_else(|| detail.strip_prefix("✓ current"))
+                            .unwrap_or(&detail)
+                            .to_owned();
+                        Row::new(value, clean_detail).mark(is_current)
+                    })
+                    .collect();
+                let mut sheet = Sheet::new(format!("/{cmd} (task)"), "")
+                    .kind(Kind::Column)
+                    .max_rows(COMPLETION_ROWS)
+                    .status(plural(rows.len() as u64, "choice"))
+                    .footer(vec![
+                        FooterItem::key("↑↓", "select"),
+                        FooterItem::key("tab", "fill"),
+                        FooterItem::key("enter", "run"),
+                        FooterItem::key("esc", "close"),
+                    ]);
+                if rows.is_empty() {
+                    sheet = sheet.notes(vec![Line::styled("  No matching value", styles.dim())]);
+                } else {
+                    sheet = sheet.rows(rows).selected(Some(selected));
+                }
+                return Some(sheet);
+            }
+            let query = app.task_palette_query()?;
+            let matched = crate::app::commands::filter_task(query);
+            let total = crate::app::commands::task_commands().len();
+            let rows: Vec<Row> = matched
+                .into_iter()
+                .map(|command| {
+                    let badge = app
+                        .task_current_value(command.name)
+                        .map(|val| format!("● {val}"))
+                        .unwrap_or_default();
+                    Row::new(format!("/{}", command.name), command.description)
+                        .args(command.args)
+                        .badge(badge)
+                })
+                .collect();
+            let status = if rows.len() == total {
+                plural(total as u64, "command")
+            } else {
+                format!("{} of {total}", rows.len())
+            };
+            let mut sheet = Sheet::new("Task Commands", "")
+                .kind(Kind::Column)
+                .max_rows(COMPLETION_ROWS)
+                .status(status)
+                .footer(vec![
+                    FooterItem::key("↑↓", "select"),
+                    FooterItem::key("tab", "complete"),
+                    FooterItem::key("enter", "run"),
+                    FooterItem::key("esc", "close"),
+                ]);
+            if rows.is_empty() {
+                sheet = sheet.notes(vec![Line::styled(
+                    "  No matching task command · Esc closes popup",
+                    styles.dim(),
+                )]);
+            } else {
+                sheet = sheet.rows(rows).selected(Some(selected));
+            }
+            Some(sheet)
         }
         _ => None,
     }
@@ -355,6 +511,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
 struct SessionsState<'a> {
     filter: &'a str,
     selected: usize,
+    scope: SessionScope,
     /// The title being typed, when a rename is under way.
     renaming: Option<&'a (minicore_host_protocol::SessionRef, String)>,
 }
@@ -368,6 +525,7 @@ fn sessions_sheet(
     let SessionsState {
         filter,
         selected,
+        scope,
         renaming,
     } = *state;
     let foreground = app.resident.current().map(Session::address);
@@ -377,17 +535,52 @@ fn sessions_sheet(
             .session_summary(target)
             .map(session_label)
             .unwrap_or_else(|| short_session_id(target.session_id.as_str()));
-        return Sheet::new("Rename Session", "enter save · esc cancel")
+        return Sheet::new("Rename Session", "")
             .status(name)
-            .input(title, "enter new title…");
+            .input(title, "enter new title…")
+            .footer(vec![
+                FooterItem::key("enter", "save"),
+                FooterItem::key("esc", "cancel"),
+            ]);
     }
-    let shown = app.picker_sessions(rows, filter);
-    let workspace = app.workspace.to_string_lossy();
-    let status = if shown.len() == rows.len() {
-        plural(rows.len() as u64, "session")
+
+    let (total_ws, same_ws, has_multi_ws) = app.sessions_workspace_counts(rows);
+    let effective_scope = if has_multi_ws {
+        scope
     } else {
-        format!("{} of {}", shown.len(), rows.len())
+        SessionScope::All
     };
+    let shown = app.picker_sessions_scoped(rows, effective_scope, filter);
+    let workspace = app.workspace.to_string_lossy();
+
+    let status = if shown.len() == total_ws && effective_scope == SessionScope::All {
+        plural(total_ws as u64, "session")
+    } else {
+        format!("{} of {total_ws}", shown.len())
+    };
+
+    let tabs = if has_multi_ws {
+        let ws_short = app
+            .workspace
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "workspace".to_owned());
+        vec![
+            TabItem::new(
+                0,
+                format!("All ({total_ws})"),
+                effective_scope == SessionScope::All,
+            ),
+            TabItem::new(
+                1,
+                format!("{} ({same_ws})", truncate(&ws_short, 16)),
+                effective_scope == SessionScope::Workspace,
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+
     let prefixes = session_tree_prefixes(&shown);
     let list = shown
         .iter()
@@ -396,34 +589,64 @@ fn sessions_sheet(
             let target = overlay::session_target(info);
             let current = foreground.as_ref() == Some(&target);
             let live = app.resident.find(&target);
+            let state_badge = live
+                .and_then(live_state_badge)
+                .or_else(|| catalog_state_badge(info));
             let context = RowContext {
-                state: live.and_then(live_state).or_else(|| catalog_state(info)),
+                agent: Some(agent_label(app, &info.agent_id)),
+                state: state_badge,
                 current,
                 other_workspace: info
                     .workspace
                     .as_ref()
                     .is_some_and(|value| value.path != workspace),
-                agent: Some(agent_label(app, &info.agent_id)),
             };
             session_row(info, &context, now).prefix(prefix)
         })
         .collect::<Vec<_>>();
-    let hint = if filter.is_empty() {
-        "enter open · ctrl+n rename · ctrl+d delete · esc close"
-    } else {
-        "enter open · ctrl+n rename · ctrl+d delete · ctrl+u clear · esc close"
-    };
-    let notes = match shown.get(selected) {
+
+    let clamped_selected =
+        (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
+    let notes = match clamped_selected.and_then(|idx| shown.get(idx)) {
         None => vec![Line::styled("  No sessions found", styles.dim())],
         Some(info) => session_preview(app, info, styles),
     };
-    Sheet::new("Resume Session", hint)
+
+    let mut footer = Vec::new();
+    if !shown.is_empty() {
+        footer.push(FooterItem::key("enter", "open"));
+        footer.push(FooterItem::key("ctrl+n", "rename"));
+        footer.push(FooterItem::key("ctrl+d", "delete"));
+    }
+    if has_multi_ws {
+        footer.push(FooterItem::key("tab", "scope"));
+    }
+    if !filter.is_empty() {
+        footer.push(FooterItem::key("ctrl+u", "clear"));
+    }
+    footer.push(FooterItem::key("esc", "close"));
+
+    Sheet::new("Sessions", "")
         .status(status)
-        .search(filter)
-        .kind(Kind::Session)
+        .filter_bar(FilterBar::filter(filter, true))
+        .tabs(tabs)
+        .columns(vec![
+            // Col 0: Semantic state (`● paused`, `● running 1m`, `○ unloaded`, `○ idle`)
+            ColumnSpec::left(6, 16, 46, 4),
+            // Col 1: Agent name
+            ColumnSpec::left(4, 14, 62, 2),
+            // Col 2: Other workspace badge (`◆ demo-infra`, auto-collapses when none)
+            ColumnSpec::left(4, 16, 90, 1),
+            // Col 3: Pinned faint 6-char short ID for unambiguous disambiguation
+            ColumnSpec::left(6, 6, 0, ColumnSpec::PINNED),
+            // Col 4: Relative age (`now`, `1m`, `3h`)
+            ColumnSpec::right(3, 4, 34, 3),
+        ])
         .rows(list)
-        .selected(Some(selected))
+        .selected(clamped_selected)
         .notes(notes)
+        .notes_height(2)
+        .footer(footer)
 }
 
 fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
@@ -437,33 +660,92 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
     let rows = shown
         .iter()
         .map(|model| {
-            let provider = provider(model).map(|name| format!("[{name}]"));
-            Row::new(model.model.to_string(), provider.unwrap_or_default())
+            let prov = provider(model)
+                .map(|p| Cell::new(p, Tone::Dim))
+                .unwrap_or_else(Cell::empty);
+            let ctx = Cell::new(
+                format!("{} ctx", super::format_tokens(model.context_window)),
+                Tone::Plain,
+            );
+            let caps = model_capabilities(model);
+            Row::new(model.model.to_string(), "")
                 .mark(Some(model.model.as_str()) == current)
+                .cells(vec![prov, ctx, Cell::new(caps, Tone::Faint)])
         })
         .collect::<Vec<_>>();
-    let notes = match shown.get(selected) {
-        Some(model) => vec![Line::styled(
-            format!(
-                "  {} context window",
-                super::format_tokens(model.context_window)
-            ),
-            styles.meta(),
-        )],
+
+    let clamped = (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
+    let notes = match clamped.and_then(|idx| shown.get(idx)) {
+        Some(model) => {
+            let api = match model.api {
+                OpenAiModelApi::Responses => "responses",
+                OpenAiModelApi::ChatCompletions => "chat",
+            };
+            let levels: Vec<&str> = model
+                .supported_reasoning
+                .iter()
+                .map(|l| reasoning_label(*l))
+                .collect();
+            let mut parts = vec![format!("API {api}")];
+            if !levels.is_empty() {
+                parts.push(format!("Reasoning {}", levels.join(", ")));
+            }
+            if model.supports_tools {
+                parts.push("Tools".to_owned());
+            }
+            if model.web_search.is_some() {
+                parts.push("Web search".to_owned());
+            }
+            vec![Line::styled(
+                format!("  {}", parts.join(" · ")),
+                styles.meta(),
+            )]
+        }
         None => vec![Line::styled("  No matching models", styles.dim())],
     };
-    let hint = if filter.is_empty() {
-        "enter select · esc close"
-    } else {
-        "enter select · ctrl+u clear · esc close"
-    };
-    Sheet::new("Select Model", hint)
-        .kind(Kind::Session)
+
+    let mut footer = Vec::new();
+    if !shown.is_empty() {
+        footer.push(FooterItem::key("enter", "select"));
+    }
+    if !filter.is_empty() {
+        footer.push(FooterItem::key("ctrl+u", "clear"));
+    }
+    footer.push(FooterItem::key("esc", "close"));
+
+    Sheet::new("Models", "")
         .status(status)
-        .search(filter)
+        .filter_bar(FilterBar::filter(filter, true))
+        .columns(vec![
+            // Provider (auto-collapses when model names carry no `provider/` prefix)
+            ColumnSpec::left(4, 16, 70, 1),
+            // Context window (`372k ctx`, `1M ctx`)
+            ColumnSpec::right(7, 10, 38, 4),
+            // Capabilities (`reasoning · web`)
+            ColumnSpec::left(5, 18, 60, 2),
+        ])
         .rows(rows)
-        .selected(Some(selected))
+        .selected(clamped)
         .notes(notes)
+        .footer(footer)
+}
+
+fn model_capabilities(model: &ModelDescription) -> String {
+    let mut caps = Vec::new();
+    if model
+        .supported_reasoning
+        .iter()
+        .any(|r| !matches!(r, ReasoningPreference::Disabled))
+    {
+        caps.push("reasoning");
+    }
+    if model.web_search.is_some() {
+        caps.push("web");
+    }
+    if caps.is_empty() && model.supports_tools {
+        caps.push("tools");
+    }
+    caps.join(" · ")
 }
 
 /// The provider part of a `provider/model` reference.
@@ -520,34 +802,53 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
     let rows = agents
         .iter()
         .map(|agent| {
-            let state = match agent.lifecycle {
-                AgentLifecycle::Creating => "creating",
-                AgentLifecycle::Active => "active",
-                AgentLifecycle::Stopping => "stopping",
-                AgentLifecycle::Stopped => "stopped",
-                AgentLifecycle::Retiring => "retiring",
-                AgentLifecycle::Retired => "retired",
+            let (glyph, g_tone, state, text_tone) = match agent.lifecycle {
+                AgentLifecycle::Creating => ("● ", Tone::Accent, "creating", Tone::Dim),
+                AgentLifecycle::Active => ("● ", Tone::Success, "active", Tone::Dim),
+                AgentLifecycle::Stopping => ("● ", Tone::Warning, "stopping", Tone::Warning),
+                AgentLifecycle::Stopped => ("○ ", Tone::Faint, "stopped", Tone::Faint),
+                AgentLifecycle::Retiring => ("● ", Tone::Warning, "retiring", Tone::Warning),
+                AgentLifecycle::Retired => ("○ ", Tone::Faint, "retired", Tone::Faint),
             };
-            Row::new(
-                agent_label(app, &agent.id),
-                format!(
-                    "{state} · {} · {}",
-                    storage_label(agent.mode),
-                    plural(agent.sessions.len() as u64, "session")
-                ),
-            )
-            .mark(app.current_agent_id() == Some(&agent.id))
+            let role = agent.role.trim();
+            let role_cell = if role.is_empty() {
+                Cell::empty()
+            } else {
+                Cell::new(role, Tone::Dim)
+            };
+            Row::new(agent_label(app, &agent.id), "")
+                .mark(app.current_agent_id() == Some(&agent.id))
+                .cells(vec![
+                    role_cell,
+                    Cell::with_glyph(glyph, g_tone, state, text_tone),
+                    Cell::new(plural(agent.sessions.len() as u64, "session"), Tone::Faint),
+                ])
         })
         .collect();
-    let notes = agents
-        .get(selected)
+
+    let clamped = (!agents.is_empty()).then_some(selected.min(agents.len().saturating_sub(1)));
+    let notes = clamped
+        .and_then(|idx| agents.get(idx))
         .map(|agent| {
-            let default_session = agent
-                .default_session_id
-                .as_ref()
-                .map_or_else(|| "none".to_owned(), ToString::to_string);
+            let mut facts = Vec::new();
+            let role = agent.role.trim();
+            if !role.is_empty() {
+                facts.push(format!("Role {role}"));
+            }
+            facts.push(format!("Storage {}", storage_label(agent.mode)));
+            if let Some(def_id) = &agent.default_session_id {
+                let def_label = agent
+                    .sessions
+                    .iter()
+                    .find(|s| &s.id == def_id)
+                    .map(|s| truncate(session_label(s), 28))
+                    .unwrap_or_else(|| short_session_id(def_id.as_str()).to_owned());
+                facts.push(format!("Default {def_label}"));
+            }
+            facts.push(format!("id {}", short_session_id(agent.id.as_str())));
+
             let mut notes = vec![Line::styled(
-                format!("  Agent {} · default session {default_session}", agent.id),
+                format!("  {}", facts.join(" · ")),
                 styles.meta(),
             )];
             if agent.metadata_saving {
@@ -578,18 +879,41 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
             notes
         })
         .unwrap_or_else(|| vec![Line::styled("  No matching agents", styles.dim())]);
-    let hint = if filter.is_empty() {
-        "enter select · ctrl+d delete · esc close"
+
+    let mut footer = Vec::new();
+    if !agents.is_empty() {
+        footer.push(FooterItem::key("enter", "select"));
+        footer.push(FooterItem::key("ctrl+d", "delete"));
+    }
+    if !filter.is_empty() {
+        footer.push(FooterItem::key("ctrl+u", "clear"));
+    }
+    footer.push(FooterItem::key("esc", "close"));
+
+    let max_agent_notes = if agents.iter().any(|agent| {
+        agent.metadata_saving || agent.metadata_fault.is_some() || agent.deletion.is_some()
+    }) {
+        2
     } else {
-        "enter select · ctrl+d delete · ctrl+u clear · esc close"
+        1
     };
-    Sheet::new("Select Agent", hint)
-        .kind(Kind::Session)
-        .search(filter)
-        .rows(rows)
-        .selected(Some(selected))
-        .notes(notes)
+
+    Sheet::new("Agents", "")
         .status(status)
+        .filter_bar(FilterBar::filter(filter, true))
+        .columns(vec![
+            // Role (auto-collapses if no agents declare one)
+            ColumnSpec::left(6, 22, 64, 2),
+            // Semantic lifecycle state (`● active`, `○ stopped`)
+            ColumnSpec::left(8, 11, 40, 4),
+            // Session count (`12 sessions`)
+            ColumnSpec::right(9, 12, 52, 3),
+        ])
+        .rows(rows)
+        .selected(clamped)
+        .notes(notes)
+        .notes_height(max_agent_notes)
+        .footer(footer)
 }
 
 pub(crate) fn storage_label(mode: StorageMode) -> &'static str {
@@ -605,19 +929,22 @@ fn reasoning_sheet(app: &App, selected: usize) -> Sheet {
         .reasoning_levels()
         .iter()
         .map(|level| {
-            Row::new(reasoning_label(*level), reasoning_description(*level))
+            Row::new(reasoning_label(*level), "")
                 .mark(Some(*level) == current)
+                .cells(vec![Cell::new(reasoning_description(*level), Tone::Dim)])
         })
         .collect();
     let status = plural(rows.len() as u64, "level");
-    Sheet::new(
-        "Reasoning Level",
-        "enter select · shift+tab cycles · esc close",
-    )
-    .kind(Kind::Session)
-    .status(status)
-    .rows(rows)
-    .selected(Some(selected))
+    Sheet::new("Reasoning", "")
+        .status(status)
+        .columns(vec![ColumnSpec::right(10, 28, 36, 3)])
+        .rows(rows)
+        .selected((!app.reasoning_levels().is_empty()).then_some(selected))
+        .footer(vec![
+            FooterItem::key("enter", "select"),
+            FooterItem::key("shift+tab", "cycle"),
+            FooterItem::key("esc", "close"),
+        ])
 }
 
 pub fn reasoning_description(level: ReasoningPreference) -> &'static str {
@@ -639,27 +966,29 @@ fn workspace_sheet(
     selected: usize,
     styles: Styles,
 ) -> Sheet {
-    use crate::app::workspace::{display_path, looks_like_path};
+    use crate::app::workspace::{WorkspaceRowKind, display_path, looks_like_path};
 
     let active = app.active_workspace_path();
-    let current_label = active.map_or_else(|| "no workspace".to_owned(), display_path);
     let browsing_label = if picker.directory.is_empty() {
         "—".to_owned()
     } else {
         display_path(&picker.directory)
     };
-    let mut body = vec![Line::from(vec![
-        Span::styled("  Current ", styles.meta()),
-        Span::styled(
-            crate::wrap::sanitize(&current_label).into_owned(),
-            styles.text(),
-        ),
-        Span::styled(" · Browsing ", styles.meta()),
-        Span::styled(
-            crate::wrap::sanitize(&browsing_label).into_owned(),
-            styles.dim(),
-        ),
-    ])];
+    let mut header_spans = vec![
+        Span::styled("  Dir ", styles.meta()),
+        Span::styled(elide_path_left(&browsing_label, 58), styles.text()),
+    ];
+    if let Some(cur) = active
+        && cur != picker.directory
+    {
+        let cur_name = Path::new(cur)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| elide_path_left(&display_path(cur), 20));
+        header_spans.push(Span::styled(" · Current ", styles.meta()));
+        header_spans.push(Span::styled(truncate(&cur_name, 20), styles.accent()));
+    }
+    let mut body = vec![Line::from(header_spans)];
 
     if let Some(name) = &picker.creating {
         body.push(Line::from(vec![
@@ -667,13 +996,17 @@ fn workspace_sheet(
             Span::styled(crate::wrap::sanitize(name).into_owned(), styles.text()),
             Span::styled("▌", styles.accent()),
         ]));
-        let mut sheet = Sheet::new("Workspace · New folder", "enter create · esc cancel")
+        let mut sheet = Sheet::new("Workspace · New folder", "")
             .body(body)
             .status(if picker.pending.is_some() {
                 "Creating…".to_owned()
             } else {
                 "mkdir".to_owned()
-            });
+            })
+            .footer(vec![
+                FooterItem::key("enter", "create"),
+                FooterItem::key("esc", "cancel"),
+            ]);
         if let Some(error) = &picker.error {
             sheet = sheet.notes(vec![Line::styled(
                 format!("  {}", crate::wrap::sanitize(error)),
@@ -686,7 +1019,51 @@ fn workspace_sheet(
     let entries = picker.rows(active);
     let rows: Vec<Row> = entries
         .iter()
-        .map(|row| Row::new(row.label.clone(), row.detail.clone()).mark(row.is_active))
+        .map(|row| {
+            let (label, args, kind_cell) = match row.kind {
+                WorkspaceRowKind::CurrentDir => {
+                    let cell = if row.is_active {
+                        Cell::with_glyph("● ", Tone::Accent, "current", Tone::Dim)
+                    } else {
+                        Cell::new("select dir", Tone::Dim)
+                    };
+                    (row.label.clone(), String::new(), cell)
+                }
+                WorkspaceRowKind::ParentDir => (
+                    row.label.clone(),
+                    String::new(),
+                    Cell::new("parent", Tone::Faint),
+                ),
+                WorkspaceRowKind::Folder => (
+                    row.label.clone(),
+                    String::new(),
+                    Cell::new("folder", Tone::Faint),
+                ),
+                WorkspaceRowKind::Recent | WorkspaceRowKind::Root => {
+                    let display = display_path(&row.path);
+                    let leaf = Path::new(&row.path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| elide_path_left(&display, 28));
+                    let parent_hint = elide_path_left(&display, 36);
+                    let args = if parent_hint == leaf {
+                        String::new()
+                    } else {
+                        parent_hint
+                    };
+                    let tag = if row.kind == WorkspaceRowKind::Recent {
+                        "recent"
+                    } else {
+                        "root"
+                    };
+                    (leaf, args, Cell::new(tag, Tone::Dim))
+                }
+            };
+            Row::new(label, "")
+                .args(args)
+                .mark(row.is_active)
+                .cells(vec![kind_cell])
+        })
         .collect();
     let status = if picker.pending.is_some() {
         "Loading…".into()
@@ -698,15 +1075,28 @@ fn workspace_sheet(
     } else {
         "Workspace (new session)"
     };
-    let mut sheet = Sheet::new(
-        title,
-        "↑↓ select · → open · ← parent · enter apply · ctrl+n mkdir · ctrl+d clear · esc close",
-    )
-    .kind(Kind::Column)
-    .max_rows(COMPLETION_ROWS)
-    .status(status)
-    .search(&picker.filter)
-    .body(body);
+    let mut footer = vec![
+        FooterItem::key("↑↓", "select"),
+        FooterItem::key("→", "open"),
+        FooterItem::key("←", "parent"),
+        FooterItem::key("enter", "apply"),
+        FooterItem::key("ctrl+n", "mkdir"),
+        FooterItem::key("ctrl+d", "clear"),
+        FooterItem::key("esc", "close"),
+    ];
+    if !picker.filter.is_empty() {
+        footer.insert(footer.len() - 1, FooterItem::key("ctrl+u", "clear filter"));
+    }
+
+    let mut sheet = Sheet::new(title, "")
+        .columns(vec![ColumnSpec::right(6, 14, 38, 3)])
+        .max_rows(COMPLETION_ROWS)
+        .status(status)
+        .filter_bar(
+            FilterBar::filter(&picker.filter, true).placeholder("type to filter or enter a path…"),
+        )
+        .body(body)
+        .footer(footer);
 
     if let Some(error) = &picker.error {
         sheet = sheet.notes(vec![Line::styled(
@@ -779,7 +1169,10 @@ fn interaction_sheet(app: &App, styles: Styles) -> Option<Sheet> {
         sheet.status = Some(format!("Risk: {level}"));
     }
     if interaction.submitted {
-        sheet.hint = "Answer submitted · waiting for Host confirmation".into();
+        sheet.footer = vec![FooterItem::prompt(
+            "Answer submitted · waiting for Host confirmation",
+            Tone::Accent,
+        )];
     }
     Some(sheet)
 }
@@ -853,16 +1246,31 @@ fn approval_sheet(
             }
         })
         .collect();
-    let (title, hint) = if approval {
-        ("Approval", "enter confirm · y allow · n deny · esc deny")
+    let (title, footer) = if approval {
+        (
+            "Approval",
+            vec![
+                FooterItem::key("enter", "confirm"),
+                FooterItem::key("y", "allow"),
+                FooterItem::key("n", "deny"),
+                FooterItem::key("esc", "deny"),
+            ],
+        )
     } else {
-        ("Question", "enter choose · esc cancel turn")
+        (
+            "Question",
+            vec![
+                FooterItem::key("enter", "choose"),
+                FooterItem::key("esc", "cancel turn"),
+            ],
+        )
     };
-    Sheet::new(title, hint)
+    Sheet::new(title, "")
         .kind(Kind::Column)
         .body(body)
         .rows(rows)
         .selected(Some(selected))
+        .footer(footer)
 }
 
 /// The envelope lines of an `edit` diff or a patch, which say nothing the card does not.
@@ -888,18 +1296,42 @@ fn diff_style(line: &str, styles: Styles) -> ratatui::style::Style {
     }
 }
 
-/// The find bar: the query in the title, the match position on the right.
+/// The find bar: unified `/ query▌` input row inside the sheet, match position on the right.
 fn find_sheet(query: &str, total: usize, current: usize) -> Sheet {
-    let title = if query.is_empty() {
-        "Find".to_owned()
-    } else {
-        format!("Find: {query}")
-    };
     let status = match total {
         0 => "no matches".to_owned(),
         _ => format!("{} of {total}", current + 1),
     };
-    Sheet::new(title, "enter next · shift+enter previous · esc close").status(status)
+    Sheet::new("Find", "")
+        .status(status)
+        .filter_bar(FilterBar::filter(query, true).placeholder("type to search transcript…"))
+        .footer(vec![
+            FooterItem::key("enter", "next"),
+            FooterItem::key("shift+enter", "previous"),
+            FooterItem::key("esc", "close"),
+        ])
+}
+
+fn compact_inbox_sender(item: &crate::app::inbox::InboxItem) -> String {
+    let raw = item.sender_label();
+    raw.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&raw)
+        .to_owned()
+}
+
+fn compact_inbox_target(app: &App, item: &crate::app::inbox::InboxItem) -> String {
+    if app
+        .resident
+        .current()
+        .is_some_and(|session| session.address() == item.target)
+    {
+        return "current".to_owned();
+    }
+    item.target_label
+        .split_once(" (")
+        .map_or(item.target_label.as_str(), |(head, _)| head)
+        .to_owned()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -915,64 +1347,68 @@ fn inbox_sheet(
 ) -> Sheet {
     use crate::app::inbox;
     use minicore_host_protocol::{InputChannel, InputQueue};
-    use ratatui::style::Modifier;
 
     let all = inbox::collect_items(app, target_scope);
     let shown = inbox::filter_items(&all, tab, filter);
-    let tabs = inbox::tabs_for(&all, target_scope);
+    let tabs_data = inbox::tabs_for(&all, target_scope);
 
-    let mut tab_spans = vec![Span::raw("  ")];
-    for (idx, (t, label, count)) in tabs.iter().enumerate() {
-        if idx > 0 {
-            tab_spans.push(Span::styled("  ", styles.faint()));
-        }
-        let active = t == tab;
-        let text = if active {
-            format!("[{label} ({count})]")
-        } else {
-            format!("{label} ({count})")
-        };
-        let style = if active {
-            styles.accent().add_modifier(Modifier::BOLD)
-        } else {
-            styles.meta()
-        };
-        tab_spans.push(Span::styled(text, style));
-    }
+    let tabs: Vec<TabItem> = tabs_data
+        .iter()
+        .enumerate()
+        .map(|(idx, (t, label, count))| TabItem::new(idx, format!("{label} ({count})"), t == tab))
+        .collect();
 
-    let selected = selected.min(shown.len().saturating_sub(1));
+    let selected_idx = (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
     let rows: Vec<Row> = shown
         .iter()
         .map(|item| {
-            let (glyph, tone) = match (item.channel, item.queue) {
-                (InputChannel::User, InputQueue::NextStep) => ("↗", Tone::Accent),
-                (InputChannel::User, InputQueue::NextTurn) => ("↳", Tone::Plain),
-                (InputChannel::Agent, InputQueue::NextStep) => ("⇥", Tone::Warning),
-                (InputChannel::Agent, InputQueue::NextTurn) => ("↳", Tone::Dim),
+            let mode_cell = if item.is_result_notification() {
+                Cell::with_glyph("✓ ", Tone::Success, "result", Tone::Success)
+            } else {
+                match (item.channel, item.queue) {
+                    (InputChannel::User, InputQueue::NextStep) => {
+                        Cell::with_glyph("↗ ", Tone::Accent, "steer", Tone::Accent)
+                    }
+                    (InputChannel::User, InputQueue::NextTurn) => {
+                        Cell::with_glyph("↳ ", Tone::Dim, "next", Tone::Dim)
+                    }
+                    (InputChannel::Agent, InputQueue::NextStep) => {
+                        Cell::with_glyph("⇥ ", Tone::Warning, "steer", Tone::Warning)
+                    }
+                    (InputChannel::Agent, InputQueue::NextTurn) => {
+                        Cell::with_glyph("↳ ", Tone::Warning, "next", Tone::Warning)
+                    }
+                }
             };
-            let sender = item.sender_label();
-            let preview = item.preview();
-            let label = format!("{glyph} {sender} → {}  {}", item.target_label, preview);
-            let time = item
+            let sender = compact_inbox_sender(item);
+            let target = compact_inbox_target(app, item);
+            let route_cell = Cell::new(format!("{sender} → {target}"), Tone::Dim);
+            let time_cell = item
                 .record
                 .received_at
-                .map(|at| crate::ui::blocks::clock_label(at, crate::ui::blocks::local_zone()));
-            let detail = match time {
-                Some(ts) => format!("{} · {ts}", item.mode_label()),
-                None => item.mode_label().to_owned(),
-            };
-            Row::new(label, detail).tone(tone)
+                .map(|at| {
+                    Cell::new(
+                        crate::ui::blocks::clock_label(at, crate::ui::blocks::local_zone()),
+                        Tone::Faint,
+                    )
+                })
+                .unwrap_or_else(Cell::empty);
+
+            Row::new(item.preview(), "")
+                .lead_cells(vec![mode_cell, route_cell])
+                .cells(vec![time_cell])
         })
         .collect();
 
-    let notes = match shown.get(selected) {
+    let selected_item = selected_idx.and_then(|idx| shown.get(idx));
+    let notes = match selected_item {
         None => vec![Line::styled(
             if all.is_empty() {
                 "  Inbox is empty · queued User and Agent messages appear here"
             } else if !filter.trim().is_empty() {
                 "  No matching queued messages · ctrl+u clears filter"
             } else {
-                "  No queued messages in this tab · press tab to switch scope"
+                "  No queued messages in this tab · press tab or click a tab to switch scope"
             },
             styles.dim(),
         )],
@@ -981,39 +1417,40 @@ fn inbox_sheet(
                 InputChannel::User => "User",
                 InputChannel::Agent => "Agent",
             };
-            let mut meta = format!(
-                "  {channel} · {} · {} → {} · {}",
-                item.mode_label(),
-                item.sender_label(),
-                item.target_label,
-                item.wait_reason
+            let target_id = short_session_id(item.target.session_id.as_str());
+            let meta = format!(
+                "  Target {} ({target_id}) · {channel} · {}",
+                item.target_label, item.wait_reason
             );
-            if let Some(at) = item.record.received_at {
-                meta.push_str(&format!(
-                    " · {}",
-                    crate::ui::blocks::clock_label(at, crate::ui::blocks::local_zone())
-                ));
-            }
             let mut lines = vec![Line::styled(meta, styles.meta())];
             let body = if item.is_result_notification() {
                 item.preview()
             } else {
                 item.record.input.text.clone()
             };
-            for line in body.lines().take(2) {
+            let body_lines: Vec<&str> = body.lines().collect();
+            if let Some(first) = body_lines.first() {
                 lines.push(Line::styled(
-                    format!("  › {}", truncate(line.trim(), 104)),
+                    format!("  › {}", truncate(first.trim(), 108)),
                     styles.text(),
                 ));
             }
-            if body.lines().count() > 2 {
-                lines.push(Line::styled(
-                    format!(
-                        "  … {} more lines · c copy / e edit",
-                        body.lines().count() - 2
-                    ),
-                    styles.faint(),
-                ));
+            if let Some(second) = body_lines.get(1) {
+                let extra = body_lines.len().saturating_sub(2);
+                if extra > 0 {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("    {}", truncate(second.trim(), 92)),
+                            styles.text(),
+                        ),
+                        Span::styled(format!(" … (+{extra} more)"), styles.faint()),
+                    ]));
+                } else {
+                    lines.push(Line::styled(
+                        format!("    {}", truncate(second.trim(), 108)),
+                        styles.text(),
+                    ));
+                }
             }
             lines
         }
@@ -1024,43 +1461,156 @@ fn inbox_sheet(
     } else {
         format!("{} of {}", shown.len(), all.len())
     };
-    let hint = if confirm_delete.is_some() {
-        "Remove queued message from Host? · y remove · n/esc cancel"
+
+    let footer = if confirm_delete.is_some() {
+        vec![
+            FooterItem::prompt("Remove queued message from Host?", Tone::Failure),
+            FooterItem::key("y", "remove"),
+            FooterItem::key("n/esc", "cancel"),
+        ]
     } else if filtering {
-        "type to filter · enter/esc done · ctrl+u clear"
-    } else if !filter.is_empty() {
-        "tab scope · / filter · ctrl+u clear · e edit · d remove · c copy · enter jump · esc close"
+        let mut f = vec![FooterItem::key("type", "filter")];
+        if !filter.is_empty() {
+            f.push(FooterItem::key("ctrl+u", "clear"));
+        }
+        f.push(FooterItem::key("enter/esc", "done"));
+        f
+    } else if let Some(item) = selected_item {
+        let mut f = vec![
+            FooterItem::key("tab", "scope"),
+            FooterItem::key("/", "filter"),
+        ];
+        if !filter.is_empty() {
+            f.push(FooterItem::key("ctrl+u", "clear"));
+        }
+        if item.channel == InputChannel::User {
+            f.push(FooterItem::key("e", "edit"));
+        }
+        f.push(FooterItem::key("d", "remove"));
+        f.push(FooterItem::key("c", "copy"));
+        f.push(FooterItem::key("enter", "jump"));
+        f.push(FooterItem::key("esc", "close"));
+        f
     } else {
-        "tab scope · / filter · e edit · d remove · c copy · enter jump · esc close"
+        let mut f = vec![FooterItem::key("tab", "scope")];
+        if !all.is_empty() {
+            f.push(FooterItem::key("/", "filter"));
+        }
+        if !filter.is_empty() {
+            f.push(FooterItem::key("ctrl+u", "clear"));
+        }
+        f.push(FooterItem::key("esc", "close"));
+        f
     };
-    let mut sheet = Sheet::new("Inbox", hint)
-        .kind(Kind::Session)
+
+    Sheet::new("Inbox", "")
         .status(status)
-        .body(vec![Line::from(tab_spans)])
+        .filter_bar(FilterBar::filter(filter, filtering).placeholder("filter"))
+        .tabs(tabs)
+        .lead_columns(vec![
+            // Mode badge (`↗ steer`, `↳ next`, `⇥ steer`, `✓ result`)
+            ColumnSpec::left(6, 9, 34, 4),
+            // Compact route (`you → current`, `auditor → lead`)
+            ColumnSpec::left(8, 18, 60, 2),
+        ])
+        .columns(vec![
+            // Timestamp (`19:26:56`)
+            ColumnSpec::right(8, 8, 52, 3),
+        ])
         .rows(rows)
-        .selected((!shown.is_empty()).then_some(selected))
-        .notes(notes);
-    if filtering || !filter.is_empty() {
-        sheet = sheet.search(filter);
-    }
-    sheet
+        .selected(selected_idx)
+        .notes(notes)
+        .notes_height(3)
+        .footer(footer)
 }
 
-/// A live session's state, first on its picker row.
-fn live_state(session: &Session) -> Option<String> {
+/// Semantic state badge for a session row (`● paused`, `● running 1m`, `○ unloaded`, etc.).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StateBadge {
+    glyph: &'static str,
+    glyph_tone: Tone,
+    label: String,
+    text_tone: Tone,
+}
+
+impl StateBadge {
+    fn to_cell(&self) -> Cell {
+        Cell::with_glyph(
+            self.glyph,
+            self.glyph_tone,
+            self.label.clone(),
+            self.text_tone,
+        )
+    }
+}
+
+/// A live session's state, checked before catalog summary. Paused scheduling
+/// takes precedence over winding-down live activity so Sessions matches the
+/// footer and Activity Line.
+fn live_state_badge(session: &Session) -> Option<StateBadge> {
+    if session.state.data.scheduling == Scheduling::Paused {
+        let label = if session
+            .state
+            .data
+            .pause_reasons
+            .contains(&PauseReason::ParentPaused)
+            && !session
+                .state
+                .data
+                .pause_reasons
+                .contains(&PauseReason::Explicit)
+        {
+            "paused (parent)"
+        } else {
+            "paused"
+        };
+        return Some(StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Warning,
+            label: label.to_owned(),
+            text_tone: Tone::Warning,
+        });
+    }
     Some(match session.live_status() {
         LiveStatus::Running => {
             let started = session.live.as_ref()?.started;
-            format!("running {}", super::status::minutes(started.elapsed()))
+            StateBadge {
+                glyph: "● ",
+                glyph_tone: Tone::Success,
+                label: format!("running {}", super::status::minutes(started.elapsed())),
+                text_tone: Tone::Dim,
+            }
         }
-        LiveStatus::Approval => match session.interaction.as_ref()?.request() {
-            InteractionRequestData::Approval { .. } => "needs approval",
-            InteractionRequestData::ToolInput { .. } => "needs input",
+        LiveStatus::Approval => {
+            let label = match session.interaction.as_ref()?.request() {
+                InteractionRequestData::Approval { .. } => "needs approval",
+                InteractionRequestData::ToolInput { .. } => "needs input",
+            };
+            StateBadge {
+                glyph: "● ",
+                glyph_tone: Tone::Warning,
+                label: label.to_owned(),
+                text_tone: Tone::Warning,
+            }
         }
-        .to_owned(),
-        LiveStatus::Compacting => "compacting".to_owned(),
-        LiveStatus::Idle if failed_unseen(session) => "failed".to_owned(),
-        LiveStatus::Idle if session.unseen => "new".to_owned(),
+        LiveStatus::Compacting => StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Accent,
+            label: "compacting".to_owned(),
+            text_tone: Tone::Dim,
+        },
+        LiveStatus::Idle if failed_unseen(session) => StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Failure,
+            label: "failed".to_owned(),
+            text_tone: Tone::Failure,
+        },
+        LiveStatus::Idle if session.unseen => StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Accent,
+            label: "new".to_owned(),
+            text_tone: Tone::Accent,
+        },
         LiveStatus::Idle => return None,
     })
 }
@@ -1077,46 +1627,88 @@ fn failed_unseen(session: &Session) -> bool {
         )
 }
 
-fn catalog_state(info: &SessionSummary) -> Option<String> {
+fn catalog_state_badge(info: &SessionSummary) -> Option<StateBadge> {
     Some(if info.lifecycle != SessionLifecycle::Open {
-        match info.lifecycle {
+        let label = match info.lifecycle {
             SessionLifecycle::Closed => "closed",
             _ => "closing",
+        };
+        StateBadge {
+            glyph: "○ ",
+            glyph_tone: Tone::Faint,
+            label: label.to_owned(),
+            text_tone: Tone::Faint,
         }
-        .to_owned()
     } else if info.pending_interactions > 0 {
-        "needs input".to_owned()
-    } else if info.active_turn_id.is_some() {
-        "running".to_owned()
-    } else if info.block_reason.is_some() {
-        "blocked".to_owned()
+        StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Warning,
+            label: "needs input".to_owned(),
+            text_tone: Tone::Warning,
+        }
     } else if info.scheduling == Scheduling::Paused {
-        "paused".to_owned()
+        let label = if info.pause_reasons.contains(&PauseReason::ParentPaused)
+            && !info.pause_reasons.contains(&PauseReason::Explicit)
+        {
+            "paused (parent)"
+        } else {
+            "paused"
+        };
+        StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Warning,
+            label: label.to_owned(),
+            text_tone: Tone::Warning,
+        }
+    } else if info.active_turn_id.is_some() {
+        StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Success,
+            label: "running".to_owned(),
+            text_tone: Tone::Dim,
+        }
+    } else if info.block_reason.is_some() {
+        StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Failure,
+            label: "blocked".to_owned(),
+            text_tone: Tone::Failure,
+        }
     } else if info.residency != Residency::Loaded {
-        match info.residency {
+        let label = match info.residency {
             Residency::Unloaded => "unloaded",
             Residency::Loading => "loading",
             _ => "unloading",
+        };
+        StateBadge {
+            glyph: "○ ",
+            glyph_tone: Tone::Faint,
+            label: label.to_owned(),
+            text_tone: Tone::Faint,
         }
-        .to_owned()
     } else {
-        return None;
+        StateBadge {
+            glyph: "○ ",
+            glyph_tone: Tone::Faint,
+            label: "idle".to_owned(),
+            text_tone: Tone::Faint,
+        }
     })
 }
 
 /// What sets one sessions-picker row apart from the others.
 struct RowContext {
     agent: Option<String>,
-    /// What a live session is doing.
-    state: Option<String>,
+    state: Option<StateBadge>,
     current: bool,
     other_workspace: bool,
 }
 
-/// Keep the short ID first in the detail column so clipped titles cannot hide it.
+/// Builds one structured Sessions row with neutral primary text (never full-row
+/// hyperlink blue) and aligned State / Agent / Workspace / Age columns.
 fn session_row(info: &SessionSummary, context: &RowContext, now_seconds: i64) -> Row {
     let tone = if overlay::session_title(info).is_some() {
-        Tone::Accent
+        Tone::Plain
     } else if info
         .first_user_preview
         .as_deref()
@@ -1126,23 +1718,34 @@ fn session_row(info: &SessionSummary, context: &RowContext, now_seconds: i64) ->
     } else {
         Tone::Faint
     };
-    let mut parts: Vec<String> = (tone != Tone::Faint)
-        .then(|| short_session_id(info.id.as_str()).to_owned())
-        .into_iter()
-        .collect();
-    parts.extend(context.agent.iter().chain(&context.state).cloned());
-    if context.other_workspace
+    let state_cell = context
+        .state
+        .as_ref()
+        .map(StateBadge::to_cell)
+        .unwrap_or_else(Cell::empty);
+    let agent_cell = context
+        .agent
+        .as_ref()
+        .map(|name| Cell::new(name.clone(), Tone::Dim))
+        .unwrap_or_else(Cell::empty);
+    let ws_cell = if context.other_workspace
         && let Some(name) = workspace_name(info)
     {
-        parts.push(name.into_owned());
-    }
-    let age = age_label(info.last_activity_at, now_seconds);
-    if !age.is_empty() {
-        parts.push(age);
-    }
-    Row::new(session_label(info), parts.join(" · "))
+        Cell::with_glyph("◆ ", Tone::Accent, name.into_owned(), Tone::Dim)
+    } else {
+        Cell::empty()
+    };
+    let id_cell = if tone == Tone::Faint {
+        Cell::empty()
+    } else {
+        Cell::new(short_session_id(info.id.as_str()), Tone::Faint)
+    };
+    let age_cell = Cell::new(age_label(info.last_activity_at, now_seconds), Tone::Faint);
+
+    Row::new(session_label(info), "")
         .tone(tone)
         .mark(context.current)
+        .cells(vec![state_cell, agent_cell, ws_cell, id_cell, age_cell])
 }
 
 /// Builds `├─ ` / `└─ ` / `│  ` tree prefixes for visible forked child sessions
@@ -1202,22 +1805,27 @@ fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
     prefixes
 }
 
-/// The selected session's workspace, model, copy provenance and first user input from the catalog.
+/// The selected session's fixed 2-line preview:
+/// - Row 1: workspace · model/reasoning · id (plus inline accented `Copied from` for forks)
+/// - Row 2: `› first user prompt` or quiet `No messages yet` placeholder
+///
+/// Keeping the preview strictly 2 lines prevents vertical sheet jitter while scrolling.
 fn session_preview(app: &App, info: &SessionSummary, styles: Styles) -> Vec<Line<'static>> {
     let mut facts = Vec::new();
     if let Some(workspace) = &info.workspace {
-        facts.push(
-            super::transcript::home_relative(std::path::Path::new(&workspace.path))
-                .display()
-                .to_string(),
-        );
+        let rel = super::transcript::home_relative(Path::new(&workspace.path))
+            .display()
+            .to_string();
+        facts.push(elide_path_left(&rel, 36));
     }
     facts.push(format!(
-        "{} · {}",
+        "{}/{}",
         info.model,
         reasoning_label(info.reasoning)
     ));
-    let mut lines = vec![Line::styled(
+    facts.push(format!("id {}", short_session_id(info.id.as_str())));
+
+    let mut meta_spans = vec![Span::styled(
         format!("  {}", facts.join(" · ")),
         styles.meta(),
     )];
@@ -1230,18 +1838,24 @@ fn session_preview(app: &App, info: &SessionSummary, styles: Styles) -> Vec<Line
             .turn_id
             .as_ref()
             .map_or("root", |id| short_session_id(id.as_str()));
-        lines.push(Line::styled(
-            format!("  Copied from {source_name} @ {anchor}"),
+        meta_spans.push(Span::styled(" · ", styles.faint()));
+        meta_spans.push(Span::styled(
+            format!("Copied from {} @ {anchor}", truncate(source_name, 26)),
             styles.accent(),
         ));
     }
-    if let Some(first) = &info.first_user_preview {
-        lines.push(Line::styled(
-            format!("  › {}", truncate(first, 110)),
-            styles.dim(),
-        ));
-    }
-    lines
+
+    let second = match info
+        .first_user_preview
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        Some(first) => Line::styled(format!("  › {}", truncate(first, 108)), styles.dim()),
+        None => Line::styled("  No messages yet", styles.faint()),
+    };
+
+    vec![Line::from(meta_spans), second]
 }
 
 /// `now`, `5m`, `3h`, `2d`, `1w`, `4mo` or `2y` from the Host timestamp.
@@ -1340,7 +1954,10 @@ mod tests {
             styles(),
         );
         assert_eq!(sheet.title, "Approval");
-        assert!(sheet.hint.contains("y allow · n deny"));
+        assert!(
+            sheet.footer.contains(&FooterItem::key("y", "allow"))
+                && sheet.footer.contains(&FooterItem::key("n", "deny"))
+        );
         assert_eq!(sheet.rows[0].label, "Allow once");
         assert_eq!(sheet.rows[0].detail, "y");
         assert_eq!(sheet.rows[0].tone, Tone::Success);
@@ -1355,7 +1972,7 @@ mod tests {
         let sheet = approval_sheet("Pick one", &NO_SUBJECT, &options, false, 0, styles());
         assert_eq!(sheet.title, "Question");
         assert!(sheet.rows.iter().all(|row| row.detail.is_empty()));
-        assert!(!sheet.hint.contains("allow"));
+        assert!(!sheet.footer.contains(&FooterItem::key("y", "allow")));
     }
 
     #[test]
@@ -1411,8 +2028,16 @@ mod tests {
         let sheet = find_sheet("", 0, 0);
         assert_eq!(sheet.title, "Find");
         assert_eq!(sheet.status.as_deref(), Some("no matches"));
+        assert_eq!(
+            sheet.filter_bar.as_ref().map(|f| f.query.as_str()),
+            Some("")
+        );
         let sheet = find_sheet("parser", 5, 2);
-        assert_eq!(sheet.title, "Find: parser");
+        assert_eq!(sheet.title, "Find");
+        assert_eq!(
+            sheet.filter_bar.as_ref().map(|f| f.query.as_str()),
+            Some("parser")
+        );
         assert_eq!(sheet.status.as_deref(), Some("3 of 5"));
     }
 
@@ -1426,26 +2051,27 @@ mod tests {
     }
 
     #[test]
-    fn a_session_row_marks_the_current_one_and_shows_its_age_not_the_model() {
-        let row = session_row(&info(), &context(true, false), now());
-        assert_eq!(row.label, "Fix the parser");
-        // The same check mark as every picker, not a word.
-        assert_eq!(row.mark, Some(true));
-        assert_eq!(row.detail, "1acdef · 3h");
-        let row = session_row(&info(), &context(false, false), now());
-        assert_eq!(row.mark, Some(false));
-        assert_eq!(row.detail, "1acdef · 3h");
-    }
-
-    #[test]
-    fn a_session_id_precedes_agent_state_and_workspace_details() {
+    fn a_session_row_uses_neutral_primary_text_and_structured_columns() {
+        let mut ctx = context(true, true);
+        ctx.agent = Some("Coder".into());
+        ctx.state = Some(StateBadge {
+            glyph: "● ",
+            glyph_tone: Tone::Success,
+            label: "running 0m".into(),
+            text_tone: Tone::Dim,
+        });
         let mut other = info();
         other.workspace = Some(serde_json::from_value(json!({"path":"/work/stockroom"})).unwrap());
-        let mut context = context(false, true);
-        context.agent = Some("Coder".into());
-        context.state = Some("running 0m".into());
-        let row = session_row(&other, &context, now());
-        assert_eq!(row.detail, "1acdef · Coder · running 0m · stockroom · 3h");
+        let row = session_row(&other, &ctx, now());
+        assert_eq!(row.label, "Fix the parser");
+        assert_eq!(row.tone, Tone::Plain);
+        assert_eq!(row.mark, Some(true));
+        assert_eq!(row.cells.len(), 5);
+        assert_eq!(row.cells[0].text, "running 0m");
+        assert_eq!(row.cells[1].text, "Coder");
+        assert_eq!(row.cells[2].text, "stockroom");
+        assert_eq!(row.cells[3].text, "1acdef");
+        assert_eq!(row.cells[4].text, "3h");
     }
 
     #[test]
@@ -1454,7 +2080,7 @@ mod tests {
         info.first_user_preview = Some("Investigate network latency".into());
         let row = session_row(&info, &context(false, false), now());
         assert_eq!(row.label, "Fix the parser");
-        assert_eq!(row.tone, Tone::Accent);
+        assert_eq!(row.tone, Tone::Plain);
         let matches = |info: &SessionSummary, text: &str| {
             !overlay::matching_sessions(std::slice::from_ref(info), text).is_empty()
         };
@@ -1466,12 +2092,10 @@ mod tests {
         let row = session_row(&info, &context(true, false), now());
         assert_eq!(row.label, "Investigate network latency");
         assert_eq!(row.tone, Tone::Dim);
-        assert!(row.detail.starts_with("1acdef"));
         info.first_user_preview = None;
         let row = session_row(&info, &context(true, false), now());
         assert_eq!(row.label, "1acdef");
         assert_eq!(row.tone, Tone::Faint);
-        assert!(!row.detail.contains("1acdef"));
     }
 
     #[test]
@@ -1498,6 +2122,14 @@ mod tests {
         let bare: ModelDescription = serde_json::from_value(json!({"model":"x","api":"responses","context_window":32000,"supported_reasoning":[],"supports_tools":true})).unwrap();
         assert_eq!(provider(&bare), None);
         assert_eq!(model_details(&bare), "x · 32k context");
+    }
+
+    #[test]
+    fn plural_handles_consonant_y_nouns() {
+        assert_eq!(plural(1, "directory"), "1 directory");
+        assert_eq!(plural(6, "directory"), "6 directories");
+        assert_eq!(plural(0, "entry"), "0 entries");
+        assert_eq!(plural(2, "key"), "2 keys");
     }
 
     #[test]
@@ -1542,7 +2174,6 @@ mod tests {
         let ordered =
             overlay::order_session_tree(&[&root, &other, &child_a, &grandchild, &child_b, &orphan]);
         let titles: Vec<&str> = ordered.iter().map(|s| overlay::session_label(s)).collect();
-        // Root floats to top because grandchild was active at 04:00; Child A precedes Child B for the same reason.
         assert_eq!(
             titles,
             [
@@ -1557,8 +2188,173 @@ mod tests {
         let prefixes = session_tree_prefixes(&ordered);
         assert_eq!(prefixes, ["", "├─ ", "│  └─ ", "└─ ", "", ""]);
 
-        // Filtering out Root leaves Child A without a dangling connector, while Grandchild still connects to Child A.
+        // Subtree-ranked ordering keeps children directly under the live parent!
+        let live_ordered = overlay::order_session_tree_by(
+            &[&root, &other, &child_a, &grandchild, &child_b, &orphan],
+            |s| {
+                let live = if s.id == root.id { 0 } else { usize::MAX };
+                (live, true, s.last_activity_at)
+            },
+        );
+        let live_titles: Vec<&str> = live_ordered
+            .iter()
+            .map(|s| overlay::session_label(s))
+            .collect();
+        assert_eq!(live_titles[0], "Root");
+        assert_eq!(live_titles[1], "Child A");
+        assert_eq!(live_titles[2], "Grandchild");
+        assert_eq!(live_titles[3], "Child B");
+
+        // Filtering out Root leaves Child A without a dangling connector.
         let filtered = vec![&child_a, &grandchild];
         assert_eq!(session_tree_prefixes(&filtered), ["", "└─ "]);
+    }
+
+    #[test]
+    fn inbox_empty_hides_row_actions_and_confirm_uses_prompt_item() {
+        let app = crate::ui::snapshots::app();
+        let empty = inbox_sheet(
+            &app,
+            &crate::app::inbox::InboxTab::All,
+            None,
+            "",
+            false,
+            0,
+            None,
+            styles(),
+        );
+        assert!(empty.rows.is_empty());
+        assert_eq!(empty.tabs.len(), 3);
+        assert!(empty.filter_bar.is_some());
+        assert!(!empty.footer.contains(&FooterItem::key("e", "edit")));
+        assert!(!empty.footer.contains(&FooterItem::key("d", "remove")));
+        assert!(!empty.footer.contains(&FooterItem::key("enter", "jump")));
+        assert!(empty.footer.contains(&FooterItem::key("esc", "close")));
+
+        let key = crate::app::inbox::InboxEntryKey {
+            target: app.resident.current().unwrap().address(),
+            message_id: format!("{:020}", 9).parse().unwrap(),
+        };
+        let confirming = inbox_sheet(
+            &app,
+            &crate::app::inbox::InboxTab::All,
+            None,
+            "",
+            false,
+            0,
+            Some(&key),
+            styles(),
+        );
+        assert!(matches!(
+            confirming.footer.first(),
+            Some(FooterItem::Prompt { text, tone: Tone::Failure }) if text.contains("Remove")
+        ));
+    }
+
+    #[test]
+    fn models_and_agents_sheets_populate_structured_columns() {
+        let mut app = crate::ui::snapshots::app();
+        app.agents[0].role = "Lead Engineer".into();
+        let agents = agents_sheet(&app, "", 0, styles());
+        assert_eq!(agents.title, "Agents");
+        assert_eq!(agents.rows[0].cells[0].text, "Lead Engineer");
+        assert_eq!(agents.rows[0].cells[1].text, "active");
+        assert_eq!(agents.rows[0].cells[1].glyph, Some(("● ", Tone::Success)));
+
+        let model: ModelDescription = serde_json::from_value(json!({
+            "model":"luna/gpt-6-luna","api":"responses","context_window":372_000,"supported_reasoning":["auto","high"],"supports_tools":true,"web_search":"live"
+        })).unwrap();
+        app.models.push(model);
+        let models = models_sheet(&app, "", 0, styles());
+        assert_eq!(models.title, "Models");
+        assert_eq!(models.rows[0].cells[0].text, "luna");
+        assert_eq!(models.rows[0].cells[1].text, "372k ctx");
+        assert_eq!(models.rows[0].cells[2].text, "reasoning · web");
+    }
+
+    #[test]
+    fn sessions_sheet_exposes_workspace_tabs_only_when_multiple_workspaces_exist() {
+        let mut app = crate::ui::snapshots::app();
+        let single_rows = app.session_rows();
+        let single = sessions_sheet(
+            &app,
+            &single_rows,
+            &SessionsState {
+                filter: "",
+                selected: 0,
+                scope: SessionScope::All,
+                renaming: None,
+            },
+            styles(),
+        );
+        assert!(single.tabs.is_empty());
+
+        let mut other = info();
+        other.id = format!("{:020}", 99).parse().unwrap();
+        other.workspace = Some(serde_json::from_value(json!({"path":"/work/other-repo"})).unwrap());
+        app.agents[0].sessions.push(other);
+        let multi_rows = app.session_rows();
+        let multi = sessions_sheet(
+            &app,
+            &multi_rows,
+            &SessionsState {
+                filter: "",
+                selected: 0,
+                scope: SessionScope::All,
+                renaming: None,
+            },
+            styles(),
+        );
+        assert_eq!(multi.tabs.len(), 2);
+        assert!(multi.tabs[0].active && multi.tabs[0].label.starts_with("All"));
+    }
+
+    #[test]
+    fn sessions_sheet_height_stays_constant_across_empty_normal_and_forked_rows() {
+        let mut app = crate::ui::snapshots::app();
+        let parent_ref = overlay::session_target(&app.agents[0].sessions[0]);
+
+        let mut empty = info();
+        empty.id = format!("{:020}", 10).parse().unwrap();
+        empty.title = None;
+        empty.first_user_preview = None;
+
+        let mut normal = info();
+        normal.id = format!("{:020}", 11).parse().unwrap();
+        normal.title = Some("Normal".into());
+        normal.first_user_preview = Some("Fix the parser".into());
+
+        let mut forked = info();
+        forked.id = format!("{:020}", 12).parse().unwrap();
+        forked.title = Some("Forked".into());
+        forked.first_user_preview = Some("Explore alternative".into());
+        forked.tree_parent = Some(parent_ref.clone());
+        forked.forked_from = Some(minicore_host_protocol::SessionForkOrigin {
+            session: parent_ref,
+            turn_id: None,
+        });
+
+        app.agents[0].sessions.extend([empty, normal, forked]);
+        let rows = app.session_rows();
+        let heights: Vec<u16> = (0..rows.len())
+            .map(|selected| {
+                sessions_sheet(
+                    &app,
+                    &rows,
+                    &SessionsState {
+                        filter: "",
+                        selected,
+                        scope: SessionScope::All,
+                        renaming: None,
+                    },
+                    styles(),
+                )
+                .height()
+            })
+            .collect();
+        assert!(
+            heights.windows(2).all(|w| w[0] == w[1]),
+            "sheet height bounced across rows: {heights:?}"
+        );
     }
 }

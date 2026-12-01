@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -49,6 +49,9 @@
 
 ## Completed Milestones
 
+- [x] **Unified bottom sheets & semi-popups (`ui::panel::Sheet`)** — Added `sheet_bg` surface fill, contrast-safe `selection_fg`, aligned responsive `ColumnSpec` columns, single-row `/ filter` + clickable `chrome::render_tabs` toolbar (incl. `Sessions` multi-workspace tabs), tracked right-edge scrollbars, structured `FooterItem` bars, `Sheet::notes_height` fixed preview-height locking (`Sessions` 2-line, `Inbox` 3-line, `Agents` locked) to eliminate vertical height bounce during rapid `↑`/`↓`, and unified `/tree` onto `Sheet`.
+- [x] **Cascade `/pause` feedback, Tasks 3-line list & child `/` commands** — Distinct `paused (parent)` badges and subagent pause flash counts paired with Host `PauseReason::ParentPaused`; upgraded Tasks left pane to 3-line cards (`ITEM_HEIGHT = 3`, adaptive `38..=46` width, no `[agent]` prefix); enabled child-scoped `/` commands with floating `ui::panel::Sheet` autocomplete in the Tasks composer.
+- [x] **`/usage` `Session` tab subagent switcher** — Defaults to `Main`; shows a pinned clickable `Agent` tab strip (`Main`, each live/persistent/reclaimed `memory` subagent, and `All (+N)`) reusing the exact `Session` layout (`←`/`→`, `[`/`]`, `0`–`9`, `a`, click).
 - [x] **UI/UX visual polish & unified chrome** — Aligned Composer to global 2-column grid (preserving 4-row height and tool card padding), symmetric left/right margins, hid inactive Composer on read-only full-screen views, unified Catppuccin Mocha/Latte palettes, inverted `key_hints` visual hierarchy, unified tracked scrollbars & section headers, added Markdown code-block chrome rails, categorized `F1` Help, and smart Turn-end truncation.
 - [x] **Footer redesign & `/usage` Active Features / Enabled Tools** — Preserved hyphens in configured model IDs (`gpt-6-luna/max`), compact lowercase status badges (`web`, `auto`/`ask`, `remote`, `paused`, `+N` overflow), cumulative Session token totals (`↑in ↓out Rcache`) on bottom-right, and `ACTIVE FEATURES │ ENABLED TOOLS (N)` in `/usage` (`Session` tab).
 - [x] **`F2` [P1] Native Host-backed `/usage` dashboard** — Full-screen `Session` + `Overall` tabs powered by `HostClient::usage_query` (depends on `../minicore-host/docs/requirements.md`), with `BY MODEL` / `BY KEY · PROVIDER` / `TOP SESSIONS` (`Enter` jump), `1`–`5` ranges, `d` delegated toggle, solid-tile heatmap and `c` clipboard export.

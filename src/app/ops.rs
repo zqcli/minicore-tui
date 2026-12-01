@@ -353,14 +353,53 @@ impl App {
                 } else {
                     match label.as_str() {
                         "pause" => {
-                            let message = if self.session_mut(epoch).is_busy() {
-                                "Session paused (pauses before next step)"
+                            let is_current = self
+                                .resident
+                                .current()
+                                .is_some_and(|session| session.epoch == epoch);
+                            let busy = self.session_mut(epoch).is_busy();
+                            let active_children = if is_current {
+                                super::overlay::async_tasks(self)
+                                    .iter()
+                                    .filter(|item| item.is_running())
+                                    .count()
                             } else {
-                                "Session paused"
+                                0
+                            };
+                            let message = if !is_current {
+                                if busy {
+                                    "Child session paused (pauses before next step)".to_owned()
+                                } else {
+                                    "Child session paused".to_owned()
+                                }
+                            } else if active_children > 0 {
+                                format!(
+                                    "Session paused (also paused {} active {})",
+                                    active_children,
+                                    if active_children == 1 {
+                                        "subagent"
+                                    } else {
+                                        "subagents"
+                                    }
+                                )
+                            } else if busy {
+                                "Session paused (pauses before next step)".to_owned()
+                            } else {
+                                "Session paused".to_owned()
                             };
                             self.flash_text(message);
                         }
-                        "resume" => self.flash_text("Session resumed"),
+                        "resume" => {
+                            let is_current = self
+                                .resident
+                                .current()
+                                .is_some_and(|session| session.epoch == epoch);
+                            self.flash_text(if is_current {
+                                "Session resumed"
+                            } else {
+                                "Child session resumed"
+                            });
+                        }
                         _ => {}
                     }
                 }

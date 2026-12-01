@@ -18,6 +18,26 @@ pub fn build_session_lines(
     compact_v: bool,
     styles: Styles,
 ) -> Vec<Line<'static>> {
+    build_session_lines_scoped(
+        has_session,
+        stats,
+        "CONTEXT WINDOW (LAST REQ)",
+        None,
+        width,
+        compact_v,
+        styles,
+    )
+}
+
+pub fn build_session_lines_scoped(
+    has_session: bool,
+    stats: &SessionStats,
+    context_label: &str,
+    ephemeral_note: Option<&str>,
+    width: usize,
+    compact_v: bool,
+    styles: Styles,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::with_capacity(24);
 
     if !has_session {
@@ -66,7 +86,13 @@ pub fn build_session_lines(
     lines.push(Line::default());
 
     // Section 2: CONTEXT WINDOW (LAST REQ) + MESSAGES
-    push_context_section(&mut lines, stats.context, width, styles);
+    push_context_section(&mut lines, context_label, stats.context, width, styles);
+    if let Some(note) = ephemeral_note {
+        lines.push(Line::from(Span::styled(
+            truncate_plain(note, width),
+            styles.dim(),
+        )));
+    }
     lines.push(Line::default());
     push_messages_section(&mut lines, stats.messages, width, styles);
     if !compact_v {
@@ -297,11 +323,11 @@ fn render_tools_right(
 
 fn push_context_section(
     lines: &mut Vec<Line<'static>>,
+    left: &str,
     ctx: ContextUsage,
     width: usize,
     styles: Styles,
 ) {
-    let left = "CONTEXT WINDOW (LAST REQ)";
     let right = ctx.format_ratio(true).unwrap_or_else(|| "—".to_owned());
     lines.push(two_sided_header(
         left,

@@ -1,8 +1,79 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.3` · **Updated**: `2026-12-01`
+> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.7 — 2026-12-02
+
+- **Unified Bottom-Sheet & Semi-Popup UI/UX Upgrade (`ui::panel::Sheet`)**:
+  - Introduce subtle `sheet_bg` container surface fill (dark & light, transparent
+    on `NO_COLOR`), inset hairline divider above preview sections, contrast-safe
+    `selection_fg` selected rows (eliminating blue-on-blue low contrast), and
+    neutral primary text with compact semantic status/mode micro-signals
+    (`●`/`○`, `↗ steer`, `⇥ steer`, `↳ next`, `✓ result`).
+  - Upgrade `ui::panel::Sheet` with structured responsive aligned columns
+    (`ColumnSpec` + `Cell`), a unified single-row toolbar pairing `/ filter`
+    with clickable `chrome::render_tabs` tabs (zero vertical layout shift),
+    tracked right-edge scrollbars with mouse click/drag (replacing `(k/n)` rows
+    and showing `k/n` progress in the top border), and structured `FooterItem`
+    bars pinning `esc` cleanly on the right without mis-bolding prose prompts.
+  - Add `Sheet::notes_height` fixed preview-height locking (`Sessions` fixed
+    2-line preview with inline accented `Copied from` provenance and quiet
+    `No messages yet` placeholder; `Inbox` fixed 3-line preview; `Agents`
+    locked per list) so rapid `↑`/`↓` navigation never bounces sheet height.
+  - Unify `/tree` onto the shared `ui::panel::Sheet` engine alongside
+    `Sessions`, `Agents`, `Inbox`, `Workspace`, `Models`, `Reasoning`,
+    `Commands` (`/`), `Files` (`@`), `Find`, `Unconfirmed` (`F8`), and
+    `Approval`/`Question`.
+  - Add multi-workspace scope tabs (`[All (N)]  <workspace> (M)`, `Tab` or
+    click) in `Sessions`, compact non-truncating routing in `Inbox`, role and
+    lifecycle columns in `Agents`, context-window and capability columns in
+    `Models`, and consistent `~` + left-elided paths across `Workspace`,
+    `Files`, and `Sessions`.
+- **Cascade `/pause` & `/continue` Feedback for Delegated Subagents**:
+  - Shows distinct `paused (parent)` status badges in Tasks, dispatch cards, and
+    `/sessions`, and flashes how many active subagents paused alongside the main
+    session.
+- **Slash Commands & Unified `/` Completion in `Ctrl+B` Async Tasks**:
+  - The Tasks child composer now parses child-scoped `/` commands (`/pause`,
+    `/continue`, `/cancel`, `/compact`, `/model`, `/reasoning`, `/search`,
+    `/approval`, `/inbox`, `/rename`, `/copy`, `/export`, `/open`, `/theme`,
+    `/help`, `/error`) targeting the inspected child session directly, with clear
+    notices rejecting main-view-only or mistyped commands instead of sending
+    them as prompts to the child model.
+  - Typing `/` or `/<setting> ` inside Tasks pops up the unified `ui::panel::Sheet`
+    completion sheet above the composer with keyboard (`↑↓`/`Tab`/`Enter`/`Esc`)
+    and mouse support plus `✓` markers for the child's current settings.
+- **3-Line Tasks Left-Pane Card Layout (`ITEM_HEIGHT = 3`) & `compacting` Status**:
+  - Removes the fixed `[agent]` prefix from Row 1 and upgrades each list item to
+    a clean 3-line card (Row 1: status glyph + full task/member name +
+    right-aligned elapsed time; Row 2: agent/role · `#short_id` · dispatch
+    source; Row 3: semantic live status including `paused (parent)` and
+    `compacting` · tool rounds · inbox badges), plus adaptive wide-screen list
+    width (`38..=46` cols at `≥120` cols).
+- **`/usage` `Session` Tab Subagent Switcher**:
+  - Defaults to the main session (`Main`) and, whenever delegated subagents exist
+    (live, persistent, or reclaimed `Memory` tasks from Host's native ledger),
+    adds a pinned clickable `Agent` tab strip (`Main`, each subagent, and
+    `All (+N)`) using the exact same `Session` layout for every target (`←`/`→`,
+    `[`/`]`, `0`–`9`, `a`, or mouse click).
+- **Embed MiniCore Host 0.14.7 (`297b850`)**:
+  - Cascade `/pause` & `/continue` (`PauseReason::ParentPaused`), scoped
+    delegation usage attribution (`usage/index.json` schema v2 + `root_session`
+    / `session` filters), structured iterative compaction handoff summaries with
+    turn-scoped source-aware `ContinuationHint` and explicit `WebSearchMode::Off`
+    on compaction utility requests.
+- **Fixes**:
+  - Fix `Sessions` tree ordering being flattened by `session_rows()` after
+    `order_session_tree`, keeping forked child Sessions directly beneath their
+    parent; prioritize `paused` scheduling state in `Sessions` rows so it agrees
+    with the footer and Activity Line.
+  - Fix English pluralization for `-y` nouns (`6 directories` instead of
+    `6 directorys`).
+  - Make `Inbox` tabs clickable, hide unavailable row actions (`e`/`d`/`c`/`enter`)
+    when empty or on read-only Agent items, and render deletion confirmation
+    prompts cleanly without bolding `Remove` as a hotkey.
 
 ## 0.14.3 — 2026-12-01
 
