@@ -1308,15 +1308,37 @@ impl App {
         cfg.web_search.map(|w| std::mem::discriminant(&w)).hash(h);
         std::mem::discriminant(&cfg.execution.approval).hash(h);
         self.remote.as_ref().map(|r| r.tls).hash(h);
-        if let Some(hc) = &self.host_config
-            && let Some(m) = hc.models.iter().find(|m| m.model == cfg.model)
-        {
-            hc.effective_outbound(m).hash(h);
-            m.headers.len().hash(h);
-            if let Some(ob) = hc.network.outbounds.get(hc.effective_outbound(m)) {
-                ob.proxy.hash(h);
-                ob.ca_cert_file.is_some().hash(h);
-            }
+        let provider_desc = model_desc
+            .and_then(|m| m.provider.as_deref())
+            .and_then(|name| self.providers.iter().find(|p| p.name == name));
+        if let Some(provider) = provider_desc {
+            provider.name.hash(h);
+            provider.default_network.hash(h);
+            provider.active_network.hash(h);
+            provider.custom_header_count.hash(h);
+        }
+        if let Some(resources) = &self.host_resources {
+            resources.default_network.hash(h);
+            resources.active_network.hash(h);
+        }
+        let active_net = provider_desc
+            .map(|p| p.active_network.as_str())
+            .or_else(|| {
+                self.host_resources
+                    .as_ref()
+                    .and_then(|r| r.active_network.as_deref())
+            })
+            .or_else(|| {
+                self.host_resources
+                    .as_ref()
+                    .map(|r| r.default_network.as_str())
+            })
+            .unwrap_or(minicore_host_core::DIRECT_NETWORK);
+        active_net.hash(h);
+        if let Some(net) = self.networks.iter().find(|n| n.name == active_net) {
+            net.description.hash(h);
+            net.proxy.hash(h);
+            net.has_ca_cert.hash(h);
         }
         std::mem::discriminant(&session.info.mode).hash(h);
         cfg.execution.compaction.enabled.hash(h);
@@ -1474,30 +1496,54 @@ impl App {
             };
         let approval_auto = cfg.execution.approval == ApprovalMode::Auto;
         let approval = crate::app::overlay::approval_label(cfg.execution.approval).to_owned();
-        let outbound = self.host_config.as_ref().and_then(|hc| {
-            let m = hc.models.iter().find(|m| m.model == cfg.model)?;
-            let name = hc.effective_outbound(m);
-            let headers = m.headers.len();
-            if name == minicore_host_core::DIRECT_OUTBOUND && headers == 0 {
-                return None;
-            }
-            let base = if name == minicore_host_core::DIRECT_OUTBOUND {
-                "direct".to_owned()
-            } else if let Some(ob) = hc.network.outbounds.get(name) {
-                match &ob.proxy {
-                    Some(proxy) => format!("{name} ({proxy})"),
-                    None if ob.ca_cert_file.is_some() => format!("{name} (custom CA)"),
-                    None => name.to_owned(),
-                }
+        let provider_desc = model_desc
+            .and_then(|m| m.provider.as_deref())
+            .and_then(|name| self.providers.iter().find(|p| p.name == name));
+        let outbound = {
+            let default_name = provider_desc
+                .map(|p| p.default_network.as_str())
+                .or_else(|| {
+                    self.host_resources
+                        .as_ref()
+                        .map(|r| r.default_network.as_str())
+                })
+                .unwrap_or(minicore_host_core::DIRECT_NETWORK);
+            let name = provider_desc
+                .map(|p| p.active_network.as_str())
+                .or_else(|| {
+                    self.host_resources
+                        .as_ref()
+                        .and_then(|r| r.active_network.as_deref())
+                })
+                .unwrap_or(default_name);
+            let overridden = name != default_name;
+            let headers = provider_desc.map_or(0, |p| p.custom_header_count);
+            if name == minicore_host_core::DIRECT_NETWORK && !overridden && headers == 0 {
+                None
             } else {
-                name.to_owned()
-            };
-            Some(match headers {
-                0 => base,
-                1 => format!("{base} · 1 header"),
-                n => format!("{base} · {n} headers"),
-            })
-        });
+                let base = if name == minicore_host_core::DIRECT_NETWORK {
+                    if overridden {
+                        "direct (override)".to_owned()
+                    } else {
+                        "direct".to_owned()
+                    }
+                } else if let Some(net) = self.networks.iter().find(|n| n.name == name) {
+                    match (&net.description, &net.proxy) {
+                        (Some(desc), _) if !desc.trim().is_empty() => format!("{name} ({desc})"),
+                        (_, Some(proxy)) => format!("{name} ({proxy})"),
+                        (_, None) if net.has_ca_cert => format!("{name} (custom CA)"),
+                        _ => name.to_owned(),
+                    }
+                } else {
+                    name.to_owned()
+                };
+                Some(match headers {
+                    0 => base,
+                    1 => format!("{base} · 1 header"),
+                    n => format!("{base} · {n} headers"),
+                })
+            }
+        };
         let remote = self.remote.as_ref().map(|r| {
             if r.tls {
                 "on (wss)".to_owned()

@@ -1024,6 +1024,7 @@ impl App {
             | Overlay::Workspace { selected, .. }
             | Overlay::Sessions { selected, .. }
             | Overlay::Models { selected, .. }
+            | Overlay::Network { selected, .. }
             | Overlay::Agents { selected, .. }
             | Overlay::AgentDelete { selected, .. }
             | Overlay::Reasoning { selected }
@@ -1139,6 +1140,7 @@ impl App {
             Overlay::Workspace { .. } => self.accept_workspace(),
             Overlay::Sessions { .. }
             | Overlay::Models { .. }
+            | Overlay::Network { .. }
             | Overlay::Agents { .. }
             | Overlay::Reasoning { .. } => {
                 if let Some(action) = self.on_overlay_accept() {

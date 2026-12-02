@@ -68,14 +68,22 @@ fn report_width(
         return vec![styled("Context facts are not loaded yet.", styles.dim())];
     };
     let data = &context.data;
-    let mut rows: Vec<(&str, String, Option<ratatui::style::Style>)> =
-        vec![("model", data.model.to_string(), None)];
+    let mut rows: Vec<(&str, String, Option<ratatui::style::Style>)> = vec![(
+        "model",
+        format!(
+            "{} · {}",
+            data.model,
+            crate::ui::sheets::reasoning_label(data.reasoning)
+        ),
+        None,
+    )];
     if let Some(active) = &data.active_turn {
         rows.push((
             "active model",
             format!(
-                "{} · {} declared window",
+                "{} · {} · {} declared window",
                 active.model.model,
+                crate::ui::sheets::reasoning_label(active.reasoning),
                 format_tokens(active.model.context_window)
             ),
             None,

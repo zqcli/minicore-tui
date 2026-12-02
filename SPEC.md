@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.10` · **Updated**: `2026-12-02`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -415,7 +415,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 ```
 
 - Shared by every bottom sheet (`Sessions`, `Agents`, `Inbox`, `Workspace`,
-  `Models`, `Reasoning`, `/tree`, `Approval`/`Question`, `Confirm`, `F8`,
+  `Models`, `Network`, `Reasoning`, `/tree`, `Approval`/`Question`, `Confirm`, `F8`,
   `Find`) and by the floating `/` command and `@` file completion semi-popups.
 - Subtle `sheet_bg` surface fill separates every sheet from the transcript and
   footer (dropping cleanly to terminal default on `NO_COLOR`).

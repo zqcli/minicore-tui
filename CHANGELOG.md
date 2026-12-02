@@ -1,8 +1,38 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.10` · **Updated**: `2026-12-02`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.10 — 2026-12-02
+
+- **Per-Model `default_reasoning` on Model Switch**:
+  - Switching models via `/model`, `Ctrl+L`, or `Ctrl+P` / `Shift+Ctrl+P` now
+    applies the target model's configured `default_reasoning` (falling back to
+    `auto` if supported, else its first supported reasoning level) instead of
+    inheriting the previous model's reasoning level.
+  - The `/model` (`Ctrl+L`) picker detail bar now displays `(default <level>)`
+    whenever a model declares `default_reasoning`, and `/context` shows both
+    committed and active-turn reasoning levels.
+- **`/network` Outbound Network Picker & `/network direct` (via `provider.list`, `network.list`, `network.select`)**:
+  - Adds `/network [name|direct|default]` backed by Host's new read-only catalog
+    RPCs (`provider.list`, `network.list`, `host.info`) and runtime
+    `network.select` (eliminating raw `host.config.get` scraping in TUI).
+  - Running `/network` opens a unified filterable bottom sheet (matching
+    `/sessions` and `/model`) titled with the active provider (`Network · <provider>`),
+    listing built-in `direct` and all configured `network` profiles with
+    descriptions, live availability badges, active/default/override markers, and
+    a 2-line connection detail preview; `/network direct` switches the active
+    provider immediately to direct and `/network default` restores its configured
+    default while leaving concurrent Sessions on other providers untouched.
+  - Updates `/usage` (`Session` → `ACTIVE FEATURES`, `Network` row) and
+    `/session` to read active provider network & custom header counts directly
+    from `ProviderDescription` and `NetworkDescription`.
+- **Embedded Host `0.14.10`**:
+  - Pins `minicore-host 0.14.10` (`9e89aed`) with canonical top-level `network`
+    / `default_network` / `remote`, `models[].default_reasoning`, provider-only
+    `headers` & `network`, `provider.list`, `network.list`, and multi-provider
+    `network.select`.
 
 ## 0.14.9 — 2026-12-02
 

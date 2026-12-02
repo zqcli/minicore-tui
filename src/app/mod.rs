@@ -188,11 +188,21 @@ pub enum Msg {
         edit: Option<inbox::PendingInboxEdit>,
         result: Result<(), CallError>,
     },
+    NetworkSelected(Result<Box<NetworkSelected>, String>),
+}
+
+pub struct NetworkSelected {
+    pub result: minicore_host_protocol::NetworkSelectResult,
+    pub providers: Option<Vec<minicore_host_core::ProviderDescription>>,
+    pub networks: Option<Vec<minicore_host_core::NetworkDescription>>,
+    pub host_resources: Option<minicore_host_core::HostResourceSummary>,
 }
 
 pub struct Ready {
     pub models: Option<Vec<ModelDescription>>,
-    pub host_config: Option<minicore_host_core::HostConfig>,
+    pub providers: Option<Vec<minicore_host_core::ProviderDescription>>,
+    pub networks: Option<Vec<minicore_host_core::NetworkDescription>>,
+    pub host_resources: Option<minicore_host_core::HostResourceSummary>,
     pub agents: Vec<AgentSummary>,
     pub selected_agent: Option<AgentId>,
 }
@@ -269,7 +279,9 @@ pub struct App {
     pub(super) catalog_due: bool,
     pub(super) model_catalog_due: bool,
     pub models: Vec<ModelDescription>,
-    pub host_config: Option<minicore_host_core::HostConfig>,
+    pub providers: Vec<minicore_host_core::ProviderDescription>,
+    pub networks: Vec<minicore_host_core::NetworkDescription>,
+    pub host_resources: Option<minicore_host_core::HostResourceSummary>,
     pub launch: LaunchSettings,
     pub composer: composer::Composer,
     pub local_inputs: VecDeque<unconfirmed::LocalInput>,
@@ -361,7 +373,9 @@ impl App {
             catalog_due: false,
             model_catalog_due: false,
             models: Vec::new(),
-            host_config: None,
+            providers: Vec::new(),
+            networks: Vec::new(),
+            host_resources: None,
             launch: LaunchSettings::default(),
             composer: composer::Composer::new(),
             local_inputs: VecDeque::new(),
@@ -643,6 +657,7 @@ impl App {
                 edit,
                 result,
             } => self.on_inbox_removed(target, message_id, edit, result),
+            Msg::NetworkSelected(result) => self.on_network_selected(result),
             Msg::RemoteStarted(result) => self.on_remote_started(result),
             Msg::RemoteStatus(status) => {
                 if let Some(remote) = &mut self.remote {
@@ -690,8 +705,14 @@ impl App {
         if let Some(models) = ready.models {
             self.models = models;
         }
-        if let Some(host_config) = ready.host_config {
-            self.host_config = Some(host_config);
+        if let Some(providers) = ready.providers {
+            self.providers = providers;
+        }
+        if let Some(networks) = ready.networks {
+            self.networks = networks;
+        }
+        if let Some(resources) = ready.host_resources {
+            self.host_resources = Some(resources);
         }
         self.agents = ready.agents;
         if self

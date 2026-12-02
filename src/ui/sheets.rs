@@ -153,6 +153,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             sessions_sheet(app, rows, &state, styles)
         }
         Overlay::Models { filter, selected } => models_sheet(app, filter, *selected, styles),
+        Overlay::Network { filter, selected } => network_sheet(app, filter, *selected, styles),
         Overlay::Agents { filter, selected } => agents_sheet(app, filter, *selected, styles),
         Overlay::AgentDelete {
             name,
@@ -693,7 +694,15 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
                 .collect();
             let mut parts = vec![format!("API {api}")];
             if !levels.is_empty() {
-                parts.push(format!("Reasoning {}", levels.join(", ")));
+                if let Some(default_reasoning) = model.default_reasoning {
+                    parts.push(format!(
+                        "Reasoning {} (default {})",
+                        levels.join(", "),
+                        reasoning_label(default_reasoning)
+                    ));
+                } else {
+                    parts.push(format!("Reasoning {}", levels.join(", ")));
+                }
             }
             if model.supports_tools {
                 parts.push("Tools".to_owned());
@@ -735,6 +744,138 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
         .footer(footer)
 }
 
+fn network_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
+    let all = app.network_choices();
+    let shown = overlay::matching_networks(&all, filter);
+    let effective = app.effective_network();
+    let default_name = app.model_default_network();
+    let has_override = app.has_network_override();
+    let title = match app.current_provider_name() {
+        Some(provider) => format!("Network · {provider}"),
+        None => "Network".to_owned(),
+    };
+
+    let status = if shown.len() == all.len() {
+        plural(all.len() as u64, "network")
+    } else {
+        format!("{} of {}", shown.len(), all.len())
+    };
+
+    let rows: Vec<Row> = shown
+        .iter()
+        .map(|choice| {
+            let is_active = choice.name == effective;
+            let is_default = choice.name == default_name;
+            let desc = choice
+                .description
+                .as_deref()
+                .or(choice.proxy.as_deref())
+                .unwrap_or("Configured outbound profile");
+            let tag_cell = if !choice.available {
+                Cell::with_glyph("✕ ", Tone::Failure, "unavailable", Tone::Failure)
+            } else if is_active && has_override {
+                Cell::with_glyph("● ", Tone::Accent, "override", Tone::Accent)
+            } else if is_default {
+                Cell::new("default", Tone::Faint)
+            } else if choice.proxy.is_some() && choice.description.is_some() {
+                Cell::new(
+                    truncate(choice.proxy.as_deref().unwrap_or_default(), 28),
+                    Tone::Faint,
+                )
+            } else {
+                Cell::empty()
+            };
+            let row_tone = if !choice.available {
+                Tone::Dim
+            } else if is_active {
+                Tone::Accent
+            } else {
+                Tone::Plain
+            };
+            Row::new(choice.name.clone(), "")
+                .mark(is_active)
+                .tone(row_tone)
+                .cells(vec![Cell::new(desc, Tone::Dim), tag_cell])
+        })
+        .collect();
+
+    let clamped = (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
+    let notes = match clamped.and_then(|idx| shown.get(idx)) {
+        Some(choice) => {
+            let mut summary_parts = vec![choice.name.clone()];
+            if let Some(desc) = &choice.description {
+                summary_parts.push(desc.clone());
+            }
+            if !choice.available {
+                summary_parts.push("unavailable".to_owned());
+            } else if choice.name == effective {
+                summary_parts.push(if has_override {
+                    "active (override)".to_owned()
+                } else {
+                    "active (default)".to_owned()
+                });
+            } else if choice.name == default_name {
+                summary_parts.push("provider default".to_owned());
+            }
+
+            let (detail, detail_style) = if let Some(reason) = &choice.unavailable_reason {
+                (reason.clone(), styles.failure())
+            } else if choice.is_direct {
+                (
+                    "OS system + webpki roots · no proxy".to_owned(),
+                    styles.dim(),
+                )
+            } else {
+                let mut facts = Vec::new();
+                if let Some(proxy) = &choice.proxy {
+                    facts.push(format!("proxy {proxy}"));
+                } else {
+                    facts.push("no proxy".to_owned());
+                }
+                if let Some(no_proxy) = &choice.no_proxy {
+                    facts.push(format!("no_proxy {no_proxy}"));
+                }
+                if choice.has_ca_cert {
+                    facts.push("custom CA".to_owned());
+                }
+                if let Some(ms) = choice.connect_timeout_ms {
+                    facts.push(format!("timeout {ms}ms"));
+                }
+                (facts.join(" · "), styles.dim())
+            };
+            vec![
+                Line::styled(format!("  {}", summary_parts.join(" · ")), styles.meta()),
+                Line::styled(format!("  {detail}"), detail_style),
+            ]
+        }
+        None => vec![Line::styled("  No matching networks", styles.dim())],
+    };
+
+    let mut footer = Vec::new();
+    if !shown.is_empty() {
+        footer.push(FooterItem::key("enter", "select"));
+    }
+    if !filter.is_empty() {
+        footer.push(FooterItem::key("ctrl+u", "clear"));
+    }
+    footer.push(FooterItem::key("esc", "close"));
+
+    Sheet::new(title, "")
+        .status(status)
+        .filter_bar(FilterBar::filter(filter, true))
+        .columns(vec![
+            // Description (or proxy fallback)
+            ColumnSpec::left(10, 44, 42, 3),
+            // Role / endpoint badge (`● override`, `default`, or proxy summary)
+            ColumnSpec::right(7, 28, 60, 2),
+        ])
+        .rows(rows)
+        .selected(clamped)
+        .notes(notes)
+        .notes_height(2)
+        .footer(footer)
+}
+
 fn model_capabilities(model: &ModelDescription) -> String {
     let mut caps = Vec::new();
     if model
@@ -753,9 +894,12 @@ fn model_capabilities(model: &ModelDescription) -> String {
     caps.join(" · ")
 }
 
-/// The provider part of a `provider/model` reference.
+/// The provider key from the Host catalog, falling back to a `provider/model` prefix.
 fn provider(model: &ModelDescription) -> Option<&str> {
-    model.model.as_str().split_once('/').map(|(name, _)| name)
+    model
+        .provider
+        .as_deref()
+        .or_else(|| model.model.as_str().split_once('/').map(|(name, _)| name))
 }
 
 /// The full reference and the context window, as the model note shows them.

@@ -529,9 +529,11 @@ async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_cata
         h.until(|app| !app.catalog_loading).await;
         let cached = ModelDescription {
             model: "fixture/cached".parse().unwrap(),
+            provider: Some("fixture".into()),
             api: OpenAiModelApi::ChatCompletions,
             context_window: 8192,
             supported_reasoning: Vec::new(),
+            default_reasoning: None,
             supports_tools: true,
             web_search: None,
         };

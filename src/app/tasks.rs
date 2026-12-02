@@ -131,21 +131,43 @@ pub async fn catalogs(
     selected: Option<AgentId>,
     include_models: bool,
 ) -> Result<Ready, String> {
-    let (models, host_config) = if include_models {
+    let (models, providers, networks, host_resources) = if include_models {
         let models = client.models(options()).await.map_err(|e| e.to_string())?;
-        let host_config = client.config(options()).await.ok().map(|s| s.config);
-        (Some(models), host_config)
+        let providers = client.providers(options()).await.ok();
+        let networks = client.networks(options()).await.ok();
+        let host_resources = client.info(options()).await.ok().map(|info| info.resources);
+        (Some(models), providers, networks, host_resources)
     } else {
-        (None, None)
+        (None, None, None, None)
     };
     let agents = client.agents(options()).await.map_err(|e| e.to_string())?;
     let selected_agent = selected.or_else(|| agents.first().map(|agent| agent.id.clone()));
     Ok(Ready {
         models,
-        host_config,
+        providers,
+        networks,
+        host_resources,
         agents,
         selected_agent,
     })
+}
+
+pub async fn select_network(client: HostClient, tx: Tx, request: NetworkSelectRequest) {
+    let msg = match client.select_network(request, options()).await {
+        Ok(result) => {
+            let providers = client.providers(options()).await.ok();
+            let networks = client.networks(options()).await.ok();
+            let host_resources = client.info(options()).await.ok().map(|info| info.resources);
+            Ok(Box::new(super::NetworkSelected {
+                result,
+                providers,
+                networks,
+                host_resources,
+            }))
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    let _ = tx.send(Msg::NetworkSelected(msg)).await;
 }
 
 pub async fn bootstrap(client: HostClient, tx: Tx, selected: Option<AgentId>) {

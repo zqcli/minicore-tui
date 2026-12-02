@@ -607,3 +607,75 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
     let back_all = render(&mut app, 96, 20);
     assert!(back_all.contains("Finished archive"), "{back_all}");
 }
+
+#[test]
+fn network_picker_shows_direct_and_configured_profiles_with_descriptions_and_filters() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use minicore_host_core::NetworkDescription;
+
+    let mut app = app();
+    app.networks = vec![
+        NetworkDescription {
+            name: "direct".into(),
+            description: None,
+            is_default: false,
+            is_active: false,
+            proxy: None,
+            no_proxy: None,
+            has_ca_cert: false,
+            connect_timeout_ms: None,
+            available: true,
+            unavailable_reason: None,
+        },
+        NetworkDescription {
+            name: "hk_socks".into(),
+            description: Some("Hong Kong SOCKS5 relay".into()),
+            is_default: true,
+            is_active: false,
+            proxy: Some("socks5h://127.0.0.1:7890".into()),
+            no_proxy: None,
+            has_ca_cert: false,
+            connect_timeout_ms: None,
+            available: true,
+            unavailable_reason: None,
+        },
+        NetworkDescription {
+            name: "corp_http".into(),
+            description: Some("Corporate HTTP gateway".into()),
+            is_default: false,
+            is_active: false,
+            proxy: Some("http://127.0.0.1:8080".into()),
+            no_proxy: None,
+            has_ca_cert: false,
+            connect_timeout_ms: None,
+            available: true,
+            unavailable_reason: None,
+        },
+    ];
+    app.open_panel(crate::app::Panel::Network);
+
+    let view = render(&mut app, 96, 22);
+    assert!(view.contains("Network"), "{view}");
+    assert!(view.contains("3 networks"), "{view}");
+    assert!(view.contains("direct"), "{view}");
+    assert!(view.contains("Direct connection (no proxy)"), "{view}");
+    assert!(view.contains("hk_socks"), "{view}");
+    assert!(view.contains("Hong Kong SOCKS5 relay"), "{view}");
+    assert!(view.contains("corp_http"), "{view}");
+    assert!(view.contains("Corporate HTTP gateway"), "{view}");
+
+    // Typing filters by description and Enter returns Action::SetNetwork.
+    for ch in "Corporate".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let filtered = render(&mut app, 96, 22);
+    assert!(filtered.contains("1 of 3"), "{filtered}");
+    assert!(filtered.contains("corp_http"), "{filtered}");
+    assert!(!filtered.contains("hk_socks"), "{filtered}");
+
+    let action = app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        action,
+        Some(crate::app::Action::SetNetwork(Some("corp_http".into())))
+    );
+}

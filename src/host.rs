@@ -35,8 +35,8 @@ impl Hosted {
             &launch.data_root,
             &launch.config_dir,
             |config| async {
-                if config.network.listen.is_some() {
-                    let message = "this TUI embeds a local Host and does not start a network listener; network.listen must be null";
+                if config.remote.listen.is_some() {
+                    let message = "this TUI embeds a local Host and does not start a remote listener; remote.listen must be null (use /remote)";
                     preparation_error = Some(message.to_owned());
                     return Err(Fault::new(FaultKind::HostConfigInvalid, message));
                 }

@@ -353,16 +353,26 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
             },
         ),
     ];
-    let model = vec![
-        (
-            "model",
-            format!(
-                "{} · {}",
-                info.config.model,
-                super::sheets::reasoning_label(info.config.reasoning)
-            ),
-            None,
+    let mut model = vec![(
+        "model",
+        format!(
+            "{} · {}",
+            info.config.model,
+            super::sheets::reasoning_label(info.config.reasoning)
         ),
+        None,
+    )];
+    let effective_net = app.effective_network();
+    let has_override = app.has_network_override();
+    if has_override || effective_net != minicore_host_core::DIRECT_NETWORK {
+        let label = if has_override {
+            format!("{effective_net} (override)")
+        } else {
+            effective_net.to_owned()
+        };
+        model.push(("network", label, Some(styles.accent())));
+    }
+    model.extend([
         (
             "items",
             session
@@ -374,7 +384,7 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
             None,
         ),
         ("last usage", tokens, None),
-    ];
+    ]);
     let mut lines = vec![ui_chrome::section_header("Identity", styles)];
     lines.extend(ui_chrome::kv_lines(&identity, styles, width));
     lines.push(Line::default());

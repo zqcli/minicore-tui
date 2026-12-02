@@ -90,6 +90,7 @@ fn usage_fixture() -> Fixture {
             history_loaded: true,
             config_revision: 0,
             model: "anthropic/sonnet-4-5".parse().unwrap(),
+            reasoning: minicore_host_protocol::ReasoningPreference::Auto,
             compaction_settings: CompactionSettings::default(),
             active_turn: Some(ContextTurnBinding {
                 turn_id: turn_id(1),
@@ -99,6 +100,7 @@ fn usage_fixture() -> Fixture {
                     model: "anthropic/sonnet-4-5".parse().unwrap(),
                     context_window: 200_000,
                 },
+                reasoning: minicore_host_protocol::ReasoningPreference::Auto,
                 compaction_settings: CompactionSettings::default(),
             }),
             queued_inputs: ContextQueuedInputs {
@@ -823,56 +825,52 @@ fn dump_usage_frames_for_visual_qa() {
 #[test]
 fn usage_session_renders_active_outbound_and_custom_header_count() {
     use minicore_host_core::{
-        HeaderStringSource, HeaderValueSource, HostConfig, ModelHeaderEntry, OpenAiModelApi,
-        OpenAiModelSettings, OutboundSettings,
+        ModelDescription, NetworkDescription, OpenAiModelApi, ProviderDescription,
     };
 
     let mut app = usage_fixture();
     let _rt = app._runtime.enter();
     let active_model = app.resident.current().unwrap().info.config.model.clone();
-    let mut host_cfg = HostConfig {
-        models: vec![OpenAiModelSettings {
-            model: active_model,
-            api: OpenAiModelApi::Responses,
-            endpoint: "https://api.example.com/v1/responses".into(),
-            provider_model: "gpt-6".into(),
-            api_key_env: "TEST_KEY".into(),
-            context_window: 200_000,
-            supported_reasoning: vec![minicore_host_protocol::ReasoningPreference::Auto],
-            supports_tools: true,
-            request_timeout_ms: None,
-            stream: None,
-            web_search: None,
-            outbound: Some("edge_socks".into()),
-            headers: vec![
-                ModelHeaderEntry::Pair {
-                    name: HeaderStringSource::Literal("X-Team".into()),
-                    value: HeaderValueSource::Env("TEAM_ENV".into()),
-                },
-                ModelHeaderEntry::EnvLine {
-                    env: "RAW_HEADER_ENV".into(),
-                },
-            ],
-        }],
-        ..HostConfig::default()
-    };
-    host_cfg.network.outbounds.insert(
-        "edge_socks".into(),
-        OutboundSettings {
-            proxy: Some("$EDGE_SOCKS_PROXY".into()),
-            ..OutboundSettings::default()
-        },
-    );
-    app.host_config = Some(host_cfg);
+    app.models = vec![ModelDescription {
+        model: active_model,
+        provider: Some("edge".into()),
+        api: OpenAiModelApi::Responses,
+        context_window: 200_000,
+        supported_reasoning: vec![minicore_host_protocol::ReasoningPreference::Auto],
+        default_reasoning: None,
+        supports_tools: true,
+        web_search: None,
+    }];
+    app.providers = vec![ProviderDescription {
+        name: "edge".into(),
+        api: OpenAiModelApi::Responses,
+        stream: None,
+        request_timeout_ms: None,
+        default_network: "edge_socks".into(),
+        active_network: "edge_socks".into(),
+        custom_header_count: 2,
+    }];
+    app.networks = vec![NetworkDescription {
+        name: "edge_socks".into(),
+        description: None,
+        is_default: false,
+        is_active: false,
+        proxy: Some("$EDGE_SOCKS_PROXY".into()),
+        no_proxy: None,
+        has_ca_cert: false,
+        connect_timeout_ms: None,
+        available: true,
+        unavailable_reason: None,
+    }];
     app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
         crate::usage::UsageTab::Session,
     ));
 
     let rendered = render(&mut app, 120, 36);
     assert!(
-        rendered.contains("Outbound")
+        rendered.contains("Network")
             && rendered.contains("edge_socks ($EDGE_SOCKS_PROXY) · 2 headers"),
-        "expected outbound and header count in /usage Session:\n{rendered}"
+        "expected network and header count in /usage Session:\n{rendered}"
     );
 }
 

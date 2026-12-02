@@ -240,7 +240,7 @@ fn render_features_left(
 
     if let Some(outbound) = &features.outbound {
         out.push(Line::from(vec![
-            Span::styled(pad_right_trunc("Outbound", key_w), styles.dim()),
+            Span::styled(pad_right_trunc("Network", key_w), styles.dim()),
             Span::styled(truncate_plain(outbound, val_w), styles.accent()),
         ]));
     }

@@ -44,6 +44,7 @@ pub enum Action {
     },
     SetReasoning(ReasoningPreference),
     SetWebSearch(Option<WebSearchMode>),
+    SetNetwork(Option<String>),
     Compact,
     CopyLastAnswer,
     Export(Option<String>),
@@ -188,6 +189,7 @@ impl App {
             Action::CycleModel { forward } => self.cycle_model(forward),
             Action::SetReasoning(reasoning) => self.set_reasoning(reasoning),
             Action::SetWebSearch(mode) => self.set_web_search(mode),
+            Action::SetNetwork(network) => self.set_network(network),
             Action::Compact => self.compact(),
             Action::CopyLastAnswer => self.copy_last_answer(),
             Action::Export(path) => {

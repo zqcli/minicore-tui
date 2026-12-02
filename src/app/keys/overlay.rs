@@ -4,8 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use minicore_host_protocol::MessageSource;
 
 use crate::app::overlay::{
-    TaskFocus, async_tasks, matching_agents, matching_async_tasks, matching_models, session_label,
-    session_target,
+    TaskFocus, async_tasks, matching_agents, matching_async_tasks, matching_models,
+    matching_networks, session_label, session_target,
 };
 use crate::app::picker;
 use crate::app::{Action, App, Overlay, find};
@@ -66,6 +66,7 @@ impl App {
             Overlay::Find { .. }
                 | Overlay::Sessions { renaming: None, .. }
                 | Overlay::Models { .. }
+                | Overlay::Network { .. }
                 | Overlay::Agents { .. }
                 | Overlay::Delegations { .. }
                 | Overlay::Diff(_)
@@ -382,6 +383,10 @@ impl App {
                 ..
             } => self.picker_sessions_scoped(rows, *scope, filter).len(),
             Overlay::Models { filter, .. } => matching_models(&self.models, filter).len(),
+            Overlay::Network { filter, .. } => {
+                let choices = self.network_choices();
+                matching_networks(&choices, filter).len()
+            }
             Overlay::Agents { filter, .. } => matching_agents(&self.agents, filter).len(),
             Overlay::Reasoning { .. } => self.reasoning_levels().len(),
             Overlay::AgentDelete { sessions, .. } => sessions.len(),
@@ -405,6 +410,7 @@ impl App {
             Overlay::Palette { selected }
             | Overlay::Sessions { selected, .. }
             | Overlay::Models { selected, .. }
+            | Overlay::Network { selected, .. }
             | Overlay::Agents { selected, .. }
             | Overlay::AgentDelete { selected, .. }
             | Overlay::Reasoning { selected }
@@ -580,7 +586,9 @@ impl App {
                 }
                 *selected = 0;
             }
-            Overlay::Models { filter, selected } | Overlay::Agents { filter, selected } => {
+            Overlay::Models { filter, selected }
+            | Overlay::Network { filter, selected }
+            | Overlay::Agents { filter, selected } => {
                 if !edit(filter) {
                     return;
                 }
@@ -1192,6 +1200,12 @@ impl App {
             Overlay::Models { filter, selected } => matching_models(&self.models, &filter)
                 .get(selected)
                 .map(|model| Action::SwitchModel(model.model.to_string())),
+            Overlay::Network { filter, selected } => {
+                let choices = self.network_choices();
+                matching_networks(&choices, &filter)
+                    .get(selected)
+                    .map(|choice| Action::SetNetwork(Some(choice.name.clone())))
+            }
             Overlay::Agents { filter, selected } => matching_agents(&self.agents, &filter)
                 .get(selected)
                 .map(|agent| Action::SelectAgent(agent.id.clone())),

@@ -118,6 +118,11 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Toggle provider web search or set its mode",
     },
     Command {
+        name: "network",
+        args: "[name|direct]",
+        description: "Switch outbound network profile, or pick one",
+    },
+    Command {
         name: "approval",
         args: "[ask|auto]",
         description: "Set approval for the next turn; omit it to pick one",
@@ -310,6 +315,9 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
             "off" => Executed::Action(Action::SetWebSearch(Some(WebSearchMode::Off))),
             _ => Executed::Noop,
         },
+        "network" if arg.is_empty() => Executed::Panel(super::Panel::Network),
+        "network" if arg == "default" => Executed::Action(Action::SetNetwork(None)),
+        "network" => Executed::Action(Action::SetNetwork(Some(arg.to_owned()))),
         "compact" => Executed::Action(Action::Compact),
         "diff" if arg.is_empty() => Executed::Panel(super::Panel::Diff),
         "diff" => Executed::Noop,
@@ -542,6 +550,45 @@ pub fn resolve_model<'a>(
             let ids: Vec<&str> = many.iter().map(|model| model.model.as_str()).collect();
             Err(format!("{arg} matches {}: {}", many.len(), ids.join(", ")))
         }
+    }
+}
+
+/// The outbound network `arg` names: `"direct"`, an exact configured profile,
+/// else the unique configured profile it fuzzy-matches.
+pub fn resolve_network(
+    networks: &[minicore_host_core::NetworkDescription],
+    arg: &str,
+) -> Result<String, String> {
+    let query = arg.trim();
+    if query.is_empty() {
+        return Err("Network profile name cannot be empty".into());
+    }
+    if query.eq_ignore_ascii_case(minicore_host_core::DIRECT_NETWORK) {
+        return Ok(minicore_host_core::DIRECT_NETWORK.to_owned());
+    }
+    if let Some(found) = networks.iter().find(|net| net.name == query) {
+        return Ok(found.name.clone());
+    }
+    let mut candidates: Vec<&str> = Vec::new();
+    let has_direct = networks
+        .iter()
+        .any(|net| net.name == minicore_host_core::DIRECT_NETWORK);
+    if !has_direct && crate::app::picker::fuzzy_match(minicore_host_core::DIRECT_NETWORK, query) {
+        candidates.push(minicore_host_core::DIRECT_NETWORK);
+    }
+    for net in networks {
+        if crate::app::picker::fuzzy_match(&net.name, query) {
+            candidates.push(net.name.as_str());
+        }
+    }
+    match candidates.as_slice() {
+        [] => Err(format!("Unknown network {query}")),
+        [one] => Ok((*one).to_owned()),
+        many => Err(format!(
+            "{query} matches {}: {}",
+            many.len(),
+            many.join(", ")
+        )),
     }
 }
 
@@ -847,6 +894,72 @@ mod tests {
         assert_eq!(
             resolve_model(&models, "zzz").unwrap_err(),
             "Unknown model zzz"
+        );
+    }
+
+    #[test]
+    fn network_command_opens_picker_handles_direct_and_resolves_configured_profiles() {
+        assert_eq!(
+            execute("network", ""),
+            Some(Executed::Panel(crate::app::Panel::Network))
+        );
+        assert_eq!(
+            execute("network", "direct"),
+            Some(Executed::Action(Action::SetNetwork(Some("direct".into()))))
+        );
+        assert_eq!(
+            execute("network", "default"),
+            Some(Executed::Action(Action::SetNetwork(None)))
+        );
+        assert_eq!(
+            execute("network", "hk"),
+            Some(Executed::Action(Action::SetNetwork(Some("hk".into()))))
+        );
+
+        let networks = vec![
+            minicore_host_core::NetworkDescription {
+                name: "direct".into(),
+                description: None,
+                is_default: true,
+                is_active: false,
+                proxy: None,
+                no_proxy: None,
+                has_ca_cert: false,
+                connect_timeout_ms: None,
+                available: true,
+                unavailable_reason: None,
+            },
+            minicore_host_core::NetworkDescription {
+                name: "hk_socks".into(),
+                description: Some("Hong Kong SOCKS5".into()),
+                is_default: false,
+                is_active: false,
+                proxy: Some("socks5h://127.0.0.1:7890".into()),
+                no_proxy: None,
+                has_ca_cert: false,
+                connect_timeout_ms: None,
+                available: true,
+                unavailable_reason: None,
+            },
+            minicore_host_core::NetworkDescription {
+                name: "corp_http".into(),
+                description: Some("Corporate HTTP".into()),
+                is_default: false,
+                is_active: false,
+                proxy: Some("http://127.0.0.1:8080".into()),
+                no_proxy: None,
+                has_ca_cert: false,
+                connect_timeout_ms: None,
+                available: true,
+                unavailable_reason: None,
+            },
+        ];
+        assert_eq!(resolve_network(&networks, "direct").unwrap(), "direct");
+        assert_eq!(resolve_network(&networks, "hk_socks").unwrap(), "hk_socks");
+        assert_eq!(resolve_network(&networks, "hk").unwrap(), "hk_socks");
+        assert_eq!(
+            resolve_network(&networks, "missing").unwrap_err(),
+            "Unknown network missing"
         );
     }
 

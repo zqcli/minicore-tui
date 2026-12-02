@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.10` · **Updated**: `2026-12-02`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -103,20 +103,27 @@ details live in `../minicore-host/docs/guide.md`.
 
 Key embedded-Host rules for TUI users:
 - Prefer `"api_key": "$VARIABLE_NAME"` in `host.json` providers.
-- Set `network.listen` to `null` (use `/remote` for on-demand web access).
+- Set `remote.listen` to `null` (use `/remote` for on-demand web access).
 - Keep `logging.output` pointed to a file (default `~/.minicore/logs/host.log`)
   so Host logs never corrupt the fullscreen terminal.
 - For Responses models with hosted search, set `"web_search": "live"` or
   `"cached"` on the model entry, or override per Session via `/search`.
+- For models with multiple reasoning levels, configure `"default_reasoning"` on
+  the model entry in `host.json`; switching models in TUI applies the target
+  model's `default_reasoning` instead of inheriting the previous model's level.
 - Outbound model proxies (`http`, `https`, `socks5`, `socks5h`), `no_proxy`,
-  custom CA bundles (`ca_cert_file`), and custom model request `headers` (Map or
-  List, with `$ENV_VAR` support) are configured in `host.json` under
-  `network.outbounds`, `network.default_outbound`, `providers.<key>.outbound`,
-  and `headers` (`../minicore-host/docs/guide.md`). Local tools (`bash`, `read`,
-  `write`, `edit`) stay direct and strip referenced `$ENV_VAR` secrets, while
-  `agent` subagent model turns follow each child Session's configured model
-  provider outbound. Active non-default outbound profiles and custom header
-  counts appear in `/usage` (`Session` → `ACTIVE FEATURES`).
+  custom CA bundles (`ca_cert_file`), profile `description`, and provider-level
+  custom request `headers` (Map or List, with `$ENV_VAR` support) are configured
+  in `host.json` under top-level `network`, `default_network`,
+  `providers.<key>.network`, and `providers.<key>.headers`
+  (`../minicore-host/docs/guide.md`). Switch networks at any time with
+  `/network` (picker sheet) or `/network direct` (direct override for the active
+  model's provider; concurrent Sessions on different providers keep independent
+  networks). Local tools (`bash`, `read`, `write`, `edit`) stay direct and strip
+  referenced `$ENV_VAR` secrets, while `agent` subagent model turns follow their
+  resolved provider's active network. Active non-default networks and provider
+  custom header counts appear in `/usage` (`Session` → `ACTIVE FEATURES`) and
+  `/session`.
 - `/reload` rereads the startup-bound directory without sending a candidate,
   refreshes catalogs, outbound profiles, custom headers and local templates, and
   leaves restart-only changes (logging, listener) untouched until restart.
@@ -202,9 +209,9 @@ queues a follow-up (`↳ next turn`).
 
 ## Pickers, views & interactions
 
-- **Unified bottom sheets** (`Ctrl+R` Sessions, `Ctrl+L` Models, `/agents`,
-  `/reasoning`, `/workspace`, `/inbox`, `/tree`, `F8`, `Find`, approvals,
-  confirmations, and floating `/` / `@` completion popups): shared
+- **Unified bottom sheets** (`Ctrl+R` Sessions, `Ctrl+L` Models, `/network`,
+  `/agents`, `/reasoning`, `/workspace`, `/inbox`, `/tree`, `F8`, `Find`,
+  approvals, confirmations, and floating `/` / `@` completion popups): shared
   `ui::panel::Sheet` surface with aligned responsive columns, unified single-row
   `/ ` filter + clickable scope tabs (`Tab` or click; `Sessions` shows
   `All` / `Running` + workspace tabs and highlights sessions active within the
@@ -283,7 +290,8 @@ queues a follow-up (`↳ next turn`).
 | `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace (3-line cards, child-scoped `/` commands + autocomplete, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (`Esc` cancels Turn while preserving queued inputs; blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
-| `/model [ref]`, `/reasoning [level]` | Switch Session model or reasoning preference (omit arg for picker) |
+| `/model [ref]`, `/reasoning [level]` | Switch Session model (applying target `default_reasoning`) or reasoning preference (omit arg for picker) |
+| `/network [name\|direct\|default]` | Open the filterable outbound network picker (`direct` + configured `network` profiles with descriptions & live availability), switch the active provider to a profile or `direct`, or clear override with `default` |
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |

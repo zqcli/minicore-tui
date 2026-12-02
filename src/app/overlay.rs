@@ -85,6 +85,10 @@ pub enum Overlay {
         filter: String,
         selected: usize,
     },
+    Network {
+        filter: String,
+        selected: usize,
+    },
     Reasoning {
         selected: usize,
     },
@@ -181,6 +185,7 @@ pub enum Panel {
     Agents,
     AgentDelete,
     Models,
+    Network,
     Reasoning,
     Delegations,
     Files,
@@ -751,6 +756,42 @@ impl Panel {
     }
 }
 
+/// One selectable entry inside the `/network` bottom sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkChoice {
+    pub name: String,
+    pub description: Option<String>,
+    pub proxy: Option<String>,
+    pub no_proxy: Option<String>,
+    pub has_ca_cert: bool,
+    pub connect_timeout_ms: Option<u64>,
+    pub is_direct: bool,
+    pub available: bool,
+    pub unavailable_reason: Option<String>,
+}
+
+/// The outbound network choices matching `filter` (by name, description, or proxy).
+pub fn matching_networks<'a>(choices: &'a [NetworkChoice], filter: &str) -> Vec<&'a NetworkChoice> {
+    let query = filter.trim();
+    choices
+        .iter()
+        .filter(|choice| {
+            if query.is_empty() {
+                return true;
+            }
+            fuzzy_match(&choice.name, query)
+                || choice
+                    .description
+                    .as_deref()
+                    .is_some_and(|desc| fuzzy_match(desc, query))
+                || choice
+                    .proxy
+                    .as_deref()
+                    .is_some_and(|proxy| fuzzy_match(proxy, query))
+        })
+        .collect()
+}
+
 /// The models whose id fuzzy-matches `filter`, in catalog order.
 pub fn matching_models<'a>(
     models: &'a [ModelDescription],
@@ -1169,6 +1210,18 @@ impl App {
                 filter: String::new(),
                 selected: self.current_model_row(),
             },
+            Panel::Network => {
+                let choices = self.network_choices();
+                let active = self.effective_network();
+                let selected = choices
+                    .iter()
+                    .position(|choice| choice.name == active)
+                    .unwrap_or(0);
+                Overlay::Network {
+                    filter: String::new(),
+                    selected,
+                }
+            }
             Panel::Reasoning => {
                 let current = self.reasoning();
                 let levels = self.reasoning_levels();
@@ -1299,7 +1352,7 @@ impl App {
         let (name, rest) = text.strip_prefix('/')?.split_once(char::is_whitespace)?;
         matches!(
             name,
-            "model" | "reasoning" | "theme" | "approval" | "remote"
+            "model" | "reasoning" | "network" | "theme" | "approval" | "remote"
         )
         .then_some((name, rest.trim()))
     }
@@ -1342,6 +1395,48 @@ impl App {
             .collect()
     }
 
+    /// Every selectable outbound network profile (`direct` plus every named
+    /// profile reported by Host `network.list`).
+    pub fn network_choices(&self) -> Vec<NetworkChoice> {
+        if self.networks.is_empty() {
+            return vec![NetworkChoice {
+                name: minicore_host_core::DIRECT_NETWORK.to_owned(),
+                description: Some("Direct connection (no proxy)".to_owned()),
+                proxy: None,
+                no_proxy: None,
+                has_ca_cert: false,
+                connect_timeout_ms: None,
+                is_direct: true,
+                available: true,
+                unavailable_reason: None,
+            }];
+        }
+        self.networks
+            .iter()
+            .map(|net| {
+                let is_direct = net.name == minicore_host_core::DIRECT_NETWORK;
+                let description = net
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| is_direct.then(|| "Direct connection (no proxy)".to_owned()));
+                NetworkChoice {
+                    name: net.name.clone(),
+                    description,
+                    proxy: net.proxy.clone(),
+                    no_proxy: net.no_proxy.clone(),
+                    has_ca_cert: net.has_ca_cert,
+                    connect_timeout_ms: net.connect_timeout_ms,
+                    is_direct,
+                    available: net.available,
+                    unavailable_reason: net.unavailable_reason.clone(),
+                }
+            })
+            .collect()
+    }
+
     /// The value a setting command would change, shown before it runs.
     pub(crate) fn current_value(&self, name: &str) -> Option<String> {
         match name {
@@ -1349,6 +1444,7 @@ impl App {
             "reasoning" => self
                 .reasoning()
                 .map(|level| sheets::reasoning_label(level).to_owned()),
+            "network" => Some(self.effective_network().to_owned()),
             "approval" => self
                 .resident
                 .current()
@@ -1385,6 +1481,17 @@ impl App {
                         sheets::reasoning_label(*level).to_owned(),
                         sheets::reasoning_description(*level).to_owned(),
                     )
+                })
+                .collect(),
+            "network" => self
+                .network_choices()
+                .into_iter()
+                .map(|choice| {
+                    let detail = choice
+                        .description
+                        .or(choice.proxy)
+                        .unwrap_or_else(|| "Configured outbound profile".to_owned());
+                    (choice.name, detail)
                 })
                 .collect(),
             "theme" => described(&[
