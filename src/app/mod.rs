@@ -230,9 +230,11 @@ pub enum Scroll {
 #[derive(Clone, Debug)]
 pub struct Press {
     pub cell: (u16, u16),
+    pub point: selection::Point,
     pub at: tokio::time::Instant,
     pub clicks: u8,
     pub word: Option<Range<u16>>,
+    pub is_view: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Fatal {
@@ -307,6 +309,8 @@ pub struct App {
     pub overlay: Overlay,
     pub styles: Styles,
     pub selection: Option<selection::Drag>,
+    pub drag_scroll: Option<selection::EdgeScroll>,
+    pub view_surface: Option<selection::ViewSurface>,
     pub press: Option<Press>,
     pub scrollbar_grab: Option<usize>,
     pub scrolled_at: Option<tokio::time::Instant>,
@@ -392,6 +396,8 @@ impl App {
             overlay: Overlay::None,
             styles: Styles::of(Palette::dark()),
             selection: None,
+            drag_scroll: None,
+            view_surface: None,
             press: None,
             scrollbar_grab: None,
             scrolled_at: None,
@@ -730,6 +736,12 @@ impl App {
         });
         self.flash = self.flash.take().filter(|(_, at)| at.elapsed() < FLASH_TTL);
         self.scrolled_at = self.scrolled_at.filter(|at| at.elapsed() < FLASH_TTL);
+        self.step_drag_scroll();
+    }
+    /// Next wake deadline while left-mouse drag is held at a scrollable edge.
+    /// `None` whenever no edge drag is active (preserving zero idle timers).
+    pub fn next_drag_scroll_at(&self) -> Option<tokio::time::Instant> {
+        self.drag_scroll.map(|edge| edge.next_step_at())
     }
     pub fn animating(&self) -> bool {
         self.status_label().is_some()
@@ -1572,17 +1584,27 @@ impl App {
         }
     }
 
-    /// The drag as text, from the rows the last frame drew on the visible surface.
+    /// The drag as text across the full logical row range, whether on-screen
+    /// or scrolled off-screen during a multi-screen drag.
     pub fn selected_text(&self, drag: selection::Drag) -> Option<String> {
-        let layout = self.selection_layout();
-        let text = selection::text(
-            |row| {
-                let line = layout.row_line(row)?;
-                Some((line.to_string(), crate::ui::rails::content_cells(line)))
-            },
-            layout.viewport.area(),
-            drag,
-        );
+        let text = if let Some(surface) = &self.view_surface {
+            let width = surface.area.width;
+            selection::text(
+                |row| surface.lines.get(row).map(|line| (line.clone(), 0..width)),
+                width,
+                drag,
+            )
+        } else {
+            let layout = self.selection_layout();
+            selection::text(
+                |row| {
+                    let line = layout.doc_line(row)?;
+                    Some((line.to_string(), crate::ui::rails::content_cells(line)))
+                },
+                layout.viewport.width,
+                drag,
+            )
+        };
         (!text.is_empty()).then_some(text)
     }
 

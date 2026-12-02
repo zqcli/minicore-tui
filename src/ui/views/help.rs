@@ -364,6 +364,7 @@ pub fn lines(
     lines
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -371,8 +372,9 @@ pub fn render(
     commands: &[Command<'static>],
     scroll: &mut usize,
     filter: &str,
+    selection: Option<crate::app::selection::Drag>,
     feedback: Option<&super::ViewFeedback>,
-) {
+) -> crate::app::selection::ViewSurface {
     let content_w = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = lines(commands, styles, content_w, filter);
     let rows = usize::from(
@@ -399,7 +401,7 @@ pub fn render(
     } else {
         format!("Help · {filter}")
     };
-    let (clamped, _) = super::page::render(
+    let (clamped, _, surface) = super::page::render(
         frame,
         area,
         styles,
@@ -409,10 +411,12 @@ pub fn render(
             filter: Some((filter, "type to filter keys & commands…")),
             lines: &lines,
             scroll: *scroll,
+            selection,
             feedback,
         },
     );
     *scroll = clamped;
+    surface
 }
 
 #[cfg(test)]
@@ -450,7 +454,7 @@ mod tests {
         let shot = |mut scroll| {
             capture(
                 |frame| {
-                    render(
+                    let _ = render(
                         frame,
                         frame.area(),
                         styles(),
@@ -458,7 +462,8 @@ mod tests {
                         &mut scroll,
                         "",
                         None,
-                    )
+                        None,
+                    );
                 },
                 80,
                 12,

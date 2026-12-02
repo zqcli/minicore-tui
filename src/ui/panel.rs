@@ -1146,7 +1146,7 @@ fn resolve_primary_style(tone: Tone, selected: bool, current: bool, styles: Styl
         Tone::Failure => styles.failure(),
         Tone::Warning => styles.warning(),
     };
-    if current && matches!(tone, Tone::Plain | Tone::Dim) {
+    if current && matches!(tone, Tone::Plain | Tone::Dim | Tone::Accent) {
         base.add_modifier(Modifier::BOLD)
     } else {
         base

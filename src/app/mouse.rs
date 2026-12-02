@@ -18,9 +18,50 @@ impl App {
         }
         if matches!(self.overlay, Overlay::Usage(_)) {
             return match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => self.on_usage_mouse(cell, true, 0),
-                MouseEventKind::ScrollUp => self.on_usage_mouse(cell, false, -1),
-                MouseEventKind::ScrollDown => self.on_usage_mouse(cell, false, 1),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.drag_scroll = None;
+                    if self.on_usage_mouse(cell, true, 0) {
+                        self.press = None;
+                        self.selection = None;
+                        true
+                    } else if self
+                        .view_surface
+                        .as_ref()
+                        .is_some_and(|s| s.area.contains(cell.into()))
+                    {
+                        self.press_view_at(cell);
+                        true
+                    } else {
+                        self.press = None;
+                        self.selection = None;
+                        false
+                    }
+                }
+                MouseEventKind::Drag(MouseButton::Left)
+                    if self.press.as_ref().is_some_and(|press| press.is_view) =>
+                {
+                    self.extend_selection(cell);
+                    self.update_drag_scroll(cell);
+                    true
+                }
+                MouseEventKind::Up(MouseButton::Left)
+                    if self.press.as_ref().is_some_and(|press| press.is_view) =>
+                {
+                    self.drag_scroll = None;
+                    self.extend_selection(cell);
+                    if let Some(drag) = self.selection {
+                        self.copy_selection(drag);
+                    }
+                    true
+                }
+                MouseEventKind::ScrollUp => {
+                    self.drag_scroll = None;
+                    self.on_usage_mouse(cell, false, -1)
+                }
+                MouseEventKind::ScrollDown => {
+                    self.drag_scroll = None;
+                    self.on_usage_mouse(cell, false, 1)
+                }
                 _ => false,
             };
         }
@@ -111,6 +152,7 @@ impl App {
                 }
                 self.press = None;
                 self.selection = None;
+                self.drag_scroll = None;
                 self.scrollbar_grab = None;
                 self.task_inspector.scrollbar_grab = None;
                 self.place_composer_cursor(cell, mouse.modifiers.contains(KeyModifiers::SHIFT));
@@ -145,6 +187,7 @@ impl App {
         let view = self.overlay.is_view();
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.drag_scroll = None;
                 let step = if mouse.modifiers.contains(KeyModifiers::ALT) {
                     5
                 } else {
@@ -174,6 +217,7 @@ impl App {
                         }
                     }
                     Overlay::Error { .. }
+                    | Overlay::Help { .. }
                     | Overlay::Context { .. }
                     | Overlay::SessionInfo { .. }
                     | Overlay::Remote { .. } => self.scroll_view(delta),
@@ -184,6 +228,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left)
                 if matches!(self.overlay, Overlay::Delegations { .. }) =>
             {
+                self.drag_scroll = None;
                 if let Some((origin_y, start, len)) = self.inspector_scrollbar_thumb(cell) {
                     if let Overlay::Delegations {
                         focus, detail_open, ..
@@ -204,6 +249,21 @@ impl App {
                     };
                     self.task_inspector.scrollbar_grab = Some(grab);
                     self.drag_inspector_scrollbar(cell.1, grab);
+                    true
+                } else if self
+                    .view_surface
+                    .as_ref()
+                    .is_some_and(|s| s.area.contains(cell.into()))
+                {
+                    self.task_inspector.scrollbar_grab = None;
+                    if let Overlay::Delegations {
+                        focus, detail_open, ..
+                    } = &mut self.overlay
+                    {
+                        *focus = super::overlay::TaskFocus::Detail;
+                        *detail_open = true;
+                    }
+                    self.press_view_at(cell);
                     true
                 } else if self.task_inspector.hit.in_detail(cell.0, cell.1)
                     && self
@@ -250,26 +310,34 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
                 if matches!(self.overlay, Overlay::Delegations { .. })
                     && self.press.as_ref().is_some_and(|press| {
-                        self.task_inspector
-                            .hit
-                            .in_detail(press.cell.0, press.cell.1)
-                            && self
+                        press.is_view
+                            || (self
                                 .task_inspector
-                                .layout
-                                .viewport
-                                .area()
-                                .contains(press.cell.into())
+                                .hit
+                                .in_detail(press.cell.0, press.cell.1)
+                                && self
+                                    .task_inspector
+                                    .layout
+                                    .viewport
+                                    .area()
+                                    .contains(press.cell.into()))
                     }) =>
             {
                 self.extend_selection(cell);
                 if matches!(mouse.kind, MouseEventKind::Up(_)) {
+                    self.drag_scroll = None;
                     if let Some(drag) = self.selection {
                         self.copy_selection(drag);
-                    } else if self.press.as_ref().is_some_and(|press| press.clicks == 1)
+                    } else if self
+                        .press
+                        .as_ref()
+                        .is_some_and(|press| !press.is_view && press.clicks == 1)
                         && self.click_task_inspector(cell)
                     {
                         self.press = None;
                     }
+                } else {
+                    self.update_drag_scroll(cell);
                 }
                 true
             }
@@ -281,7 +349,48 @@ impl App {
                 on_thumb
             }
             MouseEventKind::Down(MouseButton::Left) if matches!(self.overlay, Overlay::Diff(_)) => {
-                self.click_diff_view(cell)
+                self.drag_scroll = None;
+                let in_detail = self
+                    .view_surface
+                    .as_ref()
+                    .is_some_and(|s| s.area.contains(cell.into()));
+                let handled = self.click_diff_view(cell);
+                if in_detail {
+                    self.press_view_at(cell);
+                    true
+                } else {
+                    self.press = None;
+                    self.selection = None;
+                    handled
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left)
+                if view
+                    && self
+                        .view_surface
+                        .as_ref()
+                        .is_some_and(|s| s.area.contains(cell.into())) =>
+            {
+                self.drag_scroll = None;
+                self.press_view_at(cell);
+                true
+            }
+            MouseEventKind::Drag(MouseButton::Left)
+                if view && self.press.as_ref().is_some_and(|press| press.is_view) =>
+            {
+                self.extend_selection(cell);
+                self.update_drag_scroll(cell);
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left)
+                if view && self.press.as_ref().is_some_and(|press| press.is_view) =>
+            {
+                self.drag_scroll = None;
+                self.extend_selection(cell);
+                if let Some(drag) = self.selection {
+                    self.copy_selection(drag);
+                }
+                true
             }
             _ if view => false,
             MouseEventKind::Moved => {
@@ -292,6 +401,7 @@ impl App {
                 on_thumb
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                self.drag_scroll = None;
                 if let Some((start, len)) = self.scrollbar_thumb(cell) {
                     let at = (cell.1 - self.layout.viewport.origin.1) as usize;
                     // A press on the track jumps the thumb's centre there.
@@ -311,10 +421,12 @@ impl App {
                     self.drag_scrollbar(cell.1, grab);
                 } else {
                     self.extend_selection(cell);
+                    self.update_drag_scroll(cell);
                 }
                 true
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                self.drag_scroll = None;
                 if self.scrollbar_grab.take().is_some() {
                     self.scrolled_at = Some(tokio::time::Instant::now());
                     return true;
@@ -355,22 +467,60 @@ impl App {
         self.active_editor_mut().place_cursor(at, extend);
     }
 
-    /// A left press: a click, or the second or third of one on the same word,
-    /// which selects the word or the whole row.
+    /// A left press inside the transcript or Tasks live pane: a click, or the
+    /// second or third click on the same word, selecting the word or row.
     fn press_at(&mut self, cell: (u16, u16)) {
         let layout = self.selection_layout();
         let area = layout.viewport.area();
-        let text = layout.row_text(cell.1).unwrap_or_default();
+        let top = layout.viewport.top;
+        let total = layout.total_rows();
+        let Some(point) = selection::point_from_screen(area, top, total, cell) else {
+            self.selection = None;
+            self.press = None;
+            return;
+        };
+        let text = layout.doc_text(point.row).unwrap_or_default();
+        self.record_press(cell, point, area.x, &text, false);
+    }
+
+    /// A left press inside any full-screen scrollable page (`/diff`, `/help`,
+    /// `/error`, `/context`, `/session`, `/usage`, `/remote`, Tasks fallback).
+    fn press_view_at(&mut self, cell: (u16, u16)) {
+        let Some(surface) = self.view_surface.clone() else {
+            self.selection = None;
+            self.press = None;
+            return;
+        };
+        let Some(point) =
+            selection::point_from_screen(surface.area, surface.scroll, surface.total_rows, cell)
+        else {
+            self.selection = None;
+            self.press = None;
+            return;
+        };
+        let text = surface.lines.get(point.row).cloned().unwrap_or_default();
+        self.record_press(cell, point, surface.area.x, &text, true);
+    }
+
+    fn record_press(
+        &mut self,
+        cell: (u16, u16),
+        point: selection::Point,
+        area_x: u16,
+        text: &str,
+        is_view: bool,
+    ) {
         let word = cell
             .0
-            .checked_sub(area.x)
-            .and_then(|column| selection::word_at(&text, column));
+            .checked_sub(area_x)
+            .and_then(|column| selection::word_at(text, column));
         let now = tokio::time::Instant::now();
         let clicks = match &self.press {
             Some(last)
-                if word.is_some()
+                if last.is_view == is_view
+                    && word.is_some()
                     && last.word == word
-                    && last.cell.1 == cell.1
+                    && last.point.row == point.row
                     && now - last.at <= DOUBLE_CLICK =>
             {
                 last.clicks % 3 + 1
@@ -385,31 +535,248 @@ impl App {
         self.selection = cells
             .filter(|cells| !cells.is_empty())
             .map(|cells| selection::Drag {
-                from: (area.x + cells.start, cell.1),
-                to: (area.x + cells.end - 1, cell.1),
+                from: selection::Point {
+                    col: cells.start,
+                    row: point.row,
+                },
+                to: selection::Point {
+                    col: cells.end - 1,
+                    row: point.row,
+                },
             });
         self.press = Some(Press {
             cell,
+            point,
             at: now,
             clicks,
             word,
+            is_view,
         });
     }
 
-    /// Moves a drag's moving end to `cell`; a word or line selection keeps the
-    /// range its click picked.
+    /// Geometry of the surface the active press belongs to:
+    /// `(area, scroll_top, total_rows, can_load_older)`.
+    fn selection_surface_bounds(
+        &self,
+        is_view: bool,
+    ) -> Option<(ratatui::layout::Rect, usize, usize, bool)> {
+        if is_view {
+            let s = self.view_surface.as_ref()?;
+            Some((s.area, s.scroll, s.total_rows, false))
+        } else {
+            let layout = self.selection_layout();
+            let area = layout.viewport.area();
+            let can_load_older = if matches!(self.overlay, Overlay::Delegations { .. }) {
+                self.inspected_session().is_some_and(|session| {
+                    session
+                        .history
+                        .as_ref()
+                        .is_some_and(|w| w.next_cursor.is_some())
+                })
+            } else {
+                self.resident.current().is_some_and(|session| {
+                    session
+                        .history
+                        .as_ref()
+                        .is_some_and(|w| w.next_cursor.is_some())
+                })
+            };
+            Some((
+                area,
+                layout.viewport.top,
+                layout.total_rows(),
+                can_load_older,
+            ))
+        }
+    }
+
+    /// Moves a drag's moving end to `cell` in logical document coordinates;
+    /// a word or line selection keeps the range its click picked.
     fn extend_selection(&mut self, cell: (u16, u16)) {
-        let Some(press) = &self.press else {
+        let Some(press) = self.press.clone() else {
             return;
         };
-        self.selection = match press.clicks {
-            1 if press.cell == cell => None,
-            1 => Some(selection::Drag {
-                from: press.cell,
-                to: cell,
-            }),
-            _ => self.selection,
+        if press.clicks != 1 {
+            return;
+        }
+        let Some((area, top, total, _)) = self.selection_surface_bounds(press.is_view) else {
+            return;
         };
+        let Some(to) = selection::point_from_screen(area, top, total, cell) else {
+            return;
+        };
+        self.selection = if press.point == to && press.cell == cell {
+            None
+        } else {
+            Some(selection::Drag {
+                from: press.point,
+                to,
+            })
+        };
+    }
+
+    /// Arms or updates accelerating edge auto-scroll whenever left-drag reaches
+    /// or passes the top or bottom boundary of the active scrollable surface.
+    fn update_drag_scroll(&mut self, cell: (u16, u16)) {
+        let Some(press) = self.press.as_ref() else {
+            self.drag_scroll = None;
+            return;
+        };
+        if press.clicks != 1 {
+            self.drag_scroll = None;
+            return;
+        }
+        let is_view = press.is_view;
+        let Some((area, top, total, can_load_older)) = self.selection_surface_bounds(is_view)
+        else {
+            self.drag_scroll = None;
+            return;
+        };
+        if area.is_empty() || total == 0 {
+            self.drag_scroll = None;
+            return;
+        }
+        let visible = usize::from(area.height);
+        let bottom_edge = area.bottom().saturating_sub(1);
+        let edge_dir = if cell.1 >= bottom_edge && top.saturating_add(visible) < total {
+            Some((1i8, cell.1.saturating_sub(bottom_edge)))
+        } else if cell.1 <= area.y && (top > 0 || can_load_older) {
+            Some((-1i8, area.y.saturating_sub(cell.1)))
+        } else {
+            None
+        };
+        let Some((dir, overscan)) = edge_dir else {
+            self.drag_scroll = None;
+            return;
+        };
+        let now = tokio::time::Instant::now();
+        match &mut self.drag_scroll {
+            Some(edge) if edge.dir == dir => {
+                edge.overscan = overscan;
+                edge.last_cell = cell;
+            }
+            slot => {
+                *slot = Some(selection::EdgeScroll {
+                    dir,
+                    overscan,
+                    started_at: now,
+                    last_step_at: now,
+                    last_cell: cell,
+                });
+                // Pulling strictly past the viewport edge advances immediately
+                // so the first drag feels responsive before the tick cadence.
+                if overscan > 0 {
+                    self.apply_drag_scroll_step(dir, 1, cell, is_view);
+                }
+            }
+        }
+    }
+
+    /// Advances an active edge auto-scroll by one accelerating step during
+    /// `App::tick()`. Stops automatically at the document boundaries.
+    pub(super) fn step_drag_scroll(&mut self) {
+        let Some(edge) = self.drag_scroll else {
+            return;
+        };
+        let Some(press) = self.press.as_ref() else {
+            self.drag_scroll = None;
+            return;
+        };
+        let is_view = press.is_view;
+        let now = tokio::time::Instant::now();
+        if now < edge.next_step_at() {
+            return;
+        }
+        let step = edge.step_lines(now);
+        if let Some(active) = &mut self.drag_scroll {
+            active.last_step_at = now;
+        }
+        if !self.apply_drag_scroll_step(edge.dir, step, edge.last_cell, is_view) {
+            self.drag_scroll = None;
+        }
+    }
+
+    /// Scrolls the active selection surface by `step` lines in `dir` (`-1` or
+    /// `+1`) and keeps the selection's moving endpoint anchored to the newly
+    /// revealed edge row. Returns `true` if more scrolling remains possible.
+    fn apply_drag_scroll_step(
+        &mut self,
+        dir: i8,
+        step: usize,
+        last_cell: (u16, u16),
+        is_view: bool,
+    ) -> bool {
+        let delta = if dir < 0 {
+            -(step as isize)
+        } else {
+            step as isize
+        };
+        if is_view {
+            let Some((area, old_top, total)) = self
+                .view_surface
+                .as_ref()
+                .map(|s| (s.area, s.scroll, s.total_rows))
+            else {
+                return false;
+            };
+            let max_top = total.saturating_sub(usize::from(area.height));
+            let new_top = old_top.saturating_add_signed(delta).min(max_top);
+            let actual_delta = new_top as isize - old_top as isize;
+            if matches!(self.overlay, Overlay::Delegations { .. }) {
+                self.task_inspector.fallback_scroll = new_top;
+                self.scrolled_at = Some(tokio::time::Instant::now());
+            } else if actual_delta != 0 {
+                self.scroll_view(actual_delta);
+            }
+            if let Some(surface) = &mut self.view_surface {
+                surface.scroll = new_top;
+            }
+            self.extend_selection(last_cell);
+            return if dir > 0 {
+                new_top < max_top
+            } else {
+                new_top > 0
+            };
+        }
+        let inspector = matches!(self.overlay, Overlay::Delegations { .. });
+        let (old_top, height, total) = {
+            let layout = self.selection_layout();
+            (
+                layout.viewport.top,
+                layout.viewport.height,
+                layout.total_rows(),
+            )
+        };
+        let max_top = total.saturating_sub(height);
+        let new_top = old_top.saturating_add_signed(delta).min(max_top);
+        if inspector {
+            self.inspector_scroll_to(new_top);
+            self.task_inspector.layout.viewport.top = new_top;
+        } else {
+            self.scroll_to(new_top);
+            self.layout.viewport.top = new_top;
+        }
+        self.extend_selection(last_cell);
+        let can_load_older = if inspector {
+            self.inspected_session().is_some_and(|session| {
+                session
+                    .history
+                    .as_ref()
+                    .is_some_and(|w| w.next_cursor.is_some())
+            })
+        } else {
+            self.resident.current().is_some_and(|session| {
+                session
+                    .history
+                    .as_ref()
+                    .is_some_and(|w| w.next_cursor.is_some())
+            })
+        };
+        if dir > 0 {
+            new_top < max_top
+        } else {
+            new_top > 0 || can_load_older
+        }
     }
 
     /// The thumb's rows when `cell` is on the transcript's scrollbar column
@@ -549,9 +916,10 @@ impl App {
                 _ => None,
             }
         });
-        // Clicking a delegated dispatch row (folded or on its footer) or a
-        // completion banner opens the Ctrl+B Async Tasks Inspector focused on
-        // that child Session.
+        // Clicking a delegated dispatch row (folded or on its footer) or an
+        // expanded delegated-result footer opens the Ctrl+B Async Tasks
+        // Inspector focused on that child Session. Clicking a delegated-result
+        // header/body toggles its inline card, just like `agent send`.
         let open_inspector = async_target.filter(|_| {
             let is_group_head = self.resident.current().is_some_and(|session| {
                 matches!(
@@ -564,8 +932,9 @@ impl App {
                     match session.transcript.blocks().get(index) {
                         Some(Block::User {
                             kind: crate::transcript::UserKind::Delegated,
+                            expanded,
                             ..
-                        }) => true,
+                        }) => expanded.unwrap_or(all_expanded) && line + 2 == height,
                         Some(Block::Tool(call)) if call.agent_card.is_some() => {
                             !call.is_expanded(all_expanded) || line + 2 == height
                         }
@@ -696,10 +1065,10 @@ impl App {
                 Overlay::Sessions {
                     scope, selected, ..
                 } => {
-                    *scope = if tab_id == 0 {
-                        super::overlay::SessionScope::All
-                    } else {
-                        super::overlay::SessionScope::Workspace
+                    *scope = match tab_id {
+                        0 => super::overlay::SessionScope::All,
+                        1 => super::overlay::SessionScope::Running,
+                        _ => super::overlay::SessionScope::Workspace,
                     };
                     *selected = 0;
                 }

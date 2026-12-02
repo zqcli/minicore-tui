@@ -159,9 +159,8 @@ mod tests {
     use super::*;
 
     fn copy_markdown(source: &str, width: usize, grouped: bool) -> String {
-        use crate::app::selection::{self, Drag};
+        use crate::app::selection::{self, Drag, Point};
         use crate::ui::theme::{Palette, Styles};
-        use ratatui::layout::Rect;
 
         let styles = Styles::of(Palette::dark());
         let rows: Vec<_> = crate::ui::markdown::render(source, width, &styles, styles.text())
@@ -173,13 +172,16 @@ mod tests {
             .collect();
         selection::text(
             |row| {
-                let line = rows.get(usize::from(row))?;
+                let line = rows.get(row)?;
                 Some((line.to_string(), content_cells(line)))
             },
-            Rect::new(0, 0, 80, rows.len() as u16),
+            80,
             Drag {
-                from: (0, 0),
-                to: (79, rows.len() as u16 - 1),
+                from: Point { col: 0, row: 0 },
+                to: Point {
+                    col: 79,
+                    row: rows.len() - 1,
+                },
             },
         )
     }

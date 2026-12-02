@@ -315,10 +315,24 @@ fn render_tools_right(
         ]));
         out.push(Line::from(vec![
             Span::styled(pad_right_trunc("Compaction", key_w), styles.dim()),
-            Span::styled(truncate_plain(&features.compaction, val_w), styles.text()),
+            Span::styled(
+                truncate_plain(fit_compaction(&features.compaction, val_w), val_w),
+                styles.text(),
+            ),
         ]));
     }
     out
+}
+
+/// Drops the outer `on (…)` wrapper only when the full compaction summary would
+/// otherwise clip inside a narrow column, preserving both trigger and target percentages.
+fn fit_compaction(raw: &str, max_w: usize) -> &str {
+    if crate::wrap::width(raw) <= max_w {
+        return raw;
+    }
+    raw.strip_prefix("on (")
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(raw)
 }
 
 fn push_context_section(

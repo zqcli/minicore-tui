@@ -24,11 +24,12 @@ pub fn render(
     styles: Styles,
     session: Option<&Session>,
     scroll: &mut usize,
+    selection: Option<crate::app::selection::Drag>,
     feedback: Option<&ViewFeedback>,
-) {
+) -> crate::app::selection::ViewSurface {
     let width = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = report_width(session.and_then(|s| s.context.as_ref()), styles, width);
-    let (clamped, _) = super::page::render(
+    let (clamped, _, surface) = super::page::render(
         frame,
         area,
         styles,
@@ -38,10 +39,12 @@ pub fn render(
             filter: None,
             lines: &lines,
             scroll: *scroll,
+            selection,
             feedback,
         },
     );
     *scroll = clamped;
+    surface
 }
 
 pub fn text(session: Option<&Session>, styles: Styles) -> String {

@@ -341,6 +341,10 @@ fn usage_view_narrow_no_color_and_interactions() {
         narrow_session.contains("ENABLED TOOLS (6)"),
         "{narrow_session}"
     );
+    assert!(
+        narrow_session.contains("trigger 95%") && narrow_session.contains("target 50%"),
+        "compaction must display both trigger and target percentages:\n{narrow_session}"
+    );
     // On shorter 52x28 terminals, Down/PageDown scrolls cleanly to the stacked panes.
     app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
     app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));

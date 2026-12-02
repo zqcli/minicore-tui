@@ -160,7 +160,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
             styles,
             usize::from(area.width.saturating_sub(2)).max(1),
         );
-        let (clamped, _) = page::render(
+        let (clamped, _, surface) = page::render(
             frame,
             area,
             styles,
@@ -176,25 +176,50 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
                 filter: None,
                 lines: &lines,
                 scroll,
+                selection: app.selection,
                 feedback: fb.as_ref(),
             },
         );
         if let Overlay::SessionInfo { scroll } = &mut app.overlay {
             *scroll = clamped;
         }
+        app.view_surface = Some(surface);
         return true;
     }
     if let Overlay::Remote { show_key, scroll } = app.overlay {
-        let clamped = remote::render(frame, area, styles, app, show_key, scroll, fb.as_ref());
+        let (clamped, surface) = remote::render(
+            frame,
+            area,
+            styles,
+            app,
+            show_key,
+            scroll,
+            app.selection,
+            fb.as_ref(),
+        );
         if let Overlay::Remote { scroll, .. } = &mut app.overlay {
             *scroll = clamped;
         }
+        app.view_surface = Some(surface);
         return true;
     }
+    let selection = app.selection;
     match &mut app.overlay {
-        Overlay::Diff(diff) => diff::render(frame, area, styles, diff, fb.as_ref()),
+        Overlay::Diff(diff) => {
+            app.view_surface =
+                diff::render_selected(frame, area, styles, diff, selection, fb.as_ref());
+        }
         Overlay::Help { scroll, filter } => {
-            help::render(frame, area, styles, COMMANDS, scroll, filter, fb.as_ref())
+            app.view_surface = Some(help::render(
+                frame,
+                area,
+                styles,
+                COMMANDS,
+                scroll,
+                filter,
+                selection,
+                fb.as_ref(),
+            ));
         }
         Overlay::Delegations { .. } => {
             tasks::render(frame, area, styles, app);
@@ -203,16 +228,28 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
             text,
             scroll,
             visible_rows,
-        } => error::render(frame, area, styles, text, scroll, visible_rows, fb.as_ref()),
+        } => {
+            app.view_surface = Some(error::render(
+                frame,
+                area,
+                styles,
+                text,
+                scroll,
+                visible_rows,
+                selection,
+                fb.as_ref(),
+            ));
+        }
         Overlay::Context { scroll } => {
-            context::render(
+            app.view_surface = Some(context::render(
                 frame,
                 area,
                 styles,
                 app.resident.current(),
                 scroll,
+                selection,
                 fb.as_ref(),
-            );
+            ));
         }
         Overlay::Usage(_) => {
             app.draw_usage_view(frame, area, styles);

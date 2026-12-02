@@ -223,6 +223,24 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
                 format!("{} {subject}", call.name).trim_end().to_owned(),
             ))
         }
+        Block::User {
+            kind: UserKind::Delegated,
+            text,
+            ..
+        } => {
+            let summary = crate::ui::delegated::summary(text)?;
+            let kind = if summary.outcome == "failed" || summary.fault.is_some() {
+                StepKind::Failed
+            } else if matches!(summary.outcome.as_str(), "cancelled" | "not executed") {
+                StepKind::Stopped
+            } else {
+                StepKind::Done
+            };
+            Some((
+                kind,
+                format!("agent {}", crate::ui::delegated::step_subject(&summary)),
+            ))
+        }
         Block::Assistant {
             text, reasoning, ..
         } if text.trim().is_empty() => {
@@ -473,10 +491,9 @@ impl Transcript {
                     text,
                     ..
                 } => {
-                    // Delegated child completion notifications stay out of the main
-                    // conversation (status lives in the dock and full details live
-                    // in Ctrl+B); still attach the delivered result to its card.
-                    absorbed[index] = true;
+                    // Delegated child final results render inline as tool-style steps
+                    // inside the parent's Working/Worked tool list so users can observe
+                    // them directly, while also attaching to their AgentCard for Ctrl+B.
                     let Some(summary) = crate::ui::delegated::summary(text) else {
                         continue;
                     };
@@ -524,12 +541,20 @@ impl Transcript {
     pub fn regroup(&mut self, turn: &TurnId) {
         // History blocks carry their Turn on the record source, not the key.
         let turn_of = |index: usize| {
-            self.blocks[index].turn_id().or_else(|| {
-                self.metadata[index]
-                    .history
-                    .iter()
-                    .find_map(|source| source.turn_id.as_ref())
-            })
+            self.blocks[index]
+                .turn_id()
+                .or_else(|| {
+                    self.metadata[index]
+                        .user
+                        .as_ref()
+                        .and_then(|user| user.turn_id.as_ref())
+                })
+                .or_else(|| {
+                    self.metadata[index]
+                        .history
+                        .iter()
+                        .find_map(|source| source.turn_id.as_ref())
+                })
         };
         let mut members = (0..self.blocks.len()).filter(|&index| turn_of(index) == Some(turn));
         let Some(first) = members.next() else {
@@ -574,9 +599,19 @@ impl Transcript {
             // included. Once it is done, only the final assistant answer stays
             // outside; all earlier steps, notes and thinking (including any
             // thinking on that final response) fold into Worked.
+            let is_tool_step = |block: &Block| {
+                matches!(
+                    block,
+                    Block::Tool(_)
+                        | Block::User {
+                            kind: UserKind::Delegated,
+                            ..
+                        }
+                )
+            };
             let last_call = blocks
                 .iter()
-                .rposition(|&index| matches!(self.blocks[index], Block::Tool(_)));
+                .rposition(|&index| is_tool_step(&self.blocks[index]));
             let last_answer = (!live)
                 .then(|| {
                     blocks.iter().rposition(|&index| {
@@ -592,7 +627,11 @@ impl Transcript {
                 .iter()
                 .enumerate()
                 .filter(|&(position, &index)| match &self.blocks[index] {
-                    Block::Tool(_) => true,
+                    Block::Tool(_)
+                    | Block::User {
+                        kind: UserKind::Delegated,
+                        ..
+                    } => true,
                     // An empty response draws nothing and is no step.
                     Block::Assistant {
                         text, reasoning, ..
@@ -604,7 +643,7 @@ impl Transcript {
                 .collect();
             let tools = steps
                 .iter()
-                .filter(|&&index| matches!(self.blocks[index], Block::Tool(_)))
+                .filter(|&&index| is_tool_step(&self.blocks[index]))
                 .count();
             // Live, the run folds from its very first step (thinking, text or
             // tool) so Working tracks progress immediately. Done, a run folds
@@ -670,9 +709,16 @@ impl Transcript {
                 tools,
                 failed: steps
                     .iter()
-                    .filter(
-                        |&&index| matches!(&self.blocks[index], Block::Tool(call) if failed(call)),
-                    )
+                    .filter(|&&index| match &self.blocks[index] {
+                        Block::Tool(call) => failed(call),
+                        Block::User {
+                            kind: UserKind::Delegated,
+                            text,
+                            ..
+                        } => crate::ui::delegated::summary(text)
+                            .is_some_and(|s| s.outcome == "failed" || s.fault.is_some()),
+                        _ => false,
+                    })
                     .count(),
                 changes: end.filter(|_| final_run).and_then(|(_, changes)| changes),
                 latest: steps.last().and_then(|&index| latest(&self.blocks[index])),

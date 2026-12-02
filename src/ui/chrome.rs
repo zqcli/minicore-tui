@@ -6,8 +6,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::scrollbar;
+use crate::app::{scrollbar, selection};
 use crate::ui::panel::truncate;
 use crate::ui::theme::Styles;
 use crate::wrap;
@@ -204,6 +205,48 @@ pub fn render_tabs<T: Copy + Eq>(
     (x, hits)
 }
 
+/// Reverses cells `[from, to)` of one row, splitting spans at cell boundaries;
+/// a wide character is highlighted whole when any of its cells is covered.
+pub fn highlight_line(line: &Line<'static>, from: u16, to: u16) -> Line<'static> {
+    let reversed = |style: Style| style.add_modifier(Modifier::REVERSED);
+    let mut spans = Vec::with_capacity(line.spans.len() + 2);
+    let mut column = 0u16;
+    for span in &line.spans {
+        let mut run = String::new();
+        let mut run_selected: Option<bool> = None;
+        for grapheme in span.content.graphemes(true) {
+            let cells = (wrap::width(grapheme) as u16).max(1);
+            let selected = column + cells > from && column < to;
+            if let Some(picked) = run_selected.filter(|current| *current != selected) {
+                spans.push(Span::styled(
+                    std::mem::take(&mut run),
+                    if picked {
+                        reversed(span.style)
+                    } else {
+                        span.style
+                    },
+                ));
+            }
+            run_selected = Some(selected);
+            run.push_str(grapheme);
+            column += cells;
+        }
+        if let Some(selected) = run_selected {
+            let style = if selected {
+                reversed(span.style)
+            } else {
+                span.style
+            };
+            spans.push(Span::styled(run, style));
+        }
+    }
+    Line {
+        spans,
+        style: line.style,
+        alignment: line.alignment,
+    }
+}
+
 /// Renders scrollable `lines` into `area` with an automatic right-edge scrollbar
 /// thumb whenever content exceeds the viewport. Returns the clamped scroll top.
 pub fn render_scrollable_lines(
@@ -213,7 +256,7 @@ pub fn render_scrollable_lines(
     scroll: usize,
     styles: Styles,
 ) -> usize {
-    render_scrollable_lines_with_scrollbar(frame, area, lines, scroll, true, styles)
+    render_scrollable_lines_selected(frame, area, lines, scroll, true, None, styles).0
 }
 
 /// Renders scrollable `lines` into `area`, reserving the scrollbar column on
@@ -227,8 +270,22 @@ pub fn render_scrollable_lines_with_scrollbar(
     show_scrollbar: bool,
     styles: Styles,
 ) -> usize {
+    render_scrollable_lines_selected(frame, area, lines, scroll, show_scrollbar, None, styles).0
+}
+
+/// Renders scrollable `lines` with optional logical-row selection highlight and
+/// returns `(clamped_scroll, ViewSurface)` for mouse selection and edge auto-scroll.
+pub fn render_scrollable_lines_selected(
+    frame: &mut Frame,
+    area: Rect,
+    lines: &[Line<'static>],
+    scroll: usize,
+    show_scrollbar: bool,
+    selection: Option<selection::Drag>,
+    styles: Styles,
+) -> (usize, selection::ViewSurface) {
     if area.is_empty() {
-        return 0;
+        return (0, selection::ViewSurface::default());
     }
     let visible = usize::from(area.height);
     let start = scroll.min(lines.len().saturating_sub(visible));
@@ -240,7 +297,15 @@ pub fn render_scrollable_lines_with_scrollbar(
     };
     let buf = frame.buffer_mut();
     for (offset, line) in lines.iter().skip(start).take(visible).enumerate() {
-        buf.set_line(area.x, area.y + offset as u16, line, content_width);
+        let doc_row = start + offset;
+        if let Some(drag) = selection
+            && let Some(span) = selection::row_span(doc_row, drag, content_width, 0..content_width)
+        {
+            let marked = highlight_line(line, span.start, span.end);
+            buf.set_line(area.x, area.y + offset as u16, &marked, content_width);
+        } else {
+            buf.set_line(area.x, area.y + offset as u16, line, content_width);
+        }
     }
     if show_scrollbar && let Some(thumb) = thumb {
         draw_scrollbar(
@@ -252,7 +317,13 @@ pub fn render_scrollable_lines_with_scrollbar(
             styles,
         );
     }
-    start
+    let surface = selection::ViewSurface {
+        area: Rect::new(area.x, area.y, content_width, area.height),
+        scroll: start,
+        total_rows: lines.len(),
+        lines: lines.iter().map(ToString::to_string).collect(),
+    };
+    (start, surface)
 }
 
 /// Renders aligned `label  value` rows with clean hanging-indent wrapping.

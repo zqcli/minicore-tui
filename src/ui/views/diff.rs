@@ -103,6 +103,17 @@ pub fn render(
     diff: &mut DiffState,
     feedback: Option<&super::ViewFeedback>,
 ) {
+    let _ = render_selected(frame, area, styles, diff, None, feedback);
+}
+
+pub fn render_selected(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    diff: &mut DiffState,
+    selection: Option<crate::app::selection::Drag>,
+    feedback: Option<&super::ViewFeedback>,
+) -> Option<crate::app::selection::ViewSurface> {
     diff.hit.reset(1);
     diff.mode_tabs.clear();
     diff.tabs.clear();
@@ -247,10 +258,12 @@ pub fn render(
         diff.hit.list_first = first;
     }
 
+    let mut surface = None;
     if let Some(detail_area) = panes.detail {
         diff.hit.detail_area = detail_area;
-        render_hunks(frame, detail_area, styles, diff);
+        surface = render_hunks(frame, detail_area, styles, diff, selection);
     }
+    surface
 }
 
 fn counts<'a>(files: impl Iterator<Item = &'a DiffFile>) -> (usize, usize) {
@@ -476,9 +489,15 @@ fn path_label(path: &str, room: usize) -> String {
     format!("…{tail}")
 }
 
-fn render_hunks(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffState) {
+fn render_hunks(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    diff: &mut DiffState,
+    selection: Option<crate::app::selection::Drag>,
+) -> Option<crate::app::selection::ViewSurface> {
     if area.is_empty() {
-        return;
+        return None;
     }
     let header = match diff.current() {
         Some(file) => {
@@ -517,7 +536,7 @@ fn render_hunks(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffSt
     );
     diff.visible_rows = usize::from(content.height);
     if content.is_empty() {
-        return;
+        return None;
     }
 
     if diff.rows().is_empty() {
@@ -532,15 +551,24 @@ fn render_hunks(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffSt
             &chrome::styled(message, styles.dim()),
             content.width,
         );
-        return;
+        return None;
     }
 
     // Wrap each diff row preserving its line-number gutter indent, reserving
     // room for the right-edge scrollbar when lines exceed the viewport.
     let wrap_w = usize::from(content.width.saturating_sub(2).max(1));
     diff.prepare_layout(wrap_w, styles);
-    diff.scroll =
-        chrome::render_scrollable_lines(frame, content, &diff.layout.lines, diff.scroll, styles);
+    let (clamped, surface) = chrome::render_scrollable_lines_selected(
+        frame,
+        content,
+        &diff.layout.lines,
+        diff.scroll,
+        true,
+        selection,
+        styles,
+    );
+    diff.scroll = clamped;
+    Some(surface)
 }
 
 #[cfg(test)]

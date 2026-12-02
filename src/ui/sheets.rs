@@ -544,42 +544,45 @@ fn sessions_sheet(
             ]);
     }
 
-    let (total_ws, same_ws, has_multi_ws) = app.sessions_workspace_counts(rows);
-    let effective_scope = if has_multi_ws {
-        scope
-    } else {
+    let counts = app.sessions_scope_counts(rows);
+    let effective_scope = if !counts.has_multi_workspace && scope == SessionScope::Workspace {
         SessionScope::All
+    } else {
+        scope
     };
     let shown = app.picker_sessions_scoped(rows, effective_scope, filter);
     let workspace = app.workspace.to_string_lossy();
 
-    let status = if shown.len() == total_ws && effective_scope == SessionScope::All {
-        plural(total_ws as u64, "session")
+    let status = if shown.len() == counts.total && effective_scope == SessionScope::All {
+        plural(counts.total as u64, "session")
     } else {
-        format!("{} of {total_ws}", shown.len())
+        format!("{} of {}", shown.len(), counts.total)
     };
 
-    let tabs = if has_multi_ws {
+    let mut tabs = vec![
+        TabItem::new(
+            0,
+            format!("All ({})", counts.total),
+            effective_scope == SessionScope::All,
+        ),
+        TabItem::new(
+            1,
+            format!("Running ({})", counts.running),
+            effective_scope == SessionScope::Running,
+        ),
+    ];
+    if counts.has_multi_workspace {
         let ws_short = app
             .workspace
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "workspace".to_owned());
-        vec![
-            TabItem::new(
-                0,
-                format!("All ({total_ws})"),
-                effective_scope == SessionScope::All,
-            ),
-            TabItem::new(
-                1,
-                format!("{} ({same_ws})", truncate(&ws_short, 16)),
-                effective_scope == SessionScope::Workspace,
-            ),
-        ]
-    } else {
-        Vec::new()
-    };
+        tabs.push(TabItem::new(
+            2,
+            format!("{} ({})", truncate(&ws_short, 16), counts.same_workspace),
+            effective_scope == SessionScope::Workspace,
+        ));
+    }
 
     let prefixes = session_tree_prefixes(&shown);
     let list = shown
@@ -596,6 +599,7 @@ fn sessions_sheet(
                 agent: Some(agent_label(app, &info.agent_id)),
                 state: state_badge,
                 current,
+                running: app.session_is_running(info),
                 other_workspace: info
                     .workspace
                     .as_ref()
@@ -608,6 +612,9 @@ fn sessions_sheet(
     let clamped_selected =
         (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
     let notes = match clamped_selected.and_then(|idx| shown.get(idx)) {
+        None if effective_scope == SessionScope::Running && filter.is_empty() => {
+            vec![Line::styled("  No running sessions", styles.dim())]
+        }
         None => vec![Line::styled("  No sessions found", styles.dim())],
         Some(info) => session_preview(app, info, styles),
     };
@@ -618,9 +625,7 @@ fn sessions_sheet(
         footer.push(FooterItem::key("ctrl+n", "rename"));
         footer.push(FooterItem::key("ctrl+d", "delete"));
     }
-    if has_multi_ws {
-        footer.push(FooterItem::key("tab", "scope"));
-    }
+    footer.push(FooterItem::key("tab", "scope"));
     if !filter.is_empty() {
         footer.push(FooterItem::key("ctrl+u", "clear"));
     }
@@ -1696,24 +1701,38 @@ fn catalog_state_badge(info: &SessionSummary) -> Option<StateBadge> {
     })
 }
 
+/// Window within which a session counts as recently active in `/sessions` (8 hours).
+const RECENT_SESSION_SECS: i64 = 8 * 3600;
+
+fn is_recent_session(updated_at: Timestamp, now_seconds: i64) -> bool {
+    now_seconds.saturating_sub(super::blocks::timestamp(updated_at).as_second())
+        <= RECENT_SESSION_SECS
+}
+
 /// What sets one sessions-picker row apart from the others.
 struct RowContext {
     agent: Option<String>,
     state: Option<StateBadge>,
     current: bool,
+    running: bool,
     other_workspace: bool,
 }
 
-/// Builds one structured Sessions row with neutral primary text (never full-row
-/// hyperlink blue) and aligned State / Agent / Workspace / Age columns.
+/// Builds one structured Sessions row with recent-8h accent highlighting and
+/// aligned State / Agent / Workspace / Age columns.
 fn session_row(info: &SessionSummary, context: &RowContext, now_seconds: i64) -> Row {
-    let tone = if overlay::session_title(info).is_some() {
-        Tone::Plain
-    } else if info
+    let has_title = overlay::session_title(info).is_some();
+    let has_preview = info
         .first_user_preview
         .as_deref()
-        .is_some_and(|text| !text.is_empty())
-    {
+        .is_some_and(|text| !text.is_empty());
+    let has_label = has_title || has_preview;
+    let recent = context.running || is_recent_session(info.last_activity_at, now_seconds);
+    let tone = if recent {
+        if has_label { Tone::Accent } else { Tone::Plain }
+    } else if has_title {
+        Tone::Plain
+    } else if has_preview {
         Tone::Dim
     } else {
         Tone::Faint
@@ -1735,12 +1754,13 @@ fn session_row(info: &SessionSummary, context: &RowContext, now_seconds: i64) ->
     } else {
         Cell::empty()
     };
-    let id_cell = if tone == Tone::Faint {
+    let id_cell = if !has_label {
         Cell::empty()
     } else {
         Cell::new(short_session_id(info.id.as_str()), Tone::Faint)
     };
-    let age_cell = Cell::new(age_label(info.last_activity_at, now_seconds), Tone::Faint);
+    let age_tone = if recent { Tone::Accent } else { Tone::Faint };
+    let age_cell = Cell::new(age_label(info.last_activity_at, now_seconds), age_tone);
 
     Row::new(session_label(info), "")
         .tone(tone)
@@ -2046,14 +2066,16 @@ mod tests {
             agent: None,
             state: None,
             current,
+            running: false,
             other_workspace,
         }
     }
 
     #[test]
-    fn a_session_row_uses_neutral_primary_text_and_structured_columns() {
+    fn a_session_row_highlights_recent_activity_and_uses_structured_columns() {
         let mut ctx = context(true, true);
         ctx.agent = Some("Coder".into());
+        ctx.running = true;
         ctx.state = Some(StateBadge {
             glyph: "● ",
             glyph_tone: Tone::Success,
@@ -2064,7 +2086,7 @@ mod tests {
         other.workspace = Some(serde_json::from_value(json!({"path":"/work/stockroom"})).unwrap());
         let row = session_row(&other, &ctx, now());
         assert_eq!(row.label, "Fix the parser");
-        assert_eq!(row.tone, Tone::Plain);
+        assert_eq!(row.tone, Tone::Accent);
         assert_eq!(row.mark, Some(true));
         assert_eq!(row.cells.len(), 5);
         assert_eq!(row.cells[0].text, "running 0m");
@@ -2072,13 +2094,23 @@ mod tests {
         assert_eq!(row.cells[2].text, "stockroom");
         assert_eq!(row.cells[3].text, "1acdef");
         assert_eq!(row.cells[4].text, "3h");
+        assert_eq!(row.cells[4].tone, Tone::Accent);
+
+        // Older than 8h (and not running) drops back to neutral / faint age.
+        let stale_now = now() + 9 * 3600;
+        let stale_ctx = context(false, false);
+        let stale_row = session_row(&other, &stale_ctx, stale_now);
+        assert_eq!(stale_row.tone, Tone::Plain);
+        assert_eq!(stale_row.cells[4].tone, Tone::Faint);
     }
 
     #[test]
     fn session_labels_use_titles_then_user_previews_then_ids() {
         let mut info = info();
         info.first_user_preview = Some("Investigate network latency".into());
-        let row = session_row(&info, &context(false, false), now());
+        // Beyond the 8-hour recent window, title/preview/id fall back cleanly.
+        let older_now = now() + 12 * 3600;
+        let row = session_row(&info, &context(false, false), older_now);
         assert_eq!(row.label, "Fix the parser");
         assert_eq!(row.tone, Tone::Plain);
         let matches = |info: &SessionSummary, text: &str| {
@@ -2089,13 +2121,20 @@ mod tests {
         assert!(matches(&info, "1acdef"));
         assert!(matches(&info, info.id.as_str()));
         info.title = Some("  ".into());
-        let row = session_row(&info, &context(true, false), now());
+        let row = session_row(&info, &context(true, false), older_now);
         assert_eq!(row.label, "Investigate network latency");
         assert_eq!(row.tone, Tone::Dim);
         info.first_user_preview = None;
-        let row = session_row(&info, &context(true, false), now());
+        let row = session_row(&info, &context(true, false), older_now);
         assert_eq!(row.label, "1acdef");
         assert_eq!(row.tone, Tone::Faint);
+        assert!(row.cells[3].text.is_empty());
+
+        // Within 8h, even a preview-only session highlights with Tone::Accent.
+        info.first_user_preview = Some("Investigate network latency".into());
+        let recent_row = session_row(&info, &context(false, false), now());
+        assert_eq!(recent_row.tone, Tone::Accent);
+        assert_eq!(recent_row.cells[4].tone, Tone::Accent);
     }
 
     #[test]
@@ -2287,7 +2326,9 @@ mod tests {
             },
             styles(),
         );
-        assert!(single.tabs.is_empty());
+        assert_eq!(single.tabs.len(), 2);
+        assert!(single.tabs[0].active && single.tabs[0].label.starts_with("All"));
+        assert!(single.tabs[1].label.starts_with("Running"));
 
         let mut other = info();
         other.id = format!("{:020}", 99).parse().unwrap();
@@ -2305,8 +2346,9 @@ mod tests {
             },
             styles(),
         );
-        assert_eq!(multi.tabs.len(), 2);
+        assert_eq!(multi.tabs.len(), 3);
         assert!(multi.tabs[0].active && multi.tabs[0].label.starts_with("All"));
+        assert!(multi.tabs[1].label.starts_with("Running"));
     }
 
     #[test]

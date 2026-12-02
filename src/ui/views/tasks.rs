@@ -529,28 +529,34 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             crate::ui::agent_cards::detail_lines(card, styles, usize::from(transcript_area.width));
         let show_scrollbar = app.scrollbar_shown();
         app.task_inspector.fallback_scrollbar = Some((transcript_area, lines.len()));
-        app.task_inspector.fallback_scroll = chrome::render_scrollable_lines_with_scrollbar(
+        let (clamped, surface) = chrome::render_scrollable_lines_selected(
             frame,
             transcript_area,
             &lines,
             app.task_inspector.fallback_scroll,
             show_scrollbar,
+            app.selection,
             styles,
         );
+        app.task_inspector.fallback_scroll = clamped;
+        app.view_surface = Some(surface);
         return;
     }
 
     if let Some(lines) = fallback_lines {
         let show_scrollbar = app.scrollbar_shown();
         app.task_inspector.fallback_scrollbar = Some((transcript_area, lines.len()));
-        app.task_inspector.fallback_scroll = chrome::render_scrollable_lines_with_scrollbar(
+        let (clamped, surface) = chrome::render_scrollable_lines_selected(
             frame,
             transcript_area,
             &lines,
             app.task_inspector.fallback_scroll,
             show_scrollbar,
+            app.selection,
             styles,
         );
+        app.task_inspector.fallback_scroll = clamped;
+        app.view_surface = Some(surface);
     }
 }
 

@@ -128,6 +128,7 @@ impl App {
         self.layout.clear();
         self.overlay = Overlay::None;
         self.selection = None;
+        self.drag_scroll = None;
     }
     pub(super) fn scroll_for(&self, epoch: u64) -> Scroll {
         if self.resident.is_current(epoch) {

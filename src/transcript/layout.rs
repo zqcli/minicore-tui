@@ -432,14 +432,24 @@ impl<S> Layout<S> {
     /// The row the last frame drew at screen row `row`.
     pub fn row_line(&self, row: u16) -> Option<&Line<'static>> {
         let offset = row.checked_sub(self.viewport.origin.1)? as usize;
-        self.visible(self.viewport.top, offset + 1)
-            .get(offset)
-            .copied()
+        self.doc_line(self.viewport.top + offset)
+    }
+
+    /// Any cached logical layout row across the whole transcript (whether
+    /// currently visible or scrolled off-screen), for multi-screen selection.
+    pub fn doc_line(&self, doc_row: usize) -> Option<&Line<'static>> {
+        let (block, offset) = self.line_at(doc_row)?;
+        self.cached.get(block)?.rows.iter_from(offset).next()
     }
 
     /// The text of the row the last frame drew at screen row `row`.
     pub fn row_text(&self, row: u16) -> Option<String> {
         self.row_line(row).map(ToString::to_string)
+    }
+
+    /// The text of any logical document row.
+    pub fn doc_text(&self, doc_row: usize) -> Option<String> {
+        self.doc_line(doc_row).map(ToString::to_string)
     }
 
     /// Rows of the visible window, top row first.

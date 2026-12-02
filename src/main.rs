@@ -285,10 +285,14 @@ async fn run() -> i32 {
     let mut failed = None;
 
     loop {
-        let wake = if app.animating() {
+        let base_wake = if app.animating() {
             Some(next_tick)
         } else {
             app.next_expiry()
+        };
+        let wake = match (base_wake, app.next_drag_scroll_at()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         };
         tokio::select! {
             signal = signals.recv() => {

@@ -38,10 +38,20 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
         } => match crate::ui::delegated::summary(text) {
             Some(summary) => {
                 let short: String = summary.session_id.chars().take(6).collect();
-                vec![(
-                    Field::Text,
-                    format!("agent {} · Session {short}", summary.outcome).into(),
-                )]
+                let header = match summary.member.as_deref() {
+                    Some(member) => {
+                        format!("from ← {member} (#{short}) [final] · {}", summary.outcome)
+                    }
+                    None => format!("from ← #{short} [final] · {}", summary.outcome),
+                };
+                let mut parts = vec![header];
+                if let Some(fault) = &summary.fault {
+                    parts.push(fault.clone());
+                }
+                if let Some(answer) = &summary.answer {
+                    parts.push(answer.clone());
+                }
+                vec![(Field::Text, parts.join("\n").into())]
             }
             None => vec![(Field::Text, text.as_str().into())],
         },
@@ -476,24 +486,57 @@ mod tests {
             at: None,
             expanded: None,
         };
-        let mut transcript = transcript([Block::Tool(Box::new(call)), result]);
+        let mut control = crate::transcript::ToolCall::new(
+            ToolCallRef {
+                turn_id: "00000000000000000001".parse().unwrap(),
+                tool_call_id: "control".to_owned().into(),
+            },
+            "agent",
+        );
+        control.set_arguments(&serde_json::json!({
+            "action": "control",
+            "target": {
+                "agent_id": "00000000000000000002",
+                "session_id": "00000000000000000004"
+            }
+        }));
+        control.set_state(crate::transcript::ToolState::Succeeded);
+        control.output = vec!["HIDDEN_CONTROL_PAYLOAD".into()];
+
+        let mut transcript = transcript([
+            Block::Tool(Box::new(call)),
+            Block::Tool(Box::new(control)),
+            result,
+        ]);
         transcript.link_delegations();
         assert!(
             transcript.absorbed(1),
-            "delivered result stays hidden in main transcript and links to its task card"
+            "control call is absorbed into its task card"
+        );
+        assert!(
+            !transcript.absorbed(2),
+            "delivered final result stays visible inline as a tool-style step"
         );
         let task_hits = find_matches(&transcript, "weather", true);
         assert_eq!(task_hits.len(), 1);
         assert_eq!((task_hits[0].block, task_hits[0].field), (0, Field::Detail));
+        assert!(
+            find_matches(&transcript, "HIDDEN_CONTROL_PAYLOAD", true).is_empty(),
+            "absorbed control blocks are skipped by find"
+        );
         let result_hits = find_matches(&transcript, "Shibuya", true);
         assert_eq!(
             result_hits.len(),
-            1,
-            "delivered result is not double-counted across banner and task record"
+            2,
+            "delivered result is searchable on both the linked task card and the inline final step"
         );
         assert_eq!(
             (result_hits[0].block, result_hits[0].field),
             (0, Field::Output)
+        );
+        assert_eq!(
+            (result_hits[1].block, result_hits[1].field),
+            (2, Field::Text)
         );
     }
 

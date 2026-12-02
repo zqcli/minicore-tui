@@ -178,9 +178,14 @@ pub fn render_lines(
     styles: Styles,
     chrome: &UsageChrome<'_>,
     lines: &[Line<'static>],
-) -> (UsageHitAreas, usize) {
+    selection: Option<crate::app::selection::Drag>,
+) -> (UsageHitAreas, usize, crate::app::selection::ViewSurface) {
     if area.width < 12 || area.height < 4 {
-        return (UsageHitAreas::default(), 0);
+        return (
+            UsageHitAreas::default(),
+            0,
+            crate::app::selection::ViewSurface::default(),
+        );
     }
 
     let chrome_w = usize::from(area.width);
@@ -312,10 +317,19 @@ pub fn render_lines(
                 target_hits,
             },
             0,
+            crate::app::selection::ViewSurface::default(),
         );
     }
 
-    let clamped = chrome::render_scrollable_lines(frame, body, lines, chrome.scroll, styles);
+    let (clamped, surface) = chrome::render_scrollable_lines_selected(
+        frame,
+        body,
+        lines,
+        chrome.scroll,
+        true,
+        selection,
+        styles,
+    );
     (
         UsageHitAreas {
             back_btn,
@@ -324,6 +338,7 @@ pub fn render_lines(
             target_hits,
         },
         clamped,
+        surface,
     )
 }
 

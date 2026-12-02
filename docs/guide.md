@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -197,7 +197,7 @@ queues a follow-up (`↳ next turn`).
 | `Ctrl+F` | Find within loaded transcript (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` prev) |
 | `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions picker, model picker, cycle model, cycle reasoning |
 | `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
-| Click tool / `∴` thinking / `▸ Worked` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content (chrome excluded) |
+| Click tool / `∴` thinking / `▸ Worked` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content across screens with accelerating edge auto-scroll (chrome excluded) |
 | Click failed Turn / Turn-end with changes | Open full `/error` view or live `/diff` workspace |
 
 ## Pickers, views & interactions
@@ -207,7 +207,8 @@ queues a follow-up (`↳ next turn`).
   confirmations, and floating `/` / `@` completion popups): shared
   `ui::panel::Sheet` surface with aligned responsive columns, unified single-row
   `/ ` filter + clickable scope tabs (`Tab` or click; `Sessions` shows
-  multi-workspace tabs, `Inbox` shows scope tabs, `/tree` shows view tabs),
+  `All` / `Running` + workspace tabs and highlights sessions active within the
+  last 8 hours, `Inbox` shows scope tabs, `/tree` shows view tabs),
   `▎ ✓` selection & current-item markers, tracked right-edge scrollbars (wheel,
   click, drag), fixed preview heights (`Sessions` 2 lines, `Inbox` 3 lines,
   `Agents` locked per list) preventing height bounce during `↑`/`↓`, single-click

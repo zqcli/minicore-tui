@@ -1066,8 +1066,9 @@ impl App {
         };
 
         let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar) else {
-            let (hit, clamped) = render_lines(frame, area, styles, &chrome, &[]);
+            let (hit, clamped, surface) = render_lines(frame, area, styles, &chrome, &[], None);
             self.usage_hit = hit;
+            self.view_surface = Some(surface);
             if let Overlay::Usage(u) = &mut self.overlay {
                 u.scroll = clamped;
                 u.selected_target = selected_target;
@@ -1173,8 +1174,10 @@ impl App {
         }
 
         let (lines, clamped_selected) = self.usage_cache.layout.lines_and_selected();
-        let (hit, clamped) = render_lines(frame, area, styles, &chrome, lines);
+        let (hit, clamped, surface) =
+            render_lines(frame, area, styles, &chrome, lines, self.selection);
         self.usage_hit = hit;
+        self.view_surface = Some(surface);
         if let Overlay::Usage(u) = &mut self.overlay {
             u.scroll = clamped;
             u.selected_session = clamped_selected;
@@ -1317,6 +1320,7 @@ impl App {
         }
         std::mem::discriminant(&session.info.mode).hash(h);
         cfg.execution.compaction.enabled.hash(h);
+        cfg.execution.compaction.trigger_percent.hash(h);
         cfg.execution.compaction.target_percent.hash(h);
         cfg.tools.len().hash(h);
         for tool in &cfg.tools {
@@ -1503,7 +1507,10 @@ impl App {
         });
         let storage = crate::ui::sheets::storage_label(info.mode).to_owned();
         let compaction = if cfg.execution.compaction.enabled {
-            format!("on (target {}%)", cfg.execution.compaction.target_percent)
+            format!(
+                "on (trigger {}% · target {}%)",
+                cfg.execution.compaction.trigger_percent, cfg.execution.compaction.target_percent
+            )
         } else {
             "off".to_owned()
         };

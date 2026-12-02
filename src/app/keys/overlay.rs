@@ -259,18 +259,27 @@ impl App {
             KeyCode::Enter => return self.on_overlay_accept(),
             KeyCode::Up => self.overlay_move(-1),
             KeyCode::Tab => {
-                let can_toggle_scope = match &self.overlay {
-                    Overlay::Sessions { rows, .. } => self.sessions_workspace_counts(rows).2,
-                    _ => false,
+                let sessions_multi_ws = match &self.overlay {
+                    Overlay::Sessions { rows, .. } => {
+                        Some(self.sessions_scope_counts(rows).has_multi_workspace)
+                    }
+                    _ => None,
                 };
-                if can_toggle_scope {
+                if let Some(has_multi_ws) = sessions_multi_ws {
                     if let Overlay::Sessions {
                         scope, selected, ..
                     } = &mut self.overlay
                     {
                         *scope = match *scope {
                             crate::app::overlay::SessionScope::All => {
-                                crate::app::overlay::SessionScope::Workspace
+                                crate::app::overlay::SessionScope::Running
+                            }
+                            crate::app::overlay::SessionScope::Running => {
+                                if has_multi_ws {
+                                    crate::app::overlay::SessionScope::Workspace
+                                } else {
+                                    crate::app::overlay::SessionScope::All
+                                }
                             }
                             crate::app::overlay::SessionScope::Workspace => {
                                 crate::app::overlay::SessionScope::All
@@ -438,6 +447,7 @@ impl App {
             | Overlay::SessionInfo { scroll }
             | Overlay::Remote { scroll, .. } => *scroll = scroll.saturating_add_signed(delta),
             Overlay::Delegations { .. } => self.inspector_scroll_by(delta),
+            Overlay::Usage(u) => u.scroll = u.scroll.saturating_add_signed(delta),
             _ => {}
         }
     }

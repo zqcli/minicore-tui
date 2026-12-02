@@ -16,6 +16,7 @@ impl App {
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Action> {
         self.notices.clear();
         self.selection = None;
+        self.drag_scroll = None;
         self.composer_dragging = false;
         self.sheet_click = None;
         if key.code == KeyCode::F(8) {

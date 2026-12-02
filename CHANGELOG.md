@@ -1,8 +1,42 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.9 — 2026-12-02
+
+- **Subagent Final Feedback Rendered Inline as a Toolcall Step**:
+  - Delegated child final results (`[delegation result]`) now appear inline inside
+    the parent's `Working` / `Worked` toolcall sequence and live `Working` step
+    preview instead of being hidden, mirroring the `agent send` card style
+    (`✓ agent  from ← <member> [final] · <preview>` folded; expanding in place on
+    click or `Ctrl+O` to `From <member> (#short) · final · HH:MM:SS · completed`
+    with the full response body and a `ctrl+b` link to open the full child task).
+- **`/sessions` `Running` Scope Tab & 8-Hour Activity Highlight**:
+  - Adds a permanent `Running (N)` scope tab alongside `All` (and `<workspace>`
+    when multiple workspaces exist) driven by live Host session state (running,
+    compacting, pending approval/input, and paused sessions).
+  - Highlights sessions active within the last 8 hours (or currently running)
+    with theme `accent` on both the primary label and relative age column so
+    recent work stands out immediately from older history.
+- **`/usage` Compaction Trigger & Target Display**:
+  - Displays both compaction thresholds in `/usage` `ACTIVE FEATURES`:
+    `on (trigger xx% · target xx%)` (and hashes `trigger_percent` into the layout
+    cache fingerprint).
+- **Logical Multi-Screen Drag Selection & Accelerating Edge Auto-Scroll**:
+  - Upgrades mouse selection from screen cells to logical document coordinates
+    `(col, row)` so vertical scrolling preserves the anchor and copies the
+    complete multi-screen text range on release without losing scrolled-off lines.
+  - Dragging left-mouse selection to or past the top/bottom edge activates a
+    bounded accelerating auto-scroll tick (zero idle timer once released or at
+    document bounds) across the main transcript, `Ctrl+B` Tasks detail panes,
+    and scrollable full-screen views (`/diff`, `/help`, `/error`, `/context`,
+    `/session`, `/usage`, `/remote`).
+- **Embedded Host `0.14.9`**:
+  - Pins `minicore-host 0.14.9` with unified `member_state` inspection across
+    all active and settled members and seamless `send(member)` continuation for
+    retained completed subagents.
 
 ## 0.14.7 — 2026-12-02
 

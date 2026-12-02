@@ -258,8 +258,8 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     };
     h.screen(80, 22);
     h.app.selection = Some(crate::app::selection::Drag {
-        from: (3, 3),
-        to: (8, 3),
+        from: crate::app::selection::Point { col: 3, row: 3 },
+        to: crate::app::selection::Point { col: 8, row: 3 },
     });
     let selection = h.app.selection;
     let scroll = h.app.scroll;
@@ -890,7 +890,8 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     })
     .await;
 
-    // 1. Delegated arrival blocks are hidden from the main transcript.
+    // 1. Delegated final feedback renders inline as a tool-style step in the
+    //    parent's transcript (never absorbed/hidden) so users can observe it.
     let parent_session = h.app.resident.current().unwrap();
     let delegated_indices: Vec<usize> = parent_session
         .transcript
@@ -911,8 +912,8 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     assert!(!delegated_indices.is_empty(), "expected delegated delivery");
     for idx in delegated_indices {
         assert!(
-            parent_session.transcript.absorbed(idx),
-            "agent completed banner must stay hidden from main transcript"
+            !parent_session.transcript.absorbed(idx),
+            "delegated final feedback must stay visible as a tool-style step"
         );
     }
 

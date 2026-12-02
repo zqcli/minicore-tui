@@ -567,3 +567,43 @@ fn slash_popup_floats_above_composer_and_double_click_confirms_sheets() {
         Overlay::Diff(d) if d.focus == crate::ui::views::split::PaneFocus::Detail
     ));
 }
+
+#[test]
+fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use minicore_host_protocol::TurnId;
+
+    let mut app = app();
+    let mut running = app.agents[0].sessions[0].clone();
+    running.id = "11111111111111111111".parse().unwrap();
+    running.title = Some("Active build task".into());
+    running.active_turn_id = Some(TurnId::new().unwrap());
+
+    let mut idle = app.agents[0].sessions[0].clone();
+    idle.id = "22222222222222222222".parse().unwrap();
+    idle.title = Some("Finished archive".into());
+    idle.active_turn_id = None;
+
+    app.agents[0].sessions = vec![running, idle];
+    app.open_panel(crate::app::Panel::Sessions);
+
+    let all_view = render(&mut app, 96, 20);
+    assert!(all_view.contains("All (2)"), "{all_view}");
+    assert!(all_view.contains("Running (1)"), "{all_view}");
+    assert!(all_view.contains("Active build task"), "{all_view}");
+    assert!(all_view.contains("Finished archive"), "{all_view}");
+
+    // Tab switches to Running scope showing only running sessions.
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let running_view = render(&mut app, 96, 20);
+    assert!(running_view.contains("Active build task"), "{running_view}");
+    assert!(
+        !running_view.contains("Finished archive"),
+        "idle session must be excluded under Running tab:\n{running_view}"
+    );
+
+    // Next Tab cycles back to All when only one workspace exists.
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let back_all = render(&mut app, 96, 20);
+    assert!(back_all.contains("Finished archive"), "{back_all}");
+}

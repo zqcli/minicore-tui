@@ -25,8 +25,8 @@
 
  ACTIVE FEATURES                                             │  ENABLED TOOLS (6)
  Model       gpt-6-luna (responses) · max                    │  read · write · edit · apply_patch · bash · agent
- Web Search  live (hosted) · Approval ask                    │
- Remote      off                                             │  Storage memory · Compaction on (target 50%)
+ Web Search  live (hosted) · Approval ask                    │  Storage     memory
+ Remote      off                                             │  Compaction  on (trigger 95% · target 50%)
 
 
 

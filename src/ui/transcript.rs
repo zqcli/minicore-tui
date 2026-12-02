@@ -13,7 +13,6 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::blocks;
 use super::markdown::StreamRenderer;
@@ -384,8 +383,10 @@ impl Pane<'_> {
         {
             *scroll = Scroll::Follow;
         }
-        // A selection marks screen cells, so it means nothing once the rows move.
-        if top != layout.viewport.top || (welcome.is_none() && area != layout.viewport.area()) {
+        // Selections are anchored to logical document rows, so vertical
+        // scrolling preserves them. Only a width/origin change invalidates
+        // wrapped line positions.
+        if area.width != layout.viewport.width || area.x != layout.viewport.origin.0 {
             *selection = None;
         }
         layout.viewport = Viewport {
@@ -411,7 +412,7 @@ impl Pane<'_> {
         if !blocks.is_empty() {
             animate_live_steps(&mut rows, transcript, layout, fold, styles, elapsed);
         }
-        highlight_selection(&mut rows, area, *selection);
+        highlight_selection(&mut rows, top, area.width, *selection);
         if let Some(query) = find {
             let style = styles.amber().add_modifier(Modifier::REVERSED);
             for row in &mut rows {
@@ -587,57 +588,23 @@ fn header(styles: Styles, width: u16, workspace: Option<&Path>) -> Vec<Line<'sta
 /// a wide character is selected whole when any of its cells is.
 fn highlight_selection(
     rows: &mut [Cow<'_, Line<'static>>],
-    area: Rect,
+    top: usize,
+    width: u16,
     drag: Option<selection::Drag>,
 ) {
     if let Some(drag) = drag {
         for (index, row) in rows.iter_mut().enumerate() {
             let content = super::rails::content_cells(row);
-            if let Some(span) = selection::row_span(area.y + index as u16, drag, area, content) {
-                *row = Cow::Owned(highlight(row, span.start, span.end));
+            if let Some(span) = selection::row_span(top + index, drag, width, content) {
+                *row = Cow::Owned(super::chrome::highlight_line(row, span.start, span.end));
             }
         }
     }
 }
 
+#[cfg(test)]
 fn highlight(line: &Line<'static>, from: u16, to: u16) -> Line<'static> {
-    let reversed = |style: Style| style.add_modifier(Modifier::REVERSED);
-    let mut spans = Vec::with_capacity(line.spans.len() + 2);
-    let mut column = 0u16;
-    for span in &line.spans {
-        let mut run = String::new();
-        let mut run_selected: Option<bool> = None;
-        for grapheme in span.content.graphemes(true) {
-            let cells = (crate::wrap::width(grapheme) as u16).max(1);
-            let selected = column + cells > from && column < to;
-            if let Some(picked) = run_selected.filter(|current| *current != selected) {
-                spans.push(Span::styled(
-                    std::mem::take(&mut run),
-                    if picked {
-                        reversed(span.style)
-                    } else {
-                        span.style
-                    },
-                ));
-            }
-            run_selected = Some(selected);
-            run.push_str(grapheme);
-            column += cells;
-        }
-        if let Some(selected) = run_selected {
-            let style = if selected {
-                reversed(span.style)
-            } else {
-                span.style
-            };
-            spans.push(Span::styled(run, style));
-        }
-    }
-    Line {
-        spans,
-        style: line.style,
-        alignment: line.alignment,
-    }
+    super::chrome::highlight_line(line, from, to)
 }
 
 #[cfg(test)]
@@ -850,14 +817,17 @@ mod tests {
                 assert_eq!(next, finalized.len(), "no trailing separator");
                 let copied = selection::text(
                     |row| {
-                        layout.row_line(row).map(|line| {
+                        layout.doc_line(row).map(|line| {
                             (line.to_string(), super::super::rails::content_cells(line))
                         })
                     },
-                    layout.viewport.area(),
+                    layout.viewport.width,
                     selection::Drag {
-                        from: (0, 0),
-                        to: (width - 1, next as u16 - 1),
+                        from: selection::Point { col: 0, row: 0 },
+                        to: selection::Point {
+                            col: width - 1,
+                            row: next - 1,
+                        },
                     },
                 );
                 // A closed run shows only its newest step.

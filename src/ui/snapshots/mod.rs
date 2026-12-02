@@ -1266,9 +1266,12 @@ fn a_drag_over_a_failed_turn_takes_the_message_without_rails_hints_or_ellipsis()
     failed_turn(&mut app, rate_limited());
     let screen = render(&mut app, 80, 16);
     let first = row_of(&screen, "   failed");
+    let area = app.layout.viewport.area();
+    let top = app.layout.viewport.top;
+    let total = app.layout.total_rows();
     let drag = crate::app::selection::Drag {
-        from: (0, first),
-        to: (79, first + 6),
+        from: crate::app::selection::point_from_screen(area, top, total, (area.x, first)).unwrap(),
+        to: crate::app::selection::point_from_screen(area, top, total, (79, first + 6)).unwrap(),
     };
     let text = app.selected_text(drag).expect("text");
     assert_eq!(
@@ -1330,9 +1333,12 @@ fn a_drag_across_a_card_takes_its_text_without_rails_or_hints() {
     conversation(app);
     let screen = render(app, 70, 20);
     let header = row_of(&screen, " ✓ bash");
+    let area = app.layout.viewport.area();
+    let top = app.layout.viewport.top;
+    let total = app.layout.total_rows();
     let drag = crate::app::selection::Drag {
-        from: (1, header),
-        to: (69, header),
+        from: crate::app::selection::point_from_screen(area, top, total, (1, header)).unwrap(),
+        to: crate::app::selection::point_from_screen(area, top, total, (69, header)).unwrap(),
     };
     assert_eq!(
         app.selected_text(drag).as_deref(),
@@ -1607,6 +1613,187 @@ fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
     app.notice(crate::app::NoticeLevel::Error, "Clipboard unavailable");
     let screen = render(app, 90, 18);
     assert!(screen.contains("✗ Clipboard unavailable"), "{screen}");
+}
+
+#[test]
+fn multi_screen_drag_auto_scrolls_and_copies_full_logical_range() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let mut fixture = app();
+    let _runtime = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    let body = (0..40)
+        .map(|i| format!("row-{i:02} content line"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.overlay = Overlay::Error {
+        text: body,
+        scroll: 0,
+        visible_rows: 0,
+    };
+    let _ = render(app, 60, 12);
+    let surface = app.view_surface.clone().expect("error view surface");
+    assert!(surface.total_rows >= 40);
+    assert!(usize::from(surface.area.height) < surface.total_rows);
+
+    // Start drag on row 1 of the error view and drag past the bottom edge.
+    let start_row = surface.area.y + 1;
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: surface.area.x,
+        row: start_row,
+        modifiers: KeyModifiers::NONE,
+    });
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: surface.area.x + 10,
+        row: surface.area.bottom() + 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(
+        app.drag_scroll.is_some(),
+        "dragging past bottom edge arms accelerating auto-scroll"
+    );
+    assert!(
+        app.next_drag_scroll_at().is_some(),
+        "event loop wakes while edge drag is active"
+    );
+
+    // Advance several edge-scroll ticks (simulating sustained hold).
+    for _ in 0..8 {
+        if let Some(edge) = &mut app.drag_scroll {
+            edge.last_step_at -= Duration::from_millis(60);
+            edge.started_at -= Duration::from_millis(400);
+        }
+        app.tick();
+        let _ = render(app, 60, 12);
+    }
+
+    let Overlay::Error { scroll, .. } = app.overlay else {
+        panic!("expected Error overlay");
+    };
+    assert!(
+        scroll > 10,
+        "expected auto-scroll to advance viewport, scroll={scroll}"
+    );
+
+    // Releasing mouse clears drag_scroll (zero idle timer) and copies the full
+    // multi-screen range including rows that scrolled off the top.
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: surface.area.x + 10,
+        row: surface.area.bottom() + 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(app.drag_scroll.is_none(), "mouse up disables drag timer");
+    assert!(
+        app.next_drag_scroll_at().is_none(),
+        "zero idle timer after release"
+    );
+    let copied = app
+        .selection
+        .and_then(|drag| app.selected_text(drag))
+        .expect("full logical selection");
+    assert!(
+        copied.contains("row-01 content line"),
+        "anchor row preserved: {copied:?}"
+    );
+    assert!(
+        copied.contains("row-15 content line"),
+        "scrolled-in rows included: {copied:?}"
+    );
+}
+
+#[test]
+fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut fixture = app();
+    let _runtime = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    let turn = turn_id(1);
+    {
+        let session = app.resident.current_mut().unwrap();
+        let t = &mut session.transcript;
+        t.push(Block::User {
+            text: "Check auth boundaries".into(),
+            kind: UserKind::Prompt,
+            at: None,
+            expanded: None,
+        });
+        t.push(Block::Tool(Box::new(tool())));
+        let delegated = t.push(Block::User {
+            text: "[delegation result] member=reviewer outcome=completed session=js4v6g27e0es9cmaksxk\n\nAuth boundary verified.\nNo regressions found.".into(),
+            kind: UserKind::Delegated,
+            at: None,
+            expanded: None,
+        });
+        t.identify_user(delegated, Some(turn.clone()), None);
+        t.push(Block::Assistant {
+            key: RequestKey::response(turn.clone(), 1),
+            reasoning: String::new(),
+            text: "All checks passed.".into(),
+            streaming: false,
+            partial: false,
+            expanded: None,
+        });
+        t.push(Block::TurnEnd {
+            turn_id: turn.clone(),
+            outcome: TurnOutcome::Completed,
+            reason: None,
+            duration: Some(Duration::from_secs(12)),
+            requests: 2,
+            tool_rounds: 2,
+            usage: Default::default(),
+            changes: None,
+            saving: None,
+        });
+        t.regroup(&turn);
+    }
+
+    // Closed Worked group counts the delegated final result as a tool step.
+    let closed = render(app, 96, 22);
+    assert!(closed.contains("Worked"), "{closed}");
+    assert!(closed.contains("2 tools"), "{closed}");
+    assert!(closed.contains("All checks passed."), "{closed}");
+
+    // Open the Worked group: subagent final feedback renders as a folded tool step.
+    let worked_row = row_of(&closed, " ▸ Worked");
+    click(app, 4, worked_row);
+    let opened = render(app, 96, 24);
+    assert!(opened.contains("✓ agent"), "{opened}");
+    assert!(opened.contains("from ← reviewer [final]"), "{opened}");
+    assert!(opened.contains("Auth boundary verified."), "{opened}");
+    assert!(
+        !opened.contains("From reviewer (#js4v6g)"),
+        "folded by default:\n{opened}"
+    );
+
+    // Clicking the delegated final row toggles its mirror card inline (no jump to Ctrl+B).
+    let final_row = opened
+        .lines()
+        .position(|line| line.contains("from ← reviewer [final]"))
+        .expect("delegated final row") as u16;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.on_mouse(MouseEvent {
+            kind,
+            column: 10,
+            row: final_row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert!(
+        app.overlay.is_none(),
+        "clicking row toggles inline card instead of jumping"
+    );
+    let expanded = render(app, 96, 30);
+    assert!(
+        expanded.contains("From reviewer (#js4v6g) · final · completed"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("No regressions found."), "{expanded}");
 }
 
 mod overlays;

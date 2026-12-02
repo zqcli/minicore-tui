@@ -10,6 +10,7 @@ use crate::ui::theme::Styles;
 
 use super::{ViewFeedback, styled};
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -17,11 +18,12 @@ pub fn render(
     app: &App,
     show_key: bool,
     scroll: usize,
+    selection: Option<crate::app::selection::Drag>,
     feedback: Option<&ViewFeedback>,
-) -> usize {
+) -> (usize, crate::app::selection::ViewSurface) {
     let Some(remote) = &app.remote else {
         let lines = vec![styled("Remote access is not running", styles.dim())];
-        return super::page::render(
+        let (clamped, _, surface) = super::page::render(
             frame,
             area,
             styles,
@@ -31,10 +33,11 @@ pub fn render(
                 filter: None,
                 lines: &lines,
                 scroll,
+                selection,
                 feedback,
             },
-        )
-        .0;
+        );
+        return (clamped, surface);
     };
 
     let proto = if remote.tls {
@@ -65,7 +68,7 @@ pub fn render(
         ("r", "rotate key"),
         ("esc/q", "stop & return"),
     ];
-    super::page::render(
+    let (clamped, _, surface) = super::page::render(
         frame,
         area,
         styles,
@@ -75,10 +78,11 @@ pub fn render(
             filter: None,
             lines: &lines,
             scroll,
+            selection,
             feedback,
         },
-    )
-    .0
+    );
+    (clamped, surface)
 }
 
 fn build_lines(

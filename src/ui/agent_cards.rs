@@ -769,12 +769,12 @@ mod tests {
             "the later send stays visible as a first-class tool row while linking to its task"
         );
         assert!(
-            transcript.absorbed(2),
-            "delivered result stays hidden in main transcript while linking to its task for Ctrl+B"
+            !transcript.absorbed(2),
+            "delivered final result stays visible inline as a tool-style step while linking to its task for Ctrl+B"
         );
         assert!(
-            transcript.absorbed(3),
-            "another child's delegated result also stays hidden in main transcript"
+            !transcript.absorbed(3),
+            "another child's delegated final result also stays visible inline as a tool-style step"
         );
         let Block::Tool(card) = &transcript.blocks()[0] else {
             unreachable!()

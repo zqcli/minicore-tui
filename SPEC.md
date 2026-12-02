@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -119,17 +119,19 @@ recent Sessions (Ctrl+R does).
 ### Session picker
 
 `/sessions` / Ctrl+R uses the explicit nonblank title, then Host's bounded
-first-user-prompt preview, then the short ID. Explicit titles use neutral
-primary text (`text`), prompt previews use secondary text (`dim`), and empty
-Sessions' IDs are fainter (`faint`) so semantic color stays reserved for compact
+first-user-prompt preview, then the short ID. Sessions active within the last
+8 hours (or currently running) highlight their title/preview and relative age
+in `accent` for quick scanning; older explicit titles use neutral primary text
+(`text`), older prompt previews use secondary text (`dim`), and empty Sessions'
+IDs are fainter (`faint`) so semantic color stays clear alongside compact
 status indicators (`● running`, `● paused`, `● failed`, `○ unloaded`/`○ idle`)
 and current-item checkmarks (`✓`). Selection paints `selection_bg` with
 high-contrast `selection_fg` + bold weight across the list content band.
 Subtree-ranked DFS ordering keeps forked child Sessions directly beneath their
-`tree_parent`, and multi-workspace catalogs expose clickable/`Tab` scope tabs
-(`[All (N)]  <workspace> (M)`) on the shared toolbar row. Short ID, left-elided
-workspace path, model/reasoning, copy provenance, and first prompt live in the
-selected-row preview below a hairline divider.
+`tree_parent`, and the shared toolbar row exposes clickable/`Tab` scope tabs
+(`[All (N)]  Running (R)` plus `<workspace> (M)` when multiple workspaces
+exist). Short ID, left-elided workspace path, model/reasoning, copy provenance,
+and first prompt live in the selected-row preview below a hairline divider.
 
 The catalog provides the one-line preview; opening the picker never reads every
 Session's history. It ignores Agent/system/tool input and stays separate from
@@ -209,7 +211,7 @@ spinner; there is no per-second timer and no timer when idle.
 | Thinking (open) | Neutral rail, dim italic, bold headings, original line breaks; click folds it |
 | Tool (folded) | One step row; see below |
 | Tool (expanded) | Keeps the folded step row intact on line 0, then unfolds the detail card indented one level (`  ▎`, aligned under the tool name and running output rail): neutral rail on the card surface (failure rail and surface when failed), wrapped command or clipped subject, body with failure reason, and footer facts |
-| Agent | One card for the whole delegation; see below |
+| Agent | Dispatch step (`agent <task> · ctrl+b`) plus inline final-feedback step mirroring `agent send` (`✓ agent from ← <member> [final] · <preview>`, expanding to `From <member> · final · HH:MM:SS · completed` card with body and `ctrl+b` link) |
 | Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file changed (+39 −0) · /diff` in meta colour |
 | Failed Turn | `failed · 47s · 2 tool rounds` and the message behind a quote rail `│`, three rows until expanded |
 | Compaction, summary | One divider row: `─ Context compacted · 79 items · through position 105 · ctrl+o ───`; opened, the summary follows behind a neutral rail |

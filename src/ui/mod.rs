@@ -42,6 +42,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     app.inbox_badge_hit = Rect::default();
     app.workspace_hit = Rect::default();
     app.usage_hit = views::usage::UsageHitAreas::default();
+    app.view_surface = None;
     if let Some(fatal) = &app.fatal
         && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
     {

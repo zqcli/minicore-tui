@@ -5,6 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
+use crate::app::selection;
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 
@@ -17,13 +18,19 @@ pub struct Page<'a> {
     pub filter: Option<(&'a str, &'a str)>,
     pub lines: &'a [Line<'static>],
     pub scroll: usize,
+    pub selection: Option<selection::Drag>,
     pub feedback: Option<&'a ViewFeedback>,
 }
 
 /// Renders a full-screen single-pane view with `← Title`, optional top
 /// `/ filter▌` bar, scrollable content with right-edge scrollbar, and bottom
-/// key hints. Returns `(clamped_scroll, visible_rows)`.
-pub fn render(frame: &mut Frame, area: Rect, styles: Styles, page: Page<'_>) -> (usize, usize) {
+/// key hints. Returns `(clamped_scroll, visible_rows, ViewSurface)`.
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    page: Page<'_>,
+) -> (usize, usize, selection::ViewSurface) {
     draw_chrome(frame, area, styles, page.title, page.hints, page.feedback);
     let top = super::top_chrome_rows(area.height);
     let body = Rect {
@@ -32,7 +39,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, page: Page<'_>) -> 
         ..area
     };
     if body.is_empty() {
-        return (0, 0);
+        return (0, 0, selection::ViewSurface::default());
     }
     let content = match page.filter {
         Some((query, placeholder)) => {
@@ -41,8 +48,16 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, page: Page<'_>) -> 
         None => body,
     };
     if content.is_empty() {
-        return (0, 0);
+        return (0, 0, selection::ViewSurface::default());
     }
-    let clamped = chrome::render_scrollable_lines(frame, content, page.lines, page.scroll, styles);
-    (clamped, usize::from(content.height))
+    let (clamped, surface) = chrome::render_scrollable_lines_selected(
+        frame,
+        content,
+        page.lines,
+        page.scroll,
+        true,
+        page.selection,
+        styles,
+    );
+    (clamped, usize::from(content.height), surface)
 }

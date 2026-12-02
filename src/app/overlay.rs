@@ -19,7 +19,17 @@ use minicore_host_protocol::{AgentId, SessionId, SessionRef};
 pub enum SessionScope {
     #[default]
     All,
+    Running,
     Workspace,
+}
+
+/// Counts driving the `/sessions` scope tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SessionScopeCounts {
+    pub total: usize,
+    pub running: usize,
+    pub same_workspace: usize,
+    pub has_multi_workspace: bool,
 }
 
 /// Active keyboard focus inside the `Ctrl+B` Async Tasks Inspector.
@@ -983,6 +993,25 @@ impl App {
             .find(|session| session.id == target.session_id)
     }
 
+    /// Whether a top-level Session is currently running or actively awaiting
+    /// user attention (running turn, compacting, pending interaction, or paused).
+    pub(crate) fn session_is_running(&self, info: &SessionSummary) -> bool {
+        let target = session_target(info);
+        if let Some(live) = self.resident.find(&target) {
+            return live.state.data.scheduling == minicore_host_protocol::Scheduling::Paused
+                || matches!(
+                    live.live_status(),
+                    super::session::LiveStatus::Running
+                        | super::session::LiveStatus::Compacting
+                        | super::session::LiveStatus::Approval
+                );
+        }
+        info.lifecycle == minicore_host_protocol::SessionLifecycle::Open
+            && (info.active_turn_id.is_some()
+                || info.pending_interactions > 0
+                || info.scheduling == minicore_host_protocol::Scheduling::Paused)
+    }
+
     pub(crate) fn picker_sessions_scoped(
         &self,
         rows: &[SessionRef],
@@ -1003,6 +1032,7 @@ impl App {
                 })
                 .filter(|info| match scope {
                     SessionScope::All => true,
+                    SessionScope::Running => self.session_is_running(info),
                     SessionScope::Workspace => info
                         .workspace
                         .as_ref()
@@ -1012,33 +1042,42 @@ impl App {
         )
     }
 
-    /// Returns `(total_count, current_workspace_count)` across `rows` and
+    /// Returns total, running, and current-workspace counts across `rows` and
     /// whether multiple workspaces are represented (controlling the scope tabs).
-    pub(crate) fn sessions_workspace_counts(&self, rows: &[SessionRef]) -> (usize, usize, bool) {
+    pub(crate) fn sessions_scope_counts(&self, rows: &[SessionRef]) -> SessionScopeCounts {
         let workspace = self.workspace.to_string_lossy();
         let catalog: HashMap<_, _> = self
             .sessions()
             .map(|info| ((&info.agent_id, &info.id), info))
             .collect();
         let mut total = 0usize;
-        let mut same_ws = 0usize;
+        let mut running = 0usize;
+        let mut same_workspace = 0usize;
         let mut other_ws = false;
         for target in rows {
             let Some(info) = catalog.get(&(&target.agent_id, &target.session_id)) else {
                 continue;
             };
             total += 1;
+            if self.session_is_running(info) {
+                running += 1;
+            }
             if info
                 .workspace
                 .as_ref()
                 .is_some_and(|value| value.path == workspace)
             {
-                same_ws += 1;
+                same_workspace += 1;
             } else if info.workspace.is_some() {
                 other_ws = true;
             }
         }
-        (total, same_ws, other_ws && same_ws > 0)
+        SessionScopeCounts {
+            total,
+            running,
+            same_workspace,
+            has_multi_workspace: other_ws && same_workspace > 0,
+        }
     }
 
     /// The row the open sessions picker has selected.

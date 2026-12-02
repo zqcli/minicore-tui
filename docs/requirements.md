@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -40,14 +40,24 @@
   - **Location**: `src/app/actions.rs`
   - **Plan**: Track remote startup generation/cancellation; discard stale `RemoteStarted` completions and immediately stop the listener without handing off control.
 
-### P3 — Polish & Selection Details
+### P3 — Polish, Shortcuts & Selection Details
 
 - [ ] **`T10` [P3] Nested Markdown list selection copy flattens indentation** (`src/ui/rails.rs`)
-- [ ] **`T11` [P3] Mouse drag selection ignored inside `Ctrl+B` child transcript detail pane** (`src/app/mouse.rs`)
+- [ ] **`T13` [P2] Three-step `Ctrl+O` detail fold cycle (Collapsed → Working steps → All expanded)**
+  - **Location**: `src/app/keys/composer.rs`, `src/transcript/layout.rs`, `src/ui/blocks/mod.rs`
+  - **Plan**: Replace the two-state `tools_expanded` boolean with a 3-state cycle (`Collapsed` resetting per-block overrides → `Working` opening work groups with compact step rows → `All` expanding tool bodies, thinking, summaries and long messages).
+- [ ] **`T14` [P2] Dedicated shortcuts for `/usage` (`Ctrl+U` conflict resolution) and `/sessions` (`Ctrl+S`)**
+  - **Location**: `src/app/keys/{mod,composer,overlay}.rs`, `src/ui/sheets.rs`
+  - **Plan**: Add `Ctrl+S` alongside `Ctrl+R` for `/sessions` and resolve the existing readline clear-line / clear-filter `Ctrl+U` binding before assigning a direct `/usage` hotkey.
+- [ ] **`T15` [P2] Global return-to-main shortcut (`Ctrl+M` + portable fallback)**
+  - **Location**: `src/app/keys/mod.rs`, `src/terminal.rs`
+  - **Plan**: Add a one-shot return-to-main shortcut closing active overlays/views (protecting active `/remote`) on CSI-u terminals via `Ctrl+M` paired with a legacy-terminal fallback (e.g. `Alt+M` / `F12`) because raw `0x0D` collides with `Enter` without Kitty keyboard disambiguation.
 
 ---
 
 ## Completed Milestones
+
+- [x] **Subagent final feedback inline toolcall step, `/sessions` `Running` filter & 8h highlight, `/usage` compaction trigger+target, and logical multi-screen drag auto-scroll** — Delegated child final results render inline inside the parent's `Working` / `Worked` toolcall sequence mirroring `agent send` (`from ← <member> [final]` + `From … · final · completed` card); `/sessions` adds `Running` tab and 8-hour accent highlighting; `/usage` displays `on (trigger xx% · target xx%)`; mouse drag selection uses logical document rows with accelerating edge auto-scroll (zero idle timer) across main transcript, `Ctrl+B` Tasks (closing `T11`), and all scrollable full-screen views.
 
 - [x] **Unified bottom sheets & semi-popups (`ui::panel::Sheet`)** — Added `sheet_bg` surface fill, contrast-safe `selection_fg`, aligned responsive `ColumnSpec` columns, single-row `/ filter` + clickable `chrome::render_tabs` toolbar (incl. `Sessions` multi-workspace tabs), tracked right-edge scrollbars, structured `FooterItem` bars, `Sheet::notes_height` fixed preview-height locking (`Sessions` 2-line, `Inbox` 3-line, `Agents` locked) to eliminate vertical height bounce during rapid `↑`/`↓`, and unified `/tree` onto `Sheet`.
 - [x] **Cascade `/pause` feedback, Tasks 3-line list & child `/` commands** — Distinct `paused (parent)` badges and subagent pause flash counts paired with Host `PauseReason::ParentPaused`; upgraded Tasks left pane to 3-line cards (`ITEM_HEIGHT = 3`, adaptive `38..=46` width, no `[agent]` prefix); enabled child-scoped `/` commands with floating `ui::panel::Sheet` autocomplete in the Tasks composer.
