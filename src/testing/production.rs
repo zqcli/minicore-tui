@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use minicore_host_core::{Host, HostConfig, OpenAiModelApi, OpenAiModelSettings};
+use minicore_host_core::{Host, HostConfig, ModelSettings, ProviderApi, ProviderSettings};
 use minicore_host_protocol::{
     AgentConfig, AgentCreate, ApprovalMode, CallOptions, Fault, OperationId, ReasoningPreference,
     SessionRef, StorageMode, ToolBinding,
@@ -174,34 +174,43 @@ async fn configured_host(
     selection: Vec<ToolBinding>,
 ) -> NativeHost {
     let model = "fixture/interaction".parse().unwrap();
+    let baseurl = endpoint
+        .strip_suffix("/chat/completions")
+        .unwrap_or(&endpoint)
+        .to_owned();
     let config = HostConfig {
         default_model: None,
-        models: vec![OpenAiModelSettings {
+        providers: BTreeMap::from([(
+            "fixture".into(),
+            ProviderSettings {
+                baseurl,
+                api: ProviderApi::ChatCompletions,
+                api_key_env: "MINICORE_UNUSED_FIXTURE_KEY".into(),
+                request_timeout_ms: None,
+                stream: None,
+                network: None,
+                headers: Vec::new(),
+            },
+        )]),
+        models: vec![ModelSettings {
             model,
-            provider: None,
-            api: OpenAiModelApi::ChatCompletions,
-            endpoint,
+            provider: "fixture".into(),
             provider_model: "interaction-fixture".into(),
-            api_key_env: "MINICORE_UNUSED_FIXTURE_KEY".into(),
             context_window: 128_000,
             supported_reasoning: vec![ReasoningPreference::Auto],
             default_reasoning: None,
             supports_tools: true,
-            request_timeout_ms: None,
-            stream: None,
             web_search: None,
-            network: None,
-            headers: Vec::new(),
         }],
         tools: selection.clone(),
         ..HostConfig::default()
     };
     let credentials = HostCredentials {
-        model_keys: BTreeMap::from([(
-            config.models[0].model.clone(),
+        provider_keys: BTreeMap::from([(
+            "fixture".into(),
             SecretApiKey::new("loopback-fixture-value").unwrap(),
         )]),
-        network_access_key: None,
+        remote_access_key: None,
     };
     let prepared = HostResourceBuilder::new(Arc::new(registry))
         .prepare_with_credentials(config, credentials)

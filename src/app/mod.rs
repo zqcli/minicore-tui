@@ -616,7 +616,7 @@ impl App {
                             let fields = fields
                                 .iter()
                                 .map(|field| match field {
-                                    RestartField::NetworkListen => "network listener",
+                                    RestartField::RemoteListen => "remote listener",
                                     RestartField::Logging => "logging",
                                 })
                                 .collect::<Vec<_>>()
@@ -1438,11 +1438,12 @@ impl App {
                         return;
                     }
                 };
-                if mode != WebSearchMode::Off
-                    && model_desc
-                        .is_some_and(|m| m.api != minicore_host_core::OpenAiModelApi::Responses)
+                if mode != WebSearchMode::Off && model_desc.is_some_and(|m| !m.supports_web_search)
                 {
-                    self.notice(NoticeLevel::Usage, "Web search requires a Responses model");
+                    self.notice(
+                        NoticeLevel::Usage,
+                        "Web search is not supported by this model",
+                    );
                     return;
                 }
                 self.update_session_for(

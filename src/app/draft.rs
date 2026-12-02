@@ -57,7 +57,8 @@ impl App {
     /// Provider name of the active session/draft model, when declared by Host.
     pub fn current_provider_name(&self) -> Option<&str> {
         self.selected_model_description()
-            .and_then(|model| model.provider.as_deref())
+            .map(|model| model.provider.as_str())
+            .filter(|name| !name.is_empty())
     }
     /// Read-only provider summary for the active session/draft model, if any.
     pub fn current_provider(&self) -> Option<&minicore_host_core::ProviderDescription> {
@@ -83,34 +84,17 @@ impl App {
             .unwrap_or(minicore_host_core::DIRECT_NETWORK)
     }
     /// Currently effective outbound network for the active model's provider
-    /// (`provider runtime override > host runtime override > configured default`).
+    /// (`provider runtime override > configured default`).
     pub fn effective_network(&self) -> &str {
         self.current_provider()
             .map(|provider| provider.active_network.as_str())
-            .or_else(|| {
-                self.host_resources
-                    .as_ref()
-                    .and_then(|resources| resources.active_network.as_deref())
-            })
-            .or_else(|| {
-                self.networks
-                    .iter()
-                    .find(|network| network.is_active)
-                    .map(|network| network.name.as_str())
-            })
             .unwrap_or_else(|| self.model_default_network())
     }
-    /// True when the effective outbound network differs from the configured default
-    /// (or a Host-wide runtime override is active).
+    /// True when the active provider's effective outbound network differs from
+    /// its configured default.
     pub fn has_network_override(&self) -> bool {
-        if let Some(provider) = self.current_provider() {
-            provider.active_network != provider.default_network
-        } else {
-            self.host_resources
-                .as_ref()
-                .is_some_and(|resources| resources.active_network.is_some())
-                || self.networks.iter().any(|network| network.is_active)
-        }
+        self.current_provider()
+            .is_some_and(|provider| provider.active_network != provider.default_network)
     }
     pub(super) fn set_network(&mut self, profile: Option<String>) {
         let provider = self
@@ -179,22 +163,16 @@ impl App {
         }
     }
     pub fn web_search(&self) -> Option<WebSearchMode> {
-        use minicore_host_core::{OpenAiModelApi, OpenAiWebSearch};
         let current = self.resident.current();
         let model = self.selected_model_description();
-        if model.is_some_and(|model| model.api != OpenAiModelApi::Responses) {
+        if model.is_some_and(|model| !model.supports_web_search) {
             return None;
         }
         current
             .map_or(self.launch.web_search, |session| {
                 session.info.config.web_search
             })
-            .or_else(|| {
-                model?.web_search.map(|mode| match mode {
-                    OpenAiWebSearch::Live => WebSearchMode::Live,
-                    OpenAiWebSearch::Cached => WebSearchMode::Cached,
-                })
-            })
+            .or_else(|| model?.web_search)
     }
 
     fn selected_model_description(&self) -> Option<&minicore_host_core::ModelDescription> {
@@ -211,11 +189,11 @@ impl App {
         if mode != WebSearchMode::Off
             && self
                 .selected_model_description()
-                .is_some_and(|model| model.api != minicore_host_core::OpenAiModelApi::Responses)
+                .is_some_and(|model| !model.supports_web_search)
         {
             self.notice(
                 super::NoticeLevel::Usage,
-                "Web search requires a Responses model",
+                "Web search is not supported by this model",
             );
             return;
         }
@@ -286,8 +264,9 @@ mod tests {
         assert_eq!(app.model_id(), Some(model.as_str()));
         assert_eq!(app.reasoning(), Some(reasoning));
         let description: ModelDescription = serde_json::from_value(serde_json::json!({
-            "model":model,"api":"responses","context_window":1000,
-            "supported_reasoning":["low","high"],"supports_tools":true
+            "model":model,"provider":"fixture","context_window":1000,
+            "supported_reasoning":["low","high"],"supports_tools":true,
+            "supports_web_search":true
         }))
         .unwrap();
         app.models = vec![description];
@@ -301,15 +280,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn switching_model_uses_target_default_reasoning_instead_of_inheriting_previous() {
-        use minicore_host_core::{ModelDescription, OpenAiModelApi};
+        use minicore_host_core::ModelDescription;
         let fixture = NativeHost::new().await;
         let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
         app.models = vec![
             ModelDescription {
                 model: "p/alpha".parse().unwrap(),
-                provider: Some("p".into()),
-                api: OpenAiModelApi::Responses,
+                provider: "p".into(),
                 context_window: 128_000,
                 supported_reasoning: vec![
                     ReasoningPreference::Auto,
@@ -318,12 +296,12 @@ mod tests {
                 ],
                 default_reasoning: Some(ReasoningPreference::High),
                 supports_tools: true,
+                supports_web_search: true,
                 web_search: None,
             },
             ModelDescription {
                 model: "p/beta".parse().unwrap(),
-                provider: Some("p".into()),
-                api: OpenAiModelApi::Responses,
+                provider: "p".into(),
                 context_window: 128_000,
                 supported_reasoning: vec![
                     ReasoningPreference::Auto,
@@ -333,16 +311,17 @@ mod tests {
                 ],
                 default_reasoning: Some(ReasoningPreference::Medium),
                 supports_tools: true,
+                supports_web_search: true,
                 web_search: None,
             },
             ModelDescription {
                 model: "p/gamma".parse().unwrap(),
-                provider: Some("p".into()),
-                api: OpenAiModelApi::ChatCompletions,
+                provider: "p".into(),
                 context_window: 64_000,
                 supported_reasoning: vec![ReasoningPreference::Low, ReasoningPreference::High],
                 default_reasoning: None,
                 supports_tools: true,
+                supports_web_search: false,
                 web_search: None,
             },
         ];

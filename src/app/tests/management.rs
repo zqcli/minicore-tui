@@ -522,19 +522,19 @@ async fn default_session_change_keeps_the_original_agent_after_navigation() {
 
 #[tokio::test(start_paused = true)]
 async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_catalog_read() {
-    use minicore_host_core::{ModelDescription, OpenAiModelApi};
+    use minicore_host_core::ModelDescription;
 
     for resubscribe in [false, true] {
         let mut h = Harness::opened().await;
         h.until(|app| !app.catalog_loading).await;
         let cached = ModelDescription {
             model: "fixture/cached".parse().unwrap(),
-            provider: Some("fixture".into()),
-            api: OpenAiModelApi::ChatCompletions,
+            provider: "fixture".into(),
             context_window: 8192,
             supported_reasoning: Vec::new(),
             default_reasoning: None,
             supports_tools: true,
+            supports_web_search: false,
             web_search: None,
         };
         h.app.models = vec![cached.clone()];

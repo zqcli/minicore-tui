@@ -1,13 +1,14 @@
 //! Real embedded Host/Runtime/provider tests with an explicitly scripted loopback server.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use minicore_host_core::{
-    ActivityEvent, HistoryItemData, HostConfig, LogOutput, LogSettings, ObservationEvent,
-    ObservationNotification, OpenAiModelApi, OpenAiModelSettings,
+    ActivityEvent, HistoryItemData, HostConfig, LogOutput, LogSettings, ModelSettings,
+    ObservationEvent, ObservationNotification, ProviderApi, ProviderSettings,
 };
 use minicore_host_protocol::{
     AgentConfig, AgentRef, CallOptions, EventCategory, HistoryDirection, HistoryReadRequest,
@@ -96,9 +97,9 @@ async fn embedded_host_probe() {
         return;
     }
     let api = if case == "responses" {
-        OpenAiModelApi::Responses
+        ProviderApi::Responses
     } else {
-        OpenAiModelApi::ChatCompletions
+        ProviderApi::ChatCompletions
     };
     let server = ScriptedServer::start(api).await;
     let home = fixture(&root, &server.endpoint, api);
@@ -214,7 +215,7 @@ async fn embedded_host_probe() {
             assert_eq!(message["content"], expected);
         }
     }
-    if api == OpenAiModelApi::Responses {
+    if api == ProviderApi::Responses {
         assert_eq!(request["store"], false);
         assert!(request.get("input").is_some());
         assert!(request.get("messages").is_none());
@@ -227,7 +228,7 @@ async fn embedded_host_probe() {
         .data
         .active_turn_id
         .expect("the gated provider owns a real active Turn");
-    let mut reasoning_observation = if api == OpenAiModelApi::Responses {
+    let mut reasoning_observation = if api == ProviderApi::Responses {
         Some(
             client
                 .subscribe(
@@ -497,28 +498,38 @@ fn launch(home: &ConfigDirectory) -> Box<Launch> {
     launch
 }
 
-fn fixture(root: &Path, endpoint: &str, api: OpenAiModelApi) -> ConfigDirectory {
+fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
     let home = ConfigDirectory::resolve(Some(root), Some(&root.join("data"))).unwrap();
     let model = "fixture/native".parse().unwrap();
+    let suffix = match api {
+        ProviderApi::ChatCompletions => "/chat/completions",
+        ProviderApi::Responses => "/responses",
+    };
+    let baseurl = endpoint.strip_suffix(suffix).unwrap().to_owned();
     let config = HostConfig {
         name: "Embedded integration fixture".into(),
         default_model: None,
-        models: vec![OpenAiModelSettings {
+        providers: BTreeMap::from([(
+            "fixture".into(),
+            ProviderSettings {
+                baseurl,
+                api,
+                api_key_env: KEY_NAME.into(),
+                request_timeout_ms: None,
+                stream: None,
+                network: None,
+                headers: Vec::new(),
+            },
+        )]),
+        models: vec![ModelSettings {
             model,
-            provider: Some("fixture".into()),
-            api,
-            endpoint: endpoint.into(),
+            provider: "fixture".into(),
             provider_model: "fixture-provider-model".into(),
-            api_key_env: KEY_NAME.into(),
             context_window: 128_000,
             supported_reasoning: vec![Default::default()],
             default_reasoning: None,
             supports_tools: true,
-            request_timeout_ms: None,
-            stream: None,
             web_search: None,
-            network: None,
-            headers: Vec::new(),
         }],
         logging: LogSettings {
             output: LogOutput::File {
@@ -551,21 +562,18 @@ fn host_file(config: &HostConfig) -> Value {
     let [model] = config.models.as_slice() else {
         panic!("embedded fixture has exactly one model");
     };
-    let suffix = match model.api {
-        OpenAiModelApi::ChatCompletions => "/chat/completions",
-        OpenAiModelApi::Responses => "/responses",
-    };
+    let provider = config.provider_for(model).unwrap();
     let mut file = serde_json::to_value(config).unwrap();
-    file["providers"] = json!({"fixture": {
-        "baseurl": model.endpoint.strip_suffix(suffix).unwrap(),
-        "api": model.api,
-        "api_key": format!("${}", model.api_key_env),
-        "stream": model.stream,
-        "request_timeout_ms": model.request_timeout_ms,
+    file["providers"] = json!({model.provider.as_str(): {
+        "baseurl": provider.baseurl,
+        "api": provider.api,
+        "api_key": format!("${}", provider.api_key_env),
+        "stream": provider.stream,
+        "request_timeout_ms": provider.request_timeout_ms,
     }});
     file["models"] = json!([{
         "name": model.model,
-        "provider": "fixture",
+        "provider": model.provider,
         "model": model.provider_model,
         "reasoning": model.supported_reasoning,
         "context_window": model.context_window,
@@ -605,7 +613,7 @@ async fn reload_frontend(root: &Path) {
     let home = fixture(
         root,
         "http://127.0.0.1:1/v1/chat/completions",
-        OpenAiModelApi::ChatCompletions,
+        ProviderApi::ChatCompletions,
     );
     let launch = launch(&home);
     let mut hosted = Hosted::open(&launch).await.unwrap();
@@ -823,9 +831,9 @@ struct ScriptedServer {
 }
 
 impl ScriptedServer {
-    async fn start(api: OpenAiModelApi) -> Self {
+    async fn start(api: ProviderApi) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let path = if api == OpenAiModelApi::Responses {
+        let path = if api == ProviderApi::Responses {
             "/v1/responses"
         } else {
             "/v1/chat/completions"
@@ -897,8 +905,8 @@ async fn read_request(socket: &mut TcpStream) -> (String, Value) {
     )
 }
 
-fn response(api: OpenAiModelApi) -> String {
-    if api == OpenAiModelApi::ChatCompletions {
+fn response(api: ProviderApi) -> String {
+    if api == ProviderApi::ChatCompletions {
         return format!(
             "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
             json!({"choices":[{"index":0,"delta":{"content":ANSWER},"finish_reason":null}]}),

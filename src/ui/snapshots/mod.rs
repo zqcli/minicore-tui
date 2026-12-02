@@ -411,10 +411,11 @@ fn the_footer_shows_current_request_usage_and_context_percent_and_folds_overflow
     app.models.push(
         serde_json::from_value(json!({
             "model": "gpt-6-luna",
-            "api": "responses",
+            "provider": "openai",
             "context_window": 200_000,
             "supported_reasoning": ["auto", "max"],
-            "supports_tools": true
+            "supports_tools": true,
+            "supports_web_search": true
         }))
         .unwrap(),
     );
@@ -474,10 +475,11 @@ fn the_footer_uses_latest_request_not_cumulative_totals_and_handles_post_compact
     app.models.push(
         serde_json::from_value(json!({
             "model": "gpt-6-luna",
-            "api": "responses",
+            "provider": "openai",
             "context_window": 372_000,
             "supported_reasoning": ["auto", "max"],
-            "supports_tools": true
+            "supports_tools": true,
+            "supports_web_search": true
         }))
         .unwrap(),
     );

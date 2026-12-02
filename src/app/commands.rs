@@ -876,7 +876,7 @@ mod tests {
     }
 
     fn model(id: &str) -> ModelDescription {
-        serde_json::from_value(serde_json::json!({"model": id, "api":"responses", "context_window":200000, "supported_reasoning": [], "supports_tools":true})).unwrap()
+        serde_json::from_value(serde_json::json!({"model": id, "provider":"p", "context_window":200000, "supported_reasoning": [], "supports_tools":true, "supports_web_search":true})).unwrap()
     }
 
     #[test]
@@ -921,7 +921,6 @@ mod tests {
                 name: "direct".into(),
                 description: None,
                 is_default: true,
-                is_active: false,
                 proxy: None,
                 no_proxy: None,
                 has_ca_cert: false,
@@ -933,7 +932,6 @@ mod tests {
                 name: "hk_socks".into(),
                 description: Some("Hong Kong SOCKS5".into()),
                 is_default: false,
-                is_active: false,
                 proxy: Some("socks5h://127.0.0.1:7890".into()),
                 no_proxy: None,
                 has_ca_cert: false,
@@ -945,7 +943,6 @@ mod tests {
                 name: "corp_http".into(),
                 description: Some("Corporate HTTP".into()),
                 is_default: false,
-                is_active: false,
                 proxy: Some("http://127.0.0.1:8080".into()),
                 no_proxy: None,
                 has_ca_cert: false,

@@ -409,7 +409,7 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
 
 #[tokio::test(start_paused = true)]
 async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
-    use minicore_host_core::{ModelDescription, OpenAiModelApi};
+    use minicore_host_core::ModelDescription;
     use minicore_host_protocol::{AgentConfig, AgentCreate, OperationId, StorageMode};
 
     let mut h = Harness::opened().await;
@@ -448,12 +448,12 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
         .into_iter()
         .map(|model| ModelDescription {
             model: model.parse().unwrap(),
-            provider: Some("fixture".into()),
-            api: OpenAiModelApi::ChatCompletions,
+            provider: "fixture".into(),
             context_window: 8192,
             supported_reasoning: Vec::new(),
             default_reasoning: None,
             supports_tools: true,
+            supports_web_search: false,
             web_search: None,
         })
         .collect();

@@ -146,13 +146,25 @@ fn usage_fixture() -> Fixture {
     fixture.models.push(
         serde_json::from_value(json!({
             "model": "gpt-6-luna",
-            "api": "responses",
+            "provider": "openai",
             "context_window": 200_000,
             "supported_reasoning": ["auto", "low", "medium", "high", "max"],
-            "supports_tools": true
+            "supports_tools": true,
+            "supports_web_search": true
         }))
         .unwrap(),
     );
+    fixture
+        .providers
+        .push(minicore_host_core::ProviderDescription {
+            name: "openai".into(),
+            api: minicore_host_core::ProviderApi::Responses,
+            stream: None,
+            request_timeout_ms: None,
+            default_network: minicore_host_core::DIRECT_NETWORK.into(),
+            active_network: minicore_host_core::DIRECT_NETWORK.into(),
+            custom_header_count: 0,
+        });
     fixture
         .usage_cache
         .rollups
@@ -825,7 +837,7 @@ fn dump_usage_frames_for_visual_qa() {
 #[test]
 fn usage_session_renders_active_outbound_and_custom_header_count() {
     use minicore_host_core::{
-        ModelDescription, NetworkDescription, OpenAiModelApi, ProviderDescription,
+        ModelDescription, NetworkDescription, ProviderApi, ProviderDescription,
     };
 
     let mut app = usage_fixture();
@@ -833,17 +845,17 @@ fn usage_session_renders_active_outbound_and_custom_header_count() {
     let active_model = app.resident.current().unwrap().info.config.model.clone();
     app.models = vec![ModelDescription {
         model: active_model,
-        provider: Some("edge".into()),
-        api: OpenAiModelApi::Responses,
+        provider: "edge".into(),
         context_window: 200_000,
         supported_reasoning: vec![minicore_host_protocol::ReasoningPreference::Auto],
         default_reasoning: None,
         supports_tools: true,
+        supports_web_search: true,
         web_search: None,
     }];
     app.providers = vec![ProviderDescription {
         name: "edge".into(),
-        api: OpenAiModelApi::Responses,
+        api: ProviderApi::Responses,
         stream: None,
         request_timeout_ms: None,
         default_network: "edge_socks".into(),
@@ -854,7 +866,6 @@ fn usage_session_renders_active_outbound_and_custom_header_count() {
         name: "edge_socks".into(),
         description: None,
         is_default: false,
-        is_active: false,
         proxy: Some("$EDGE_SOCKS_PROXY".into()),
         no_proxy: None,
         has_ca_cert: false,

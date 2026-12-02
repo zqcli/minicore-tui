@@ -1303,31 +1303,29 @@ impl App {
         ctx.used.hash(h);
         ctx.limit.hash(h);
         cfg.model.as_str().hash(h);
-        model_desc.map(|m| std::mem::discriminant(&m.api)).hash(h);
+        model_desc.map(|m| m.supports_web_search).hash(h);
+        model_desc
+            .and_then(|m| m.web_search)
+            .map(|w| std::mem::discriminant(&w))
+            .hash(h);
         crate::ui::sheets::reasoning_label(cfg.reasoning).hash(h);
         cfg.web_search.map(|w| std::mem::discriminant(&w)).hash(h);
         std::mem::discriminant(&cfg.execution.approval).hash(h);
         self.remote.as_ref().map(|r| r.tls).hash(h);
-        let provider_desc = model_desc
-            .and_then(|m| m.provider.as_deref())
-            .and_then(|name| self.providers.iter().find(|p| p.name == name));
+        let provider_desc =
+            model_desc.and_then(|m| self.providers.iter().find(|p| p.name == m.provider));
         if let Some(provider) = provider_desc {
             provider.name.hash(h);
+            std::mem::discriminant(&provider.api).hash(h);
             provider.default_network.hash(h);
             provider.active_network.hash(h);
             provider.custom_header_count.hash(h);
         }
         if let Some(resources) = &self.host_resources {
             resources.default_network.hash(h);
-            resources.active_network.hash(h);
         }
         let active_net = provider_desc
             .map(|p| p.active_network.as_str())
-            .or_else(|| {
-                self.host_resources
-                    .as_ref()
-                    .and_then(|r| r.active_network.as_deref())
-            })
             .or_else(|| {
                 self.host_resources
                     .as_ref()
@@ -1465,40 +1463,34 @@ impl App {
     }
 
     fn session_features_for(&self, info: &SessionInfo, is_main: bool) -> SessionFeatures {
-        use minicore_host_core::OpenAiModelApi;
+        use minicore_host_core::ProviderApi;
         use minicore_host_protocol::{ApprovalMode, WebSearchMode};
 
         let cfg = &info.config;
         let model_desc = self.models.iter().find(|m| m.model == cfg.model);
-        let model_api = model_desc.map(|m| match m.api {
-            OpenAiModelApi::Responses => "responses",
-            OpenAiModelApi::ChatCompletions => "chat",
+        let provider_desc =
+            model_desc.and_then(|m| self.providers.iter().find(|p| p.name == m.provider));
+        let model_api = provider_desc.map(|p| match p.api {
+            ProviderApi::Responses => "responses",
+            ProviderApi::ChatCompletions => "chat",
         });
-        let (web_search, web_search_active) =
-            if model_desc.is_some_and(|m| m.api != OpenAiModelApi::Responses) {
-                ("n/a".to_owned(), false)
+        let (web_search, web_search_active) = if model_desc.is_some_and(|m| !m.supports_web_search)
+        {
+            ("n/a".to_owned(), false)
+        } else {
+            let effective = if is_main {
+                self.web_search()
             } else {
-                let effective = if is_main {
-                    self.web_search()
-                } else {
-                    cfg.web_search.or_else(|| {
-                        model_desc?.web_search.map(|m| match m {
-                            minicore_host_core::OpenAiWebSearch::Live => WebSearchMode::Live,
-                            minicore_host_core::OpenAiWebSearch::Cached => WebSearchMode::Cached,
-                        })
-                    })
-                };
-                match effective {
-                    Some(WebSearchMode::Live) => ("live (hosted)".to_owned(), true),
-                    Some(WebSearchMode::Cached) => ("cached (hosted)".to_owned(), true),
-                    _ => ("off".to_owned(), false),
-                }
+                cfg.web_search.or_else(|| model_desc?.web_search)
             };
+            match effective {
+                Some(WebSearchMode::Live) => ("live (hosted)".to_owned(), true),
+                Some(WebSearchMode::Cached) => ("cached (hosted)".to_owned(), true),
+                _ => ("off".to_owned(), false),
+            }
+        };
         let approval_auto = cfg.execution.approval == ApprovalMode::Auto;
         let approval = crate::app::overlay::approval_label(cfg.execution.approval).to_owned();
-        let provider_desc = model_desc
-            .and_then(|m| m.provider.as_deref())
-            .and_then(|name| self.providers.iter().find(|p| p.name == name));
         let outbound = {
             let default_name = provider_desc
                 .map(|p| p.default_network.as_str())
@@ -1510,11 +1502,6 @@ impl App {
                 .unwrap_or(minicore_host_core::DIRECT_NETWORK);
             let name = provider_desc
                 .map(|p| p.active_network.as_str())
-                .or_else(|| {
-                    self.host_resources
-                        .as_ref()
-                        .and_then(|r| r.active_network.as_deref())
-                })
                 .unwrap_or(default_name);
             let overridden = name != default_name;
             let headers = provider_desc.map_or(0, |p| p.custom_header_count);

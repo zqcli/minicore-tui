@@ -12,9 +12,7 @@ use crate::app::overlay::{
 };
 use crate::app::{App, LiveStatus, Overlay, Session};
 use crate::transcript::Block;
-use minicore_host_core::{
-    InteractionRequestData, ModelDescription, OpenAiModelApi, SessionSummary,
-};
+use minicore_host_core::{InteractionRequestData, ModelDescription, ProviderApi, SessionSummary};
 use minicore_host_protocol::{
     AgentLifecycle, PauseReason, ReasoningPreference, Residency, Scheduling, SessionLifecycle,
     StorageMode, Timestamp, TurnOutcome,
@@ -683,16 +681,23 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
     let clamped = (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
     let notes = match clamped.and_then(|idx| shown.get(idx)) {
         Some(model) => {
-            let api = match model.api {
-                OpenAiModelApi::Responses => "responses",
-                OpenAiModelApi::ChatCompletions => "chat",
-            };
+            let api = app
+                .providers
+                .iter()
+                .find(|provider| provider.name == model.provider)
+                .map(|provider| match provider.api {
+                    ProviderApi::Responses => "responses",
+                    ProviderApi::ChatCompletions => "chat",
+                });
             let levels: Vec<&str> = model
                 .supported_reasoning
                 .iter()
                 .map(|l| reasoning_label(*l))
                 .collect();
-            let mut parts = vec![format!("API {api}")];
+            let mut parts = Vec::new();
+            if let Some(api) = api {
+                parts.push(format!("API {api}"));
+            }
             if !levels.is_empty() {
                 if let Some(default_reasoning) = model.default_reasoning {
                     parts.push(format!(
@@ -896,9 +901,8 @@ fn model_capabilities(model: &ModelDescription) -> String {
 
 /// The provider key from the Host catalog, falling back to a `provider/model` prefix.
 fn provider(model: &ModelDescription) -> Option<&str> {
-    model
-        .provider
-        .as_deref()
+    (!model.provider.is_empty())
+        .then_some(model.provider.as_str())
         .or_else(|| model.model.as_str().split_once('/').map(|(name, _)| name))
 }
 
@@ -2298,11 +2302,11 @@ mod tests {
     #[test]
     fn a_model_shows_its_provider_and_declared_window() {
         let model: ModelDescription = serde_json::from_value(json!({
-            "model":"cus-oai/gpt-6-luna","api":"responses","context_window":400_000,"supported_reasoning":["low"],"supports_tools":true
+            "model":"cus-oai/gpt-6-luna","provider":"cus-oai","context_window":400_000,"supported_reasoning":["low"],"supports_tools":true,"supports_web_search":true
         })).unwrap();
         assert_eq!(provider(&model), Some("cus-oai"));
         assert_eq!(model_details(&model), "cus-oai/gpt-6-luna · 400k context");
-        let bare: ModelDescription = serde_json::from_value(json!({"model":"x","api":"responses","context_window":32000,"supported_reasoning":[],"supports_tools":true})).unwrap();
+        let bare: ModelDescription = serde_json::from_value(json!({"model":"x","provider":"","context_window":32000,"supported_reasoning":[],"supports_tools":true,"supports_web_search":true})).unwrap();
         assert_eq!(provider(&bare), None);
         assert_eq!(model_details(&bare), "x · 32k context");
     }
@@ -2445,7 +2449,7 @@ mod tests {
         assert_eq!(agents.rows[0].cells[1].glyph, Some(("● ", Tone::Success)));
 
         let model: ModelDescription = serde_json::from_value(json!({
-            "model":"luna/gpt-6-luna","api":"responses","context_window":372_000,"supported_reasoning":["auto","high"],"supports_tools":true,"web_search":"live"
+            "model":"luna/gpt-6-luna","provider":"luna","context_window":372_000,"supported_reasoning":["auto","high"],"supports_tools":true,"supports_web_search":true,"web_search":"live"
         })).unwrap();
         app.models.push(model);
         let models = models_sheet(&app, "", 0, styles());

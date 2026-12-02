@@ -1,8 +1,21 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.10` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.11` · **Updated**: `2026-12-02`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.11 — 2026-12-02
+
+- **Embedded Host `0.14.11` & Capability-Driven Catalog Alignment**:
+  - Pins `minicore-host 0.14.11` (`b3c0b1f`) with provider-owned `ProviderApi` /
+    `ProviderSettings`, lean `ModelSettings` / `ModelDescription` (reporting
+    `supports_web_search` and canonical `WebSearchMode`), single-layer
+    per-provider runtime network overrides, canonical `RestartField::RemoteListen`,
+    lean `ExecutionSettings`, and the streamlined `agent` tool contract.
+  - Simplifies TUI draft, `/search`, `/network`, `/model`, and `/usage`
+    projections to read provider API and active network directly from
+    `ProviderDescription` and web-search capability directly from
+    `ModelDescription.supports_web_search`.
 
 ## 0.14.10 — 2026-12-02
 
