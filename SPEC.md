@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.14.11` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -41,6 +41,27 @@ this specification defines how things look and behave, and why.
    move what the user is reading. Every fold opens and closes in place below
    the row clicked; a collapse may leave blank rows at the end until the view
    scrolls.
+7. **Reuse primitives across peer surfaces.** Peer bottom sheets (`/sessions`,
+   `/agents`, `/inbox`, `/tree`, `/model`, `/network`), full-screen views
+   (`/tasks`, `/diff`, `/usage`), scrollbars and foldable cards share one set of
+   UI primitives (`ui::panel`, `ui::chrome`, `ui::views::{page,split}`,
+   `ui::theme`) so identical roles look, feel and evolve as one — never
+   hand-roll parallel copies.
+8. **Single entry point, quiet motion, zero layout bounce.** Never expose
+   duplicate triggers for the same feature across chrome regions. Keep secondary
+   controls lightweight and animations quieter than prose, lock preview heights
+   in pickers so rapid `↑`/`↓` navigation never bounces sheet height, and return
+   to the list context (not the main composer) after destructive confirmation.
+9. **Decouple async tasks from the main transcript; cache read-only views in
+   memory.** Live `agent` task state belongs in the dock status strip and
+   `Ctrl+B` Tasks view rather than cluttering the conversation; only compact,
+   uniformly styled `send` and `final` facts appear inline in the work group.
+   Cache read-only views (such as `/diff` tab switches) in memory rather than
+   re-fetching or writing disk caches unnecessarily.
+10. **Preserve established muscle memory.** Keep proven ergonomics — the 4-row
+    minimum composer height, symmetric outer margins, tool-card breathing room,
+    and responsive rendering across wide and narrow terminals — intact unless
+    explicitly requested.
 
 ## Grid
 

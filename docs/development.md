@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Team engineering standards, verification commands, real-Host test rules, snapshots & Visual QA workflow, Windows rules, CI, and paired Host-TUI release process.
-> - **Baseline**: `0.13.9` · **Updated**: `2026-11-30`
+> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
 > - **Update when**: Team workflow standards, quality gates, snapshot/Visual QA procedures, CI pipelines, or release/packaging rules change.
 
 ## Table of Contents
@@ -35,22 +35,27 @@ stay predictable across sessions and repositories:
    identical; never hand-roll duplicate borders, rules, scrollbars, tabs or
    selection highlights in a feature view — promote shared patterns into
    `ui::chrome` / `ui::panel` instead.
-4. **Hard verification & Visual QA gate**: Every code change must pass
-   formatting, strict Clippy, full `--locked` tests and strict rustdoc. Every
-   visible UI change must also pass snapshot diff review and true-color dark &
-   light Visual QA across standard and narrow terminal sizes.
-5. **Controlled Git & publication discipline**: Keep finished work in the local
-   working tree (and optionally refresh the local binary for live testing) until
-   explicitly asked to commit, push or tag. Before pushing, run `git fetch` to
-   confirm upstream has no newer commits. Commit subjects use
-   `type(scope): summary` (English, lowercase, imperative, no trailing period);
-   stage explicit paths and never commit build outputs, temporary scripts,
-   `.DS_Store` or credentials.
-6. **Docs & requirements stay in sync**: Visible changes follow [SPEC.md](../SPEC.md)
-   and update [docs/guide.md](guide.md), `F1` help (`src/ui/views/help.rs`),
-   [README.md](../README.md), [CHANGELOG.md](../CHANGELOG.md) and
-   [docs/requirements.md](requirements.md). Structural/contract changes also
-   update [docs/architecture.md](architecture.md).
+4. **Hard verification, Visual QA & clean builders**: Every code change must
+   pass formatting, strict Clippy, full `--locked` tests and strict rustdoc, and
+   clean temporary remote `target/` artifacts after verification. Every visible
+   UI change must also pass snapshot diff review and true-color dark & light
+   Visual QA (screenshots + text) across standard and narrow terminal sizes.
+5. **Controlled Git, paired releases & green CI**: Keep finished work in the
+   local working tree (and optionally refresh the local binary for live testing)
+   until explicitly asked to commit, push or tag. Before pushing, run `git fetch`
+   to confirm upstream has no newer commits. Commit subjects use
+   `type(scope): summary` (English, lowercase, imperative, no trailing period,
+   no co-author trailers); stage explicit paths and never commit build outputs,
+   temporary scripts, `.DS_Store` or credentials. For cross-repo changes, land
+   and push `minicore-host` first, pin its exact commit SHA in `Cargo.toml`, and
+   confirm all CI jobs pass across both repositories.
+6. **Progressive-disclosure docs kept in sync**: Keep `AGENTS.md` concise as
+   the navigation map, give every doc a `Purpose` / `Baseline` / `Updated` /
+   `Update when` header, omit version numbers from filenames, remove obsolete
+   docs, and keep [SPEC.md](../SPEC.md), [docs/guide.md](guide.md), `F1` help
+   (`src/ui/views/help.rs`), [README.md](../README.md),
+   [CHANGELOG.md](../CHANGELOG.md), [docs/requirements.md](requirements.md) and
+   [docs/architecture.md](architecture.md) in sync.
 
 ## Verification commands & testing rules
 

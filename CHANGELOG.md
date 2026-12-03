@@ -1,8 +1,20 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.11` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.14.12 — 2026-12-03
+
+- **Embedded Host `0.14.12` & Externalized Host Prompt Files**:
+  - Pins `minicore-host 0.14.12` (`83d2a4a`), which externalizes Host, subagent
+    collaboration, context compaction, and compaction-continuation prompts into
+    `<config-dir>/prompts/*.md` referenced via the `host.json` `"prompts"` block
+    and unifies all Role/Agent `instructions_file` paths to resolve relative to
+    `<config-dir>`.
+  - Updates first-run onboarding output, embedded Host integration fixtures, and
+    documentation (`SPEC.md` UI/UX principles, `docs/development.md` team
+    engineering rules, `docs/guide.md`) for `0.14.12`.
 
 ## 0.14.11 — 2026-12-02
 

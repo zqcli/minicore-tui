@@ -52,7 +52,7 @@ pub(super) fn first_run_message(directory: &ConfigDirectory, created: &[PathBuf]
 Edit {}: under providers, set baseurl to the API root (for example, https://provider.example/v1).\n\
 Set api to chat_completions or responses, and configure the model ID and capabilities under models.\n\
 For api_key, prefer an environment reference such as $MINICORE_MODEL_KEY. Export it before starting.\n\
-Edit agents/*.json for named Agents and Session defaults; roles/*.json holds reusable Roles.\n\
+Edit agents/*.json for named Agents and Session defaults; roles/*.json holds reusable Roles; prompts/*.md holds customizable Markdown prompt files.\n\
 The sample Agent uses the workspace selected during initialization.\n\
 Host loads this directory on every start and creates or updates declared Agents.\n\
 Existing Sessions keep their own configuration. Use /reload to apply later file changes.\n\

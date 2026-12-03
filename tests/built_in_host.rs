@@ -105,21 +105,25 @@ async fn embedded_host_probe() {
     let home = fixture(&root, &server.endpoint, api);
     if case == "chat" {
         std::fs::create_dir(home.dir().join("prompt")).unwrap();
+        std::fs::write(home.dir().join("prompt/host.md"), HOST_PROMPT).unwrap();
+        let host_path = home.dir().join("host.json");
+        let mut host: Value = serde_json::from_slice(&std::fs::read(&host_path).unwrap()).unwrap();
+        host["prompts"] = json!({"host": "prompt/host.md"});
+        std::fs::write(host_path, serde_json::to_vec(&host).unwrap()).unwrap();
         for (declaration, relative, text) in [
-            ("host.json", "prompt/host.md", HOST_PROMPT),
             (
                 "roles/fixture.json",
-                "../prompt/role.md",
+                "prompt/role.md",
                 "Native Role fixture",
             ),
             (
                 "agents/fixture.json",
-                "../prompt/agent.md",
+                "prompt/agent.md",
                 "Native Agent fixture",
             ),
         ] {
             let path = home.dir().join(declaration);
-            std::fs::write(path.parent().unwrap().join(relative), text).unwrap();
+            std::fs::write(home.dir().join(relative), text).unwrap();
             let mut settings: Value =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             settings.as_object_mut().unwrap().remove("instructions");
@@ -346,7 +350,7 @@ async fn reopen(root: &Path) {
     loaded.host.name = "Directory configuration on reopen".into();
     std::fs::write(
         home.dir().join("host.json"),
-        serde_json::to_vec(&host_file(&loaded.host)).unwrap(),
+        serde_json::to_vec(&host_file(home.dir(), &loaded.host)).unwrap(),
     )
     .unwrap();
     let source = home.dir().join("agents").join("fixture.json");
@@ -548,7 +552,7 @@ fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
     std::fs::write(home.ui_file(), r#"{"ui":{"bell":false}}"#).unwrap();
     std::fs::write(
         home.dir().join("host.json"),
-        serde_json::to_vec_pretty(&host_file(&config)).unwrap(),
+        serde_json::to_vec_pretty(&host_file(home.dir(), &config)).unwrap(),
     )
     .unwrap();
     write_agent(&home, &agent);
@@ -558,12 +562,39 @@ fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
 }
 
 // File declarations are provider-based; native HostConfig remains an effective runtime value.
-fn host_file(config: &HostConfig) -> Value {
+fn host_file(directory: &Path, config: &HostConfig) -> Value {
     let [model] = config.models.as_slice() else {
         panic!("embedded fixture has exactly one model");
     };
     let provider = config.provider_for(model).unwrap();
     let mut file = serde_json::to_value(config).unwrap();
+    file.as_object_mut().unwrap().remove("prompts");
+    let mut prompts = serde_json::Map::new();
+    let mut write_prompt = |key: &str, filename: &str, text: &str| {
+        let dir = directory.join("prompt");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(filename), text).unwrap();
+        prompts.insert(key.into(), json!(format!("prompt/{filename}")));
+    };
+    if !config.prompts.host.is_empty() {
+        write_prompt("host", "host.md", &config.prompts.host);
+    }
+    if let Some(subagent) = &config.prompts.subagent {
+        write_prompt("subagent", "subagent.md", subagent);
+    }
+    if let Some(compaction) = &config.prompts.compaction {
+        write_prompt("compaction", "compaction.md", compaction);
+    }
+    if let Some(continuation) = &config.prompts.compaction_continuation {
+        write_prompt(
+            "compaction_continuation",
+            "compaction-continuation.md",
+            continuation,
+        );
+    }
+    if !prompts.is_empty() {
+        file["prompts"] = Value::Object(prompts);
+    }
     file["providers"] = json!({model.provider.as_str(): {
         "baseurl": provider.baseurl,
         "api": provider.api,
@@ -640,7 +671,7 @@ async fn reload_frontend(root: &Path) {
     defaults.instructions = "Reloaded Agent instructions".into();
     std::fs::write(
         home.dir().join("host.json"),
-        serde_json::to_vec(&host_file(&candidate)).unwrap(),
+        serde_json::to_vec(&host_file(home.dir(), &candidate)).unwrap(),
     )
     .unwrap();
     write_agent(&home, &defaults);
@@ -712,7 +743,7 @@ async fn reload_frontend(root: &Path) {
     write_agent(&home, &restart_defaults);
     std::fs::write(
         home.dir().join("host.json"),
-        serde_json::to_vec(&host_file(&restart)).unwrap(),
+        serde_json::to_vec(&host_file(home.dir(), &restart)).unwrap(),
     )
     .unwrap();
     assert!(matches!(
@@ -745,7 +776,7 @@ async fn reload_frontend(root: &Path) {
         defaults
     );
 
-    let mut failing = host_file(&candidate);
+    let mut failing = host_file(home.dir(), &candidate);
     failing["providers"]["fixture"]["baseurl"] = "not a provider URL".into();
     std::fs::write(
         home.dir().join("host.json"),

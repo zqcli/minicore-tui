@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.14.11` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -43,16 +43,17 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 subcommand) are rejected.
 
 When `host.json` is missing, startup scaffolds only missing starter files
-(`host.json`, `roles/`, `agents/`, `tui.json`, `commands/`), prints them, and
-exits with status `1`. Argument or configuration failures exit with status `2`
-before entering fullscreen. Only one running process can own a data root at a
-time.
+(`host.json`, `prompts/`, `roles/`, `agents/`, `tui.json`, `commands/`), prints
+them, and exits with status `1`. Argument or configuration failures exit with
+status `2` before entering fullscreen. Only one running process can own a data
+root at a time.
 
 ## Configuration directory & `tui.json`
 
 | Path | Owner & purpose |
 |---|---|
-| `<config-dir>/host.json` | Embedded Host providers, models, `default_model`, tools, workspace roots & logging |
+| `<config-dir>/host.json` | Embedded Host providers, models, `default_model`, `prompts`, tools, workspace roots & logging |
+| `<config-dir>/prompts/*.md` | External UTF-8 Markdown prompt files (`host`, `subagent`, `compaction`, `compaction_continuation`, Roles/Agents) |
 | `<config-dir>/roles/*.json` | Reusable Role declarations referenced by Agents |
 | `<config-dir>/agents/*.json` | File-managed Agent declarations with stable `key` and `session_defaults` |
 | `<config-dir>/tui.json` | Local TUI preferences (`ui`, optional `remote`) |
@@ -97,9 +98,10 @@ time.
 
 ## Host resources, Roles, Agents & Reload
 
-Full Host schema, 3-level `default_model` fallback, three instruction layers
-(`instructions` / `instructions_file`), storage format v3 and tool approval
-details live in `../minicore-host/docs/guide.md`.
+Full Host schema, 3-level `default_model` fallback, externalized Host prompt
+files (`host.json` `prompts` block and `<config-dir>`-relative Role/Agent
+`instructions_file`), storage format v3 and tool approval details live in
+`../minicore-host/docs/guide.md`.
 
 Key embedded-Host rules for TUI users:
 - Prefer `"api_key": "$VARIABLE_NAME"` in `host.json` providers.

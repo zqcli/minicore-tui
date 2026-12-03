@@ -1218,8 +1218,8 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "minicore-host-compaction"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "minicore-host-protocol",
  "minicore-host-runtime",
@@ -1229,8 +1229,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-config"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "minicore-host-protocol",
  "serde",
@@ -1240,8 +1240,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-core"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "futures-util",
  "minicore-host-compaction",
@@ -1262,8 +1262,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-diagnostics"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "minicore-host-protocol",
  "serde",
@@ -1275,8 +1275,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-local-tools"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "minicore-host-runtime",
  "minicore-host-workspace",
@@ -1294,8 +1294,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-protocol"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -1305,8 +1305,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-provider"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1331,8 +1331,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-resources"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "minicore-host-core",
  "minicore-host-local-tools",
@@ -1347,8 +1347,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-runtime"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1361,8 +1361,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-storage"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "minicore-host-protocol",
  "minicore-host-runtime",
@@ -1378,8 +1378,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-tools"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "minicore-host-core",
  "minicore-host-local-tools",
@@ -1394,8 +1394,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-transport"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "futures-util",
  "minicore-host-core",
@@ -1415,8 +1415,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-workspace"
-version = "0.14.11"
-source = "git+https://github.com/zqcli/minicore-host?rev=b3c0b1faa0fe6553017a4cfeb5e65c8983597f37#b3c0b1faa0fe6553017a4cfeb5e65c8983597f37"
+version = "0.14.12"
+source = "git+https://github.com/zqcli/minicore-host?rev=83d2a4a056da816f2e11db02a3450408628ffc71#83d2a4a056da816f2e11db02a3450408628ffc71"
 dependencies = [
  "ignore",
  "minicore-host-protocol",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "minicore-tui"
-version = "0.14.11"
+version = "0.14.12"
 dependencies = [
  "arboard",
  "base64 0.22.1",
