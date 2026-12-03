@@ -7,7 +7,7 @@
 ## 0.14.12 — 2026-12-03
 
 - **Embedded Host `0.14.12` & Externalized Host Prompt Files**:
-  - Pins `minicore-host 0.14.12` (`83d2a4a`), which externalizes Host, subagent
+  - Pins `minicore-host 0.14.12` (`5c8ba98`), which externalizes Host, subagent
     collaboration, context compaction, and compaction-continuation prompts into
     `<config-dir>/prompts/*.md` referenced via the `host.json` `"prompts"` block
     and unifies all Role/Agent `instructions_file` paths to resolve relative to
