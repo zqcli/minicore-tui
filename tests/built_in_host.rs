@@ -138,6 +138,7 @@ async fn embedded_host_probe() {
     let effective = client.config(CallOptions::default()).await.unwrap();
     let loaded = minicore_host_config::load_config_directory(home.dir()).unwrap();
     assert_eq!(effective.config, loaded.host);
+    assert_eq!(effective.config.model_retries, 0);
     assert!(
         Hosted::open(&launch).await.is_err(),
         "a second owner must not acquire the same persistent root"
@@ -512,6 +513,7 @@ fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
     let baseurl = endpoint.strip_suffix(suffix).unwrap().to_owned();
     let config = HostConfig {
         name: "Embedded integration fixture".into(),
+        model_retries: 0,
         default_model: None,
         providers: BTreeMap::from([(
             "fixture".into(),
@@ -547,7 +549,6 @@ fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
     agent.role.instructions = "Native Role fixture".into();
     agent.instructions = "Native Agent fixture".into();
     agent.session_defaults.model = config.models[0].model.clone();
-    agent.session_defaults.execution.model_retry_attempts = 1;
     agent.session_defaults.execution.compaction.enabled = false;
     std::fs::write(home.ui_file(), r#"{"ui":{"bell":false}}"#).unwrap();
     std::fs::write(
@@ -664,6 +665,7 @@ async fn reload_frontend(root: &Path) {
     });
     let existing_session = session.info(CallOptions::default()).await.unwrap().config;
     candidate.name = "Applied through the real frontend".into();
+    candidate.model_retries = 2;
     candidate.models[0].model = "fixture/reloaded".parse().unwrap();
     let mut defaults = loaded.agents[0].config.clone();
     defaults.session_defaults.model = candidate.models[0].model.clone();

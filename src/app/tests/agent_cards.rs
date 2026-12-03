@@ -294,11 +294,6 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     );
     a.finish();
     b.fail("Controlled child provider failure");
-    for _ in 0..3 {
-        let retry = real_bounded(h.native.calls.recv()).await.unwrap();
-        retry.text("beta partial retained");
-        retry.fail("Controlled child provider failure");
-    }
     h.until(|app| {
         card(app, "start-a").is_some_and(|card| card.outcome() == Some(TurnOutcome::Completed))
             && card(app, "start-b").is_some_and(|card| card.outcome() == Some(TurnOutcome::Failed))
@@ -478,12 +473,6 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     child.reasoning("captured thought\nsecond thought");
     child.text("retained before failure\nlast real bytes");
     child.fail("Actual short-child failure");
-    for _ in 0..3 {
-        let retry = real_bounded(h.native.calls.recv()).await.unwrap();
-        retry.reasoning("captured thought\nsecond thought");
-        retry.text("retained before failure\nlast real bytes");
-        retry.fail("Actual short-child failure");
-    }
     real_bounded(async {
         loop {
             if let Some(ObservationNotification::Event(push)) = events.recv().await.unwrap()
@@ -1466,8 +1455,15 @@ async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
     })
     .await;
     assert!(h.app.resident.current().unwrap().is_busy());
+    let parent_turn = card(&h.app, "stop-child").unwrap().origin().turn_id.clone();
+    parent.text("Parent continues after child cancellation");
     parent.finish();
     settle(&mut h).await;
+    assert!(h.app.transcript_blocks().iter().any(|block| matches!(
+        block,
+        Block::TurnEnd { turn_id, outcome: TurnOutcome::Completed, .. } if *turn_id == parent_turn
+    )));
+    h.finish().await;
 }
 
 #[tokio::test]

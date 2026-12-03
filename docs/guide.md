@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.15.3` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.4` · **Updated**: `2026-12-03`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -97,6 +97,11 @@ root at a time.
   connection.
 
 ## Host resources, Roles, Agents & Reload
+
+With embedded Host 0.15.4, configure retries in top-level `host.json`
+(`"model_retries": 1` is the default) and remove the old Agent execution
+key `model_retry_attempts`. Responses providers configured for WSS no
+longer fall back to SSE.
 
 Full Host schema, 3-level `default_model` fallback, externalized Host prompt
 files (`host.json` `prompts` block and `<config-dir>`-relative Role/Agent

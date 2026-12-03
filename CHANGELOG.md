@@ -1,8 +1,13 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.3` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.4` · **Updated**: `2026-12-03`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.4 — 2026-12-03
+
+- Embed MiniCore Host 0.15.4 with a Host-wide retry policy, single-attempt compaction, and strict configured Responses transport.
+- No terminal UI behavior changes.
 
 ## 0.15.3 — 2026-12-03
 
