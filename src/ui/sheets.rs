@@ -10,12 +10,12 @@ use crate::app::commands::COMMANDS;
 use crate::app::overlay::{
     self, SessionScope, matching_models, session_label, short_session_id, workspace_name,
 };
-use crate::app::{App, LiveStatus, Overlay, Session};
+use crate::app::{App, Overlay, Session};
 use crate::transcript::Block;
 use minicore_host_core::{InteractionRequestData, ModelDescription, ProviderApi, SessionSummary};
 use minicore_host_protocol::{
-    AgentLifecycle, PauseReason, ReasoningPreference, Residency, Scheduling, SessionLifecycle,
-    StorageMode, Timestamp, TurnOutcome,
+    AgentLifecycle, PauseReason, ReasoningPreference, Residency, SessionStatus, StorageMode,
+    Timestamp, TurnOutcome,
 };
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 
@@ -591,9 +591,7 @@ fn sessions_sheet(
             let target = overlay::session_target(info);
             let current = foreground.as_ref() == Some(&target);
             let live = app.resident.find(&target);
-            let state_badge = live
-                .and_then(live_state_badge)
-                .or_else(|| catalog_state_badge(info));
+            let state_badge = Some(session_state_badge(live, info));
             let context = RowContext {
                 agent: Some(agent_label(app, &info.agent_id)),
                 state: state_badge,
@@ -1697,47 +1695,44 @@ impl StateBadge {
     }
 }
 
-/// A live session's state, checked before catalog summary. Paused scheduling
-/// takes precedence over winding-down live activity so Sessions matches the
-/// footer and Activity Line.
-fn live_state_badge(session: &Session) -> Option<StateBadge> {
-    if session.state.data.scheduling == Scheduling::Paused {
-        let label = if session
-            .state
-            .data
-            .pause_reasons
-            .contains(&PauseReason::ParentPaused)
-            && !session
-                .state
-                .data
-                .pause_reasons
-                .contains(&PauseReason::Explicit)
-        {
-            "paused (parent)"
-        } else {
-            "paused"
-        };
-        return Some(StateBadge {
+/// Unified Session status badge for `/sessions`, driven directly by Host's
+/// authoritative `SessionStatus` and orthogonal `last_outcome` (Main & Subagent alike).
+fn session_state_badge(live: Option<&Session>, info: &SessionSummary) -> StateBadge {
+    let status = live.map_or_else(
+        || crate::app::session::summary_status(info),
+        Session::status,
+    );
+    let last_outcome = live.and_then(Session::last_outcome).or(info.last_outcome);
+    let pause_reasons = live.map_or(info.pause_reasons.as_slice(), |s| {
+        s.state.data.pause_reasons.as_slice()
+    });
+    let residency = live.map_or(info.residency, |s| s.state.data.residency);
+    match status {
+        SessionStatus::Closed => StateBadge {
+            glyph: "⊘ ",
+            glyph_tone: Tone::Faint,
+            label: "closed".to_owned(),
+            text_tone: Tone::Faint,
+        },
+        SessionStatus::Closing => StateBadge {
+            glyph: "⊘ ",
+            glyph_tone: Tone::Faint,
+            label: "closing".to_owned(),
+            text_tone: Tone::Faint,
+        },
+        SessionStatus::Blocked => StateBadge {
             glyph: "● ",
-            glyph_tone: Tone::Warning,
-            label: label.to_owned(),
-            text_tone: Tone::Warning,
-        });
-    }
-    Some(match session.live_status() {
-        LiveStatus::Running => {
-            let started = session.live.as_ref()?.started;
-            StateBadge {
-                glyph: "● ",
-                glyph_tone: Tone::Success,
-                label: format!("running {}", super::status::minutes(started.elapsed())),
-                text_tone: Tone::Dim,
-            }
-        }
-        LiveStatus::Approval => {
-            let label = match session.interaction.as_ref()?.request() {
-                InteractionRequestData::Approval { .. } => "needs approval",
-                InteractionRequestData::ToolInput { .. } => "needs input",
+            glyph_tone: Tone::Failure,
+            label: "blocked".to_owned(),
+            text_tone: Tone::Failure,
+        },
+        SessionStatus::WaitingInput => {
+            let label = match live
+                .and_then(|s| s.interaction.as_ref())
+                .map(crate::app::PendingInteraction::request)
+            {
+                Some(InteractionRequestData::Approval { .. }) => "needs approval",
+                _ => "needs input",
             };
             StateBadge {
                 glyph: "● ",
@@ -1746,26 +1741,70 @@ fn live_state_badge(session: &Session) -> Option<StateBadge> {
                 text_tone: Tone::Warning,
             }
         }
-        LiveStatus::Compacting => StateBadge {
+        SessionStatus::Paused => {
+            let label = if pause_reasons.contains(&PauseReason::ParentPaused)
+                && !pause_reasons.contains(&PauseReason::Explicit)
+            {
+                "paused (parent)"
+            } else {
+                "paused"
+            };
+            StateBadge {
+                glyph: "● ",
+                glyph_tone: Tone::Warning,
+                label: label.to_owned(),
+                text_tone: Tone::Warning,
+            }
+        }
+        SessionStatus::Compacting => StateBadge {
             glyph: "● ",
             glyph_tone: Tone::Accent,
             label: "compacting".to_owned(),
             text_tone: Tone::Dim,
         },
-        LiveStatus::Idle if failed_unseen(session) => StateBadge {
-            glyph: "● ",
-            glyph_tone: Tone::Failure,
-            label: "failed".to_owned(),
-            text_tone: Tone::Failure,
-        },
-        LiveStatus::Idle if session.unseen => StateBadge {
-            glyph: "● ",
-            glyph_tone: Tone::Accent,
-            label: "new".to_owned(),
-            text_tone: Tone::Accent,
-        },
-        LiveStatus::Idle => return None,
-    })
+        SessionStatus::Running => {
+            let label = live
+                .and_then(|s| s.live.as_ref())
+                .map(|turn| format!("running {}", super::status::minutes(turn.started.elapsed())))
+                .unwrap_or_else(|| "running".to_owned());
+            StateBadge {
+                glyph: "● ",
+                glyph_tone: Tone::Success,
+                label,
+                text_tone: Tone::Dim,
+            }
+        }
+        SessionStatus::Idle => {
+            if last_outcome == Some(TurnOutcome::Failed) || live.is_some_and(failed_unseen) {
+                StateBadge {
+                    glyph: "✗ ",
+                    glyph_tone: Tone::Failure,
+                    label: "idle · failed".to_owned(),
+                    text_tone: Tone::Failure,
+                }
+            } else if live.is_some_and(|s| s.unseen) {
+                StateBadge {
+                    glyph: "● ",
+                    glyph_tone: Tone::Accent,
+                    label: "new".to_owned(),
+                    text_tone: Tone::Accent,
+                }
+            } else {
+                let label = match residency {
+                    Residency::Unloaded => "unloaded",
+                    Residency::Loading => "loading",
+                    Residency::Unloading => "unloading",
+                    Residency::Loaded => "idle",
+                };
+                StateBadge {
+                    glyph: "○ ",
+                    glyph_tone: Tone::Faint,
+                    label: label.to_owned(),
+                    text_tone: Tone::Faint,
+                }
+            }
+        }
+    }
 }
 
 /// A background turn ended in failure and the session was not opened since.
@@ -1778,75 +1817,6 @@ fn failed_unseen(session: &Session) -> bool {
                 ..
             })
         )
-}
-
-fn catalog_state_badge(info: &SessionSummary) -> Option<StateBadge> {
-    Some(if info.lifecycle != SessionLifecycle::Open {
-        let label = match info.lifecycle {
-            SessionLifecycle::Closed => "closed",
-            _ => "closing",
-        };
-        StateBadge {
-            glyph: "○ ",
-            glyph_tone: Tone::Faint,
-            label: label.to_owned(),
-            text_tone: Tone::Faint,
-        }
-    } else if info.pending_interactions > 0 {
-        StateBadge {
-            glyph: "● ",
-            glyph_tone: Tone::Warning,
-            label: "needs input".to_owned(),
-            text_tone: Tone::Warning,
-        }
-    } else if info.scheduling == Scheduling::Paused {
-        let label = if info.pause_reasons.contains(&PauseReason::ParentPaused)
-            && !info.pause_reasons.contains(&PauseReason::Explicit)
-        {
-            "paused (parent)"
-        } else {
-            "paused"
-        };
-        StateBadge {
-            glyph: "● ",
-            glyph_tone: Tone::Warning,
-            label: label.to_owned(),
-            text_tone: Tone::Warning,
-        }
-    } else if info.active_turn_id.is_some() {
-        StateBadge {
-            glyph: "● ",
-            glyph_tone: Tone::Success,
-            label: "running".to_owned(),
-            text_tone: Tone::Dim,
-        }
-    } else if info.block_reason.is_some() {
-        StateBadge {
-            glyph: "● ",
-            glyph_tone: Tone::Failure,
-            label: "blocked".to_owned(),
-            text_tone: Tone::Failure,
-        }
-    } else if info.residency != Residency::Loaded {
-        let label = match info.residency {
-            Residency::Unloaded => "unloaded",
-            Residency::Loading => "loading",
-            _ => "unloading",
-        };
-        StateBadge {
-            glyph: "○ ",
-            glyph_tone: Tone::Faint,
-            label: label.to_owned(),
-            text_tone: Tone::Faint,
-        }
-    } else {
-        StateBadge {
-            glyph: "○ ",
-            glyph_tone: Tone::Faint,
-            label: "idle".to_owned(),
-            text_tone: Tone::Faint,
-        }
-    })
 }
 
 /// Window within which a session counts as recently active in `/sessions` (8 hours).

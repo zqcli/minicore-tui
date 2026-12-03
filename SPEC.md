@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.0` · **Updated**: `2026-12-03`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -513,16 +513,34 @@ with `← Title`: the arrow says Esc goes back.
   confirms.
 - **Single-pane scrollable pages (`F1` Help, `/error`, `/context`, `/session`)**
   share one scrollable page container with right-edge scrollbar thumbs and
-  aligned key-value tables (`kv_lines`). Help shows the unified `/ ` filter bar
-  at top; `c` copies view content when available.
+  aligned key-value tables (`kv_lines`). Help toggles open/closed with `F1` and
+  shows the unified `/ ` filter bar at top; read-only views share `q`/`Esc`
+  close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, and `c` copy. `/session` surfaces
+  Host's authoritative `status` (paired with orthogonal `last turn` outcome)
+  at the top of Runtime State.
 
 ### Confirmations
 
-Destructive or irreversible actions (closing from `/session`, Session or Agent deletion,
-resend, forget) open a confirmation sheet that names the exact target. Only `y`
+Destructive or irreversible actions (closing from `/session` or `/close` in
+`Ctrl+B`, Session or Agent deletion, resend, forget) open a confirmation sheet
+that names the exact target. Only `y` (case-insensitive, without Ctrl/Alt)
 confirms; Enter, `n` and Esc cancel.
 
 ## Interaction rules
+
+- **Case-insensitive shortcuts.** All `Ctrl`/`Alt` combos and single-key view,
+  sheet, and confirmation shortcuts match ASCII letters case-insensitively so
+  Caps Lock never breaks navigation, while free-text and filter typing stays
+  case-preserving and single-key shortcuts ignore `Ctrl`/`Alt` combinations.
+  `F4` toggles the dark/light theme from any surface.
+- **Unified Session lifecycle.** Main Sessions and delegated child Sessions share
+  Host's authoritative `SessionStatus` (`idle`, `running`, `waiting_input`,
+  `paused`, `compacting`, `blocked`, `closing`, `closed`) plus orthogonal
+  `last_outcome` (`completed`, `failed`, `cancelled`). Open retained members
+  report `○ idle` (or `✗ idle · failed` / `⊘ idle · cancelled`) and remain
+  sendable; only explicit close (`⊘ closed`) or memory LRU eviction (`○ released`)
+  is terminal. `Ctrl+B` aggregates by unique Child Session and stays live across
+  follow-up messages.
 
 - **Esc** closes the innermost thing: view or sheet, then selection, then back
   to the parent from a child, then interrupts the Turn (queue kept), then clears

@@ -5,8 +5,48 @@ use std::time::Duration;
 
 use minicore_host_core::{
     InteractionRequestData, PendingInteractionData, SessionContextSnapshot, SessionInfo,
-    SessionSnapshot, TurnStateData,
+    SessionSnapshot, SessionStateData, SessionSummary, TurnStateData,
 };
+
+/// Resolves a `SessionStateData`'s authoritative `SessionStatus`, falling back to
+/// `SessionStatus::derive` when synthetic test fixtures mutate orthogonal fields directly.
+pub fn state_status(data: &SessionStateData) -> SessionStatus {
+    if data.status != SessionStatus::Idle {
+        return data.status;
+    }
+    let compacting = data
+        .compaction
+        .as_ref()
+        .is_some_and(|activity| !activity.state.finished());
+    SessionStatus::derive(
+        data.lifecycle,
+        data.block_reason.is_some(),
+        !data.pending_interactions.is_empty(),
+        data.scheduling,
+        compacting,
+        data.active_turn_id.is_some() || data.preparing,
+    )
+}
+
+/// Resolves a catalog `SessionSummary`'s authoritative `SessionStatus`.
+pub fn summary_status(info: &SessionSummary) -> SessionStatus {
+    if info.status != SessionStatus::Idle {
+        return info.status;
+    }
+    let compacting = info
+        .owned_work
+        .compaction
+        .as_ref()
+        .is_some_and(|work| !work.state.finished());
+    SessionStatus::derive(
+        info.lifecycle,
+        info.block_reason.is_some(),
+        info.pending_interactions > 0,
+        info.scheduling,
+        compacting,
+        info.active_turn_id.is_some() || info.owned_work.preparing,
+    )
+}
 use minicore_host_protocol::*;
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 use minicore_host_transport::{OutputBuffer, SessionClient};
@@ -223,15 +263,34 @@ impl Session {
             .as_ref()
             .is_some_and(|activity| !activity.state.finished())
     }
+    /// Authoritative unified lifecycle status from Host (Main and Subagent alike).
+    pub fn status(&self) -> SessionStatus {
+        if self.state.data.status != SessionStatus::Idle {
+            return self.state.data.status;
+        }
+        SessionStatus::derive(
+            self.state.data.lifecycle,
+            self.state.data.block_reason.is_some(),
+            self.interaction.is_some() || !self.state.data.pending_interactions.is_empty(),
+            self.state.data.scheduling,
+            self.compacting(),
+            self.is_busy(),
+        )
+    }
+    /// Orthogonal outcome of the most recently settled Turn, if any.
+    pub fn last_outcome(&self) -> Option<TurnOutcome> {
+        self.state.data.last_outcome
+    }
     pub fn live_status(&self) -> LiveStatus {
-        if self.interaction.is_some() {
-            LiveStatus::Approval
-        } else if self.compacting() {
-            LiveStatus::Compacting
-        } else if self.is_busy() {
-            LiveStatus::Running
-        } else {
-            LiveStatus::Idle
+        match self.status() {
+            SessionStatus::WaitingInput => LiveStatus::Approval,
+            SessionStatus::Compacting => LiveStatus::Compacting,
+            SessionStatus::Running => LiveStatus::Running,
+            SessionStatus::Idle
+            | SessionStatus::Paused
+            | SessionStatus::Blocked
+            | SessionStatus::Closing
+            | SessionStatus::Closed => LiveStatus::Idle,
         }
     }
     pub fn status_label(&self) -> Option<&'static str> {

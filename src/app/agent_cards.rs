@@ -476,12 +476,19 @@ impl App {
             return;
         };
         let location = observer.location.clone();
-        let step = (card.task.clone(), card.outcome());
+        let step = (
+            card.task.clone(),
+            card.outcome(),
+            card.live_status(),
+            card.last_outcome(),
+        );
         let label = (card.agent_name.clone(), card.association.name.clone());
         let rounds = card.turn.as_ref().map(|(_, turn)| turn.tool_rounds);
         edit(self, &mut observer, &mut card);
         let regroup = step.0 != card.task || step.1 != card.outcome();
         let visible_change = step.0 != card.task
+            || step.2 != card.live_status()
+            || step.3 != card.last_outcome()
             || label.0 != card.agent_name
             || label.1 != card.association.name
             || rounds != card.turn.as_ref().map(|(_, turn)| turn.tool_rounds);
@@ -516,27 +523,34 @@ impl App {
         {
             return;
         }
-        if let ObservationEvent::State(StateEvent::Session { source, data }) = event
-            && let Some(association) = &data.delegation
-        {
-            self.register_delegation(association);
-            let key = DelegationKey {
-                incarnation: source.host_incarnation.clone(),
-                child: association.child.clone(),
-                task_message_id: association.task_message_id.clone(),
+        if let ObservationEvent::State(StateEvent::Session { source, data }) = event {
+            if let Some(association) = &data.delegation {
+                self.register_delegation(association);
+            }
+            let target = SessionRef {
+                agent_id: source.agent_id.clone(),
+                session_id: source.session_id.clone(),
             };
-            self.edit_agent_card(&key, |_, _, card| {
+            let matching_keys: Vec<DelegationKey> = self
+                .agent_cards
+                .observers
+                .keys()
+                .filter(|key| key.child == target && key.incarnation == source.host_incarnation)
+                .cloned()
+                .collect();
+            for key in matching_keys {
                 let snapshot = super::control::session_snapshot(source.clone(), data.clone());
-                if card.association.completion.is_none() {
+                self.edit_agent_card(&key, |_, _, card| {
                     card.historical = false;
+                    card.history_unavailable = false;
                     match &mut card.state {
                         Some(current) => {
                             super::session::merge_snapshot(current, snapshot);
                         }
                         None => card.state = Some(snapshot),
                     }
-                }
-            });
+                });
+            }
         }
         if let ObservationEvent::Activity(
             ActivityEvent::MessageAccepted { data, .. } | ActivityEvent::MessageBound { data, .. },
@@ -916,7 +930,14 @@ impl App {
             }
         };
         self.edit_agent_card(&key, |_, _, card| {
-            card.historical = !baseline.initial_states.iter().any(|event| matches!(event, StateEvent::Session { data, .. } if data.delegation.as_ref().is_some_and(|current| current.task_message_id == key.task_message_id && current.parent == card.association.parent)));
+            card.historical = !baseline.initial_states.iter().any(|event| {
+                matches!(
+                    event,
+                    StateEvent::Session { source, .. }
+                        if source.agent_id == key.child.agent_id
+                            && source.session_id == key.child.session_id
+                )
+            });
         });
         let positions = live_positions(&baseline);
         for state in baseline.initial_states {

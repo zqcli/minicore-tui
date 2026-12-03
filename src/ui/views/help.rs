@@ -188,7 +188,12 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Navigation & Views",
         keys: "f1",
-        action: "this help; type to filter",
+        action: "toggle this help; type to filter",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "f4",
+        action: "toggle dark / light theme from any view",
     },
     KeyRow {
         category: "Navigation & Views",
@@ -247,8 +252,8 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
-        keys: "tasks: ctrl+x in detail",
-        action: "stop the selected child’s turn without clearing its queue",
+        keys: "tasks: ctrl+x / ctrl+t",
+        action: "stop the selected child’s turn (keeps queue) / toggle thinking visibility in list or detail",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",

@@ -376,13 +376,18 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
     }
     let tasks = crate::app::overlay::async_tasks(app);
     if !tasks.is_empty() {
-        let needs_input = tasks.iter().filter(|item| item.needs_input()).count();
-        let running = tasks
+        let needs_input = tasks.iter().filter(|item| item.needs_input(app)).count();
+        let running = tasks.iter().filter(|item| item.is_running(app)).count();
+        let paused = tasks.iter().filter(|item| item.is_paused(app)).count();
+        let failed = tasks
             .iter()
-            .filter(|item| item.is_running() && !item.needs_input())
+            .filter(|item| item.is_idle(app) && item.is_failed(app))
             .count();
-        let failed = tasks.iter().filter(|item| item.is_failed()).count();
-        let completed = tasks.iter().filter(|item| item.is_completed()).count();
+        let idle = tasks
+            .iter()
+            .filter(|item| item.is_idle(app) && !item.is_failed(app))
+            .count();
+        let closed = tasks.iter().filter(|item| item.is_closed(app)).count();
         let mut group = Vec::new();
         let push_part =
             |group: &mut Vec<Span<'static>>, text: std::borrow::Cow<'static, str>, style: Style| {
@@ -405,6 +410,13 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
                 styles.accent(),
             );
         }
+        if paused > 0 {
+            push_part(
+                &mut group,
+                format!("{paused} paused").into(),
+                styles.warning(),
+            );
+        }
         if failed > 0 {
             push_part(
                 &mut group,
@@ -412,11 +424,14 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
                 styles.failure(),
             );
         }
-        if completed > 0 {
+        if idle > 0 {
+            push_part(&mut group, format!("{idle} idle").into(), styles.dim());
+        }
+        if closed > 0 {
             push_part(
                 &mut group,
-                format!("{completed} completed").into(),
-                styles.success(),
+                format!("{closed} closed").into(),
+                styles.faint(),
             );
         }
         if group.is_empty() {
@@ -569,7 +584,7 @@ fn inspector_activity_left(app: &App, styles: Styles) -> Option<Vec<Span<'static
             Span::styled(text, styles.dim()),
         ]);
     }
-    if item.needs_input() {
+    if item.needs_input(app) {
         return Some(vec![
             Span::raw("  "),
             Span::styled(

@@ -770,7 +770,7 @@ impl App {
                 && self.inspected_session().is_some_and(Session::is_busy))
             || overlay::async_tasks(self)
                 .iter()
-                .any(overlay::AsyncTaskItem::is_running)
+                .any(|item| item.is_running(self))
     }
     pub fn next_expiry(&self) -> Option<tokio::time::Instant> {
         self.notices
@@ -995,9 +995,13 @@ impl App {
         if unavailable {
             return false;
         }
-        self.resident
-            .find(&target)
-            .is_none_or(|session| session.state.data.lifecycle == SessionLifecycle::Open)
+        if let Some(session) = self.resident.find(&target) {
+            return session.status().can_send();
+        }
+        if let Some(summary) = self.session_summary(&target) {
+            return session::summary_status(summary).can_send();
+        }
+        true
     }
 
     /// The live resident `Session` for the task selected inside `Ctrl+B`, if loaded.
@@ -1385,6 +1389,29 @@ impl App {
             }
             "cancel" => {
                 self.interrupt_session(epoch);
+            }
+            "close" => {
+                if lifecycle != SessionLifecycle::Open {
+                    self.notice(NoticeLevel::Info, "Child session is already closed");
+                } else {
+                    let label = self
+                        .resident
+                        .find(&target)
+                        .and_then(|s| s.info.title.as_deref())
+                        .map(|title| format!("{title} · {}", target.session_id))
+                        .unwrap_or_else(|| target.session_id.to_string());
+                    let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+                    let return_to = (!parent.is_none()).then(|| Box::new(parent));
+                    self.overlay = Overlay::Confirm {
+                        title: "Close Child Session".into(),
+                        lines: vec![
+                            label,
+                            "A closed session cannot receive further messages; its history stays readable.".into(),
+                        ],
+                        action: Action::CloseTarget(target),
+                        return_to,
+                    };
+                }
             }
             "compact" => {
                 self.compact_for(epoch);

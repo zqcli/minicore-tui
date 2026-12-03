@@ -49,9 +49,10 @@ impl App {
     }
 
     pub(super) fn on_composer_key(&mut self, key: KeyEvent) -> Option<Action> {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let ctrl = super::is_ctrl(key);
+        let alt = super::is_alt(key);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let code = super::ascii_key(key.code);
         // With no draft, Shift+Home and Shift+End keep scrolling like Home and End.
         if shift && !self.composer.is_empty() {
             let word = ctrl || alt;
@@ -75,10 +76,10 @@ impl App {
                 return None;
             }
         }
-        if !matches!(key.code, KeyCode::Char('c') if ctrl) {
+        if !matches!(code, KeyCode::Char('c') if ctrl) {
             self.quit_armed = None;
         }
-        match key.code {
+        match code {
             // Ctrl+Enter is for terminals that cannot deliver Alt+Enter.
             KeyCode::Enter if alt || ctrl => return self.submit_follow_up(),
             // Raw-mode crossterm decodes legacy ESC LF as Alt+Ctrl+J.
@@ -115,7 +116,7 @@ impl App {
                 self.composer.delete();
             }
             KeyCode::Char('g') if ctrl => return Some(Action::EditDraft),
-            KeyCode::Char('v' | 'V') if ctrl || alt => self.paste_clipboard(),
+            KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
             KeyCode::Char('x') if ctrl && self.composer.selection().is_some() => {
                 self.copy_draft_selection(true);
             }
@@ -150,9 +151,8 @@ impl App {
             KeyCode::Char('r') if ctrl => self.open_panel(Panel::Sessions),
             KeyCode::Char('b') if ctrl => self.open_panel(Panel::Delegations),
             KeyCode::Char('l') if ctrl => self.open_panel(Panel::Models),
-            KeyCode::Char('p' | 'P') if ctrl => {
-                let backward = shift || key.code == KeyCode::Char('P');
-                return Some(Action::CycleModel { forward: !backward });
+            KeyCode::Char('p') if ctrl => {
+                return Some(Action::CycleModel { forward: !shift });
             }
             KeyCode::Char('f') if ctrl => self.open_panel(Panel::Find),
             KeyCode::Char('a') if ctrl => self.composer.move_home(),
@@ -175,7 +175,11 @@ impl App {
             }
             KeyCode::Char('d') if alt => self.composer.delete_word_right(),
             KeyCode::Char(_) if ctrl => {}
-            KeyCode::Char(character) => self.composer.type_char(character),
+            KeyCode::Char(_) => {
+                if let KeyCode::Char(character) = key.code {
+                    self.composer.type_char(character);
+                }
+            }
             KeyCode::Backspace if ctrl || alt => self.composer.delete_word_left(),
             KeyCode::Backspace => self.composer.backspace(),
             KeyCode::Delete if alt => self.composer.delete_word_right(),

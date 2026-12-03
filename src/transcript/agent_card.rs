@@ -2,7 +2,7 @@
 
 use minicore_host_core::{DelegationAssociation, SessionSnapshot, TurnStateData};
 use minicore_host_protocol::{
-    HostIncarnation, MessageId, SessionRef, ToolCallRef, TurnIdentity, TurnOutcome,
+    HostIncarnation, MessageId, SessionRef, SessionStatus, ToolCallRef, TurnIdentity, TurnOutcome,
 };
 
 use super::Transcript;
@@ -152,6 +152,32 @@ impl AgentCard {
         } else {
             None
         }
+    }
+
+    /// Authoritative unified lifecycle status for this delegated child Session,
+    /// returning `None` when the child Session was released/evicted or is unavailable.
+    pub fn live_status(&self) -> Option<SessionStatus> {
+        if self.history_unavailable {
+            return None;
+        }
+        if let Some(state) = &self.state {
+            return Some(crate::app::session::state_status(&state.data));
+        }
+        if self.outcome().is_some() {
+            return Some(SessionStatus::Idle);
+        }
+        if self.historical {
+            return None;
+        }
+        Some(SessionStatus::Running)
+    }
+
+    /// Orthogonal outcome of the child Session's most recently settled Turn.
+    pub fn last_outcome(&self) -> Option<TurnOutcome> {
+        self.state
+            .as_ref()
+            .and_then(|state| state.data.last_outcome)
+            .or_else(|| self.outcome())
     }
 
     pub fn fault(&self) -> Option<&str> {

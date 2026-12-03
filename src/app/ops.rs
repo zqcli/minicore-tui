@@ -361,7 +361,7 @@ impl App {
                             let active_children = if is_current {
                                 super::overlay::async_tasks(self)
                                     .iter()
-                                    .filter(|item| item.is_running())
+                                    .filter(|item| item.is_running(self))
                                     .count()
                             } else {
                                 0

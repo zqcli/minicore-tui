@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.14.9` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.15.0` · **Updated**: `2026-12-03`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -52,10 +52,15 @@
 - [ ] **`T15` [P2] Global return-to-main shortcut (`Ctrl+M` + portable fallback)**
   - **Location**: `src/app/keys/mod.rs`, `src/terminal.rs`
   - **Plan**: Add a one-shot return-to-main shortcut closing active overlays/views (protecting active `/remote`) on CSI-u terminals via `Ctrl+M` paired with a legacy-terminal fallback (e.g. `Alt+M` / `F12`) because raw `0x0D` collides with `Enter` without Kitty keyboard disambiguation.
+- [ ] **`T16` [P2] Hosted `web_search` configuration & live execution/citation visibility**
+  - **Location**: `src/ui/status.rs`, `src/ui/sheets.rs`, `src/ui/blocks/mod.rs`, `src/transcript/` (depends on `../minicore-host/docs/requirements.md` `H12`)
+  - **Plan**: Distinguish `web:live` vs `web:cached` in the footer badge, add an interactive `/search` bottom sheet (`off` / `cached` / `live`) when invoked without arguments (like `/reasoning`), surface live search progress (`Searching the web…`) inside `Working`/`Worked` tool steps, and render collapsible `Sources (N)` / URL citations under assistant replies.
 
 ---
 
 ## Completed Milestones
+
+- [x] **Case-insensitive keyboard shortcuts, shortcut audit fixes & unified Main + Subagent Session lifecycle** — Normalized all Ctrl/Alt and single-key shortcuts case-insensitively (`ascii_key` / `is_plain`) while keeping text/filter typing case-preserving; wired global `F4` theme toggle and `F1` help toggle; fixed `Ctrl+Shift+P` vs Caps Lock; guarded all single-key view handlers against Ctrl/Alt misfires and unified readonly full-screen view controls (`q`/`Esc`, `j`/`k`, `r`, `c`); added `Ctrl+X`/`Ctrl+T` in `Ctrl+B` list & detail and full word-editing + clipboard paste in `edit_text`; unified Main Session and delegated child Session lifecycle rendering on Host's authoritative `SessionStatus` + `last_outcome` across `/sessions`, `/session`, `Ctrl+B` (per-child-session aggregation, live updates after follow-ups, `needs input · running · paused · idle · closed` summary/filters, and child `/close` command), inline `AgentCard`, and footer/activity status.
 
 - [x] **Subagent final feedback inline toolcall step, `/sessions` `Running` filter & 8h highlight, `/usage` compaction trigger+target, and logical multi-screen drag auto-scroll** — Delegated child final results render inline inside the parent's `Working` / `Worked` toolcall sequence mirroring `agent send` (`from ← <member> [final]` + `From … · final · completed` card); `/sessions` adds `Running` tab and 8-hour accent highlighting; `/usage` displays `on (trigger xx% · target xx%)`; mouse drag selection uses logical document rows with accelerating edge auto-scroll (zero idle timer) across main transcript, `Ctrl+B` Tasks (closing `T11`), and all scrollable full-screen views.
 

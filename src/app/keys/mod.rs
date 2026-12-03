@@ -11,6 +11,34 @@ use super::session::ARM_AFTER;
 use super::{Action, Answer, App};
 use minicore_host_core::InteractionRequestData;
 
+/// Normalizes ASCII uppercase `KeyCode::Char` to lowercase for case-insensitive
+/// shortcut dispatch. Never use this for free-text or filter character insertion.
+#[inline]
+pub(crate) fn ascii_key(code: KeyCode) -> KeyCode {
+    match code {
+        KeyCode::Char(c) if c.is_ascii_uppercase() => KeyCode::Char(c.to_ascii_lowercase()),
+        other => other,
+    }
+}
+
+/// True when neither Ctrl nor Alt is held, allowing single-key shortcuts to work
+/// with Caps Lock or Shift while preventing Ctrl/Alt combos from misfiring them.
+#[inline]
+pub(crate) fn is_plain(key: KeyEvent) -> bool {
+    !key.modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+#[inline]
+pub(crate) fn is_ctrl(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+#[inline]
+pub(crate) fn is_alt(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::ALT)
+}
+
 impl App {
     /// Routes a key event to the focused surface; the action it asks for, if any.
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -28,12 +56,17 @@ impl App {
             return None;
         }
         if self.fatal.is_some() {
-            return matches!(key.code, KeyCode::Char('q') | KeyCode::Esc).then_some(Action::Quit);
+            return (key.code == KeyCode::Esc
+                || (is_plain(key) && ascii_key(key.code) == KeyCode::Char('q')))
+            .then_some(Action::Quit);
+        }
+        if key.code == KeyCode::F(4) && is_plain(key) {
+            return Some(Action::ToggleTheme);
         }
         if !self.overlay.is_none() {
             return self.on_overlay_key(key);
         }
-        if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if ascii_key(key.code) == KeyCode::Char('r') && is_ctrl(key) {
             self.open_panel(super::Panel::Sessions);
             return None;
         }
@@ -66,10 +99,11 @@ impl App {
             interaction.request(),
             InteractionRequestData::Approval { .. }
         );
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let answer = match key.code {
-            KeyCode::Char('y') if !ctrl && approval => Answer::Allow,
-            KeyCode::Char('n') if !ctrl && approval => Answer::Deny,
+        let ctrl = is_ctrl(key);
+        let plain = is_plain(key);
+        let answer = match ascii_key(key.code) {
+            KeyCode::Char('y') if plain && approval => Answer::Allow,
+            KeyCode::Char('n') if plain && approval => Answer::Deny,
             KeyCode::Enter if approval => {
                 if interaction.selected == 0 {
                     Answer::Allow
@@ -105,16 +139,18 @@ impl App {
     }
 
     fn on_text_interaction_key(&mut self, key: KeyEvent) -> Option<Action> {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = is_ctrl(key);
+        let alt = is_alt(key);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
-            || (ctrl
-                && matches!(
-                    key.code,
-                    KeyCode::Up | KeyCode::Down | KeyCode::Char('o' | 't')
-                ))
+        let code = ascii_key(key.code);
+        if matches!(code, KeyCode::PageUp | KeyCode::PageDown)
+            || (ctrl && matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Char('o' | 't')))
         {
             return self.on_composer_key(key);
+        }
+        if (ctrl || alt) && code == KeyCode::Char('v') {
+            self.paste_clipboard();
+            return None;
         }
         let session = self.resident.current_mut()?;
         if session
@@ -140,8 +176,32 @@ impl App {
 }
 
 pub(super) fn edit_text(editor: &mut super::composer::Composer, key: KeyEvent) {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
+    let ctrl = is_ctrl(key);
+    let alt = is_alt(key);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    if shift {
+        let word = ctrl || alt;
+        let motion: Option<fn(&mut super::composer::Composer)> = match key.code {
+            KeyCode::Left if word => Some(super::composer::Composer::move_word_left),
+            KeyCode::Left => Some(super::composer::Composer::move_left),
+            KeyCode::Right if word => Some(super::composer::Composer::move_word_right),
+            KeyCode::Right => Some(super::composer::Composer::move_right),
+            KeyCode::Home => Some(super::composer::Composer::move_home),
+            KeyCode::End => Some(super::composer::Composer::move_end),
+            KeyCode::Up if !word => Some(|c| {
+                c.move_up();
+            }),
+            KeyCode::Down if !word => Some(|c| {
+                c.move_down();
+            }),
+            _ => None,
+        };
+        if let Some(motion) = motion {
+            editor.extend_selection(motion);
+            return;
+        }
+    }
+    match ascii_key(key.code) {
         KeyCode::Enter => editor.newline(),
         KeyCode::Char('j') if ctrl => editor.newline(),
         KeyCode::Char('a') if ctrl => editor.move_home(),
@@ -155,12 +215,19 @@ pub(super) fn edit_text(editor: &mut super::composer::Composer, key: KeyEvent) {
         KeyCode::Char('y') if ctrl => {
             editor.redo();
         }
+        KeyCode::Char('d') if alt => editor.delete_word_right(),
         KeyCode::Char(_) if ctrl => {}
-        KeyCode::Char(ch) => editor.type_char(ch),
+        KeyCode::Char(_) => {
+            if let KeyCode::Char(ch) = key.code {
+                editor.type_char(ch);
+            }
+        }
+        KeyCode::Backspace if ctrl || alt => editor.delete_word_left(),
         KeyCode::Backspace => editor.backspace(),
+        KeyCode::Delete if alt => editor.delete_word_right(),
         KeyCode::Delete => editor.delete(),
-        KeyCode::Left if ctrl => editor.move_word_left(),
-        KeyCode::Right if ctrl => editor.move_word_right(),
+        KeyCode::Left if ctrl || alt => editor.move_word_left(),
+        KeyCode::Right if ctrl || alt => editor.move_word_right(),
         KeyCode::Left => editor.move_left(),
         KeyCode::Right => editor.move_right(),
         KeyCode::Home => editor.move_home(),

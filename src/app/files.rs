@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_protocol::{DirectoryEntry, DirectoryListRequest, DirectoryListResult};
 
 use super::{App, Msg, Overlay, Session, tasks};
@@ -196,29 +196,34 @@ impl App {
     }
 
     pub(super) fn on_files_key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
+        let ctrl = super::keys::is_ctrl(key);
+        let alt = super::keys::is_alt(key);
+        let code = super::keys::ascii_key(key.code);
+        match code {
             KeyCode::Esc => self.overlay = Overlay::None,
             KeyCode::Up => self.overlay_move(-1),
             KeyCode::Down => self.overlay_move(1),
             KeyCode::PageUp => self.overlay_move(-8),
             KeyCode::PageDown => self.overlay_move(8),
             KeyCode::Enter | KeyCode::Tab if key.modifiers.is_empty() => self.accept_file(),
-            KeyCode::Char('v' | 'V') if ctrl || key.modifiers.contains(KeyModifiers::ALT) => {
-                self.paste_clipboard()
-            }
-            KeyCode::Char(ch) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.edit_file_filter(&ch.to_string())
-            }
-            KeyCode::Backspace | KeyCode::Char('u') if !ctrl || key.code == KeyCode::Char('u') => {
+            KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
+            KeyCode::Char('u') if ctrl => {
                 if let Overlay::Files { selected, browser } = &mut self.overlay {
-                    if ctrl {
-                        browser.filter.clear();
-                    } else {
-                        browser.filter.pop();
-                    }
+                    browser.filter.clear();
                     browser.error = None;
                     *selected = 0;
+                }
+            }
+            KeyCode::Backspace => {
+                if let Overlay::Files { selected, browser } = &mut self.overlay {
+                    browser.filter.pop();
+                    browser.error = None;
+                    *selected = 0;
+                }
+            }
+            KeyCode::Char(_) if !ctrl && !alt => {
+                if let KeyCode::Char(ch) = key.code {
+                    self.edit_file_filter(&ch.to_string());
                 }
             }
             _ => {}

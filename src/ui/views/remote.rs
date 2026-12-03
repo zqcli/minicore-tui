@@ -213,7 +213,7 @@ fn build_lines(
     let tasks_label = if tasks.is_empty() {
         "none".to_owned()
     } else {
-        let running = tasks.iter().filter(|t| t.is_running()).count();
+        let running = tasks.iter().filter(|t| t.is_running(app)).count();
         format!("{running} running · {} total", tasks.len())
     };
     let host_facts = vec![

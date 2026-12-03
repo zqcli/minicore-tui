@@ -990,3 +990,114 @@ async fn confirm_and_delete_dialogs_return_to_their_parent_list_or_view() {
     assert!(h.app.overlay.is_none());
     h.finish().await;
 }
+
+#[tokio::test]
+async fn case_insensitive_shortcuts_and_audit_fixes() {
+    let mut h = Harness::opened().await;
+
+    // 1. F4 toggles theme globally (both from composer and while an overlay is open).
+    assert_eq!(
+        h.app
+            .on_key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE)),
+        Some(Action::ToggleTheme)
+    );
+    h.press(KeyCode::F(1));
+    assert!(matches!(h.app.overlay, Overlay::Help { .. }));
+    assert_eq!(
+        h.app
+            .on_key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE)),
+        Some(Action::ToggleTheme)
+    );
+    // 2. F1 toggles Help closed when Help is already open.
+    h.press(KeyCode::F(1));
+    assert!(h.app.overlay.is_none());
+
+    // 3. Uppercase Ctrl shortcuts (e.g. Caps Lock) match case-insensitively, while
+    //    Ctrl+P vs Ctrl+Shift+P only uses the explicit SHIFT modifier.
+    assert_eq!(
+        h.app
+            .on_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::CONTROL)),
+        Some(Action::CycleModel { forward: true })
+    );
+    assert_eq!(
+        h.app.on_key(KeyEvent::new(
+            KeyCode::Char('P'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        )),
+        Some(Action::CycleModel { forward: false })
+    );
+
+    let before_tools = h.app.tools_expanded;
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('O'), KeyModifiers::CONTROL));
+    assert_ne!(h.app.tools_expanded, before_tools);
+
+    let before_thinking = h.app.show_reasoning;
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('T'), KeyModifiers::CONTROL));
+    assert_ne!(h.app.show_reasoning, before_thinking);
+
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::CONTROL));
+    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+
+    // 4. Literal uppercase typing in composer stays case-preserving.
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::SHIFT));
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    assert_eq!(h.app.composer.text(), "Hi");
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('U'), KeyModifiers::CONTROL));
+    assert_eq!(h.app.composer.text(), "");
+
+    // 5. Readonly views unify Q/Esc close, J/K scroll, uppercase single-key shortcuts,
+    //    and ignore Ctrl+letter so Ctrl combos never misfire single-key actions.
+    h.app.open_panel(crate::app::Panel::SessionInfo);
+    assert!(matches!(h.app.overlay, Overlay::SessionInfo { .. }));
+    // Ctrl+X must not trigger single-key `x` (ConfirmClose) in /session.
+    assert_eq!(
+        h.app
+            .on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+        None
+    );
+    assert!(matches!(h.app.overlay, Overlay::SessionInfo { .. }));
+    // Uppercase X triggers ConfirmClose; uppercase N cancels back to /session.
+    let close_act = h
+        .app
+        .on_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));
+    assert_eq!(close_act, Some(Action::ConfirmClose));
+    h.app.on_action(Action::ConfirmClose);
+    assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
+    assert!(matches!(h.app.overlay, Overlay::SessionInfo { .. }));
+    // Uppercase Q closes /session.
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+    assert!(h.app.overlay.is_none());
+
+    // Context view: Q closes, Ctrl+Q does not.
+    h.app.open_panel(crate::app::Panel::Context);
+    assert!(matches!(h.app.overlay, Overlay::Context { .. }));
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+    assert!(matches!(h.app.overlay, Overlay::Context { .. }));
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(h.app.overlay.is_none());
+
+    // 6. Ctrl+B (Delegations): Ctrl+T toggles thinking in List focus too.
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::CONTROL));
+    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+    let before = h.app.show_reasoning;
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('T'), KeyModifiers::CONTROL));
+    assert_ne!(h.app.show_reasoning, before);
+    h.press(KeyCode::Esc);
+
+    h.finish().await;
+}

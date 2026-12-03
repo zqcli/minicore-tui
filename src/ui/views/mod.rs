@@ -319,7 +319,22 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
             None,
         ));
     }
+    let status = session.status();
+    let status_text = match session.last_outcome() {
+        Some(outcome) => {
+            let outcome_str = match outcome {
+                minicore_host_protocol::TurnOutcome::Completed => "completed",
+                minicore_host_protocol::TurnOutcome::Failed => "failed",
+                minicore_host_protocol::TurnOutcome::Cancelled => "cancelled",
+            };
+            format!("{} (last turn: {outcome_str})", status.as_str())
+        }
+        None => status.as_str().to_owned(),
+    };
+    let status_style =
+        crate::ui::agent_cards::status_style_for(Some(status), session.last_outcome(), styles);
     let state = vec![
+        ("status", status_text, Some(status_style)),
         (
             "storage",
             super::sheets::storage_label(info.mode).to_owned(),

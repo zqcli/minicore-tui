@@ -1,6 +1,6 @@
 //! Terminal selection changes no Host default or execution owner.
 
-use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session};
+use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session, session::summary_status};
 use minicore_host_protocol::*;
 use std::collections::HashSet;
 
@@ -47,24 +47,14 @@ impl App {
             if residents.contains(&(&row.agent_id, &row.id)) {
                 continue;
             }
-            let status = if row.pending_interactions > 0 {
-                LiveStatus::Approval
-            } else if row.active_turn_id.is_some()
-                || row.owned_work.preparing
-                || row
-                    .owned_work
-                    .compaction
-                    .as_ref()
-                    .is_some_and(|work| !work.state.finished())
-            {
-                LiveStatus::Running
-            } else {
-                LiveStatus::Idle
-            };
-            match status {
-                LiveStatus::Idle => {}
-                LiveStatus::Approval => counts.1 += 1,
-                _ => counts.0 += 1,
+            match summary_status(row) {
+                SessionStatus::WaitingInput => counts.1 += 1,
+                SessionStatus::Running | SessionStatus::Compacting => counts.0 += 1,
+                SessionStatus::Idle
+                | SessionStatus::Paused
+                | SessionStatus::Blocked
+                | SessionStatus::Closing
+                | SessionStatus::Closed => {}
             }
         }
         counts

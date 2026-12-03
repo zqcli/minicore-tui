@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_protocol::{
     DirectoryEntry, DirectoryListRequest, DirectoryListResult, DirectoryMkdirRequest,
     DirectoryMkdirResult, NullablePatch, SessionConfigPatch, WorkspaceRef,
@@ -605,14 +605,15 @@ impl App {
     }
 
     pub(super) fn on_workspace_key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let ctrl = super::keys::is_ctrl(key);
+        let alt = super::keys::is_alt(key);
+        let code = super::keys::ascii_key(key.code);
         let creating = matches!(
             &self.overlay,
             Overlay::Workspace { picker, .. } if picker.creating.is_some()
         );
         if creating {
-            match key.code {
+            match code {
                 KeyCode::Esc => {
                     if let Overlay::Workspace { picker, .. } = &mut self.overlay {
                         picker.creating = None;
@@ -643,15 +644,17 @@ impl App {
                         picker.error = None;
                     }
                 }
-                KeyCode::Char(ch) if !ctrl && !alt => {
-                    self.edit_workspace_filter(&ch.to_string());
+                KeyCode::Char(_) if !ctrl && !alt => {
+                    if let KeyCode::Char(ch) = key.code {
+                        self.edit_workspace_filter(&ch.to_string());
+                    }
                 }
                 _ => {}
             }
             return;
         }
 
-        match key.code {
+        match code {
             KeyCode::Esc => self.overlay = Overlay::None,
             KeyCode::Up => self.overlay_move(-1),
             KeyCode::Down => self.overlay_move(1),
@@ -671,7 +674,7 @@ impl App {
                     *selected = 0;
                 }
             }
-            KeyCode::Char('v' | 'V') if ctrl || alt => self.paste_clipboard(),
+            KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
             KeyCode::Left if !ctrl && !alt => {
                 if let Overlay::Workspace { picker, .. } = &self.overlay
                     && picker.pending.is_none()
@@ -702,7 +705,11 @@ impl App {
                     self.browse_workspace(parent);
                 }
             }
-            KeyCode::Char(ch) if !ctrl && !alt => self.edit_workspace_filter(&ch.to_string()),
+            KeyCode::Char(_) if !ctrl && !alt => {
+                if let KeyCode::Char(ch) = key.code {
+                    self.edit_workspace_filter(&ch.to_string());
+                }
+            }
             _ => {}
         }
     }

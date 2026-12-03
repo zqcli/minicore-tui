@@ -350,12 +350,16 @@ impl App {
         let Overlay::Unconfirmed { mode, .. } = self.overlay else {
             return;
         };
+        let ctrl = super::keys::is_ctrl(key);
+        let plain = super::keys::is_plain(key);
+        let code = super::keys::ascii_key(key.code);
         match mode {
-            ReviewMode::List => match key.code {
+            ReviewMode::List => match code {
                 KeyCode::Esc => self.overlay = Overlay::None,
+                KeyCode::Char('q') if plain => self.overlay = Overlay::None,
                 KeyCode::Up => self.move_local_input(-1),
                 KeyCode::Down | KeyCode::Tab => self.move_local_input(1),
-                KeyCode::Char('e') | KeyCode::Enter => {
+                KeyCode::Enter => {
                     let Some(input) = self
                         .selected_local_input()
                         .filter(|input| input.status != Status::Sending)
@@ -374,7 +378,26 @@ impl App {
                     self.unconfirmed_editor.set_text(&text);
                     self.set_review_mode(ReviewMode::Edit(id));
                 }
-                KeyCode::Char('r') => {
+                KeyCode::Char('e') if plain => {
+                    let Some(input) = self
+                        .selected_local_input()
+                        .filter(|input| input.status != Status::Sending)
+                    else {
+                        return;
+                    };
+                    if input.entry.text().len() > EDIT_BYTES {
+                        self.notice(
+                            NoticeLevel::Error,
+                            "This input is too large for the edit buffer; copy or forget it",
+                        );
+                        return;
+                    }
+                    let id = input.id;
+                    let text = input.entry.text().to_owned();
+                    self.unconfirmed_editor.set_text(&text);
+                    self.set_review_mode(ReviewMode::Edit(id));
+                }
+                KeyCode::Char('r') if plain => {
                     if let Some(input) = self
                         .selected_local_input()
                         .filter(|input| input.status != Status::Sending)
@@ -382,7 +405,7 @@ impl App {
                         self.set_review_mode(ReviewMode::Resend(input.id));
                     }
                 }
-                KeyCode::Char('d') => {
+                KeyCode::Char('d') if plain => {
                     if let Some(input) = self
                         .selected_local_input()
                         .filter(|input| input.status != Status::Sending)
@@ -390,7 +413,7 @@ impl App {
                         self.set_review_mode(ReviewMode::Forget(input.id));
                     }
                 }
-                KeyCode::Char('c') => {
+                KeyCode::Char('c') if plain => {
                     if let Some(input) = self.selected_local_input() {
                         self.copy(input.entry.text().to_owned());
                     }
@@ -407,10 +430,14 @@ impl App {
                     self.set_review_mode(ReviewMode::ResendEdited(id));
                     return;
                 }
-                let added = match key.code {
-                    KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => 1,
-                    KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        ch.len_utf8()
+                let added = match code {
+                    KeyCode::Char('j') if ctrl => 1,
+                    KeyCode::Char(_) if !ctrl => {
+                        if let KeyCode::Char(ch) = key.code {
+                            ch.len_utf8()
+                        } else {
+                            0
+                        }
                     }
                     KeyCode::Enter => 1,
                     _ => 0,
@@ -429,13 +456,20 @@ impl App {
                     );
                     return;
                 }
-                edit_key(&mut self.unconfirmed_editor, key);
+                super::keys::edit_text(&mut self.unconfirmed_editor, key);
             }
-            ReviewMode::Resend(id) | ReviewMode::ResendEdited(id) => match key.code {
-                KeyCode::Char('y') if key.modifiers.is_empty() => {
+            ReviewMode::Resend(id) | ReviewMode::ResendEdited(id) => match code {
+                KeyCode::Char('y') if plain => {
                     self.resend_local_input(matches!(mode, ReviewMode::ResendEdited(_)))
                 }
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {
+                KeyCode::Esc | KeyCode::Enter => {
+                    self.set_review_mode(if matches!(mode, ReviewMode::ResendEdited(_)) {
+                        ReviewMode::Edit(id)
+                    } else {
+                        ReviewMode::List
+                    })
+                }
+                KeyCode::Char('n') if plain => {
                     self.set_review_mode(if matches!(mode, ReviewMode::ResendEdited(_)) {
                         ReviewMode::Edit(id)
                     } else {
@@ -444,8 +478,8 @@ impl App {
                 }
                 _ => {}
             },
-            ReviewMode::Forget(id) => match key.code {
-                KeyCode::Char('y') if key.modifiers.is_empty() => {
+            ReviewMode::Forget(id) => match code {
+                KeyCode::Char('y') if plain => {
                     if let Some(index) = self.local_inputs.iter().position(|input| input.id == id) {
                         self.local_inputs.remove(index);
                     }
@@ -455,9 +489,8 @@ impl App {
                         mode: ReviewMode::List,
                     };
                 }
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {
-                    self.set_review_mode(ReviewMode::List)
-                }
+                KeyCode::Esc | KeyCode::Enter => self.set_review_mode(ReviewMode::List),
+                KeyCode::Char('n') if plain => self.set_review_mode(ReviewMode::List),
                 _ => {}
             },
         }
@@ -467,32 +500,6 @@ impl App {
         if let Overlay::Unconfirmed { selected, .. } = &mut self.overlay {
             *selected = super::picker::step(*selected, delta, self.local_inputs.len());
         }
-    }
-}
-
-fn edit_key(editor: &mut Composer, key: KeyEvent) {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
-    if key.modifiers.contains(KeyModifiers::SHIFT) {
-        let motion: Option<fn(&mut Composer)> = match key.code {
-            KeyCode::Left if ctrl || alt => Some(Composer::move_word_left),
-            KeyCode::Right if ctrl || alt => Some(Composer::move_word_right),
-            KeyCode::Left => Some(Composer::move_left),
-            KeyCode::Right => Some(Composer::move_right),
-            KeyCode::Home => Some(Composer::move_home),
-            KeyCode::End => Some(Composer::move_end),
-            _ => None,
-        };
-        if let Some(motion) = motion {
-            editor.extend_selection(motion);
-            return;
-        }
-    }
-    match key.code {
-        KeyCode::Backspace if ctrl || alt => editor.delete_word_left(),
-        KeyCode::Left if alt => editor.move_word_left(),
-        KeyCode::Right if alt => editor.move_word_right(),
-        _ => super::keys::edit_text(editor, key),
     }
 }
 

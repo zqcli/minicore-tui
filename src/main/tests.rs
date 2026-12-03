@@ -2,7 +2,7 @@ use super::*;
 use minicore_host_core::SessionOwnedWork;
 use minicore_host_protocol::{
     AgentLifecycle, ConfigRevision, HostId, ReasoningPreference, Residency, Scheduling,
-    SessionLifecycle, StorageMode, Timestamp, WorkspaceRef,
+    SessionLifecycle, SessionStatus, StorageMode, Timestamp, WorkspaceRef,
 };
 
 fn session(agent_id: &AgentId, workspace: &Path, activity: i64) -> SessionSummary {
@@ -21,6 +21,8 @@ fn session(agent_id: &AgentId, workspace: &Path, activity: i64) -> SessionSummar
         first_user_preview: None,
         mode: StorageMode::Persistent,
         config_revision: ConfigRevision::default(),
+        status: SessionStatus::Idle,
+        last_outcome: None,
         lifecycle: SessionLifecycle::Open,
         scheduling: Scheduling::Auto,
         pause_reasons: Vec::new(),

@@ -288,10 +288,70 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
-    pub fn status_label(&self) -> String {
+    /// Authoritative unified lifecycle status for this async task item (`None` = released/unloaded).
+    pub fn effective_status(&self, app: &App) -> Option<minicore_host_protocol::SessionStatus> {
         match self {
-            Self::Agent(card) => crate::ui::agent_cards::status(card),
-            Self::StandaloneDelegated { summary, .. } => summary.outcome.clone(),
+            Self::Agent(card) => {
+                if card.history_unavailable {
+                    return None;
+                }
+                if let Some(session) = app.resident.find(&card.key.child) {
+                    return Some(session.status());
+                }
+                if let Some(state) = &card.state {
+                    return Some(super::session::state_status(&state.data));
+                }
+                if let Some(summary) = app.session_summary(&card.key.child) {
+                    return Some(super::session::summary_status(summary));
+                }
+                card.live_status()
+            }
+            Self::StandaloneDelegated { .. } => None,
+        }
+    }
+
+    /// Orthogonal outcome of the most recently settled Turn, if any.
+    pub fn effective_last_outcome(&self, app: &App) -> Option<minicore_host_protocol::TurnOutcome> {
+        match self {
+            Self::Agent(card) => app
+                .resident
+                .find(&card.key.child)
+                .and_then(|s| s.last_outcome())
+                .or_else(|| card.state.as_ref().and_then(|s| s.data.last_outcome))
+                .or_else(|| {
+                    app.session_summary(&card.key.child)
+                        .and_then(|s| s.last_outcome)
+                })
+                .or_else(|| card.outcome()),
+            Self::StandaloneDelegated { summary, .. } => match summary.outcome.as_str() {
+                "completed" => Some(minicore_host_protocol::TurnOutcome::Completed),
+                "failed" => Some(minicore_host_protocol::TurnOutcome::Failed),
+                "cancelled" => Some(minicore_host_protocol::TurnOutcome::Cancelled),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn status_label(&self, app: &App) -> String {
+        match self {
+            Self::Agent(card) => {
+                let state_data = app
+                    .resident
+                    .find(&card.key.child)
+                    .map(|s| &s.state.data)
+                    .or_else(|| card.state.as_ref().map(|s| &s.data));
+                crate::ui::agent_cards::status_with_state(
+                    card,
+                    state_data,
+                    self.effective_status(app),
+                    self.effective_last_outcome(app),
+                )
+            }
+            Self::StandaloneDelegated { summary, .. } => match summary.outcome.as_str() {
+                "failed" => "released · failed".to_owned(),
+                "cancelled" => "released · cancelled".to_owned(),
+                _ => "released".to_owned(),
+            },
         }
     }
 
@@ -401,58 +461,47 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
-    pub fn needs_input(&self) -> bool {
-        match self {
-            Self::Agent(card) => crate::ui::agent_cards::needs_input(card),
-            Self::StandaloneDelegated { .. } => false,
-        }
+    pub fn needs_input(&self, app: &App) -> bool {
+        self.effective_status(app) == Some(minicore_host_protocol::SessionStatus::WaitingInput)
     }
 
-    pub fn is_running(&self) -> bool {
-        match self {
-            Self::Agent(card) => {
-                card.outcome().is_none() && !card.historical && !card.history_unavailable
-            }
-            Self::StandaloneDelegated { .. } => false,
-        }
+    pub fn is_running(&self, app: &App) -> bool {
+        matches!(
+            self.effective_status(app),
+            Some(
+                minicore_host_protocol::SessionStatus::Running
+                    | minicore_host_protocol::SessionStatus::Compacting
+                    | minicore_host_protocol::SessionStatus::Blocked
+            )
+        )
     }
 
-    pub fn is_failed(&self) -> bool {
-        match self {
-            Self::Agent(card) => {
-                card.outcome() == Some(minicore_host_protocol::TurnOutcome::Failed)
-            }
-            Self::StandaloneDelegated { summary, .. } => summary.outcome == "failed",
-        }
+    pub fn is_idle(&self, app: &App) -> bool {
+        self.effective_status(app) == Some(minicore_host_protocol::SessionStatus::Idle)
     }
 
-    pub fn is_completed(&self) -> bool {
-        match self {
-            Self::Agent(card) => {
-                card.outcome() == Some(minicore_host_protocol::TurnOutcome::Completed)
-            }
-            Self::StandaloneDelegated { summary, .. } => summary.outcome == "completed",
-        }
+    pub fn is_closed(&self, app: &App) -> bool {
+        matches!(
+            self.effective_status(app),
+            Some(
+                minicore_host_protocol::SessionStatus::Closing
+                    | minicore_host_protocol::SessionStatus::Closed
+            ) | None
+        )
+    }
+
+    pub fn is_failed(&self, app: &App) -> bool {
+        !self.is_running(app)
+            && !self.needs_input(app)
+            && self.effective_last_outcome(app) == Some(minicore_host_protocol::TurnOutcome::Failed)
     }
 
     pub fn is_paused(&self, app: &App) -> bool {
-        self.pause_label(app).is_some()
+        self.effective_status(app) == Some(minicore_host_protocol::SessionStatus::Paused)
     }
 
     pub fn is_compacting(&self, app: &App) -> bool {
-        let Self::Agent(card) = self else {
-            return false;
-        };
-        if let Some(session) = app.resident.find(&card.key.child) {
-            return session.compacting();
-        }
-        card.state.as_ref().is_some_and(|state| {
-            state
-                .data
-                .compaction
-                .as_ref()
-                .is_some_and(|activity| !activity.state.finished())
-        })
+        self.effective_status(app) == Some(minicore_host_protocol::SessionStatus::Compacting)
     }
 
     pub fn pause_label(&self, app: &App) -> Option<&'static str> {
@@ -514,24 +563,7 @@ impl<'a> AsyncTaskItem<'a> {
     pub fn status_line(&self, app: &App) -> String {
         match self {
             Self::Agent(card) => {
-                let mut detail = crate::ui::agent_cards::status(card);
-                if self.is_compacting(app) && !detail.contains("compacting") {
-                    if detail == "working" || detail == "waiting for child" || detail == "preparing"
-                    {
-                        detail = "compacting".to_owned();
-                    } else {
-                        detail.push_str(" · compacting");
-                    }
-                }
-                if let Some(pause) = self.pause_label(app)
-                    && !detail.contains("paused")
-                {
-                    if detail == "working" || detail == "waiting for child" {
-                        detail = pause.to_owned();
-                    } else {
-                        detail.push_str(&format!(" · {pause}"));
-                    }
-                }
+                let mut detail = self.status_label(app);
                 if let Some((_, turn)) = &card.turn
                     && turn.tool_rounds > 0
                 {
@@ -553,34 +585,46 @@ impl<'a> AsyncTaskItem<'a> {
                 }
                 detail
             }
-            Self::StandaloneDelegated { summary, .. } => {
-                format!("{} · unloaded origin", summary.outcome)
+            Self::StandaloneDelegated { .. } => {
+                format!("{} · unloaded origin", self.status_label(app))
             }
         }
     }
 
-    fn priority(&self) -> u8 {
-        if self.needs_input() {
-            0
-        } else if self.is_running() {
-            1
-        } else if self.is_failed() {
-            2
-        } else {
-            3
+    fn priority(&self, app: &App) -> u8 {
+        match self.effective_status(app) {
+            Some(minicore_host_protocol::SessionStatus::WaitingInput) => 0,
+            Some(
+                minicore_host_protocol::SessionStatus::Running
+                | minicore_host_protocol::SessionStatus::Compacting
+                | minicore_host_protocol::SessionStatus::Blocked,
+            ) => 1,
+            Some(minicore_host_protocol::SessionStatus::Paused) => 2,
+            Some(minicore_host_protocol::SessionStatus::Idle) => {
+                if self.is_failed(app) {
+                    3
+                } else {
+                    4
+                }
+            }
+            Some(
+                minicore_host_protocol::SessionStatus::Closing
+                | minicore_host_protocol::SessionStatus::Closed,
+            )
+            | None => 5,
         }
     }
 
-    pub fn glyph(&self, styles: crate::ui::theme::Styles) -> (&'static str, ratatui::style::Style) {
-        match self {
-            Self::Agent(card) => crate::ui::agent_cards::glyph(card, styles),
-            Self::StandaloneDelegated { summary, .. } => match summary.outcome.as_str() {
-                "completed" => ("✓", styles.success()),
-                "failed" => ("✗", styles.failure()),
-                "cancelled" => ("⊘", styles.meta()),
-                _ => ("○", styles.meta()),
-            },
-        }
+    pub fn glyph(
+        &self,
+        app: &App,
+        styles: crate::ui::theme::Styles,
+    ) -> (&'static str, ratatui::style::Style) {
+        crate::ui::agent_cards::glyph_for(
+            self.effective_status(app),
+            self.effective_last_outcome(app),
+            styles,
+        )
     }
 
     pub fn matches_filter(&self, filter: &str, app: &App) -> bool {
@@ -590,15 +634,43 @@ impl<'a> AsyncTaskItem<'a> {
         }
         let agent = self.agent_name(app).unwrap_or_default();
         let role = self.role_name(app).unwrap_or_default();
-        let mut status = self.status_label();
-        if self.needs_input() {
-            status.push_str(" needs input");
-        } else if self.is_running() {
-            status.push_str(" running");
-        } else if self.is_failed() {
-            status.push_str(" failed");
-        } else if self.is_completed() {
-            status.push_str(" completed done");
+        let mut status = self.status_label(app);
+        match self.effective_status(app) {
+            Some(minicore_host_protocol::SessionStatus::WaitingInput) => {
+                status.push_str(" waiting_input needs input");
+            }
+            Some(minicore_host_protocol::SessionStatus::Running) => {
+                status.push_str(" running");
+            }
+            Some(minicore_host_protocol::SessionStatus::Compacting) => {
+                status.push_str(" compacting running");
+            }
+            Some(minicore_host_protocol::SessionStatus::Blocked) => {
+                status.push_str(" blocked running");
+            }
+            Some(minicore_host_protocol::SessionStatus::Paused) => {
+                status.push_str(" paused");
+            }
+            Some(minicore_host_protocol::SessionStatus::Idle) => {
+                status.push_str(" idle");
+            }
+            Some(minicore_host_protocol::SessionStatus::Closing) => {
+                status.push_str(" closing closed");
+            }
+            Some(minicore_host_protocol::SessionStatus::Closed) => {
+                status.push_str(" closed");
+            }
+            None => {
+                status.push_str(" released closed");
+            }
+        }
+        match self.effective_last_outcome(app) {
+            Some(minicore_host_protocol::TurnOutcome::Failed) => status.push_str(" failed"),
+            Some(minicore_host_protocol::TurnOutcome::Cancelled) => status.push_str(" cancelled"),
+            Some(minicore_host_protocol::TurnOutcome::Completed) => {
+                status.push_str(" completed done");
+            }
+            None => {}
         }
         let (member, task_text, ids) = match self {
             Self::Agent(card) => (
@@ -697,8 +769,9 @@ impl<'a> AsyncTaskItem<'a> {
     }
 }
 
-/// All async tasks for the active conversation, sorted by urgency
-/// (`needs_input` → `running` → `failed` → settled) and newest-first within each group.
+/// All async tasks for the active conversation, aggregated per unique Child Session
+/// (never duplicating a member across multi-round continuations) and sorted by urgency
+/// (`waiting_input` → `running` → `paused` → `idle (failed)` → `idle` → `closed/released`).
 pub fn async_tasks(app: &super::App) -> Vec<AsyncTaskItem<'_>> {
     let Some(session) = app.resident.current() else {
         return Vec::new();
@@ -706,17 +779,29 @@ pub fn async_tasks(app: &super::App) -> Vec<AsyncTaskItem<'_>> {
     let root_addr = session.address();
     let mut seen_sessions = std::collections::HashSet::new();
     let mut items = Vec::new();
-    for block in session.transcript.blocks().iter().rev() {
-        if let crate::transcript::Block::Tool(call) = block
-            && let Some(card) = call.agent_card.as_deref()
-        {
-            seen_sessions.insert(card.key.child.session_id.to_string());
-            items.push(AsyncTaskItem::Agent(card));
-        }
-    }
-    for card in app.agent_cards.cards_for_root(&root_addr, &app.resident) {
-        if seen_sessions.insert(card.key.child.session_id.to_string()) {
-            items.push(AsyncTaskItem::Agent(card));
+    // 1. Collect cards from parent transcript (newest first) + root-scoped observers,
+    //    preferring an actively running delegation card for a given child Session if one exists.
+    let mut all_cards: Vec<&crate::transcript::agent_card::AgentCard> = session
+        .transcript
+        .blocks()
+        .iter()
+        .rev()
+        .filter_map(|block| match block {
+            crate::transcript::Block::Tool(call) => call.agent_card.as_deref(),
+            _ => None,
+        })
+        .collect();
+    all_cards.extend(app.agent_cards.cards_for_root(&root_addr, &app.resident));
+    // Prefer cards with an active delegation first, preserving newest-first order within each tier.
+    for active_pass in [true, false] {
+        for card in &all_cards {
+            let is_active = card.association.completion.is_none();
+            if is_active != active_pass {
+                continue;
+            }
+            if seen_sessions.insert(card.key.child.session_id.to_string()) {
+                items.push(AsyncTaskItem::Agent(card));
+            }
         }
     }
     for block in session.transcript.blocks().iter().rev() {
@@ -734,7 +819,7 @@ pub fn async_tasks(app: &super::App) -> Vec<AsyncTaskItem<'_>> {
             });
         }
     }
-    items.sort_by_key(AsyncTaskItem::priority);
+    items.sort_by_key(|item| item.priority(app));
     items
 }
 
@@ -1035,22 +1120,13 @@ impl App {
     }
 
     /// Whether a top-level Session is currently running or actively awaiting
-    /// user attention (running turn, compacting, pending interaction, or paused).
+    /// user attention (`running`, `waiting_input`, `paused`, `compacting`, `blocked`).
     pub(crate) fn session_is_running(&self, info: &SessionSummary) -> bool {
         let target = session_target(info);
         if let Some(live) = self.resident.find(&target) {
-            return live.state.data.scheduling == minicore_host_protocol::Scheduling::Paused
-                || matches!(
-                    live.live_status(),
-                    super::session::LiveStatus::Running
-                        | super::session::LiveStatus::Compacting
-                        | super::session::LiveStatus::Approval
-                );
+            return live.status().is_active();
         }
-        info.lifecycle == minicore_host_protocol::SessionLifecycle::Open
-            && (info.active_turn_id.is_some()
-                || info.pending_interactions > 0
-                || info.scheduling == minicore_host_protocol::Scheduling::Paused)
+        super::session::summary_status(info).is_active()
     }
 
     pub(crate) fn picker_sessions_scoped(

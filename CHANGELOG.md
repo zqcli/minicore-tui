@@ -1,8 +1,21 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.0` · **Updated**: `2026-12-03`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.0 — 2026-12-03
+
+- **Case-Insensitive Keyboard Shortcuts & Shortcut Consistency**:
+  - Normalized all `Ctrl`/`Alt` and single-key shortcuts case-insensitively (`ascii_key` / `is_plain`) across the main composer, overlays, sheets, views, and confirmations so Caps Lock and Shift no longer break shortcuts, while free-text and filter typing stays case-preserving and `Ctrl+Shift+P` checks only the explicit `Shift` modifier.
+  - Wired global `F4` theme toggle (matching `docs/guide.md`) and made `F1` toggle Help open/closed.
+  - Added `!Ctrl && !Alt` (`is_plain`) guards to all single-key view handlers (`/tree`, `F8`, `/inbox`, `/error`, `/context`, `/session`, `/diff` detail, `/remote`, `/usage`) so `Ctrl` combos never misfire single-key actions, and unified readonly full-screen views (`Error`, `Context`, `SessionInfo`, `Usage`, `Remote`, `Diff` detail) on `q`/`Esc` close, `j`/`k` scroll, `r` refresh, and `c` copy.
+  - Enabled `Ctrl+X` (stop child) and `Ctrl+T` (toggle thinking) in both `Ctrl+B` List and Detail focus, and upgraded shared secondary text editing (`edit_text` in `Ctrl+B` composer, text tool-input prompts, and `F8` editor) with `Alt+←/→`, `Ctrl/Alt+Backspace`, `Alt+D`/`Alt+Delete`, `Shift+Arrows/Home/End` selection, and `Ctrl+V`/`Alt+V` clipboard paste.
+- **Unified Main + Subagent Session Execution Lifecycle (`minicore-host 0.15.0`)**:
+  - Pins `minicore-host 0.15.0` (`fae0e1f`) with authoritative 8-state `SessionStatus` (`idle`, `running`, `waiting_input`, `paused`, `compacting`, `blocked`, `closing`, `closed`) and orthogonal `last_outcome` (`completed`, `failed`, `cancelled`) across both Main Sessions and delegated child Sessions.
+  - Unified `/sessions` (`Ctrl+R`) badges directly on Host's authoritative `SessionStatus` + `last_outcome` (`● needs approval`/`needs input`, `● paused`/`paused (parent)`, `● running`, `● compacting`, `● blocked`, `✗ idle · failed`, `● new`, `○ idle` / `○ unloaded`, `⊘ closing`/`⊘ closed`).
+  - Upgraded `Ctrl+B` (`/tasks`) to aggregate cards per unique Child Session (preventing duplicate rows across multi-round parent continuations), keep receiving live `Session` state updates after settlement/follow-up messages (no longer freezing at `✓ completed`), summarize counts as `needs input · running · paused · idle · closed` with native `s:idle`/`s:closed`/`s:paused`/`s:running`/`s:failed` filters, and add the `/close` child slash command (with `Close Child Session` confirmation).
+  - Updated `/session` detail view to display authoritative `status` (including `(last turn: completed|failed|cancelled)`) alongside `storage`, `lifecycle`, `residency`, and `scheduling`, and aligned inline `AgentCard` and activity-bar counts onto the unified `idle` / `closed` / `released` model.
 
 ## 0.14.12 — 2026-12-03
 

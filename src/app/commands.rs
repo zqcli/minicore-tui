@@ -427,6 +427,11 @@ const TASK_EXTRA_COMMANDS: &[Command<'static>] = &[
         description: "Stop the active turn in this child session",
     },
     Command {
+        name: "close",
+        args: "",
+        description: "Close this child session permanently (history stays readable)",
+    },
+    Command {
         name: "open",
         args: "",
         description: "Open this child session in the full conversation view",

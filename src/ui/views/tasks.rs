@@ -73,13 +73,11 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
     ) = {
         let all = async_tasks(app);
         let matched = matching_async_tasks(app, &all, &filter);
-        let needs_input = all.iter().filter(|item| item.needs_input()).count();
-        let running = all
-            .iter()
-            .filter(|item| item.is_running() && !item.needs_input())
-            .count();
-        let failed = all.iter().filter(|item| item.is_failed()).count();
-        let completed = all.iter().filter(|item| item.is_completed()).count();
+        let needs_input = all.iter().filter(|item| item.needs_input(app)).count();
+        let running = all.iter().filter(|item| item.is_running(app)).count();
+        let paused = all.iter().filter(|item| item.is_paused(app)).count();
+        let idle = all.iter().filter(|item| item.is_idle(app)).count();
+        let closed = all.iter().filter(|item| item.is_closed(app)).count();
 
         let mut summary = Vec::new();
         if !filter.trim().is_empty() {
@@ -91,15 +89,17 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         if running > 0 {
             summary.push(format!("{running} running"));
         }
-        if failed > 0 {
-            summary.push(format!("{failed} failed"));
+        if paused > 0 {
+            summary.push(format!("{paused} paused"));
         }
-        if completed > 0 || summary.is_empty() {
-            summary.push(if all.is_empty() {
-                "0 tasks".to_owned()
-            } else {
-                format!("{completed} completed")
-            });
+        if idle > 0 {
+            summary.push(format!("{idle} idle"));
+        }
+        if closed > 0 {
+            summary.push(format!("{closed} closed"));
+        }
+        if summary.is_empty() {
+            summary.push("0 tasks".to_owned());
         }
         let title = format!("Async Tasks · {}", summary.join(" · "));
 
@@ -119,8 +119,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         let rows: Vec<ListRow> = matched
             .iter()
             .map(|item| {
-                let (glyph, glyph_style) = item.glyph(styles);
-                let elapsed = if item.is_running()
+                let (glyph, glyph_style) = item.glyph(app, styles);
+                let elapsed = if item.is_running(app)
                     && !item.is_paused(app)
                     && let Some((target, false)) = item.open_target()
                     && let Some(session) = app.resident.find(&target)
@@ -137,11 +137,12 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                     elapsed,
                     meta_line: item.meta_line(app, root_ref.as_ref(), &task_names),
                     status_line: item.status_line(app),
-                    needs_input: item.needs_input(),
-                    is_failed: item.is_failed(),
+                    needs_input: item.needs_input(app),
+                    is_failed: item.is_failed(app),
                     is_paused: item.is_paused(app),
                     is_compacting: item.is_compacting(app),
-                    is_completed: item.is_completed(),
+                    is_idle: item.is_idle(app),
+                    is_closed: item.is_closed(app),
                 }
             })
             .collect();
@@ -153,8 +154,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                 .is_some_and(crate::history::HistoryWindow::has_more)
         });
 
-        let header_line =
-            current.map(|item| detail_header(item, root_ref.as_ref(), &task_names, focus, styles));
+        let header_line = current
+            .map(|item| detail_header(app, item, root_ref.as_ref(), &task_names, focus, styles));
         let target_ref = current.and_then(|item| item.open_target());
         let (preview_usage, preview_mode) = match current {
             Some(AsyncTaskItem::Agent(card)) => (
@@ -163,7 +164,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             ),
             _ => (TokenTotals::default(), None),
         };
-        let needs_input_banner = current.is_some_and(|item| item.needs_input());
+        let needs_input_banner = current.is_some_and(|item| item.needs_input(app));
         let selected_agent = current.and_then(|item| item.agent_name(app));
         let selected_agent_short = current
             .and_then(|item| item.agent_short_id())
@@ -652,27 +653,24 @@ fn inbox_fact_line(
 }
 
 fn detail_header(
+    app: &App,
     item: &AsyncTaskItem<'_>,
     root: Option<&minicore_host_protocol::SessionRef>,
     names: &std::collections::HashMap<String, String>,
     focus: TaskFocus,
     styles: Styles,
 ) -> Line<'static> {
-    let (glyph, glyph_style) = item.glyph(styles);
+    let (glyph, glyph_style) = item.glyph(app, styles);
     let focus_badge = match focus {
         TaskFocus::List => "",
         TaskFocus::Detail => " · scrolling",
         TaskFocus::Composer => " · messaging",
     };
-    let status_style = if item.needs_input() {
-        styles.warning()
-    } else if item.is_failed() {
-        styles.failure()
-    } else if item.is_completed() {
-        styles.success()
-    } else {
-        styles.accent()
-    };
+    let status_style = crate::ui::agent_cards::status_style_for(
+        item.effective_status(app),
+        item.effective_last_outcome(app),
+        styles,
+    );
     let mut spans = vec![
         Span::styled(format!("{glyph} "), glyph_style),
         Span::styled(format!("[{}] ", item.kind_label()), styles.meta()),
@@ -687,7 +685,7 @@ fn detail_header(
         spans.push(Span::styled(by, styles.dim()));
     }
     spans.push(Span::styled(" · ", styles.meta()));
-    spans.push(Span::styled(item.status_label(), status_style));
+    spans.push(Span::styled(item.status_label(app), status_style));
     spans.push(Span::styled(focus_badge.to_owned(), styles.accent()));
     Line::from(spans)
 }
@@ -703,7 +701,8 @@ struct ListRow {
     is_failed: bool,
     is_paused: bool,
     is_compacting: bool,
-    is_completed: bool,
+    is_idle: bool,
+    is_closed: bool,
 }
 
 struct ListView<'a> {
@@ -854,9 +853,11 @@ fn render_list(frame: &mut Frame, area: Rect, styles: Styles, list: &ListView<'_
                 styles.failure()
             } else if item.is_compacting {
                 styles.accent()
-            } else if item.is_completed {
+            } else if item.is_closed {
+                styles.faint()
+            } else if item.is_idle {
                 if is_selected {
-                    styles.success()
+                    styles.text()
                 } else {
                     styles.dim()
                 }

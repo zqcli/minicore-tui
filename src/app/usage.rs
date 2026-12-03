@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_core::{
     HistoryRecordData, SessionContextSnapshot, SessionInfo, UsageQueryRequest, UsageQueryResult,
 };
@@ -631,7 +631,9 @@ impl App {
     }
 
     pub(super) fn on_usage_key(&mut self, key: KeyEvent) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = super::keys::is_ctrl(key);
+        let plain = super::keys::is_plain(key);
+        let code = super::keys::ascii_key(key.code);
         let session_targets_len = if matches!(
             &self.overlay,
             Overlay::Usage(u) if u.tab == UsageTab::Session
@@ -640,8 +642,9 @@ impl App {
         } else {
             0
         };
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') if !ctrl => self.close_usage(),
+        match code {
+            KeyCode::Esc => self.close_usage(),
+            KeyCode::Char('q') if plain => self.close_usage(),
             KeyCode::Char('c') if ctrl => self.close_usage(),
             KeyCode::Tab | KeyCode::BackTab if !ctrl => {
                 let next_tab = if let Overlay::Usage(u) = &mut self.overlay {
@@ -658,7 +661,7 @@ impl App {
                     }
                 }
             }
-            KeyCode::Left | KeyCode::Char('[') if !ctrl && session_targets_len > 1 => {
+            KeyCode::Left | KeyCode::Char('[') if plain && session_targets_len > 1 => {
                 if let Overlay::Usage(u) = &mut self.overlay {
                     let cur = u.selected_target.min(session_targets_len - 1);
                     u.selected_target = if cur == 0 {
@@ -670,7 +673,7 @@ impl App {
                 }
                 self.scan_selected_session_target();
             }
-            KeyCode::Right | KeyCode::Char(']') if !ctrl && session_targets_len > 1 => {
+            KeyCode::Right | KeyCode::Char(']') if plain && session_targets_len > 1 => {
                 if let Overlay::Usage(u) = &mut self.overlay {
                     let cur = u.selected_target.min(session_targets_len - 1);
                     u.selected_target = (cur + 1) % session_targets_len;
@@ -678,7 +681,7 @@ impl App {
                 }
                 self.scan_selected_session_target();
             }
-            KeyCode::Left | KeyCode::Right if !ctrl => {
+            KeyCode::Left | KeyCode::Right if plain => {
                 let next_tab = if let Overlay::Usage(u) = &mut self.overlay {
                     u.tab = u.tab.toggle();
                     u.scroll = 0;
@@ -693,7 +696,7 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('a') if !ctrl && session_targets_len > 1 => {
+            KeyCode::Char('a') if plain && session_targets_len > 1 => {
                 let all_idx = session_targets_len - 1;
                 if let Overlay::Usage(u) = &mut self.overlay {
                     u.selected_target = if u.selected_target == all_idx {
@@ -705,7 +708,7 @@ impl App {
                 }
                 self.scan_selected_session_target();
             }
-            KeyCode::Char('0') if !ctrl && session_targets_len > 1 => {
+            KeyCode::Char('0') if plain && session_targets_len > 1 => {
                 if let Overlay::Usage(u) = &mut self.overlay
                     && u.selected_target != 0
                 {
@@ -714,7 +717,7 @@ impl App {
                     self.scan_selected_session_target();
                 }
             }
-            KeyCode::Char(ch @ '1'..='9') if !ctrl && session_targets_len > 1 => {
+            KeyCode::Char(ch @ '1'..='9') if plain && session_targets_len > 1 => {
                 let target_idx = (ch as u8 - b'0') as usize;
                 if target_idx < session_targets_len
                     && let Overlay::Usage(u) = &mut self.overlay
@@ -725,14 +728,14 @@ impl App {
                     self.scan_selected_session_target();
                 }
             }
-            KeyCode::Char('m') if !ctrl => {
+            KeyCode::Char('m') if plain => {
                 if let Overlay::Usage(u) = &mut self.overlay
                     && u.tab == UsageTab::Overall
                 {
                     u.metric = u.metric.next();
                 }
             }
-            KeyCode::Char('t') if !ctrl => {
+            KeyCode::Char('t') if plain => {
                 let changed = if let Overlay::Usage(u) = &mut self.overlay
                     && u.tab == UsageTab::Overall
                 {
@@ -746,7 +749,7 @@ impl App {
                     self.start_overall_usage_scan();
                 }
             }
-            KeyCode::Char(ch @ '1'..='5') if !ctrl => {
+            KeyCode::Char(ch @ '1'..='5') if plain => {
                 let target_range = match ch {
                     '1' => UsageRange::Days7,
                     '2' => UsageRange::Days30,
@@ -771,7 +774,7 @@ impl App {
                     self.start_overall_usage_scan();
                 }
             }
-            KeyCode::Char('k') if !ctrl => {
+            KeyCode::Char('k') if plain => {
                 if let Overlay::Usage(u) = &mut self.overlay
                     && u.tab == UsageTab::Overall
                 {
@@ -779,7 +782,7 @@ impl App {
                     u.selected_session = 0;
                 }
             }
-            KeyCode::Char('d') if !ctrl => {
+            KeyCode::Char('d') if plain => {
                 let changed = if let Overlay::Usage(u) = &mut self.overlay
                     && u.tab == UsageTab::Overall
                 {
@@ -793,7 +796,7 @@ impl App {
                     self.start_overall_usage_scan();
                 }
             }
-            KeyCode::Char('r') if !ctrl => {
+            KeyCode::Char('r') if plain => {
                 let tab = match &self.overlay {
                     Overlay::Usage(u) => Some(u.tab),
                     _ => None,
@@ -805,8 +808,8 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('c') if !ctrl => self.copy_usage_summary(),
-            KeyCode::Enter if !ctrl => self.open_selected_usage_session(),
+            KeyCode::Char('c') if plain => self.copy_usage_summary(),
+            KeyCode::Enter if plain => self.open_selected_usage_session(),
             KeyCode::Up => {
                 let sessions_mode = matches!(
                     &self.overlay,

@@ -114,18 +114,26 @@ impl App {
             self.on_workspace_key(key);
             return None;
         }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = super::is_ctrl(key);
+        let plain = super::is_plain(key);
+        let code = super::ascii_key(key.code);
         // Typing in help narrows it, like every other list that can be searched.
         if let Overlay::Help { scroll, filter } = &mut self.overlay {
-            match key.code {
+            match code {
+                KeyCode::F(1) if plain => {
+                    self.overlay = Overlay::None;
+                    return None;
+                }
                 KeyCode::Char('u') if ctrl => {
                     filter.clear();
                     *scroll = 0;
                     return None;
                 }
-                KeyCode::Char(ch) if !ctrl => {
-                    filter.push(ch);
-                    *scroll = 0;
+                KeyCode::Char(_) if plain => {
+                    if let KeyCode::Char(ch) = key.code {
+                        filter.push(ch);
+                        *scroll = 0;
+                    }
                     return None;
                 }
                 KeyCode::Backspace if !filter.is_empty() => {
@@ -137,8 +145,8 @@ impl App {
             }
         }
         if matches!(self.overlay, Overlay::Confirm { .. }) {
-            match key.code {
-                KeyCode::Char('y') if key.modifiers.is_empty() => {
+            match code {
+                KeyCode::Char('y') if plain => {
                     if let Overlay::Confirm {
                         action, return_to, ..
                     } = std::mem::replace(&mut self.overlay, Overlay::None)
@@ -147,7 +155,14 @@ impl App {
                         return Some(action);
                     }
                 }
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {
+                KeyCode::Esc | KeyCode::Enter => {
+                    if let Overlay::Confirm { return_to, .. } =
+                        std::mem::replace(&mut self.overlay, Overlay::None)
+                    {
+                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
+                    }
+                }
+                KeyCode::Char('n') if plain => {
                     if let Overlay::Confirm { return_to, .. } =
                         std::mem::replace(&mut self.overlay, Overlay::None)
                     {
@@ -159,8 +174,8 @@ impl App {
             return None;
         }
         if matches!(self.overlay, Overlay::AgentDelete { .. }) {
-            match key.code {
-                KeyCode::Char('y') if key.modifiers.is_empty() => {
+            match code {
+                KeyCode::Char('y') if plain => {
                     if let Overlay::AgentDelete {
                         agent_id,
                         sessions,
@@ -175,7 +190,14 @@ impl App {
                         });
                     }
                 }
-                KeyCode::Esc | KeyCode::Char('n') => {
+                KeyCode::Esc => {
+                    if let Overlay::AgentDelete { return_to, .. } =
+                        std::mem::replace(&mut self.overlay, Overlay::None)
+                    {
+                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
+                    }
+                }
+                KeyCode::Char('n') if plain => {
                     if let Overlay::AgentDelete { return_to, .. } =
                         std::mem::replace(&mut self.overlay, Overlay::None)
                     {
@@ -235,17 +257,21 @@ impl App {
         if matches!(self.overlay, Overlay::Remote { .. }) {
             return self.on_remote_key(key, ctrl, page);
         }
-        match key.code {
+        match code {
             KeyCode::Esc => self.overlay = Overlay::None,
+            KeyCode::Char('q') if plain && scrolling => self.overlay = Overlay::None,
+            KeyCode::Char('k') if plain && scrolling => self.scroll_view(-3),
+            KeyCode::Char('j') if plain && scrolling => self.scroll_view(3),
             KeyCode::PageUp if scrolling => self.scroll_view(-page),
             KeyCode::PageDown if scrolling => self.scroll_view(page),
             KeyCode::Home if scrolling => self.scroll_view(isize::MIN),
             KeyCode::End if scrolling => self.scroll_view(isize::MAX),
             KeyCode::Char('c')
-                if matches!(
-                    self.overlay,
-                    Overlay::Error { .. } | Overlay::Context { .. }
-                ) =>
+                if plain
+                    && matches!(
+                        self.overlay,
+                        Overlay::Error { .. } | Overlay::Context { .. }
+                    ) =>
             {
                 self.copy_view();
             }
@@ -298,11 +324,11 @@ impl App {
             KeyCode::Backspace => self.overlay_filter_push(None),
             KeyCode::Char('d') if ctrl => self.delete_confirm(),
             KeyCode::Char('n') if ctrl => self.start_rename(),
-            KeyCode::Char('c') if matches!(self.overlay, Overlay::SessionInfo { .. }) => {
+            KeyCode::Char('c') if plain && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
                 self.copy_session_id();
             }
             KeyCode::Char('r')
-                if !ctrl
+                if plain
                     && matches!(
                         self.overlay,
                         Overlay::Error { .. } | Overlay::SessionInfo { .. }
@@ -310,19 +336,23 @@ impl App {
             {
                 return Some(Action::RetryRecovery);
             }
-            KeyCode::Char('l') if !ctrl && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
+            KeyCode::Char('l') if plain && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
                 return Some(Action::Load);
             }
-            KeyCode::Char('u') if !ctrl && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
+            KeyCode::Char('u') if plain && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
                 return Some(Action::Unload);
             }
-            KeyCode::Char('x') if !ctrl && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
+            KeyCode::Char('x') if plain && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
                 return Some(Action::ConfirmClose);
             }
-            KeyCode::Char('r') if matches!(self.overlay, Overlay::Context { .. }) => {
+            KeyCode::Char('r') if plain && matches!(self.overlay, Overlay::Context { .. }) => {
                 self.refresh_context();
             }
-            KeyCode::Char(character) if !ctrl => self.overlay_filter_push(Some(character)),
+            KeyCode::Char(_) if !ctrl => {
+                if let KeyCode::Char(character) = key.code {
+                    self.overlay_filter_push(Some(character));
+                }
+            }
             _ => {}
         }
         None
@@ -483,26 +513,28 @@ impl App {
             return;
         }
         let focus = diff.focus;
+        let code = super::ascii_key(key.code);
+        let plain = super::is_plain(key);
         match focus {
-            PaneFocus::Detail => match key.code {
-                KeyCode::Esc | KeyCode::Left if !ctrl => {
+            PaneFocus::Detail => match code {
+                KeyCode::Esc | KeyCode::Left | KeyCode::Char('q') if plain => {
                     if let Overlay::Diff(diff) = &mut self.overlay {
                         diff.focus = PaneFocus::List;
                         diff.detail_open = false;
                     }
                 }
-                KeyCode::Up | KeyCode::Char('k') if !ctrl => self.scroll_view(-3),
-                KeyCode::Down | KeyCode::Char('j') if !ctrl => self.scroll_view(3),
+                KeyCode::Up | KeyCode::Char('k') if plain => self.scroll_view(-3),
+                KeyCode::Down | KeyCode::Char('j') if plain => self.scroll_view(3),
                 KeyCode::PageUp => self.scroll_view(-page),
                 KeyCode::PageDown => self.scroll_view(page),
                 KeyCode::Home => self.scroll_view(isize::MIN),
                 KeyCode::End => self.scroll_view(isize::MAX),
-                KeyCode::Char('r') => self.refresh_diff(),
-                KeyCode::Char('c') if !ctrl => self.copy_view(),
+                KeyCode::Char('r') if plain => self.refresh_diff(),
+                KeyCode::Char('c') if plain => self.copy_view(),
                 KeyCode::Char('y') if ctrl => self.copy_view(),
                 _ => {}
             },
-            PaneFocus::List => match key.code {
+            PaneFocus::List => match code {
                 KeyCode::Esc => {
                     let narrow = self.layout.viewport.width < MIN_SPLIT_WIDTH;
                     if let Overlay::Diff(diff) = &mut self.overlay
@@ -549,8 +581,10 @@ impl App {
                         self.load_selected_diff();
                     }
                 }
-                KeyCode::Char(ch) if !ctrl => {
-                    if let Overlay::Diff(diff) = &mut self.overlay {
+                KeyCode::Char(_) if !ctrl => {
+                    if let KeyCode::Char(ch) = key.code
+                        && let Overlay::Diff(diff) = &mut self.overlay
+                    {
                         diff.filter.push(ch);
                         diff.refresh_visible();
                         diff.select(0);
@@ -643,11 +677,13 @@ impl App {
         if focus != TaskFocus::Composer {
             self.sync_inspector_selection();
         }
+        let code = super::ascii_key(key.code);
+        let plain = super::is_plain(key);
         match focus {
             TaskFocus::Composer => {
                 if self.task_palette_open() {
                     let count = self.task_palette_rows().len();
-                    match key.code {
+                    match code {
                         KeyCode::Up if !ctrl && count > 0 => {
                             self.task_inspector.slash_selected =
                                 picker::step(self.task_inspector.slash_selected, -1, count);
@@ -687,7 +723,7 @@ impl App {
                         _ => {}
                     }
                 }
-                match key.code {
+                match code {
                     KeyCode::Enter if alt || ctrl => self.submit_inspector_composer(true),
                     KeyCode::Char('j') if alt && ctrl => self.submit_inspector_composer(true),
                     KeyCode::Enter if shift => {
@@ -711,8 +747,13 @@ impl App {
                     }
                     KeyCode::PageUp => self.inspector_scroll_by(-page),
                     KeyCode::PageDown => self.inspector_scroll_by(page),
+                    KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
                     KeyCode::Char('o') if ctrl => {
                         self.tools_expanded = !self.tools_expanded;
+                        self.inspector_pin_view();
+                    }
+                    KeyCode::Char('t') if ctrl => {
+                        self.show_reasoning = !self.show_reasoning;
                         self.inspector_pin_view();
                     }
                     _ => {
@@ -723,8 +764,8 @@ impl App {
                     }
                 }
             }
-            TaskFocus::Detail => match key.code {
-                KeyCode::Esc | KeyCode::Left if !ctrl => {
+            TaskFocus::Detail => match code {
+                KeyCode::Esc | KeyCode::Left if plain => {
                     if let Overlay::Delegations {
                         focus, detail_open, ..
                     } = &mut self.overlay
@@ -733,14 +774,18 @@ impl App {
                         *detail_open = false;
                     }
                 }
-                KeyCode::Up | KeyCode::Char('k') if !ctrl => self.inspector_scroll_by(-3),
-                KeyCode::Down | KeyCode::Char('j') if !ctrl => self.inspector_scroll_by(3),
+                KeyCode::Up | KeyCode::Char('k') if plain => self.inspector_scroll_by(-3),
+                KeyCode::Down | KeyCode::Char('j') if plain => self.inspector_scroll_by(3),
                 KeyCode::PageUp => self.inspector_scroll_by(-page),
                 KeyCode::PageDown => self.inspector_scroll_by(page),
                 KeyCode::Home => self.inspector_jump_to_top(),
                 KeyCode::End => self.inspector_scroll_by(isize::MAX),
                 KeyCode::Char('o') if ctrl => {
                     self.tools_expanded = !self.tools_expanded;
+                    self.inspector_pin_view();
+                }
+                KeyCode::Char('t') if ctrl => {
+                    self.show_reasoning = !self.show_reasoning;
                     self.inspector_pin_view();
                 }
                 KeyCode::Enter | KeyCode::Tab if !ctrl => {
@@ -761,7 +806,7 @@ impl App {
                 KeyCode::Char('g') if ctrl => self.goto_selected_delegation(),
                 _ => {}
             },
-            TaskFocus::List => match key.code {
+            TaskFocus::List => match code {
                 KeyCode::Esc => {
                     let narrow =
                         self.layout.viewport.width < crate::ui::views::tasks::MIN_SPLIT_WIDTH;
@@ -831,12 +876,25 @@ impl App {
                     self.tools_expanded = !self.tools_expanded;
                     self.inspector_pin_view();
                 }
+                KeyCode::Char('t') if ctrl => {
+                    self.show_reasoning = !self.show_reasoning;
+                    self.inspector_pin_view();
+                }
+                KeyCode::Char('x') if ctrl => {
+                    if let Some(epoch) = self.inspected_session().map(|session| session.epoch) {
+                        self.interrupt_session(epoch);
+                    }
+                }
                 KeyCode::Char('i') if ctrl => self.open_inbox_for_selected_task(),
                 KeyCode::Char('e') if ctrl => self.open_selected_delegation(),
                 KeyCode::Char('y') if ctrl => self.copy_selected_delegation(),
                 KeyCode::Char('g') if ctrl => self.goto_selected_delegation(),
                 KeyCode::Backspace => self.overlay_filter_push(None),
-                KeyCode::Char(ch) if !ctrl => self.overlay_filter_push(Some(ch)),
+                KeyCode::Char(_) if !ctrl => {
+                    if let KeyCode::Char(ch) = key.code {
+                        self.overlay_filter_push(Some(ch));
+                    }
+                }
                 _ => {}
             },
         }
@@ -883,7 +941,9 @@ impl App {
 
     fn on_inbox_key(&mut self, key: KeyEvent) {
         use crate::app::inbox;
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = super::is_ctrl(key);
+        let plain = super::is_plain(key);
+        let code = super::ascii_key(key.code);
         let Overlay::Inbox {
             tab,
             target_scope,
@@ -904,14 +964,19 @@ impl App {
         let pending_confirm = confirm_delete.clone();
 
         if let Some(entry_key) = pending_confirm {
-            match key.code {
-                KeyCode::Char('y') if !ctrl => {
+            match code {
+                KeyCode::Char('y') if plain => {
                     if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
                         *confirm_delete = None;
                     }
                     self.remove_inbox_item(entry_key.target, entry_key.message_id, None);
                 }
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') => {
+                KeyCode::Esc | KeyCode::Enter => {
+                    if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
+                        *confirm_delete = None;
+                    }
+                }
+                KeyCode::Char('n') if plain => {
                     if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
                         *confirm_delete = None;
                     }
@@ -922,7 +987,7 @@ impl App {
         }
 
         if filtering {
-            match key.code {
+            match code {
                 KeyCode::Esc | KeyCode::Enter => {
                     if let Overlay::Inbox { filtering, .. } = &mut self.overlay {
                         *filtering = false;
@@ -951,10 +1016,11 @@ impl App {
                 }
                 KeyCode::Up => self.overlay_move(-1),
                 KeyCode::Down => self.overlay_move(1),
-                KeyCode::Char(ch) if !ctrl => {
-                    if let Overlay::Inbox {
-                        filter, selected, ..
-                    } = &mut self.overlay
+                KeyCode::Char(_) if !ctrl => {
+                    if let KeyCode::Char(ch) = key.code
+                        && let Overlay::Inbox {
+                            filter, selected, ..
+                        } = &mut self.overlay
                     {
                         filter.push(ch);
                         *selected = 0;
@@ -972,8 +1038,15 @@ impl App {
             shown.get(idx).copied().cloned()
         };
 
-        match key.code {
+        match code {
             KeyCode::Esc => {
+                if let Overlay::Inbox { return_to, .. } =
+                    std::mem::replace(&mut self.overlay, Overlay::None)
+                {
+                    self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
+                }
+            }
+            KeyCode::Char('q') if plain => {
                 if let Overlay::Inbox { return_to, .. } =
                     std::mem::replace(&mut self.overlay, Overlay::None)
                 {
@@ -982,7 +1055,7 @@ impl App {
             }
             KeyCode::Tab => self.cycle_inbox_tab(true),
             KeyCode::BackTab => self.cycle_inbox_tab(false),
-            KeyCode::Char('/') if !ctrl => {
+            KeyCode::Char('/') if plain => {
                 if let Overlay::Inbox { filtering, .. } = &mut self.overlay {
                     *filtering = true;
                 }
@@ -996,11 +1069,11 @@ impl App {
                     *selected = 0;
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') if !ctrl => self.overlay_move(-1),
-            KeyCode::Down | KeyCode::Char('j') if !ctrl => self.overlay_move(1),
+            KeyCode::Up | KeyCode::Char('k') if plain => self.overlay_move(-1),
+            KeyCode::Down | KeyCode::Char('j') if plain => self.overlay_move(1),
             KeyCode::PageUp => self.overlay_move(-10),
             KeyCode::PageDown => self.overlay_move(10),
-            KeyCode::Char('e') => {
+            KeyCode::Char('e') if plain => {
                 if let Some(item) = current_item {
                     if matches!(item.record.source, MessageSource::Agent { .. }) {
                         self.notice(
@@ -1017,14 +1090,14 @@ impl App {
                     self.remove_inbox_item(item.target, item.record.input.message_id, Some(edit));
                 }
             }
-            KeyCode::Char('d') => {
+            KeyCode::Char('d') if plain => {
                 if let Some(item) = current_item
                     && let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay
                 {
                     *confirm_delete = Some(item.key());
                 }
             }
-            KeyCode::Char('c') if !ctrl => {
+            KeyCode::Char('c') if plain => {
                 if let Some(item) = current_item {
                     self.copy(item.record.input.text);
                 }
@@ -1232,28 +1305,29 @@ impl App {
         }
     }
 
-    fn on_remote_key(&mut self, key: KeyEvent, ctrl: bool, page: isize) -> Option<Action> {
-        match key.code {
+    fn on_remote_key(&mut self, key: KeyEvent, _ctrl: bool, page: isize) -> Option<Action> {
+        let plain = super::is_plain(key);
+        match super::ascii_key(key.code) {
             KeyCode::Esc => return Some(Action::RemoteStop),
-            KeyCode::Char('q') if !ctrl => return Some(Action::RemoteStop),
-            KeyCode::Char('c') if !ctrl => {
+            KeyCode::Char('q') if plain => return Some(Action::RemoteStop),
+            KeyCode::Char('c') if plain => {
                 if let Some(key_text) = self.remote.as_ref().map(|r| r.access_key.clone()) {
                     self.copy_with_label(key_text, "Access key copied");
                 }
             }
-            KeyCode::Char('u') if !ctrl => {
+            KeyCode::Char('u') if plain => {
                 if let Some(url) = self.remote.as_ref().map(|r| r.display_url.clone()) {
                     self.copy_with_label(url, "Address copied");
                 }
             }
-            KeyCode::Char('s') if !ctrl => {
+            KeyCode::Char('s') if plain => {
                 if let Overlay::Remote { show_key, .. } = &mut self.overlay {
                     *show_key = !*show_key;
                 }
             }
-            KeyCode::Char('r') if !ctrl => return Some(Action::RemoteRotateKey),
-            KeyCode::Up | KeyCode::Char('k') if !ctrl => self.scroll_view(-1),
-            KeyCode::Down | KeyCode::Char('j') if !ctrl => self.scroll_view(1),
+            KeyCode::Char('r') if plain => return Some(Action::RemoteRotateKey),
+            KeyCode::Up | KeyCode::Char('k') if plain => self.scroll_view(-1),
+            KeyCode::Down | KeyCode::Char('j') if plain => self.scroll_view(1),
             KeyCode::PageUp => self.scroll_view(-page),
             KeyCode::PageDown => self.scroll_view(page),
             KeyCode::Home => self.scroll_view(isize::MIN),

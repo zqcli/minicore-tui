@@ -1944,4 +1944,45 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
         compacting_screen.contains("compacting"),
         "expected `compacting` in Tasks list:\n{compacting_screen}"
     );
+
+    // 8. Clear synthetic compaction: settled open child reports unified `idle`
+    //    (sendable), main session reports `Idle` + `last_outcome: Some(Completed)`,
+    //    and `/close` in Ctrl+B confirms via `Y` and transitions child to `closed` (read-only).
+    if let Some(child_session) = h.app.resident.find_mut(&child_ref) {
+        child_session.state.data.compaction = None;
+    }
+    let main_session = h.app.resident.current().unwrap();
+    assert_eq!(
+        main_session.status(),
+        minicore_host_protocol::SessionStatus::Idle
+    );
+    assert_eq!(main_session.last_outcome(), Some(TurnOutcome::Completed));
+    assert!(h.app.inspected_can_send());
+    let idle_screen = h.render_text(124, 26);
+    assert!(
+        idle_screen.contains("idle"),
+        "expected unified `idle` status in Tasks list:\n{idle_screen}"
+    );
+
+    h.app.task_inspector.composer.set_text("/close");
+    h.app.submit_inspector_composer(false);
+    assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
+    let confirm_act = h
+        .app
+        .on_key(KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT))
+        .expect("uppercase Y confirms child close");
+    h.app.on_action(confirm_act);
+    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+    h.until(|app| {
+        app.resident
+            .find(&child_ref)
+            .is_some_and(|s| s.status() == minicore_host_protocol::SessionStatus::Closed)
+    })
+    .await;
+    assert!(!h.app.inspected_can_send());
+    let closed_screen = h.render_text(124, 26);
+    assert!(
+        closed_screen.contains("closed"),
+        "expected `closed` status in Tasks list:\n{closed_screen}"
+    );
 }

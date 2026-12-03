@@ -1,7 +1,9 @@
 //! Dispatch cards and fallback task summaries; child transcripts use the shared viewport.
 
-use minicore_host_core::InteractionRequestData;
-use minicore_host_protocol::{PauseReason, Scheduling, TurnOutcome, TurnPhase, TurnState};
+use minicore_host_core::{InteractionRequestData, SessionStateData};
+use minicore_host_protocol::{
+    PauseReason, Scheduling, SessionStatus, TurnOutcome, TurnPhase, TurnState,
+};
 use ratatui::text::{Line, Span};
 
 use super::{
@@ -339,28 +341,56 @@ fn facts(card: &AgentCard) -> String {
 }
 
 pub(crate) fn glyph(card: &AgentCard, styles: Styles) -> (&'static str, ratatui::style::Style) {
-    match card.outcome() {
-        Some(TurnOutcome::Completed) => ("✓", styles.success()),
-        Some(TurnOutcome::Failed) => ("✗", styles.failure()),
-        Some(TurnOutcome::Cancelled) => ("⊘", styles.meta()),
-        None if needs_input(card) => ("●", styles.warning()),
-        None if card.history_unavailable || card.historical => ("○", styles.meta()),
-        None => ("●", styles.accent()),
+    glyph_for(card.live_status(), card.last_outcome(), styles)
+}
+
+pub(crate) fn glyph_for(
+    status: Option<SessionStatus>,
+    last_outcome: Option<TurnOutcome>,
+    styles: Styles,
+) -> (&'static str, ratatui::style::Style) {
+    match status {
+        None => ("○", styles.faint()),
+        Some(SessionStatus::Closing | SessionStatus::Closed) => ("⊘", styles.faint()),
+        Some(SessionStatus::Blocked) => ("●", styles.failure()),
+        Some(SessionStatus::WaitingInput | SessionStatus::Paused) => ("●", styles.warning()),
+        Some(SessionStatus::Compacting | SessionStatus::Running) => ("●", styles.accent()),
+        Some(SessionStatus::Idle) => match last_outcome {
+            Some(TurnOutcome::Failed) => ("✗", styles.failure()),
+            Some(TurnOutcome::Cancelled) => ("⊘", styles.meta()),
+            Some(TurnOutcome::Completed) | None => ("○", styles.dim()),
+        },
     }
 }
 
 fn state_style(card: &AgentCard, styles: Styles) -> ratatui::style::Style {
-    match card.outcome() {
-        Some(TurnOutcome::Failed) => styles.failure(),
-        None if needs_input(card) => styles.warning(),
-        _ => styles.meta(),
+    status_style_for(card.live_status(), card.last_outcome(), styles)
+}
+
+pub(crate) fn status_style_for(
+    status: Option<SessionStatus>,
+    last_outcome: Option<TurnOutcome>,
+    styles: Styles,
+) -> ratatui::style::Style {
+    match status {
+        None | Some(SessionStatus::Closing | SessionStatus::Closed) => styles.faint(),
+        Some(SessionStatus::Blocked) => styles.failure(),
+        Some(SessionStatus::WaitingInput | SessionStatus::Paused) => styles.warning(),
+        Some(SessionStatus::Compacting | SessionStatus::Running) => styles.accent(),
+        Some(SessionStatus::Idle) => match last_outcome {
+            Some(TurnOutcome::Failed) => styles.failure(),
+            Some(TurnOutcome::Cancelled) => styles.meta(),
+            Some(TurnOutcome::Completed) | None => styles.dim(),
+        },
     }
 }
 
 pub(crate) fn needs_input(card: &AgentCard) -> bool {
-    card.state
-        .as_ref()
-        .is_some_and(|state| !state.data.pending_interactions.is_empty())
+    card.live_status() == Some(SessionStatus::WaitingInput)
+        || card
+            .state
+            .as_ref()
+            .is_some_and(|state| !state.data.pending_interactions.is_empty())
 }
 
 /// Delivered result and actual fault when no child transcript is available.
@@ -443,21 +473,66 @@ fn short(id: &str) -> String {
 }
 
 pub(crate) fn status(card: &AgentCard) -> String {
-    if let Some(outcome) = card.outcome() {
-        return match outcome {
-            TurnOutcome::Completed => "completed",
-            TurnOutcome::Failed => "failed",
-            TurnOutcome::Cancelled => "cancelled",
-        }
-        .into();
-    }
+    status_with_state(
+        card,
+        card.state.as_ref().map(|s| &s.data),
+        card.live_status(),
+        card.last_outcome(),
+    )
+}
+
+pub(crate) fn status_with_state(
+    card: &AgentCard,
+    state_data: Option<&SessionStateData>,
+    effective: Option<SessionStatus>,
+    last_outcome: Option<TurnOutcome>,
+) -> String {
     if card.history_unavailable {
-        return "history unavailable".into();
+        return "released".into();
     }
-    if card.historical {
-        return "historical · completion unavailable".into();
+    match effective {
+        None => {
+            if card.historical {
+                return "historical · completion unavailable".into();
+            }
+            return "released".into();
+        }
+        Some(SessionStatus::Closed) => return "closed".into(),
+        Some(SessionStatus::Closing) => return "closing".into(),
+        Some(SessionStatus::Blocked) => return "blocked · open child Session".into(),
+        Some(SessionStatus::WaitingInput) => {
+            if let Some(pending) = state_data.and_then(|d| d.pending_interactions.first()) {
+                return match pending.request {
+                    InteractionRequestData::Approval { .. } => "approval required",
+                    InteractionRequestData::ToolInput { .. } => "input required",
+                }
+                .into();
+            }
+            return "input required".into();
+        }
+        Some(SessionStatus::Paused) => {
+            if let Some(data) = state_data
+                && data.scheduling == Scheduling::Paused
+                && data.pause_reasons.contains(&PauseReason::ParentPaused)
+                && !data.pause_reasons.contains(&PauseReason::Explicit)
+            {
+                return "paused (parent)".into();
+            }
+            return "paused".into();
+        }
+        Some(SessionStatus::Compacting) => return "compacting".into(),
+        Some(SessionStatus::Idle) => {
+            return match last_outcome {
+                Some(TurnOutcome::Failed) => "idle · failed",
+                Some(TurnOutcome::Cancelled) => "idle · cancelled",
+                Some(TurnOutcome::Completed) | None => "idle",
+            }
+            .into();
+        }
+        Some(SessionStatus::Running) => {}
     }
-    if card.state.is_none() {
+
+    if state_data.is_none() {
         return if card.observation_error.is_some() {
             "status unavailable"
         } else {
@@ -465,41 +540,8 @@ pub(crate) fn status(card: &AgentCard) -> String {
         }
         .into();
     }
-    if let Some(state) = &card.state {
-        if let Some(pending) = state.data.pending_interactions.first() {
-            return match pending.request {
-                InteractionRequestData::Approval { .. } => "approval required",
-                InteractionRequestData::ToolInput { .. } => "input required",
-            }
-            .into();
-        }
-        if state.data.scheduling == Scheduling::Paused {
-            return if state
-                .data
-                .pause_reasons
-                .contains(&PauseReason::ParentPaused)
-                && !state.data.pause_reasons.contains(&PauseReason::Explicit)
-            {
-                "paused (parent)"
-            } else {
-                "paused"
-            }
-            .into();
-        }
-        if state
-            .data
-            .compaction
-            .as_ref()
-            .is_some_and(|activity| !activity.state.finished())
-        {
-            return "compacting".into();
-        }
-        if state.data.preparing {
-            return "preparing".into();
-        }
-        if state.data.block_reason.is_some() {
-            return "blocked · open child Session".into();
-        }
+    if state_data.is_some_and(|data| data.preparing) {
+        return "preparing".into();
     }
     if let Some((_, turn)) = &card.turn {
         if turn.model_retry.is_some() {
@@ -518,11 +560,7 @@ pub(crate) fn status(card: &AgentCard) -> String {
             .into();
         }
     }
-    if card
-        .state
-        .as_ref()
-        .is_some_and(|state| state.data.active_turn_id.is_some())
-    {
+    if state_data.is_some_and(|data| data.active_turn_id.is_some()) {
         "working"
     } else {
         "waiting for child"
@@ -608,7 +646,7 @@ mod tests {
         );
         let card = call.agent_card.as_mut().unwrap();
         card.history_unavailable = true;
-        assert_eq!(status(card), "history unavailable");
+        assert_eq!(status(card), "released");
         let rows = detail_lines(card, styles(), 80);
         assert!(
             rows.iter()

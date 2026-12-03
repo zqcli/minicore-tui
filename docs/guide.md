@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.0` · **Updated**: `2026-12-03`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -163,7 +163,10 @@ queues a follow-up (`↳ next turn`).
 
 ## Composer & editing shortcuts
 
-`F1` opens the categorized in-app key & command reference with live filtering.
+All keyboard shortcuts match ASCII letters case-insensitively (so Caps Lock
+never disables shortcuts), while typing in editors and filters preserves case.
+`F1` toggles the categorized in-app key & command reference with live
+filtering, and `F4` toggles the dark/light theme from any view.
 
 | Key | Action |
 |---|---|
@@ -225,8 +228,9 @@ queues a follow-up (`↳ next turn`).
 - **Read-only full-screen views** (`/usage`, `/diff`, `F1` Help, `/context`,
   `/session`, `/remote`, `/error`): expand across the full height above the
   footer (hiding the inactive composer), sharing the `← Title` top bar, subtle
-  divider rule, tracked scrollbar, uppercase section headers and bottom key
-  hints (`Esc` returns with transcript scroll intact).
+  divider rule, tracked scrollbar, uppercase section headers, unified `q`/`Esc`
+  close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, `c` copy, and bottom key hints
+  (`Esc` returns with transcript scroll intact).
 - **Conversation tree sheet (`/tree`, `/fork`, `/duplicate pick`)**: opens as a
   non-fullscreen adaptive bottom sheet (like `/sessions`, keeping the live
   transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
@@ -247,12 +251,17 @@ queues a follow-up (`↳ next turn`).
   refreshes, `Ctrl+Y`/`c` copies. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
 - **Interactive `Ctrl+B` / `/tasks` workspace**: searchable two-pane split
-  (`≥96` cols; adaptive `38..=46` left pane with 3-line cards showing full task
-  name + elapsed time, `Agent/Role · #short_id · source`, and live status
-  including `paused (parent)` / `compacting` · tool rounds · inbox badges) or toggleable list ↔
-  child conversation (`<96` cols), ordered by urgency (`needs input` → `running`
-  → `failed` → completed), with multi-word AND and `agent:`/`a:`, `role:`/`r:`,
-  `status:`/`s:` prefix filters. Press `Ctrl+I` (or click the Detail `Inbox` row)
+  (`≥96` cols; adaptive `38..=46` left pane with 3-line cards aggregated per
+  unique Child Session showing full task name + elapsed time, `Agent/Role · #short_id · source`,
+  and live authoritative status — `working`, `paused (parent)`, `compacting`,
+  `idle`, `idle · failed`, `closed`, `released` · tool rounds · inbox badges)
+  or toggleable list ↔ child conversation (`<96` cols), ordered by urgency
+  (`needs input` → `running` → `paused` → `idle (failed)` → `idle` → `closed`),
+  with multi-word AND and `agent:`/`a:`, `role:`/`r:`, `status:`/`s:` prefix
+  filters (`idle`, `running`, `paused`, `waiting_input`, `closed`, `failed`),
+  `Ctrl+X` (stop child) and `Ctrl+T` (toggle thinking) available in both list
+  and detail focus, and child slash commands including `/close`. Press `Ctrl+I`
+  (or click the Detail `Inbox` row)
   to inspect that task's pending queue in the unified bottom `Inbox` sheet (`Esc`
   returns to Tasks), or use the isolated bottom composer to `Steer`/`FollowUp`
   directly or run child-scoped `/` commands (`/pause`, `/continue`, `/cancel`,

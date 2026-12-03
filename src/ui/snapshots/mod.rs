@@ -134,6 +134,8 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
         first_user_preview: info.first_user_preview.clone(),
         mode: info.mode,
         config_revision: info.config_revision,
+        status: session.status(),
+        last_outcome: session.last_outcome(),
         lifecycle: state.lifecycle,
         scheduling: state.scheduling,
         pause_reasons: state.pause_reasons.clone(),

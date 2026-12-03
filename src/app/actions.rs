@@ -64,6 +64,7 @@ pub enum Action {
     Load,
     Unload,
     CloseSession,
+    CloseTarget(SessionRef),
     ConfirmClose,
     StartAgent,
     StopAgent,
@@ -223,6 +224,7 @@ impl App {
             Action::Load => self.session_control("load"),
             Action::Unload => self.session_control("unload"),
             Action::CloseSession => self.close_session(),
+            Action::CloseTarget(target) => self.close_session_for(target),
             Action::StartAgent => self.control_agent(true),
             Action::StopAgent => self.control_agent(false),
             Action::DeleteAgent {
@@ -614,10 +616,15 @@ impl App {
         });
     }
     fn close_session(&mut self) {
+        if let Some(target) = self.resident.current().map(super::Session::address) {
+            self.close_session_for(target);
+        }
+    }
+    pub(super) fn close_session_for(&mut self, target: SessionRef) {
         if !self.require_control() {
             return;
         }
-        let Some(session) = self.resident.current() else {
+        let Some(session) = self.resident.find(&target) else {
             return;
         };
         let epoch = session.epoch;

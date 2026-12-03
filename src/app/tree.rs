@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use super::{App, LaunchSettings, Msg, NoticeLevel, Overlay, SessionOp, tasks};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_core::{SessionTreeData, SessionTreeNode};
 use minicore_host_protocol::{
     SessionForkOrigin, SessionForkPlacement, SessionForkRequest, SessionRef, SessionTreeRequest,
@@ -754,9 +754,11 @@ impl App {
             self.tree_page(key.code == KeyCode::Right);
             return;
         }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = super::keys::is_ctrl(key);
+        let plain = super::keys::is_plain(key);
+        let code = super::keys::ascii_key(key.code);
         if tree.filtering {
-            match key.code {
+            match code {
                 KeyCode::Esc => {
                     tree.filter.clear();
                     tree.filter_changed();
@@ -771,9 +773,11 @@ impl App {
                     tree.filter.clear();
                     tree.filter_changed();
                 }
-                KeyCode::Char(ch) if !ctrl => {
-                    tree.filter.push(ch);
-                    tree.filter_changed();
+                KeyCode::Char(_) if !ctrl => {
+                    if let KeyCode::Char(ch) = key.code {
+                        tree.filter.push(ch);
+                        tree.filter_changed();
+                    }
                 }
                 KeyCode::Up => tree.move_by(-1),
                 KeyCode::Down => tree.move_by(1),
@@ -782,10 +786,11 @@ impl App {
             return;
         }
         let page = tree.area.height.max(1) as isize;
-        match key.code {
+        match code {
             KeyCode::Esc => self.overlay = Overlay::None,
-            KeyCode::Up | KeyCode::Char('k') => self.move_tree(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_tree(1),
+            KeyCode::Char('q') if plain => self.overlay = Overlay::None,
+            KeyCode::Up | KeyCode::Char('k') if plain => self.move_tree(-1),
+            KeyCode::Down | KeyCode::Char('j') if plain => self.move_tree(1),
             KeyCode::PageUp => self.move_tree(-page),
             KeyCode::PageDown => self.move_tree(page),
             KeyCode::Home => {
@@ -796,16 +801,16 @@ impl App {
                 }
             }
             KeyCode::End => tree.move_by(isize::MAX),
-            KeyCode::Char('/') => tree.filtering = true,
+            KeyCode::Char('/') if plain => tree.filtering = true,
             KeyCode::Tab => {
                 let next = tree.view_filter.next();
                 tree.set_view_filter(next);
             }
-            KeyCode::Char('c') => {
+            KeyCode::Char('c') if plain => {
                 tree.filter.clear();
                 self.load_tree_page(None, PAGE, PageFocus::Current);
             }
-            KeyCode::Char('r') => {
+            KeyCode::Char('r') if plain => {
                 let offset = tree.start_offset;
                 let limit = if tree.turn_count == 0 {
                     PAGE
@@ -821,9 +826,11 @@ impl App {
                 let placement = tree.mode.placement();
                 self.choose_tree_row(placement);
             }
-            KeyCode::Char('f') => self.choose_tree_row(Some(SessionForkPlacement::Child)),
-            KeyCode::Char('d') => self.choose_tree_row(Some(SessionForkPlacement::Sibling)),
-            KeyCode::Char('g') => {
+            KeyCode::Char('f') if plain => self.choose_tree_row(Some(SessionForkPlacement::Child)),
+            KeyCode::Char('d') if plain => {
+                self.choose_tree_row(Some(SessionForkPlacement::Sibling))
+            }
+            KeyCode::Char('g') if plain => {
                 if let Some(source) = tree.source.clone() {
                     self.change_tree(source.session, source.turn_id, false, None);
                 }
