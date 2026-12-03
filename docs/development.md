@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Team engineering standards, verification commands, real-Host test rules, snapshots & Visual QA workflow, Windows rules, CI, and paired Host-TUI release process.
-> - **Baseline**: `0.14.12` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.3` · **Updated**: `2026-12-03`
 > - **Update when**: Team workflow standards, quality gates, snapshot/Visual QA procedures, CI pipelines, or release/packaging rules change.
 
 ## Table of Contents
@@ -59,7 +59,8 @@ stay predictable across sessions and repositories:
 
 ## Verification commands & testing rules
 
-Always use `--locked`:
+The repository selects stable Rust in `rust-toolchain.toml`. Run
+`rustup update stable` to pick up a new stable release. Always use `--locked`:
 
 ```bash
 cargo fmt --all -- --check
@@ -117,20 +118,23 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
 
 ## CI, distribution packages & paired Host releases
 
-The [CI workflow](../.github/workflows/ci.yml) runs on Linux, macOS and Windows
-(quality job enforces formatting, strict Clippy, strict rustdoc and a single
-`crossterm` version in the dependency tree) and builds four release packages:
+The [CI workflow](../.github/workflows/ci.yml) resolves stable Rust once per
+run. Linux, macOS and Windows each run strict Clippy and offline, locked
+all-target tests. Linux also checks formatting, strict rustdoc and a single
+`crossterm` version. The four release packages build with the same Rust version
+only after the matrix passes:
 
 | OS runner | Target | Artifact |
 |---|---|---|
-| `ubuntu-24.04` | `x86_64-unknown-linux-gnu` | `.tar.gz` |
+| `ubuntu-latest` | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 | `macos-latest` | `aarch64-apple-darwin` | `.tar.gz` |
 | `macos-latest` | `x86_64-apple-darwin` | `.tar.gz` |
 | `windows-latest` | `x86_64-pc-windows-msvc` | `.zip` directory |
 
 Each package bundles `bin/minicore-tui` (`.exe` on Windows), `README.md`,
 `CHANGELOG.md`, `docs/guide.md`, and `BUILD.txt` recording both the TUI
-revision and the pinned `minicore-host` revision from `Cargo.lock`.
+revision, the Rust compiler version, and the pinned `minicore-host` revision
+from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
 

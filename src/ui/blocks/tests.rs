@@ -695,9 +695,11 @@ fn a_turn_end_line_that_changed_files_points_to_the_diff_when_it_fits() {
 
 fn compaction_block(summary: Option<&str>) -> Block {
     Block::Compaction {
+        turn_id: None,
         source_position: 190,
         covered_items: 177,
         summary: summary.unwrap_or_default().into(),
+        expanded: None,
     }
 }
 
@@ -712,7 +714,7 @@ fn a_compaction_marker_is_one_divider_row_that_opens_its_summary() {
     assert_eq!(folded.len(), 1);
     let row = folded[0].to_string();
     assert!(
-        row.starts_with("─ Context compacted · 177 items · through position 190 · ctrl+o ─"),
+        row.contains(" Context compacted · 177 items · through position 190 · ctrl+o "),
         "{row}"
     );
     assert_eq!(wrap::width(&row), 89, "the rule stops at the scrollbar");
@@ -725,7 +727,28 @@ fn a_compaction_marker_is_one_divider_row_that_opens_its_summary() {
     ));
     assert_eq!(open[1], "▎ kept the plan", "{open:?}");
     let bare = text(&render(&compaction_block(None), styles(), 90, fold()));
-    assert!(bare[0].starts_with("─ Context compacted · 177 items · through position 190 ─"));
+    assert!(bare[0].contains(" Context compacted · 177 items · through position 190 "));
+}
+
+#[test]
+fn compaction_dividers_center_by_display_columns_without_overflow() {
+    for heading in [
+        compaction_label(2153, 2042),
+        "历史摘要 · e\u{301} · 🚀".to_owned(),
+    ] {
+        for width in [8, 9, 16, 45, 64, 80, 90, 120, 180] {
+            for expanded in [false, true] {
+                let rows = summary(&heading, "保留的摘要", styles(), width, expanded, true);
+                let row = &rows[0];
+                let left = wrap::width(&row.spans[0].content);
+                let right = wrap::width(&row.spans[2].content);
+                assert!(left.abs_diff(right) <= 1, "{width}: {row}");
+                assert!(left >= 2 && right >= 2, "rules flank the label: {row}");
+                assert_eq!(wrap::width(&row.to_string()), width - 1, "{row}");
+                assert_eq!(content_cells(row), 0..0);
+            }
+        }
+    }
 }
 
 #[test]

@@ -135,6 +135,7 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
             source_position,
             covered_items,
             summary,
+            ..
         } => {
             let label = format!(
                 "[compaction] {}",
@@ -316,7 +317,8 @@ impl App {
                     expanded,
                     ..
                 })
-                | Some(Block::AgentMessage { expanded, .. }),
+                | Some(Block::AgentMessage { expanded, .. })
+                | Some(Block::Compaction { expanded, .. }),
             ) => !expanded.unwrap_or(all),
             _ => false,
         };
@@ -324,9 +326,10 @@ impl App {
             match session.transcript.block_mut(found.block) {
                 Some(Block::Assistant { expanded, .. })
                 | Some(Block::User { expanded, .. })
-                | Some(Block::AgentMessage { expanded, .. }) => *expanded = Some(true),
+                | Some(Block::AgentMessage { expanded, .. })
+                | Some(Block::Compaction { expanded, .. }) => *expanded = Some(true),
                 Some(Block::Tool(call)) => call.expanded = Some(true),
-                _ => unreachable!("a folded match has a thinking, delegated or tool block"),
+                _ => unreachable!("a folded match has expandable content"),
             }
         }
     }
@@ -433,9 +436,11 @@ mod tests {
     fn a_compaction_marker_is_found_by_its_label_and_its_summary() {
         let marker = |summary: &str| {
             transcript([Block::Compaction {
+                turn_id: None,
                 source_position: 4,
                 covered_items: 3,
                 summary: summary.into(),
+                expanded: None,
             }])
         };
         assert_eq!(find_matches(&marker(""), "compaction", true).len(), 1);

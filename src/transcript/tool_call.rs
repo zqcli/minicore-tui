@@ -70,6 +70,7 @@ pub struct ToolCall {
     edit_input: Option<String>,
     /// How many places an edit actually replaced, from its result.
     replacements: Option<usize>,
+    delegation_capacity: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +132,7 @@ impl ToolCall {
             arguments_display: None,
             edit_input: None,
             replacements: None,
+            delegation_capacity: None,
         }
     }
 
@@ -322,6 +324,15 @@ impl ToolCall {
                 .and_then(|value| value["error"]["message"].as_str())
                 .map(str::to_owned);
         }
+        if self.name == "agent" {
+            self.delegation_capacity = parsed
+                .as_ref()
+                .filter(|_| result.outcome == ToolResultOutcome::Success)
+                .and_then(|value| {
+                    let capacity = &value["delegation_capacity"];
+                    Some((capacity["used"].as_u64()?, capacity["limit"].as_u64()?))
+                });
+        }
         if self.name == "agent" && result.outcome == ToolResultOutcome::Failed {
             self.result_error = parsed
                 .as_ref()
@@ -472,6 +483,17 @@ impl ToolCall {
     }
 
     pub fn header_detail(&self) -> String {
+        if let Some((used, limit)) = self.delegation_capacity
+            && self.agent_action() == Some("inspect")
+            && self
+                .arguments
+                .as_ref()
+                .and_then(|arguments| arguments.pointer("/target/kind"))
+                .and_then(Value::as_str)
+                == Some("team")
+        {
+            return format!("{} · {used}/{limit} slots used", self.detail);
+        }
         if self.name == "bash"
             && let Some(command) = self
                 .expanded_input()
@@ -941,6 +963,36 @@ mod tests {
             )
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn team_inspect_shows_authoritative_capacity_without_changing_the_result() {
+        let mut call = card();
+        call.name = "agent".into();
+        let args = serde_json::json!({"action": "inspect", "target": {"kind": "team"}});
+        call.set_arguments(&args);
+        assert_eq!(call.header_detail(), "inspect team");
+
+        let value = serde_json::json!({
+            "members": [],
+            "delegation_capacity": {"used": 9, "limit": 6}
+        });
+        call.apply_result(&result(&value));
+        call.set_arguments(&args);
+        assert_eq!(call.header_detail(), "inspect team · 9/6 slots used");
+        assert_eq!(
+            serde_json::from_str::<Value>(&call.output_content().join("\n")).unwrap(),
+            value
+        );
+
+        call.set_arguments(&serde_json::json!({"action": "inspect", "target": {"kind": "self"}}));
+        assert!(!call.header_detail().contains("slots used"));
+
+        let mut older = card();
+        older.name = "agent".into();
+        older.set_arguments(&args);
+        older.apply_result(&result(serde_json::json!({"members": []})));
+        assert_eq!(older.header_detail(), "inspect team");
     }
 
     #[test]

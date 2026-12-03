@@ -465,7 +465,9 @@ impl App {
             Scroll::Follow => None,
         };
         let session = self.session_mut(epoch);
-        session.transcript.install_history_records(records);
+        session
+            .transcript
+            .install_observed_history(records, session.state.data.active_turn_id.as_ref());
         for record in records {
             if matches!(record.item, HistoryItemData::TurnFinished { .. })
                 && let Some(turn) = &record.turn_id

@@ -252,6 +252,7 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
                 .unwrap_or_else(|| "thinking…".to_owned());
             Some((StepKind::Thinking, heading))
         }
+        Block::Compaction { .. } => Some((StepKind::Note, "Context compacted".into())),
         // The newest line, so streaming text moves the row along.
         Block::Assistant { text, .. } => {
             let line = text
@@ -609,9 +610,10 @@ impl Transcript {
                         }
                 )
             };
-            let last_call = blocks
-                .iter()
-                .rposition(|&index| is_tool_step(&self.blocks[index]));
+            let last_step = blocks.iter().rposition(|&index| {
+                is_tool_step(&self.blocks[index])
+                    || matches!(self.blocks[index], Block::Compaction { .. })
+            });
             let last_answer = (!live)
                 .then(|| {
                     blocks.iter().rposition(|&index| {
@@ -622,12 +624,13 @@ impl Transcript {
                     })
                 })
                 .flatten()
-                .filter(|&pos| last_call.is_none_or(|last| pos > last));
+                .filter(|&pos| last_step.is_none_or(|last| pos > last));
             let steps: Vec<usize> = blocks
                 .iter()
                 .enumerate()
                 .filter(|&(position, &index)| match &self.blocks[index] {
                     Block::Tool(_)
+                    | Block::Compaction { .. }
                     | Block::User {
                         kind: UserKind::Delegated,
                         ..
@@ -666,7 +669,11 @@ impl Transcript {
             let grouped = if live {
                 !steps.is_empty()
             } else {
-                (steps.len() >= 2 && tools > 0) || has_thinking
+                (steps.len() >= 2 && tools > 0)
+                    || has_thinking
+                    || steps
+                        .iter()
+                        .any(|&index| matches!(self.blocks[index], Block::Compaction { .. }))
             };
             let head_index = steps
                 .first()

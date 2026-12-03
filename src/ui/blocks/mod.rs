@@ -379,17 +379,22 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             }
             lines
         }
-        Block::Summary { text } => summary("History summary", text, styles, width, fold.expanded),
+        Block::Summary { text } => {
+            summary("History summary", text, styles, width, fold.expanded, false)
+        }
         Block::Compaction {
             source_position,
             covered_items,
             summary: body,
+            expanded,
+            ..
         } => summary(
             &compaction_label(*source_position, *covered_items),
             body,
             styles,
             width,
-            fold.expanded,
+            expanded.unwrap_or(fold.expanded),
+            true,
         ),
         Block::EarlierHistory { hidden_items } => vec![chrome(indent(
             Line::styled(
@@ -880,19 +885,22 @@ fn summary(
     styles: Styles,
     width: usize,
     expanded: bool,
+    centered: bool,
 ) -> Vec<Line<'static>> {
     let has_summary = !summary.trim().is_empty();
     let mut label = heading.to_owned();
     if has_summary && !expanded {
         label.push_str(" · ctrl+o");
     }
-    // The lead, the label and a rule to the scrollbar column.
+    // Compaction labels center by display columns; imported summaries keep
+    // their left-aligned lead. Both retain the gap before the scrollbar.
     let text = wrap::truncate(&label, width.saturating_sub(5));
-    let rule = width.saturating_sub(wrap::width(&text) + 4);
+    let rules = width.saturating_sub(wrap::width(&text) + 3);
+    let left = if centered { rules / 2 } else { 1 };
     let mut lines = vec![chrome(Line::from(vec![
-        Span::styled("─ ", styles.faint()),
+        Span::styled(format!("{} ", "─".repeat(left)), styles.faint()),
         Span::styled(text, styles.meta()),
-        Span::styled(format!(" {}", "─".repeat(rule)), styles.faint()),
+        Span::styled(format!(" {}", "─".repeat(rules - left)), styles.faint()),
     ]))];
     if has_summary && expanded {
         for line in markdown::render(summary, text_width(width), &styles, styles.dim()) {

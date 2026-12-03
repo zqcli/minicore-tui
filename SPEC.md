@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.15.0` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.3` · **Updated**: `2026-12-03`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -235,7 +235,8 @@ spinner; there is no per-second timer and no timer when idle.
 | Agent | Dispatch step (`agent <task> · ctrl+b`) plus inline final-feedback step mirroring `agent send` (`✓ agent from ← <member> [final] · <preview>`, expanding to `From <member> · final · HH:MM:SS · completed` card with body and `ctrl+b` link) |
 | Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file changed (+39 −0) · /diff` in meta colour |
 | Failed Turn | `failed · 47s · 2 tool rounds` and the message behind a quote rail `│`, three rows until expanded |
-| Compaction, summary | One divider row: `─ Context compacted · 79 items · through position 105 · ctrl+o ───`; opened, the summary follows behind a neutral rail |
+| Context compaction | Thin divider with `Context compacted · 79 items · through position 105 · ctrl+o` centered by display columns. Clicking the divider toggles just this summary in place; the open summary follows behind a neutral rail |
+| Imported history summary | Left-aligned `History summary` divider; opened, the summary follows behind a neutral rail |
 
 ### Step rows
 
@@ -280,8 +281,11 @@ is not a user message and never splits a run:
 - While a run goes on, everything in it folds from the very first step:
   thinking, tool calls (individual failures still render `✗` when expanded,
   without adding a failure count to the group summary), Agent cards (counted as
-  `N agents`) and text. The newest-step row shows the newest of them, updating
-  continuously from initial thinking through tool calls and streaming text.
+  `N agents`), text, and automatic compaction recorded for that Turn.
+  Compaction does not add to the tool count. A closed, live `Working` group
+  can preview `› Context compacted` as its latest step; once the group becomes
+  `Worked`, the step stays inside the group. Manual compaction and compaction
+  without a confirmed Turn remain standalone dividers.
 - Once the run is done, only the final assistant answer text stays outside
   `Worked`; all earlier notes, tool calls, Agent cards and thinking (including
   thinking attached to that final response, or a thinking-only Turn with no
@@ -368,6 +372,9 @@ buried in earlier collapsed runs when the user steers or starts later turns:
   the parent's `wait` calls in the same Turn. The facts line counts them:
   `2 later sends · 1 inspection · parent waited 27s`. A failed call keeps its
   own row, so its error stays visible.
+- An `agent inspect(team)` receipt shows `used/limit slots used` when Host
+  reports that snapshot. The expanded result is unchanged, and the Tasks
+  workspace does not count cards or poll for this number.
 - Result is the delivered answer, or while running the latest response (or
   thinking, with Ctrl+T on); a failure leads with its reason.
 - Only the opened card's footer leads into the child Session. Ctrl+B lists all

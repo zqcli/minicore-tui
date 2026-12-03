@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_protocol::{
     CompactRequest, CompactionOutcome, CompactionState, ExecutionSettings, MessageMode,
     OperationId, SessionConfigPatch, SessionOverrides, SessionRef, TurnId, TurnOutcome,
@@ -263,6 +263,117 @@ async fn compaction_unchanged_cancelled_and_compacted_do_not_report_failure() {
     })
     .await;
     assert!(h.notices().is_empty());
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_compaction_is_inside_working_and_the_divider_toggles_only_its_summary() {
+    use minicore_host_core::{HistoryItemData, HistoryRecordData};
+    use minicore_host_protocol::Timestamp;
+
+    fn click(h: &mut Harness, label: &str) {
+        let frame = h.render_text(110, 30);
+        let (row, line) = frame
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(label))
+            .unwrap_or_else(|| panic!("missing {label:?}:\n{frame}"));
+        let x = crate::wrap::width(&line[..line.find(label).unwrap()]) as u16;
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            assert!(h.app.on_mouse(MouseEvent {
+                kind,
+                column: x,
+                row: row as u16,
+                modifiers: KeyModifiers::NONE
+            }));
+        }
+    }
+
+    let mut h = Harness::opened().await;
+    let turn = TurnId::new().unwrap();
+    let session = h.app.resident.current_mut().unwrap();
+    let epoch = session.epoch;
+    session.state.data.active_turn_id = Some(turn.clone());
+    let record = |position, turn_id, item| HistoryRecordData {
+        position,
+        recorded_at: Timestamp::now(),
+        turn_id,
+        response_index: None,
+        delegations: Vec::new(),
+        item,
+    };
+    h.app.install_records(
+        epoch,
+        &[record(
+            0,
+            Some(turn),
+            HistoryItemData::User {
+                received_at: None,
+                text: "run a long task".into(),
+                message_id: None,
+                source: None,
+                mode: None,
+                in_reply_to: None,
+            },
+        )],
+    );
+    for (position, covered_items, text) in [
+        (1, 1, "keep implementation plan"),
+        (2, 2, "keep review findings"),
+    ] {
+        h.app.install_records(
+            epoch,
+            &[record(
+                position,
+                None,
+                HistoryItemData::Compaction {
+                    source_position: position,
+                    covered_items,
+                    text: text.into(),
+                },
+            )],
+        );
+    }
+
+    let folded = h.render_text(110, 30);
+    assert!(folded.contains("Working"), "{folded}");
+    assert!(folded.contains("› Context compacted"), "{folded}");
+    assert!(
+        !folded.contains("through position"),
+        "no detached divider: {folded}"
+    );
+
+    click(&mut h, "Working");
+    let unfolded = h.render_text(110, 30);
+    for row in unfolded
+        .lines()
+        .filter(|line| line.contains("through position"))
+    {
+        assert!(
+            row.starts_with("   "),
+            "divider belongs inside Working: {row}"
+        );
+    }
+    assert_eq!(unfolded.matches("through position").count(), 2);
+
+    // The first marker also owns the Working group header. Its own divider
+    // still folds independently of both the group and the following marker.
+    click(&mut h, "through position 1");
+    let expanded = h.render_text(110, 30);
+    assert!(expanded.contains("keep implementation plan"), "{expanded}");
+    assert!(!expanded.contains("keep review findings"), "{expanded}");
+    click(&mut h, "through position 1");
+    assert!(!h.render_text(110, 30).contains("keep implementation plan"));
+
+    click(&mut h, "Working");
+    assert!(!h.render_text(110, 30).contains("through position"));
+    h.ctrl(KeyCode::Char('o'));
+    let expanded = h.render_text(110, 30);
+    assert!(expanded.contains("keep implementation plan"));
+    assert!(expanded.contains("keep review findings"));
     h.finish().await;
 }
 

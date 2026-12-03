@@ -59,9 +59,12 @@ pub enum Block {
         text: String,
     },
     Compaction {
+        /// Presentation owner, from native history boundaries when not explicit.
+        turn_id: Option<TurnId>,
         source_position: u64,
         covered_items: u64,
         summary: String,
+        expanded: Option<bool>,
     },
     EarlierHistory {
         hidden_items: u64,
@@ -102,6 +105,7 @@ impl Block {
             Self::Assistant { key, .. } => key.turn_id(),
             Self::Tool(call) => call.key.turn_id(),
             Self::TurnEnd { turn_id, .. } => Some(turn_id),
+            Self::Compaction { turn_id, .. } => turn_id.as_ref(),
             _ => None,
         }
     }

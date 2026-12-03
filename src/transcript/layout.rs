@@ -58,8 +58,9 @@ impl Uses {
                 expanded,
                 ..
             }
-            | Block::AgentMessage { expanded, .. } => Self::expanded(expanded.is_none()),
-            Block::Compaction { .. } | Block::Summary { .. } => Self::expanded(true),
+            | Block::AgentMessage { expanded, .. }
+            | Block::Compaction { expanded, .. } => Self::expanded(expanded.is_none()),
+            Block::Summary { .. } => Self::expanded(true),
             Block::TurnEnd { reason, .. } => Self::expanded(reason.is_some()),
             _ => Self::expanded(false),
         };

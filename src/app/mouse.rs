@@ -1366,6 +1366,15 @@ fn toggle_fold(
                 return Some(false);
             }
         }
+        Some(Block::Compaction { summary, .. })
+            if (header || text.starts_with('─')) && !summary.trim().is_empty() =>
+        {
+            if let Some(Block::Compaction { expanded, .. }) = transcript.block_mut(index) {
+                let open = !expanded.unwrap_or(all_expanded);
+                *expanded = (open != all_expanded).then_some(open);
+                return Some(false);
+            }
+        }
         Some(Block::AgentMessage { .. }) => {
             if let Some(Block::AgentMessage { expanded, .. }) = transcript.block_mut(index) {
                 let open = !expanded.unwrap_or(all_expanded);

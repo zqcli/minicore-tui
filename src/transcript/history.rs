@@ -56,7 +56,15 @@ impl Transcript {
 
     /// Installs accepted records by position without rebuilding streamed bodies.
     pub fn install_history_records(&mut self, records: &[HistoryRecordData]) {
-        self.install_records(records, false);
+        self.install_observed_history(records, None);
+    }
+
+    pub(crate) fn install_observed_history(
+        &mut self,
+        records: &[HistoryRecordData],
+        active_turn: Option<&TurnId>,
+    ) {
+        self.install_records(records, false, active_turn);
     }
 
     pub fn install_preview_records(&mut self, records: &[HistoryRecordData]) {
@@ -64,7 +72,7 @@ impl Transcript {
             .len()
             .saturating_sub(super::agent_card::PREVIEW_BLOCKS);
         for record in &records[start..] {
-            self.install_records(std::slice::from_ref(record), true);
+            self.install_records(std::slice::from_ref(record), true, None);
             self.retain_recent(super::agent_card::PREVIEW_BLOCKS);
         }
     }
@@ -116,7 +124,12 @@ impl Transcript {
         }
     }
 
-    fn install_records(&mut self, records: &[HistoryRecordData], preview: bool) {
+    fn install_records(
+        &mut self,
+        records: &[HistoryRecordData],
+        preview: bool,
+        active_turn: Option<&TurnId>,
+    ) {
         if records.is_empty() {
             return;
         }
@@ -180,6 +193,7 @@ impl Transcript {
                 }
             }
         }
+        let mut regroup = index.bind_compactions(self, active_turn);
         if added {
             self.sort_history();
         }
@@ -188,11 +202,9 @@ impl Transcript {
         }
         // A page can add steps to any Turn, including one already folded, and a
         // record replacing a live block brings the time a run is measured by.
-        let mut seen = HashSet::new();
-        for turn in records.iter().filter_map(|record| record.turn_id.as_ref()) {
-            if seen.insert(turn) {
-                self.regroup(turn);
-            }
+        regroup.extend(records.iter().filter_map(|record| record.turn_id.clone()));
+        for turn in regroup {
+            self.regroup(&turn);
         }
     }
 }
@@ -201,10 +213,12 @@ impl Transcript {
 #[derive(Default)]
 struct HistoryIndex {
     positions: HashMap<u64, Vec<usize>>,
+    last_position: u64,
     responses: HashMap<RequestKey, usize>,
     tools: HashMap<ToolKey, usize>,
     seed_tools: HashMap<ToolCallId, usize>,
     turns: HashMap<TurnId, usize>,
+    unbound_compactions: Vec<(u64, usize)>,
     /// The first record seen for each Turn, to time it at its end.
     started: HashMap<TurnId, minicore_host_protocol::Timestamp>,
 }
@@ -219,7 +233,7 @@ impl HistoryIndex {
             .enumerate()
         {
             for source in &meta.history {
-                index.positions.entry(source.position).or_default().push(at);
+                index.index_source(at, block, source.position);
             }
             match block {
                 Block::Assistant { key, .. } => {
@@ -242,9 +256,76 @@ impl HistoryIndex {
         self.tools.insert(key, at);
     }
 
+    fn index_source(&mut self, at: usize, block: &Block, position: u64) {
+        self.positions.entry(position).or_default().push(at);
+        self.last_position = self.last_position.max(position);
+        if matches!(block, Block::Compaction { turn_id: None, .. }) {
+            self.unbound_compactions.push((position, at));
+        }
+    }
+
     fn source(&mut self, transcript: &mut Transcript, at: usize, source: HistorySource) {
-        self.positions.entry(source.position).or_default().push(at);
+        self.index_source(at, &transcript.blocks[at], source.position);
         transcript.add_history_source(at, source);
+    }
+
+    fn record_at<'a>(
+        &self,
+        transcript: &'a Transcript,
+        position: u64,
+    ) -> Option<(&'a Block, Option<&'a TurnId>)> {
+        let &at = self.positions.get(&position)?.first()?;
+        let source = transcript.metadata[at]
+            .history
+            .iter()
+            .find(|source| source.position == position)?;
+        Some((&transcript.blocks[at], source.turn_id.as_ref()))
+    }
+
+    /// Host records automatic markers before their Turn's finish and admits
+    /// manual compaction only without an active Turn. Bind from adjacent
+    /// records, never across a page gap or a finished Turn. Live history may
+    /// not have the next record yet; the active Turn then proves the boundary.
+    fn bind_compactions(
+        &self,
+        transcript: &mut Transcript,
+        active_turn: Option<&TurnId>,
+    ) -> HashSet<TurnId> {
+        let mut regroup = HashSet::new();
+        for &(position, at) in &self.unbound_compactions {
+            let marker = |pos| {
+                matches!(
+                    self.record_at(transcript, pos),
+                    Some((Block::Compaction { .. }, _))
+                )
+            };
+            let Some(before) = (0..position).rev().find(|&pos| !marker(pos)) else {
+                continue;
+            };
+            let Some((block, Some(turn))) = self.record_at(transcript, before) else {
+                continue;
+            };
+            if matches!(block, Block::TurnEnd { .. }) {
+                continue;
+            }
+            let after = (position + 1..)
+                .find(|&pos| !marker(pos))
+                .expect("finite history");
+            let next_turn = if after > self.last_position {
+                active_turn
+            } else {
+                self.record_at(transcript, after).and_then(|(_, turn)| turn)
+            };
+            if next_turn == Some(turn) {
+                let turn = turn.clone();
+                if let Block::Compaction { turn_id, .. } = &mut transcript.blocks[at] {
+                    *turn_id = Some(turn.clone());
+                }
+                // Grouping (not the ownership hint itself) invalidates rendered rows.
+                regroup.insert(turn);
+            }
+        }
+        regroup
     }
 }
 
@@ -389,9 +470,11 @@ fn append_record(
             covered_items,
         } => {
             let at = transcript.push(Block::Compaction {
+                turn_id: record.turn_id.clone(),
                 source_position: *source_position,
                 covered_items: *covered_items,
                 summary: text.clone(),
+                expanded: None,
             });
             index.source(transcript, at, source(record, 0));
         }
@@ -1235,6 +1318,84 @@ mod tests {
             .collect();
         assert!(groupings.contains(&"head"), "{groupings:?}");
         assert!(groupings.contains(&"member"), "{groupings:?}");
+    }
+
+    #[test]
+    fn compaction_grouping_reconciles_paged_history_without_crossing_turn_boundaries() {
+        use crate::transcript::Grouping;
+        let marker = |position, text| {
+            let mut row = record(
+                position,
+                json!({
+                    "kind":"compaction","text":text,"source_position":position,"covered_items":position,
+                }),
+            );
+            row.turn_id = None;
+            row.response_index = None;
+            row
+        };
+        let records = [
+            record(0, json!({"kind":"user","text":"initial request"})),
+            assistant(1),
+            result(2),
+            marker(3, "first automatic summary"),
+            marker(4, "second automatic summary"),
+            record(
+                5,
+                json!({"kind":"user","text":"new direction","mode":"steer"}),
+            ),
+            record(
+                6,
+                json!({"response_index":1,"kind":"assistant","response":{"content":[
+                {"type":"text","data":"real final answer"}],"finish_reason":"stop","usage":{}}}),
+            ),
+            record(
+                7,
+                json!({"kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
+                "requests":2,"tool_rounds":1,"model_attempts":[1,1],"outcome":"completed"}),
+            ),
+            marker(8, "manual summary"),
+        ];
+        let at = |transcript: &Transcript, position| {
+            (0..transcript.len())
+                .find(|&i| {
+                    transcript
+                        .history_source(i)
+                        .is_some_and(|s| s.position == position)
+                })
+                .unwrap()
+        };
+        let turn = records[0].turn_id.as_ref().unwrap();
+        let grouped = |transcript: &Transcript, position| {
+            matches!(transcript.grouping(at(transcript, position)),
+                Grouping::Member { turn: owner, segment: 0, .. } if owner == turn)
+        };
+
+        // Older pages can reveal the missing left boundary after the live Turn
+        // finished. Do not mislabel the still-unproven marker on the first page.
+        let mut reopened = Transcript::from_history(&records[3..]);
+        assert!(!grouped(&reopened, 3));
+        reopened.install_history_records(&records[..3]);
+        for transcript in [&reopened, &Transcript::from_history(&records)] {
+            assert!(grouped(transcript, 3));
+            assert!(grouped(transcript, 4));
+            for position in [5, 6, 7, 8] {
+                assert_eq!(
+                    transcript.grouping(at(transcript, position)),
+                    &Grouping::None
+                );
+            }
+            assert_eq!(transcript.last_answer(), Some("real final answer"));
+        }
+
+        // A later known position does not make a gap the live tail. Wait for
+        // the missing steer record rather than guessing the marker's owner.
+        let mut gapped = Transcript::from_history(&records[..3]);
+        gapped.install_history_records(&records[6..7]);
+        gapped.install_observed_history(&records[3..5], Some(turn));
+        assert!(!grouped(&gapped, 3));
+        gapped.install_observed_history(&records[5..6], Some(turn));
+        assert!(grouped(&gapped, 3));
     }
 
     #[test]

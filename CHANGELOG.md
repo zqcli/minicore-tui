@@ -1,8 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.0` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.3` · **Updated**: `2026-12-03`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.3 — 2026-12-03
+
+- Track stable Rust and share CI checks without dropping native platform validation.
+- Show the Host-reported team slot usage in the existing agent inspection receipt.
+- Center each compaction divider and let its summary expand or collapse independently on click.
+- Keep automatic compaction associated with the same Working group when opening or closing it.
 
 ## 0.15.0 — 2026-12-03
 
