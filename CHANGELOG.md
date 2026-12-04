@@ -1,8 +1,16 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.7` · **Updated**: `2026-12-04`
+> - **Baseline**: `0.15.8` · **Updated**: `2026-12-04`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.8 — 2026-12-04
+
+- Pin MiniCore Host 0.15.8 for model fallback, partial reload results, and no skipped history records across budget-trimmed Agent inspection pages.
+- Refresh configuration after a partially applied Host reload and show the reported Session migration error.
+- In Mermaid view, run copy and source/diagram shortcuts only without Ctrl or Alt.
+
+The 0.15.7 dev builds also introduced Mermaid previews and the full-screen viewer, Host-backed Overall usage with explicit Combined error states, and transcript rendering optimizations; those changes were omitted from the previous entry.
 
 ## 0.15.7 — 2026-12-04
 
