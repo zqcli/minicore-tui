@@ -52,10 +52,10 @@ pub fn render_with(
 ) -> Vec<Line<'static>> {
     match grouping {
         Grouping::None => render_block(block, styles, width, fold),
-        Grouping::Member { open, .. } if !open && !fold.expanded => Vec::new(),
+        Grouping::Member { open, .. } if !(*open ^ fold.groups_expanded) => Vec::new(),
         Grouping::Member { .. } => member(block, styles, width, fold),
         Grouping::Head { summary, open, .. } => {
-            let open = *open || fold.expanded;
+            let open = *open ^ fold.groups_expanded;
             let mut rows = vec![group_row(summary, open, styles, width.into())];
             if open {
                 let own = member(block, styles, width, fold);
@@ -73,7 +73,7 @@ pub fn render_with(
         Grouping::Tail { summary, open, .. } => render_tail(
             block,
             summary.as_ref(),
-            *open || fold.expanded,
+            *open ^ fold.groups_expanded,
             styles,
             width,
             fold,
@@ -385,11 +385,12 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
         Block::Compaction {
             source_position,
             covered_items,
+            context_tokens,
             summary: body,
             expanded,
             ..
         } => summary(
-            &compaction_label(*source_position, *covered_items),
+            &compaction_heading(*source_position, *covered_items, *context_tokens, width),
             body,
             styles,
             width,
@@ -872,9 +873,40 @@ pub fn turn_end_line(
 /// The committed marker's covered item count and source position.
 pub fn compaction_label(source_position: u64, covered_items: u64) -> String {
     format!(
-        "Context compacted · {} · through position {source_position}",
-        plural(covered_items, "item")
+        "{} · {}",
+        plural(covered_items, "item"),
+        plural(source_position, "position")
     )
+}
+
+fn compaction_heading(
+    source_position: u64,
+    covered_items: u64,
+    context_tokens: Option<minicore_host_protocol::CompactionContextTokens>,
+    width: usize,
+) -> String {
+    let mut metrics = compaction_label(source_position, covered_items);
+    if let Some(tokens) = context_tokens {
+        use std::fmt::Write as _;
+        let _ = write!(metrics, " · {}", super::format_tokens(tokens.after_tokens));
+        if tokens.before_tokens != 0 {
+            let change = (tokens.after_tokens as f64 - tokens.before_tokens as f64) * 100.0
+                / tokens.before_tokens as f64;
+            if change < 0.0 {
+                let _ = write!(metrics, " −{:.1}%", -change);
+            } else if change > 0.0 {
+                let _ = write!(metrics, " +{change:.1}%");
+            } else {
+                metrics.push_str(" 0.0%");
+            }
+        }
+    }
+    let full = format!("Context compacted · {metrics}");
+    if wrap::width(&full) <= width.saturating_sub(5) {
+        full
+    } else {
+        metrics
+    }
 }
 
 /// A divider row naming what happened to the history; the summary text opens
@@ -889,7 +921,7 @@ fn summary(
 ) -> Vec<Line<'static>> {
     let has_summary = !summary.trim().is_empty();
     let mut label = heading.to_owned();
-    if has_summary && !expanded {
+    if has_summary && !expanded && !centered {
         label.push_str(" · ctrl+o");
     }
     // Compaction labels center by display columns; imported summaries keep

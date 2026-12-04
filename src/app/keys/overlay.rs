@@ -749,7 +749,7 @@ impl App {
                     KeyCode::PageDown => self.inspector_scroll_by(page),
                     KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
                     KeyCode::Char('o') if ctrl => {
-                        self.tools_expanded = !self.tools_expanded;
+                        self.cycle_conversation_details();
                         self.inspector_pin_view();
                     }
                     KeyCode::Char('t') if ctrl => {
@@ -781,7 +781,7 @@ impl App {
                 KeyCode::Home => self.inspector_jump_to_top(),
                 KeyCode::End => self.inspector_scroll_by(isize::MAX),
                 KeyCode::Char('o') if ctrl => {
-                    self.tools_expanded = !self.tools_expanded;
+                    self.cycle_conversation_details();
                     self.inspector_pin_view();
                 }
                 KeyCode::Char('t') if ctrl => {
@@ -873,7 +873,7 @@ impl App {
                     self.ensure_inspector_session();
                 }
                 KeyCode::Char('o') if ctrl => {
-                    self.tools_expanded = !self.tools_expanded;
+                    self.cycle_conversation_details();
                     self.inspector_pin_view();
                 }
                 KeyCode::Char('t') if ctrl => {

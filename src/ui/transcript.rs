@@ -74,7 +74,7 @@ impl RenderState {
         let inset = match grouping {
             Grouping::None => 0,
             Grouping::Head { open, .. } | Grouping::Member { open, .. }
-                if *open || fold.expanded =>
+                if *open ^ fold.groups_expanded =>
             {
                 blocks::GROUP_INDENT
             }
@@ -237,6 +237,7 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         held: app.held,
         fold: Fold {
             expanded: app.tools_expanded,
+            groups_expanded: app.groups_expanded,
             show_reasoning: app.show_reasoning,
         },
         elapsed: app.started.elapsed(),
@@ -463,7 +464,7 @@ fn animate_live_steps(
         let (block, _) = layout.anchor(layout.viewport.top + index);
         if let Some(at) = row.spans.iter().position(|span| span.content == "∴ ") {
             let thinking = match (transcript.grouping(block), transcript.blocks().get(block)) {
-                (Grouping::Head { summary, open, .. }, _) if !open && !fold.expanded => {
+                (Grouping::Head { summary, open, .. }, _) if !(*open ^ fold.groups_expanded) => {
                     summary.live
                         && summary.thinking
                         && matches!(summary.latest, Some((StepKind::Thinking, _)))
@@ -487,7 +488,7 @@ fn animate_live_steps(
         }
         if let Some(at) = row.spans.iter().position(|span| span.content == "● ") {
             let running = match (transcript.grouping(block), transcript.blocks().get(block)) {
-                (Grouping::Head { summary, open, .. }, _) if !open && !fold.expanded => {
+                (Grouping::Head { summary, open, .. }, _) if !(*open ^ fold.groups_expanded) => {
                     summary.live && matches!(summary.latest, Some((StepKind::Running, _)))
                 }
                 (_, Some(Block::Tool(call))) => call.is_running(),
@@ -754,6 +755,7 @@ mod tests {
             {
                 let fold = Fold {
                     expanded,
+                    groups_expanded: expanded,
                     show_reasoning,
                 };
                 let canonical = Transcript::from_history(&records);
@@ -878,6 +880,7 @@ mod tests {
             72,
             Fold {
                 expanded: true,
+                groups_expanded: true,
                 show_reasoning: true,
             },
         );
@@ -907,6 +910,7 @@ mod tests {
         };
         let fold = Fold {
             expanded: false,
+            groups_expanded: false,
             show_reasoning: true,
         };
         let key = (60, fold, Styles::of(Palette::dark()));
@@ -965,6 +969,7 @@ mod tests {
                 {
                     let fold = Fold {
                         expanded,
+                        groups_expanded: expanded,
                         show_reasoning,
                     };
                     let rendered = state.render(block, grouping, (width, fold, styles));

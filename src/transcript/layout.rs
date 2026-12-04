@@ -17,6 +17,7 @@ use super::Block;
 pub struct Fold {
     /// Ctrl+O: tool cards, thinking and compaction summaries open.
     pub expanded: bool,
+    pub groups_expanded: bool,
     /// Off under Ctrl+T, which leaves one `Thinking...` row per block.
     pub show_reasoning: bool,
 }
@@ -36,8 +37,8 @@ impl Uses {
         }
     }
 
-    fn of(block: &Block, grouped: bool) -> Self {
-        let mut uses = match block {
+    fn of(block: &Block) -> Self {
+        match block {
             Block::Assistant {
                 reasoning,
                 expanded,
@@ -63,11 +64,7 @@ impl Uses {
             Block::Summary { .. } => Self::expanded(true),
             Block::TurnEnd { reason, .. } => Self::expanded(reason.is_some()),
             _ => Self::expanded(false),
-        };
-        // A step inside a work group depends on Ctrl+O regardless of its own
-        // expansion override, since closing or opening the group hides or shows it.
-        uses.expanded |= grouped;
-        uses
+        }
     }
 }
 
@@ -133,6 +130,7 @@ impl Cached {
     fn fits(&self, width: u16, fold: Fold) -> bool {
         self.width == width
             && !(self.uses.expanded && self.fold.expanded != fold.expanded)
+            && !(self.grouped && self.fold.groups_expanded != fold.groups_expanded)
             && !(self.uses.show_reasoning && self.fold.show_reasoning != fold.show_reasoning)
     }
 }
@@ -310,7 +308,7 @@ impl<S> Layout<S> {
             revision,
             width: self.width,
             fold: self.fold,
-            uses: Uses::of(block, grouped),
+            uses: Uses::of(block),
             grouped,
             rows,
             separated: false,
@@ -490,6 +488,7 @@ mod tests {
     fn fold() -> Fold {
         Fold {
             expanded: false,
+            groups_expanded: false,
             show_reasoning: false,
         }
     }
@@ -691,7 +690,7 @@ mod tests {
         );
         assert_eq!(layout.total_rows(), 1);
         let expanded = Fold {
-            expanded: true,
+            groups_expanded: true,
             ..fold()
         };
         let mut rendered = Vec::new();

@@ -895,6 +895,7 @@ impl App {
             return false;
         }
         let all_expanded = self.tools_expanded;
+        let groups_expanded = self.groups_expanded;
         let text = self
             .layout
             .row_text(row)
@@ -955,7 +956,7 @@ impl App {
             index,
             line == header,
             &text,
-            all_expanded,
+            (all_expanded, groups_expanded),
             following,
         ) {
             if !keep_follow {
@@ -1287,6 +1288,7 @@ impl App {
             return false;
         };
         let all_expanded = self.tools_expanded;
+        let groups_expanded = self.groups_expanded;
         let text = self
             .task_inspector
             .layout
@@ -1303,7 +1305,7 @@ impl App {
             index,
             line == 0,
             &text,
-            all_expanded,
+            (all_expanded, groups_expanded),
             following,
         ) {
             if !keep_follow {
@@ -1331,14 +1333,14 @@ fn toggle_fold(
     index: usize,
     header: bool,
     text: &str,
-    all_expanded: bool,
+    (all_expanded, groups_expanded): (bool, bool),
     following: bool,
 ) -> Option<bool> {
     match transcript.grouping(index) {
         Grouping::Head { summary, open, .. }
-            if header || (!open && !all_expanded && summary.live) =>
+            if header || (!(*open ^ groups_expanded) && summary.live) =>
         {
-            let keep_follow = following && summary.live && !*open;
+            let keep_follow = following && summary.live && !(*open ^ groups_expanded);
             transcript.toggle_group(index);
             return Some(keep_follow);
         }
@@ -1367,7 +1369,7 @@ fn toggle_fold(
             }
         }
         Some(Block::Compaction { summary, .. })
-            if (header || text.starts_with('─')) && !summary.trim().is_empty() =>
+            if (header || !text.is_empty()) && !summary.trim().is_empty() =>
         {
             if let Some(Block::Compaction { expanded, .. }) = transcript.block_mut(index) {
                 let open = !expanded.unwrap_or(all_expanded);

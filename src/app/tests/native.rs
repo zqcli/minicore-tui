@@ -329,6 +329,7 @@ async fn live_compaction_is_inside_working_and_the_divider_toggles_only_its_summ
                 HistoryItemData::Compaction {
                     source_position: position,
                     covered_items,
+                    context_tokens: None,
                     text: text.into(),
                 },
             )],
@@ -339,38 +340,43 @@ async fn live_compaction_is_inside_working_and_the_divider_toggles_only_its_summ
     assert!(folded.contains("Working"), "{folded}");
     assert!(folded.contains("› Context compacted"), "{folded}");
     assert!(
-        !folded.contains("through position"),
+        !folded.contains(" position"),
         "no detached divider: {folded}"
     );
 
     click(&mut h, "Working");
     let unfolded = h.render_text(110, 30);
-    for row in unfolded
-        .lines()
-        .filter(|line| line.contains("through position"))
-    {
+    for row in unfolded.lines().filter(|line| line.contains(" position")) {
         assert!(
             row.starts_with("   "),
             "divider belongs inside Working: {row}"
         );
     }
-    assert_eq!(unfolded.matches("through position").count(), 2);
+    assert_eq!(unfolded.matches(" position").count(), 2);
 
     // The first marker also owns the Working group header. Its own divider
     // still folds independently of both the group and the following marker.
-    click(&mut h, "through position 1");
+    click(&mut h, "1 item · 1 position");
     let expanded = h.render_text(110, 30);
     assert!(expanded.contains("keep implementation plan"), "{expanded}");
     assert!(!expanded.contains("keep review findings"), "{expanded}");
-    click(&mut h, "through position 1");
+    click(&mut h, "keep implementation plan");
     assert!(!h.render_text(110, 30).contains("keep implementation plan"));
 
     click(&mut h, "Working");
-    assert!(!h.render_text(110, 30).contains("through position"));
+    assert!(!h.render_text(110, 30).contains(" position"));
     h.ctrl(KeyCode::Char('o'));
     let expanded = h.render_text(110, 30);
     assert!(expanded.contains("keep implementation plan"));
     assert!(expanded.contains("keep review findings"));
+    h.ctrl(KeyCode::Char('o'));
+    let groups_only = h.render_text(110, 30);
+    assert_eq!(groups_only.matches(" position").count(), 2);
+    assert!(!groups_only.contains("keep implementation plan"));
+    h.ctrl(KeyCode::Char('o'));
+    let collapsed = h.render_text(110, 30);
+    assert!(collapsed.contains("Working"));
+    assert!(!collapsed.contains(" position"));
     h.finish().await;
 }
 

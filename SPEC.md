@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.15.4` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.5` · **Updated**: `2026-12-04`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -235,7 +235,7 @@ spinner; there is no per-second timer and no timer when idle.
 | Agent | Dispatch step (`agent <task> · ctrl+b`) plus inline final-feedback step mirroring `agent send` (`✓ agent from ← <member> [final] · <preview>`, expanding to `From <member> · final · HH:MM:SS · completed` card with body and `ctrl+b` link) |
 | Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file changed (+39 −0) · /diff` in meta colour |
 | Failed Turn | `failed · 47s · 2 tool rounds` and the message behind a quote rail `│`, three rows until expanded |
-| Context compaction | Thin divider with `Context compacted · 79 items · through position 105 · ctrl+o` centered by display columns. Clicking the divider toggles just this summary in place; the open summary follows behind a neutral rail |
+| Context compaction | Thin divider with `Context compacted · 177 items · 190 positions · 42k −67.2%` centered by display columns. At narrow widths the metrics stay on one row without the heading. Clicking the divider toggles just this summary; clicking its open body closes it without interfering with drag-to-select |
 | Imported history summary | Left-aligned `History summary` divider; opened, the summary follows behind a neutral rail |
 
 ### Step rows
@@ -558,7 +558,7 @@ confirms; Enter, `n` and Esc cancel.
 - **Click** toggles what it hits: a step row or card, a thinking row, a group
   row, a failure. It folds in place: the row clicked stays where it is.
   Dragging always selects instead of toggling.
-- **Ctrl+O** is the one global expand/fold; Ctrl+T hides or shows thinking.
+- **Ctrl+O** cycles full details, open work groups with folded tool details, and folded work groups. Ctrl+T hides or shows thinking.
 - Commands with fixed choices open their choices when run without an argument;
   invalid arguments keep the draft and say what is valid.
 - A notice is one line. Its full text is in `/error` (errors) or the relevant

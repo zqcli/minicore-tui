@@ -183,6 +183,7 @@ async fn agent_send_stays_visible_with_structured_card_and_receiver_uses_neutral
         "agent send must stay visible as a tool row"
     );
     h.app.tools_expanded = true;
+    h.app.groups_expanded = true;
     let expanded_sender = h.render_text(100, 30);
     assert!(
         expanded_sender.contains("send →"),

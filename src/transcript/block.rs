@@ -63,6 +63,7 @@ pub enum Block {
         turn_id: Option<TurnId>,
         source_position: u64,
         covered_items: u64,
+        context_tokens: Option<minicore_host_protocol::CompactionContextTokens>,
         summary: String,
         expanded: Option<bool>,
     },

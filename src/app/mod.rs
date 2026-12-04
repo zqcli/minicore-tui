@@ -310,6 +310,7 @@ pub struct App {
     /// Scrolling releases it.
     pub held: bool,
     pub tools_expanded: bool,
+    pub groups_expanded: bool,
     pub show_reasoning: bool,
     pub quit: bool,
     pub quit_armed: Option<tokio::time::Instant>,
@@ -399,6 +400,7 @@ impl App {
             scroll: Scroll::Follow,
             held: false,
             tools_expanded: false,
+            groups_expanded: false,
             show_reasoning: true,
             quit: false,
             quit_armed: None,

@@ -775,9 +775,26 @@ impl Transcript {
         std::time::Duration::try_from(span).ok()
     }
 
+    /// Clears manual inversions when the global view changes.
+    pub fn reset_group_overrides(&mut self) {
+        for meta in &mut self.metadata {
+            match &mut meta.grouping {
+                Grouping::Head { open, .. }
+                | Grouping::Member { open, .. }
+                | Grouping::Tail { open, .. }
+                    if *open =>
+                {
+                    *open = false;
+                    meta.revision = next_revision();
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Opens the group the step at `index` belongs to, if it is closed.
-    pub fn open_group(&mut self, index: usize) -> bool {
-        if self.grouping(index).is_open() {
+    pub fn open_group(&mut self, index: usize, default_open: bool) -> bool {
+        if self.grouping(index).is_open() ^ default_open {
             return false;
         }
         self.toggle_group(index)

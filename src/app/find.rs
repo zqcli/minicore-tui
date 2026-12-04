@@ -278,6 +278,7 @@ impl App {
         let width = self.layout.viewport.width.max(blocks::INSET as u16 + 1);
         let fold = Fold {
             expanded: self.tools_expanded,
+            groups_expanded: self.groups_expanded,
             show_reasoning: self.show_reasoning,
         };
         let lines = blocks::render_with(block, grouping, self.styles, width, fold);
@@ -305,7 +306,9 @@ impl App {
             _ => true,
         };
         if needs_group {
-            session.transcript.open_group(found.block);
+            session
+                .transcript
+                .open_group(found.block, self.groups_expanded);
         }
         let folded = match (found.field, session.transcript.blocks().get(found.block)) {
             (Field::Thinking, Some(Block::Assistant { expanded, .. })) => !expanded.unwrap_or(all),
@@ -439,6 +442,7 @@ mod tests {
                 turn_id: None,
                 source_position: 4,
                 covered_items: 3,
+                context_tokens: None,
                 summary: summary.into(),
                 expanded: None,
             }])

@@ -13,6 +13,23 @@ use minicore_host_protocol::ReasoningPreference;
 const QUIT_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl App {
+    pub(super) fn cycle_conversation_details(&mut self) -> &'static str {
+        (self.groups_expanded, self.tools_expanded) =
+            match (self.groups_expanded, self.tools_expanded) {
+                (false, _) => (true, true),
+                (true, true) => (true, false),
+                (true, false) => (false, false),
+            };
+        for session in self.resident.iter_mut() {
+            session.transcript.reset_group_overrides();
+        }
+        match (self.groups_expanded, self.tools_expanded) {
+            (_, true) => "expanded",
+            (true, false) => "work groups only",
+            (false, false) => "collapsed",
+        }
+    }
+
     /// A composer key, then the completion list brought in step with the draft.
     pub(super) fn on_composer_input(&mut self, key: KeyEvent) -> Option<Action> {
         let before = self.composer.version();
@@ -123,12 +140,7 @@ impl App {
             KeyCode::Char('x') if ctrl => return Some(Action::CopyLastAnswer),
             KeyCode::Char('o') if ctrl => {
                 self.pin_view();
-                self.tools_expanded = !self.tools_expanded;
-                let state = if self.tools_expanded {
-                    "expanded"
-                } else {
-                    "collapsed"
-                };
+                let state = self.cycle_conversation_details();
                 // A flash leaves the dock alone, so the pinned view does not move.
                 self.flash = Some((
                     format!("Conversation details: {state}"),

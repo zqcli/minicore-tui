@@ -14,6 +14,7 @@ fn styles() -> Styles {
 fn fold() -> Fold {
     Fold {
         expanded: false,
+        groups_expanded: false,
         show_reasoning: true,
     }
 }
@@ -21,6 +22,7 @@ fn fold() -> Fold {
 fn expanded() -> Fold {
     Fold {
         expanded: true,
+        groups_expanded: true,
         show_reasoning: true,
     }
 }
@@ -234,6 +236,7 @@ fn hidden_thinking_is_one_row() {
     let block = assistant("answer", "a\nb\nc\nd", false);
     let hidden = Fold {
         expanded: true,
+        groups_expanded: true,
         show_reasoning: false,
     };
     let body = text(&render(&block, styles(), 60, hidden));
@@ -698,6 +701,7 @@ fn compaction_block(summary: Option<&str>) -> Block {
         turn_id: None,
         source_position: 190,
         covered_items: 177,
+        context_tokens: None,
         summary: summary.unwrap_or_default().into(),
         expanded: None,
     }
@@ -714,7 +718,7 @@ fn a_compaction_marker_is_one_divider_row_that_opens_its_summary() {
     assert_eq!(folded.len(), 1);
     let row = folded[0].to_string();
     assert!(
-        row.contains(" Context compacted · 177 items · through position 190 · ctrl+o "),
+        row.contains(" Context compacted · 177 items · 190 positions "),
         "{row}"
     );
     assert_eq!(wrap::width(&row), 89, "the rule stops at the scrollbar");
@@ -727,7 +731,7 @@ fn a_compaction_marker_is_one_divider_row_that_opens_its_summary() {
     ));
     assert_eq!(open[1], "▎ kept the plan", "{open:?}");
     let bare = text(&render(&compaction_block(None), styles(), 90, fold()));
-    assert!(bare[0].contains(" Context compacted · 177 items · through position 190 "));
+    assert!(bare[0].contains(" Context compacted · 177 items · 190 positions "));
 }
 
 #[test]
@@ -1123,4 +1127,26 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
         open_tail.iter().any(|row| row == "  Final answer text."),
         "{open_tail:?}"
     );
+}
+
+#[test]
+fn compaction_metrics_fit_on_one_line_at_45_columns() {
+    let mut block = compaction_block(Some("kept the plan"));
+    let Block::Compaction { context_tokens, .. } = &mut block else {
+        unreachable!()
+    };
+    *context_tokens = Some(minicore_host_protocol::CompactionContextTokens {
+        before_tokens: 128_000,
+        after_tokens: 42_000,
+    });
+    for width in [45, 90] {
+        let rows = render(&block, styles(), width, fold());
+        assert_eq!(rows.len(), 1);
+        let row = rows[0].to_string();
+        assert!(
+            row.contains("177 items · 190 positions · 42k −67.2%"),
+            "{row}"
+        );
+        assert!(!row.contains("ctrl+o"), "{row}");
+    }
 }

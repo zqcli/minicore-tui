@@ -417,6 +417,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
 
     let fold = Fold {
         expanded: app.tools_expanded,
+        groups_expanded: app.groups_expanded,
         show_reasoning: app.show_reasoning,
     };
     let elapsed = app.started.elapsed();

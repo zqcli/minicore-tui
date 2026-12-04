@@ -32,6 +32,7 @@ fn system_zone_is_available_and_production_user_card_uses_it() {
         60,
         Fold {
             expanded: false,
+            groups_expanded: false,
             show_reasoning: true,
         },
     );

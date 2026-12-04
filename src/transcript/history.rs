@@ -468,11 +468,13 @@ fn append_record(
             text,
             source_position,
             covered_items,
+            context_tokens,
         } => {
             let at = transcript.push(Block::Compaction {
                 turn_id: record.turn_id.clone(),
                 source_position: *source_position,
                 covered_items: *covered_items,
+                context_tokens: *context_tokens,
                 summary: text.clone(),
                 expanded: None,
             });
@@ -775,6 +777,7 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
                 text,
                 source_position,
                 covered_items,
+                ..
             } => {
                 writeln!(
                     writer,
