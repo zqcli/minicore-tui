@@ -548,6 +548,45 @@ impl Transcript {
         }
     }
 
+    /// Appending to an already-grouped live tail changes its preview, not its
+    /// membership. New blocks, restarts and out-of-order edits regroup normally.
+    pub(crate) fn refresh_stream_group(&mut self, key: &RequestKey) -> bool {
+        let Some(
+            block @ Block::Assistant {
+                key: current,
+                text,
+                streaming: true,
+                ..
+            },
+        ) = self.blocks.last()
+        else {
+            return false;
+        };
+        let Some(group) = self.metadata.last().and_then(|meta| meta.grouping.key()) else {
+            return false;
+        };
+        if current != key || key.turn_id() != Some(group.0) {
+            return false;
+        }
+        let Some(head) = self.metadata.iter().rposition(|meta| {
+            matches!(&meta.grouping, Grouping::Head { summary, .. } if summary.live)
+                && meta.grouping.key() == Some(group)
+        }) else {
+            return false;
+        };
+        let newest = latest(block);
+        let thinking = text.trim().is_empty();
+        let Grouping::Head { summary, .. } = &mut self.metadata[head].grouping else {
+            unreachable!("matched live group head");
+        };
+        if summary.latest != newest || summary.thinking != thinking {
+            summary.latest = newest;
+            summary.thinking = thinking;
+            self.bump(head);
+        }
+        true
+    }
+
     /// Recover the affected ranges together when a history page adds several Turns.
     pub(crate) fn regroup_turns(&mut self, turns: HashSet<TurnId>) {
         if turns.len() <= 1 {
@@ -570,7 +609,6 @@ impl Transcript {
         }
     }
 
-    #[inline]
     fn turn_of(&self, index: usize) -> Option<&TurnId> {
         let meta = &self.metadata[index];
         self.blocks[index]

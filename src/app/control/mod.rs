@@ -669,7 +669,8 @@ impl App {
     }
 
     fn apply_outputs(&mut self, epoch: u64, restarted: Option<&TurnId>) {
-        let mut regroup = restarted;
+        let mut regroup = std::collections::HashSet::new();
+        regroup.extend(restarted.cloned());
         let session = self.session_mut(epoch);
         let mut reads = Vec::new();
         for output in &mut session.outputs {
@@ -690,9 +691,11 @@ impl App {
                             && let Some(body) = model_channel(&output.channel, text, reasoning)
                         {
                             body.push_str(delta);
-                            // A reduction receives bytes for only one model
-                            // source. Tool output does not change Working.
-                            regroup = Some(&source.turn.turn_id);
+                            if !regroup.contains(&source.turn.turn_id)
+                                && !session.transcript.refresh_stream_group(&key)
+                            {
+                                regroup.insert(source.turn.turn_id.clone());
+                            }
                         }
                         output.rendered = output.buffer.text().len();
                     }
@@ -712,9 +715,7 @@ impl App {
                 reads.push((source.clone(), request));
             }
         }
-        if let Some(turn) = regroup {
-            session.transcript.regroup(turn);
-        }
+        session.transcript.regroup_turns(regroup);
         let mut closed = Vec::new();
         session.outputs.retain(|output| {
             let canonical_model = matches!(output.buffer.source(), OutputSource::Model { source } if session.transcript.has_canonical_response(&RequestKey::response(source.turn.turn_id.clone(), source.response_index)));

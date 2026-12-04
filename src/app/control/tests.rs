@@ -83,6 +83,62 @@ fn delta(source: &ModelOutputIdentity, start: u64, end: u64, text: &str) -> Obse
 }
 
 #[tokio::test(start_paused = true)]
+async fn live_tail_updates_working_without_rebuilding_its_group() {
+    use crate::transcript::{Grouping, StepKind, ToolCall};
+
+    let mut app = app().await;
+    let source = source(&app);
+    app.session_mut(1)
+        .transcript
+        .push(Block::Tool(Box::new(ToolCall::new(
+            ToolCallRef {
+                turn_id: source.turn.turn_id.clone(),
+                tool_call_id: ToolCallId("read".into()),
+            },
+            "read",
+        ))));
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::ModelOutput {
+            source: source.clone(),
+            data: OutputDelta {
+                channel: "reasoning".into(),
+                start: 0,
+                end: 5,
+                text: "think".into(),
+            },
+        }),
+    );
+    let Grouping::Head { summary, .. } = app.session_mut(1).transcript.grouping(0) else {
+        panic!("expected a live Working group");
+    };
+    assert!(summary.thinking);
+    assert!(app.session_mut(1).transcript.toggle_group(0));
+
+    app.on_session_event(1, delta(&source, 0, 5, "first"));
+    app.on_session_event(1, delta(&source, 5, 12, "\nsecond"));
+    let transcript = &app.session_mut(1).transcript;
+    let Grouping::Head { summary, open, .. } = transcript.grouping(0) else {
+        panic!("expected the same Working head");
+    };
+    assert!(*open);
+    assert!(!summary.thinking);
+    assert_eq!(
+        summary.latest.as_ref(),
+        Some(&(StepKind::Note, "second".into()))
+    );
+    assert!(
+        matches!(&transcript.blocks()[1], Block::Assistant { text, reasoning, .. }
+        if text == "first\nsecond" && reasoning == "think")
+    );
+
+    let mut full = transcript.clone();
+    full.regroup(&source.turn.turn_id);
+    assert_eq!(full.grouping(0), transcript.grouping(0));
+    assert_eq!(full.grouping(1), transcript.grouping(1));
+}
+
+#[tokio::test(start_paused = true)]
 async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
     let mut app = app().await;
     let source = source(&app);
