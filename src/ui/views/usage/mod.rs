@@ -70,7 +70,6 @@ pub struct UsageLayoutKey {
     pub targets_count: usize,
     pub has_session: bool,
     pub data_fingerprint: u64,
-    pub day_hour: Option<(i16, i8, i8, u8)>,
     pub content_w: usize,
     pub compact_v: bool,
     pub styles: Styles,

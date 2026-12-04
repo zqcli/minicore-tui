@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::prompt_history::Record;
+use crate::prompt_history::{MAX_RECORD_BYTES, Record};
 use crate::wrap;
 
 /// Pastes of more lines or characters than these become a chip.
@@ -274,8 +274,13 @@ impl Composer {
         }
     }
 
+    /// Captures only prompts that are eligible for the on-disk history.
     pub fn history_records(&self) -> Vec<Record> {
-        self.history.iter().map(Entry::record).collect()
+        self.history
+            .iter()
+            .filter(|entry| entry.text.len() <= MAX_RECORD_BYTES)
+            .map(Entry::record)
+            .collect()
     }
 
     pub fn version(&self) -> u64 {

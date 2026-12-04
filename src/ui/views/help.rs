@@ -16,14 +16,6 @@ struct KeyRow {
     action: &'static str,
 }
 
-const CATEGORIES: &[&str] = &[
-    "Conversation & Queue",
-    "Editing & Clipboard",
-    "Navigation & Views",
-    "Sessions, Agents & Tasks",
-    "Interactions",
-];
-
 const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Conversation & Queue",
@@ -330,18 +322,18 @@ pub fn lines(
             || b.to_lowercase().contains(&filter)
     };
     let mut lines = Vec::new();
-    for &category in CATEGORIES {
-        let matched: Vec<&KeyRow> = KEYS
+    for category in KEYS.chunk_by(|a, b| a.category == b.category) {
+        let mut matched = category
             .iter()
-            .filter(|row| row.category == category && wanted(row.keys, row.action))
-            .collect();
-        if matched.is_empty() {
+            .filter(|row| wanted(row.keys, row.action))
+            .peekable();
+        if matched.peek().is_none() {
             continue;
         }
         if !lines.is_empty() {
             lines.push(Line::from(""));
         }
-        lines.push(chrome::section_header(category, styles));
+        lines.push(chrome::section_header(category[0].category, styles));
         for row in matched {
             lines.extend(entry(row.keys.to_owned(), row.action, styles, width));
         }
@@ -501,11 +493,13 @@ mod tests {
                 .collect()
         };
         let mut expected = Vec::new();
-        for &category in CATEGORIES {
-            expected.extend(words(&[category.to_uppercase()]));
-            for row in KEYS.iter().filter(|row| row.category == category) {
-                expected.extend(words(&[row.keys.to_owned(), row.action.to_owned()]));
+        let mut previous = "";
+        for row in KEYS {
+            if row.category != previous {
+                expected.extend(words(&[row.category.to_uppercase()]));
+                previous = row.category;
             }
+            expected.extend(words(&[row.keys.to_owned(), row.action.to_owned()]));
         }
         expected.push("COMMANDS".to_owned());
         for command in COMMANDS {

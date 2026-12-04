@@ -156,7 +156,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
             .into_iter()
             .map(|row| Line::styled(row, style))
             .collect();
-        let sheet = Sheet::new(title, "")
+        let sheet = Sheet::new(title)
             .status(status)
             .filter_bar(filter_bar)
             .tabs(tabs)
@@ -169,7 +169,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
     }
 
     if tree.visible.is_empty() {
-        let sheet = Sheet::new(title, "")
+        let sheet = Sheet::new(title)
             .status(status)
             .filter_bar(filter_bar)
             .tabs(tabs)
@@ -367,7 +367,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
         })
         .unwrap_or_default();
 
-    let sheet = Sheet::new(title, "")
+    let sheet = Sheet::new(title)
         .kind(Kind::Arrow)
         .status(status)
         .filter_bar(filter_bar)

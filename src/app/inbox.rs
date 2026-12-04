@@ -203,28 +203,16 @@ fn resident_total_counts(session: &super::session::Session) -> (usize, usize) {
 }
 
 /// Live counts `(agent_steer, agent_follow_up)` across the current session and
-/// all delegated children in its collaboration scope.
-pub fn agent_inbox_counts(app: &App) -> (usize, usize) {
-    let mut steer = 0usize;
-    let mut follow = 0usize;
-    let mut seen = std::collections::HashSet::new();
-    if let Some(current) = app.resident.current() {
-        let addr = current.address();
-        seen.insert(addr);
-        let (s, f) = resident_agent_counts(current);
-        steer += s;
-        follow += f;
-    }
-    for task in async_tasks(app) {
-        let Some((target, _)) = task.open_target() else {
-            continue;
-        };
-        let card_state = match task {
-            AsyncTaskItem::Agent(card) => card.state.as_ref(),
-            AsyncTaskItem::StandaloneDelegated { .. } => None,
-        };
-        if seen.insert(target.clone()) {
-            let (s, f) = child_agent_inbox_counts(app, &target, card_state);
+/// all delegated children in its already deduplicated task projection.
+pub(crate) fn agent_inbox_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> (usize, usize) {
+    let current = app.resident.current();
+    let current_addr = current.map(super::Session::address);
+    let (mut steer, mut follow) = current.map_or((0, 0), resident_agent_counts);
+    for item in items {
+        if let AsyncTaskItem::Agent(card) = item
+            && current_addr.as_ref() != Some(&card.key.child)
+        {
+            let (s, f) = child_agent_inbox_counts(app, &card.key.child, card.state.as_ref());
             steer += s;
             follow += f;
         }
@@ -232,7 +220,7 @@ pub fn agent_inbox_counts(app: &App) -> (usize, usize) {
     (steer, follow)
 }
 
-pub fn child_agent_inbox_counts(
+fn child_agent_inbox_counts(
     app: &App,
     target: &SessionRef,
     card_state: Option<&minicore_host_core::SessionSnapshot>,

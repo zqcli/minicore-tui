@@ -114,6 +114,23 @@ fn history_records_keep_only_the_newest_prompts() {
 }
 
 #[test]
+fn oversized_history_remains_recallable_but_is_not_saved() {
+    let mut c = Composer::new();
+    let limit = "x".repeat(MAX_RECORD_BYTES);
+    let oversized = format!("{limit}é");
+    submit_all(&mut c, &[&limit, &oversized]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    crate::prompt_history::save(&path, &c.history_records()).unwrap();
+    let saved = crate::prompt_history::load(&path);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].text, limit);
+    assert!(c.history_prev());
+    assert_eq!(c.text(), oversized);
+}
+
+#[test]
 fn a_damaged_chip_range_in_the_file_leaves_plain_text() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("history.jsonl");

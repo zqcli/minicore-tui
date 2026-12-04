@@ -409,7 +409,7 @@ impl App {
         self.sync_inspector_selection();
         let len = match &self.overlay {
             Overlay::Palette { .. } | Overlay::Files { .. } => self.completion_len(),
-            Overlay::Workspace { picker, .. } => picker.rows(self.active_workspace_path()).len(),
+            Overlay::Workspace { picker, .. } => picker.rows().len(),
             Overlay::Sessions {
                 rows,
                 scope,

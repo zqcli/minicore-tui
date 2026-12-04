@@ -5,48 +5,8 @@ use std::time::Duration;
 
 use minicore_host_core::{
     InteractionRequestData, PendingInteractionData, SessionContextSnapshot, SessionInfo,
-    SessionSnapshot, SessionStateData, SessionSummary, TurnStateData,
+    SessionSnapshot, TurnStateData,
 };
-
-/// Resolves a `SessionStateData`'s authoritative `SessionStatus`, falling back to
-/// `SessionStatus::derive` when synthetic test fixtures mutate orthogonal fields directly.
-pub fn state_status(data: &SessionStateData) -> SessionStatus {
-    if data.status != SessionStatus::Idle {
-        return data.status;
-    }
-    let compacting = data
-        .compaction
-        .as_ref()
-        .is_some_and(|activity| !activity.state.finished());
-    SessionStatus::derive(
-        data.lifecycle,
-        data.block_reason.is_some(),
-        !data.pending_interactions.is_empty(),
-        data.scheduling,
-        compacting,
-        data.active_turn_id.is_some() || data.preparing,
-    )
-}
-
-/// Resolves a catalog `SessionSummary`'s authoritative `SessionStatus`.
-pub fn summary_status(info: &SessionSummary) -> SessionStatus {
-    if info.status != SessionStatus::Idle {
-        return info.status;
-    }
-    let compacting = info
-        .owned_work
-        .compaction
-        .as_ref()
-        .is_some_and(|work| !work.state.finished());
-    SessionStatus::derive(
-        info.lifecycle,
-        info.block_reason.is_some(),
-        info.pending_interactions > 0,
-        info.scheduling,
-        compacting,
-        info.active_turn_id.is_some() || info.owned_work.preparing,
-    )
-}
 use minicore_host_protocol::*;
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 use minicore_host_transport::{OutputBuffer, SessionClient};
@@ -254,17 +214,7 @@ impl Session {
     }
     /// Authoritative unified lifecycle status from Host (Main and Subagent alike).
     pub fn status(&self) -> SessionStatus {
-        if self.state.data.status != SessionStatus::Idle {
-            return self.state.data.status;
-        }
-        SessionStatus::derive(
-            self.state.data.lifecycle,
-            self.state.data.block_reason.is_some(),
-            self.interaction.is_some() || !self.state.data.pending_interactions.is_empty(),
-            self.state.data.scheduling,
-            self.compacting(),
-            self.is_busy(),
-        )
+        self.state.data.status
     }
     /// Orthogonal outcome of the most recently settled Turn, if any.
     pub fn last_outcome(&self) -> Option<TurnOutcome> {
@@ -439,37 +389,39 @@ pub(super) fn merge_snapshot(current: &mut SessionSnapshot, incoming: SessionSna
     if !controller && !runner {
         return false;
     }
-    if controller {
-        let mut next = incoming.data;
-        if same_load && !runner {
-            next.runner_revision = old.runner_revision;
-            next.active_turn_id.clone_from(&old.active_turn_id);
-            next.pending_interactions
-                .clone_from(&old.pending_interactions);
-            next.owned_work.model = old.owned_work.model;
-            next.owned_work.tools.clone_from(&old.owned_work.tools);
-            next.owned_work.tool_cleanup = old.owned_work.tool_cleanup;
-            next.owned_work.scope_cleanup = old.owned_work.scope_cleanup;
-            next.owned_work.result_handoff = old.owned_work.result_handoff;
-        }
-        current.data = next;
-    } else {
-        current.data.runner_revision = next.runner_revision;
-        current.data.active_turn_id.clone_from(&next.active_turn_id);
-        current
-            .data
-            .pending_interactions
-            .clone_from(&next.pending_interactions);
-        current.data.owned_work.model = next.owned_work.model;
-        current
-            .data
-            .owned_work
-            .tools
-            .clone_from(&next.owned_work.tools);
-        current.data.owned_work.tool_cleanup = next.owned_work.tool_cleanup;
-        current.data.owned_work.scope_cleanup = next.owned_work.scope_cleanup;
-        current.data.owned_work.result_handoff = next.owned_work.result_handoff;
+    if controller && runner {
+        current.data = incoming.data;
+        return true;
     }
+    // Take controller facts from the newer controller revision and runner
+    // facts from the newer runner revision. The resulting status belongs to
+    // this combined state, not either of its source snapshots.
+    let state = &mut current.data;
+    let runner = if controller {
+        std::mem::replace(state, incoming.data)
+    } else {
+        incoming.data
+    };
+    state.runner_revision = runner.runner_revision;
+    state.active_turn_id = runner.active_turn_id;
+    state.pending_interactions = runner.pending_interactions;
+    let work = *runner.owned_work;
+    state.owned_work.model = work.model;
+    state.owned_work.tools = work.tools;
+    state.owned_work.tool_cleanup = work.tool_cleanup;
+    state.owned_work.scope_cleanup = work.scope_cleanup;
+    state.owned_work.result_handoff = work.result_handoff;
+    state.status = SessionStatus::derive(
+        state.lifecycle,
+        state.block_reason.is_some(),
+        !state.pending_interactions.is_empty(),
+        state.scheduling,
+        state
+            .compaction
+            .as_ref()
+            .is_some_and(|activity| !activity.state.finished()),
+        state.active_turn_id.is_some() || state.preparing,
+    );
     true
 }
 
@@ -489,15 +441,20 @@ mod tests {
         controller: u64,
         runner: u64,
         load: &str,
-        turn: &str,
+        turn: Option<&str>,
         scheduling: Scheduling,
     ) -> SessionSnapshot {
+        let status = match (scheduling, turn) {
+            (Scheduling::Paused, _) => SessionStatus::Paused,
+            (_, Some(_)) => SessionStatus::Running,
+            _ => SessionStatus::Idle,
+        };
         serde_json::from_value(serde_json::json!({
             "host_id":"00000000000000000001", "host_incarnation":"00000000000000000002",
             "agent_id":"00000000000000000003", "session_id":"00000000000000000004",
             "data": {
-                "owned_work":{"model":true,"tools":[],"preparing":false,"history_save":false,"metadata_save":false,"compaction":null,"tool_cleanup":false,"scope_cleanup":false,"result_handoff":false},
-                "end_reason":null,"mode":"memory","controller_revision":controller,"lifecycle":"open","scheduling":scheduling,"pause_reasons":[],
+                "owned_work":{"model":turn.is_some(),"tools":[],"preparing":false,"history_save":false,"metadata_save":false,"compaction":null,"tool_cleanup":false,"scope_cleanup":false,"result_handoff":false},
+                "end_reason":null,"mode":"memory","controller_revision":controller,"lifecycle":"open","status":status,"scheduling":scheduling,"pause_reasons":[],
                 "residency":"loaded","load_id":load,"runner_revision":runner,"active_turn_id":turn,"pending_interactions":[],"next_step":[],"next_turn":[],
                 "preparing":false,"compaction":null,"saving":false,"metadata_saving":false,"metadata_fault":null,"block_reason":null,"last_result":null
             }
@@ -509,28 +466,36 @@ mod tests {
         let load = "00000000000000000005";
         let first = "00000000000000000006";
         let second = "00000000000000000007";
-        let mut current = snapshot(10, 20, load, first, Scheduling::Auto);
+        let mut current = snapshot(10, 20, load, Some(first), Scheduling::Paused);
         assert!(merge_snapshot(
             &mut current,
-            snapshot(11, 19, load, second, Scheduling::Paused)
+            snapshot(11, 19, load, None, Scheduling::Auto)
         ));
-        assert_eq!(current.data.scheduling, Scheduling::Paused);
+        assert_eq!(current.data.scheduling, Scheduling::Auto);
         assert_eq!(current.data.runner_revision, 20);
+        assert_eq!(current.data.status, SessionStatus::Running);
         assert_eq!(
             current.data.active_turn_id.as_ref().unwrap().as_str(),
             first
         );
         assert!(merge_snapshot(
             &mut current,
-            snapshot(9, 21, load, second, Scheduling::Auto)
+            snapshot(9, 21, load, Some(second), Scheduling::Paused)
         ));
         assert_eq!(current.data.controller_revision, 11);
-        assert_eq!(current.data.scheduling, Scheduling::Paused);
+        assert_eq!(current.data.scheduling, Scheduling::Auto);
         assert_eq!(current.data.runner_revision, 21);
+        assert_eq!(current.data.status, SessionStatus::Running);
         assert_eq!(
             current.data.active_turn_id.as_ref().unwrap().as_str(),
             second
         );
+        assert!(merge_snapshot(
+            &mut current,
+            snapshot(9, 22, load, None, Scheduling::Paused)
+        ));
+        assert_eq!(current.data.active_turn_id, None);
+        assert_eq!(current.data.status, SessionStatus::Idle);
     }
 
     #[test]
@@ -538,17 +503,18 @@ mod tests {
         let old = "00000000000000000005";
         let new = "00000000000000000008";
         let turn = "00000000000000000006";
-        let mut current = snapshot(10, 20, old, turn, Scheduling::Auto);
+        let mut current = snapshot(10, 20, old, Some(turn), Scheduling::Auto);
         assert!(merge_snapshot(
             &mut current,
-            snapshot(11, 1, new, turn, Scheduling::Paused)
+            snapshot(11, 1, new, Some(turn), Scheduling::Paused)
         ));
         assert!(!merge_snapshot(
             &mut current,
-            snapshot(10, 999, old, turn, Scheduling::Auto)
+            snapshot(10, 999, old, Some(turn), Scheduling::Auto)
         ));
         assert_eq!(current.data.load_id.as_ref().unwrap().as_str(), new);
         assert_eq!(current.data.runner_revision, 1);
         assert_eq!(current.data.scheduling, Scheduling::Paused);
+        assert_eq!(current.data.status, SessionStatus::Paused);
     }
 }

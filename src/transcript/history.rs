@@ -56,15 +56,16 @@ impl Transcript {
 
     /// Installs accepted records by position without rebuilding streamed bodies.
     pub fn install_history_records(&mut self, records: &[HistoryRecordData]) {
-        self.install_observed_history(records, None);
+        let changed = self.install_observed_history(records, None);
+        self.regroup_turns(changed);
     }
 
     pub(crate) fn install_observed_history(
         &mut self,
         records: &[HistoryRecordData],
         active_turn: Option<&TurnId>,
-    ) {
-        self.install_records(records, false, active_turn);
+    ) -> HashSet<TurnId> {
+        self.install_records(records, false, active_turn)
     }
 
     pub fn install_preview_records(&mut self, records: &[HistoryRecordData]) {
@@ -129,9 +130,10 @@ impl Transcript {
         records: &[HistoryRecordData],
         preview: bool,
         active_turn: Option<&TurnId>,
-    ) {
+    ) -> HashSet<TurnId> {
+        let mut changed = HashSet::new();
         if records.is_empty() {
-            return;
+            return changed;
         }
         let mut index = HistoryIndex::new(self);
         let mut added = false;
@@ -169,6 +171,7 @@ impl Transcript {
             } else {
                 append_record(self, &mut index, record, preview);
                 added = true;
+                changed.extend(record.turn_id.iter().cloned());
             }
             if let HistoryItemData::ToolResult { .. } = record.item {
                 for &at in index.positions.get(&record.position).into_iter().flatten() {
@@ -188,24 +191,23 @@ impl Transcript {
                     }
                     if call.delegations.len() != before {
                         associations_changed = true;
+                        changed.extend(record.turn_id.iter().cloned());
                         self.bump(at);
                     }
                 }
             }
         }
-        let mut regroup = index.bind_compactions(self, active_turn);
+        if !preview {
+            index.bind_compactions(self, active_turn, &mut changed);
+        }
         if added {
             self.sort_history();
         }
-        if added || associations_changed {
+        // Released child previews render the retained result, not Working groups.
+        if !preview && (added || associations_changed) {
             self.link_delegations();
         }
-        // A page can add steps to any Turn, including one already folded, and a
-        // record replacing a live block brings the time a run is measured by.
-        regroup.extend(records.iter().filter_map(|record| record.turn_id.clone()));
-        for turn in regroup {
-            self.regroup(&turn);
-        }
+        changed
     }
 }
 
@@ -290,8 +292,8 @@ impl HistoryIndex {
         &self,
         transcript: &mut Transcript,
         active_turn: Option<&TurnId>,
-    ) -> HashSet<TurnId> {
-        let mut regroup = HashSet::new();
+        regroup: &mut HashSet<TurnId>,
+    ) {
         for &(position, at) in &self.unbound_compactions {
             let marker = |pos| {
                 matches!(
@@ -325,7 +327,6 @@ impl HistoryIndex {
                 regroup.insert(turn);
             }
         }
-        regroup
     }
 }
 
@@ -1395,9 +1396,11 @@ mod tests {
         // the missing steer record rather than guessing the marker's owner.
         let mut gapped = Transcript::from_history(&records[..3]);
         gapped.install_history_records(&records[6..7]);
-        gapped.install_observed_history(&records[3..5], Some(turn));
+        let changed = gapped.install_observed_history(&records[3..5], Some(turn));
+        gapped.regroup_turns(changed);
         assert!(!grouped(&gapped, 3));
-        gapped.install_observed_history(&records[5..6], Some(turn));
+        let changed = gapped.install_observed_history(&records[5..6], Some(turn));
+        gapped.regroup_turns(changed);
         assert!(grouped(&gapped, 3));
     }
 

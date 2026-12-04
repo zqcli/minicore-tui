@@ -32,7 +32,7 @@ const COMPLETION_ROWS: usize = 8;
 /// The sheet for the current overlay; a pending interaction is one too, as it owns the keyboard.
 pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
     Some(match &app.overlay {
-        Overlay::Confirm { title, lines, .. } => Sheet::new(title, "")
+        Overlay::Confirm { title, lines, .. } => Sheet::new(title)
             .footer(vec![
                 FooterItem::key("y", "confirm"),
                 FooterItem::key("n/esc", "cancel"),
@@ -50,7 +50,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             }
             if app.local_inputs.is_empty() {
                 return Some(
-                    Sheet::new("Local input confirmations", "")
+                    Sheet::new("Local input confirmations")
                         .footer(vec![FooterItem::key("esc", "close")])
                         .notes(vec![Line::styled(
                             "  No unconfirmed input: every send was accepted",
@@ -63,7 +63,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     .iter()
                     .position(|known| known.id == input.id)
             });
-            let mut sheet = Sheet::new("Local input confirmations", "")
+            let mut sheet = Sheet::new("Local input confirmations")
                 .columns(vec![
                     ColumnSpec::left(8, 12, 42, 4),
                     ColumnSpec::right(12, 22, 60, 2),
@@ -159,7 +159,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             sessions,
             selected,
             ..
-        } => Sheet::new(format!("Delete Agent: {name}"), "")
+        } => Sheet::new(format!("Delete Agent: {name}"))
             .columns(vec![ColumnSpec::right(6, 22, 40, 3)])
             .status(format!(
                 "Permanently delete Agent and {}",
@@ -262,7 +262,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     .into_iter()
                     .map(|(name, detail)| Row::new(name, detail))
                     .collect();
-                let sheet = Sheet::new("Prompt templates", "")
+                let sheet = Sheet::new("Prompt templates")
                     .kind(Kind::Column)
                     .max_rows(COMPLETION_ROWS)
                     .status(plural(rows.len() as u64, "template"))
@@ -284,15 +284,10 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     .into_iter()
                     .map(|(value, detail)| {
                         let is_current = current.as_deref() == Some(value.as_str());
-                        let clean_detail = detail
-                            .strip_prefix("✓ current · ")
-                            .or_else(|| detail.strip_prefix("✓ current"))
-                            .unwrap_or(&detail)
-                            .to_owned();
-                        Row::new(value, clean_detail).mark(is_current)
+                        Row::new(value, detail).mark(is_current)
                     })
                     .collect();
-                let mut sheet = Sheet::new(format!("/{cmd}"), "")
+                let mut sheet = Sheet::new(format!("/{cmd}"))
                     .kind(Kind::Column)
                     .max_rows(COMPLETION_ROWS)
                     .status(plural(rows.len() as u64, "choice"))
@@ -343,7 +338,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             } else {
                 format!("{} of {total}", rows.len())
             };
-            let mut sheet = Sheet::new("Commands", "")
+            let mut sheet = Sheet::new("Commands")
                 .kind(Kind::Column)
                 .max_rows(COMPLETION_ROWS)
                 .status(status)
@@ -402,7 +397,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             }
             footer.push(FooterItem::key("esc", "close"));
 
-            let mut sheet = Sheet::new("Files", "")
+            let mut sheet = Sheet::new("Files")
                 .columns(vec![ColumnSpec::right(kind_width, kind_width, 32, 3)])
                 .max_rows(COMPLETION_ROWS)
                 .status(status)
@@ -448,15 +443,10 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     .into_iter()
                     .map(|(value, detail)| {
                         let is_current = current.as_deref() == Some(value.as_str());
-                        let clean_detail = detail
-                            .strip_prefix("✓ current · ")
-                            .or_else(|| detail.strip_prefix("✓ current"))
-                            .unwrap_or(&detail)
-                            .to_owned();
-                        Row::new(value, clean_detail).mark(is_current)
+                        Row::new(value, detail).mark(is_current)
                     })
                     .collect();
-                let mut sheet = Sheet::new(format!("/{cmd} (task)"), "")
+                let mut sheet = Sheet::new(format!("/{cmd} (task)"))
                     .kind(Kind::Column)
                     .max_rows(COMPLETION_ROWS)
                     .status(plural(rows.len() as u64, "choice"))
@@ -493,7 +483,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             } else {
                 format!("{} of {total}", rows.len())
             };
-            let mut sheet = Sheet::new("Task Commands", "")
+            let mut sheet = Sheet::new("Task Commands")
                 .kind(Kind::Column)
                 .max_rows(COMPLETION_ROWS)
                 .status(status)
@@ -545,7 +535,7 @@ fn sessions_sheet(
             .session_summary(target)
             .map(session_label)
             .unwrap_or_else(|| short_session_id(target.session_id.as_str()));
-        return Sheet::new("Rename Session", "")
+        return Sheet::new("Rename Session")
             .status(name)
             .input(title, "enter new title…")
             .footer(vec![
@@ -640,7 +630,7 @@ fn sessions_sheet(
     }
     footer.push(FooterItem::key("esc", "close"));
 
-    Sheet::new("Sessions", "")
+    Sheet::new("Sessions")
         .status(status)
         .filter_bar(FilterBar::filter(filter, true))
         .tabs(tabs)
@@ -742,7 +732,7 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
     }
     footer.push(FooterItem::key("esc", "close"));
 
-    Sheet::new("Models", "")
+    Sheet::new("Models")
         .status(status)
         .filter_bar(FilterBar::filter(filter, true))
         .columns(vec![
@@ -875,7 +865,7 @@ fn network_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sh
     }
     footer.push(FooterItem::key("esc", "close"));
 
-    Sheet::new(title, "")
+    Sheet::new(title)
         .status(status)
         .filter_bar(FilterBar::filter(filter, true))
         .columns(vec![
@@ -1061,7 +1051,7 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
         1
     };
 
-    Sheet::new("Agents", "")
+    Sheet::new("Agents")
         .status(status)
         .filter_bar(FilterBar::filter(filter, true))
         .columns(vec![
@@ -1098,7 +1088,7 @@ fn reasoning_sheet(app: &App, selected: usize) -> Sheet {
         })
         .collect();
     let status = plural(rows.len() as u64, "level");
-    Sheet::new("Reasoning", "")
+    Sheet::new("Reasoning")
         .status(status)
         .columns(vec![ColumnSpec::right(10, 28, 36, 3)])
         .rows(rows)
@@ -1129,7 +1119,7 @@ fn workspace_sheet(
     selected: usize,
     styles: Styles,
 ) -> Sheet {
-    use crate::app::workspace::{WorkspaceRowKind, display_path, looks_like_path};
+    use crate::app::workspace::{WorkspaceRow, display_path, looks_like_path};
 
     let active = app.active_workspace_path();
     let browsing_label = if picker.directory.is_empty() {
@@ -1159,7 +1149,7 @@ fn workspace_sheet(
             Span::styled(crate::wrap::sanitize(name).into_owned(), styles.text()),
             Span::styled("▌", styles.accent()),
         ]));
-        let mut sheet = Sheet::new("Workspace · New folder", "")
+        let mut sheet = Sheet::new("Workspace · New folder")
             .body(body)
             .status(if picker.pending.is_some() {
                 "Creating…".to_owned()
@@ -1179,32 +1169,47 @@ fn workspace_sheet(
         return sheet;
     }
 
-    let entries = picker.rows(active);
-    let rows: Vec<Row> = entries
+    let entries = picker.rows();
+    let total = entries.len();
+    let selected = selected.min(total.saturating_sub(1));
+    let window = crate::app::picker::window(selected, total, COMPLETION_ROWS);
+    let current_cell = || {
+        if active == Some(picker.directory.as_str()) {
+            Cell::with_glyph("● ", Tone::Accent, "current", Tone::Dim)
+        } else {
+            Cell::new("select dir", Tone::Dim)
+        }
+    };
+    // Only the first row's current-directory cell can exceed six columns.
+    let kind_width = if matches!(entries.first(), Some(WorkspaceRow::CurrentDir(_))) {
+        current_cell().display_width()
+    } else {
+        6
+    };
+    let rows = entries[window.clone()]
         .iter()
         .map(|row| {
-            let (label, args, kind_cell) = match row.kind {
-                WorkspaceRowKind::CurrentDir => {
-                    let cell = if row.is_active {
-                        Cell::with_glyph("● ", Tone::Accent, "current", Tone::Dim)
-                    } else {
-                        Cell::new("select dir", Tone::Dim)
-                    };
-                    (row.label.clone(), String::new(), cell)
+            let (label, args, kind_cell) = match row {
+                WorkspaceRow::CurrentDir(path) => {
+                    let name = Path::new(path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(path);
+                    (format!(". ({name})"), String::new(), current_cell())
                 }
-                WorkspaceRowKind::ParentDir => (
-                    row.label.clone(),
+                WorkspaceRow::ParentDir(_) => (
+                    "../".into(),
                     String::new(),
                     Cell::new("parent", Tone::Faint),
                 ),
-                WorkspaceRowKind::Folder => (
-                    row.label.clone(),
+                WorkspaceRow::Folder(entry) => (
+                    format!("{}/", entry.name),
                     String::new(),
                     Cell::new("folder", Tone::Faint),
                 ),
-                WorkspaceRowKind::Recent | WorkspaceRowKind::Root => {
-                    let display = display_path(&row.path);
-                    let leaf = Path::new(&row.path)
+                WorkspaceRow::Recent(path) | WorkspaceRow::Root(path) => {
+                    let display = display_path(path);
+                    let leaf = Path::new(path)
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| elide_path_left(&display, 28));
@@ -1214,7 +1219,7 @@ fn workspace_sheet(
                     } else {
                         parent_hint
                     };
-                    let tag = if row.kind == WorkspaceRowKind::Recent {
+                    let tag = if matches!(row, WorkspaceRow::Recent(_)) {
                         "recent"
                     } else {
                         "root"
@@ -1224,14 +1229,14 @@ fn workspace_sheet(
             };
             Row::new(label, "")
                 .args(args)
-                .mark(row.is_active)
+                .mark(!matches!(row, WorkspaceRow::ParentDir(_)) && active == Some(row.path()))
                 .cells(vec![kind_cell])
         })
         .collect();
     let status = if picker.pending.is_some() {
         "Loading…".into()
     } else {
-        plural(rows.len() as u64, "directory")
+        plural(total as u64, "directory")
     };
     let title = if app.resident.current().is_some() {
         "Workspace"
@@ -1251,8 +1256,8 @@ fn workspace_sheet(
         footer.insert(footer.len() - 1, FooterItem::key("ctrl+u", "clear filter"));
     }
 
-    let mut sheet = Sheet::new(title, "")
-        .columns(vec![ColumnSpec::right(6, 14, 38, 3)])
+    let mut sheet = Sheet::new(title)
+        .columns(vec![ColumnSpec::right(kind_width, kind_width, 38, 3)])
         .max_rows(COMPLETION_ROWS)
         .status(status)
         .filter_bar(
@@ -1271,15 +1276,15 @@ fn workspace_sheet(
             "  Enter to apply this path · Tab/→ to browse",
             styles.dim(),
         )]);
-    } else if rows.is_empty() && picker.pending.is_none() {
+    } else if total == 0 && picker.pending.is_none() {
         sheet = sheet.notes(vec![Line::styled(
             "  No matching directories · type a path (e.g. ~/project) to jump",
             styles.dim(),
         )]);
     }
     sheet
-        .rows(rows)
-        .selected((!entries.is_empty()).then_some(selected.min(entries.len().saturating_sub(1))))
+        .windowed_rows(rows, window.start, total)
+        .selected((total > 0).then_some(selected))
 }
 
 fn interaction_sheet(app: &App, styles: Styles) -> Option<Sheet> {
@@ -1428,7 +1433,7 @@ fn approval_sheet(
             ],
         )
     };
-    Sheet::new(title, "")
+    Sheet::new(title)
         .kind(Kind::Column)
         .body(body)
         .rows(rows)
@@ -1465,7 +1470,7 @@ fn find_sheet(query: &str, total: usize, current: usize) -> Sheet {
         0 => "no matches".to_owned(),
         _ => format!("{} of {total}", current + 1),
     };
-    Sheet::new("Find", "")
+    Sheet::new("Find")
         .status(status)
         .filter_bar(FilterBar::filter(query, true).placeholder("type to search transcript…"))
         .footer(vec![
@@ -1666,7 +1671,7 @@ fn inbox_sheet(
         f
     };
 
-    Sheet::new("Inbox", "")
+    Sheet::new("Inbox")
         .status(status)
         .filter_bar(FilterBar::filter(filter, filtering).placeholder("filter"))
         .tabs(tabs)
@@ -1710,10 +1715,7 @@ impl StateBadge {
 /// Unified Session status badge for `/sessions`, driven directly by Host's
 /// authoritative `SessionStatus` and orthogonal `last_outcome` (Main & Subagent alike).
 fn session_state_badge(live: Option<&Session>, info: &SessionSummary) -> StateBadge {
-    let status = live.map_or_else(
-        || crate::app::session::summary_status(info),
-        Session::status,
-    );
+    let status = live.map_or(info.status, Session::status);
     let last_outcome = live.and_then(Session::last_outcome).or(info.last_outcome);
     let pause_reasons = live.map_or(info.pause_reasons.as_slice(), |s| {
         s.state.data.pause_reasons.as_slice()

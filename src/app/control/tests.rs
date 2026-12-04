@@ -86,7 +86,9 @@ fn delta(source: &ModelOutputIdentity, start: u64, end: u64, text: &str) -> Obse
 async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
     let mut app = app().await;
     let source = source(&app);
-    app.session_mut(1).state.data.active_turn_id = Some(source.turn.turn_id.clone());
+    let data = &mut app.session_mut(1).state.data;
+    data.active_turn_id = Some(source.turn.turn_id.clone());
+    data.status = SessionStatus::Running;
     app.on_session_event(
         1,
         ObservationEvent::State(StateEvent::Turn {
@@ -169,7 +171,9 @@ async fn foreign_session_output_does_not_create_a_block_or_read() {
 async fn active_turn_output_requires_its_authoritative_load_before_a_turn_event_arrives() {
     let mut app = app().await;
     let mut source = source(&app);
-    app.session_mut(1).state.data.active_turn_id = Some(source.turn.turn_id.clone());
+    let data = &mut app.session_mut(1).state.data;
+    data.active_turn_id = Some(source.turn.turn_id.clone());
+    data.status = SessionStatus::Running;
     app.session_mut(1).state.data.load_id = Some("00000000000000000005".parse().unwrap());
     source.turn.load_id = Some("00000000000000000006".parse().unwrap());
     app.on_session_event(1, delta(&source, 0, 4, "text"));
@@ -182,7 +186,9 @@ async fn late_turn_completion_does_not_replace_the_successor() {
     let mut app = app().await;
     let source = source(&app).turn;
     let successor: TurnId = "00000000000000000002".parse().unwrap();
-    app.session_mut(1).state.data.active_turn_id = Some(successor.clone());
+    let data = &mut app.session_mut(1).state.data;
+    data.active_turn_id = Some(successor.clone());
+    data.status = SessionStatus::Running;
     let data: TurnStateData = serde_json::from_value(serde_json::json!({
         "history_position":0,"recorded_at":"2026-11-13T00:00:00Z","finished_at":"2026-11-13T00:00:00Z",
         "state":"finished","runner_revision":5,"config_revision":0,"outcome":"completed","persistence":"not_applicable",
@@ -330,6 +336,58 @@ async fn reading_a_retained_partial_does_not_claim_persistence_or_load_the_sessi
             ..
         }
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_snapshot_refreshes_context_once_and_a_later_snapshot_still_catches_up() {
+    let mut app = app().await;
+    let mut snapshot = app.session_mut(1).state.clone();
+    snapshot.data.controller_revision += 1;
+    snapshot.data.status = SessionStatus::Compacting;
+    snapshot.data.compaction = Some(Box::new(CompactionActivity {
+        source: CompactionSource::Manual {
+            operation_id: OperationId::new().unwrap(),
+        },
+        state: CompactionState::Summarizing {},
+        cancellation_requested: false,
+        utility_usage: Vec::new(),
+    }));
+
+    app.apply_snapshot(1, snapshot.clone());
+    assert!(app.session_mut(1).context_loading);
+    assert!(!app.session_mut(1).context_due);
+
+    snapshot.data.controller_revision += 1;
+    app.apply_snapshot(1, snapshot);
+    assert!(app.session_mut(1).context_due);
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_status_follows_the_latest_session_snapshot() {
+    let mut app = app().await;
+    let target = app.session_mut(1).address();
+    app.agents = app.client.agents(CallOptions::default()).await.unwrap();
+    let mut snapshot = app.session_mut(1).state.clone();
+
+    snapshot.data.controller_revision += 1;
+    snapshot.data.runner_revision += 1;
+    snapshot.data.active_turn_id = Some(TurnId::new().unwrap());
+    snapshot.data.status = SessionStatus::Running;
+    app.apply_snapshot(1, snapshot.clone());
+    assert_eq!(
+        app.session_summary(&target).unwrap().status,
+        SessionStatus::Running
+    );
+
+    snapshot.data.controller_revision += 1;
+    snapshot.data.runner_revision += 1;
+    snapshot.data.active_turn_id = None;
+    snapshot.data.status = SessionStatus::Idle;
+    snapshot.data.last_outcome = Some(TurnOutcome::Completed);
+    app.apply_snapshot(1, snapshot);
+    let row = app.session_summary(&target).unwrap();
+    assert_eq!(row.status, SessionStatus::Idle);
+    assert_eq!(row.last_outcome, Some(TurnOutcome::Completed));
 }
 
 #[tokio::test(start_paused = true)]

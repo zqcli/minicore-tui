@@ -10,7 +10,7 @@ use minicore_host_core::{SessionContextSnapshot, UsageQueryResult};
 use super::{
     ActiveHours, ContextUsage, HeatmapCell, HeatmapGrid, KeyRow, ModelRow, OverallStats,
     RateSummary, RequestSample, SessionRollup, SessionStats, TokenSummary, ToolRow, TopSessionRow,
-    UsageMetric, UsageRange, sum_optional,
+    UsageMetric, sum_optional,
 };
 
 /// Computes `SessionStats` from one session's rollup and context facts.
@@ -21,7 +21,7 @@ pub fn compute_session_stats(
 ) -> SessionStats {
     let tokens = aggregate_tokens(&rollup.requests);
     let rates = aggregate_rates(&rollup.requests, rollup.llm_ok, rollup.llm_failed);
-    let models = build_model_rows(&rollup.requests, 4, true);
+    let models = build_model_rows(&rollup.requests);
     let mut tools: Vec<ToolRow> = rollup
         .tools
         .iter()
@@ -52,80 +52,10 @@ pub fn session_stats_from_host(
     context: Option<&SessionContextSnapshot>,
     declared_window: Option<u64>,
 ) -> SessionStats {
-    let output = match (result.tokens.output, result.tokens.reasoning) {
-        (None, None) => None,
-        (o, r) => Some(o.unwrap_or(0).saturating_add(r.unwrap_or(0))),
-    };
-    let tokens = TokenSummary {
-        total: result.tokens.total,
-        input: result.tokens.input,
-        output,
-        cache_read: result.tokens.cache_read,
-        cache_write: result.tokens.cache_write,
-        cost: None,
-    };
-    let rates = RateSummary {
-        active_rpm: result.rates.active_rpm,
-        peak_rpm: result.rates.peak_rpm,
-        active_tpm: result.rates.active_tpm,
-        peak_tpm: result.rates.peak_tpm,
-        success_pct: result.rates.success_pct,
-        avg_ttft_ms: result.rates.avg_ttft_ms,
-        speed_tok_s: result.rates.speed_tok_s,
-    };
+    let (tokens, rates) = host_token_rates(result);
+    let models = host_model_rows(result, 4);
 
-    let mut suffix_counts: HashMap<&str, usize> = HashMap::new();
-    for m in &result.by_model {
-        let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
-        *suffix_counts.entry(short).or_default() += 1;
-    }
-    let max_model_tokens = result.by_model.first().map(|m| m.total).unwrap_or(0);
-    let mut models = Vec::new();
-    let top_n = 4usize;
-    if result.by_model.len() > top_n {
-        let mut other = 0u64;
-        for (idx, m) in result.by_model.iter().enumerate() {
-            if idx < top_n {
-                let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
-                let label = if suffix_counts.get(short).copied().unwrap_or(0) == 1 {
-                    short.to_owned()
-                } else {
-                    m.model.clone()
-                };
-                models.push(ModelRow {
-                    label,
-                    tokens: m.total,
-                    share: model_share(m.total, max_model_tokens, 0),
-                    cost: None,
-                });
-            } else {
-                other = other.saturating_add(m.total);
-            }
-        }
-        models.push(ModelRow {
-            label: "other".to_owned(),
-            tokens: other,
-            share: model_share(other, max_model_tokens, 0),
-            cost: None,
-        });
-    } else {
-        for m in &result.by_model {
-            let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
-            let label = if suffix_counts.get(short).copied().unwrap_or(0) == 1 {
-                short.to_owned()
-            } else {
-                m.model.clone()
-            };
-            models.push(ModelRow {
-                label,
-                tokens: m.total,
-                share: model_share(m.total, max_model_tokens, 0),
-                cost: None,
-            });
-        }
-    }
-
-    let mut tools: Vec<ToolRow> = result
+    let tools = result
         .by_tool
         .iter()
         .take(4)
@@ -143,7 +73,6 @@ pub fn session_stats_from_host(
             }
         })
         .collect();
-    tools.truncate(4);
 
     SessionStats {
         tokens,
@@ -161,141 +90,6 @@ pub fn session_stats_from_host(
     }
 }
 
-/// Computes `OverallStats` across all session rollups in the given timezone and reference time.
-pub fn compute_overall_stats(
-    rollups: &[&SessionRollup],
-    metric: UsageMetric,
-    range: UsageRange,
-    weeks: usize,
-    now: JiffTimestamp,
-    tz: &TimeZone,
-) -> OverallStats {
-    let zoned_now = now.to_zoned(tz.clone());
-    let today = zoned_now.date();
-    let now_hour = zoned_now.hour().clamp(0, 23) as u8;
-    let cutoff_date = range
-        .days()
-        .and_then(|d| today.checked_sub((d - 1).days()).ok());
-
-    let mut filtered_requests: Vec<RequestSample> = Vec::new();
-    let mut llm_ok: u64 = 0;
-    let mut llm_failed: u64 = 0;
-    let mut sessions_in_range: u64 = 0;
-
-    let mut daily_tokens: HashMap<Date, u64> = HashMap::new();
-    let mut daily_sessions: HashMap<Date, u64> = HashMap::new();
-    let mut hourly_tokens = [0u64; 24];
-    let mut today_has_tokens = false;
-    let mut today_tokens_sum: u64 = 0;
-
-    for rollup in rollups {
-        let mut session_dates_all: BTreeSet<Date> = BTreeSet::new();
-        let mut session_active_in_range = false;
-
-        for &ts_ms in &rollup.activity_timestamps_ms {
-            if let Some(z) = ms_to_zoned(ts_ms, tz) {
-                let d = z.date();
-                session_dates_all.insert(d);
-                if cutoff_date.is_none_or(|c| d >= c) {
-                    session_active_in_range = true;
-                }
-            }
-        }
-
-        let mut session_req_in_range = 0u64;
-        for req in &rollup.requests {
-            let Some(z) = ms_to_zoned(req.recorded_at_ms, tz) else {
-                continue;
-            };
-            let d = z.date();
-            session_dates_all.insert(d);
-            let req_tok = req.total_tokens().unwrap_or(0);
-            if req.total_tokens().is_some() {
-                *daily_tokens.entry(d).or_default() += req_tok;
-            }
-            if d == today {
-                let hour = z.hour().clamp(0, 23) as usize;
-                hourly_tokens[hour] = hourly_tokens[hour].saturating_add(req_tok);
-                if req.total_tokens().is_some() {
-                    today_has_tokens = true;
-                    today_tokens_sum = today_tokens_sum.saturating_add(req_tok);
-                }
-            }
-            if cutoff_date.is_none_or(|c| d >= c) {
-                filtered_requests.push(req.clone());
-                session_req_in_range += 1;
-                session_active_in_range = true;
-            }
-        }
-
-        for d in session_dates_all {
-            *daily_sessions.entry(d).or_default() += 1;
-        }
-
-        if session_active_in_range {
-            sessions_in_range += 1;
-            if cutoff_date.is_none() || session_req_in_range == rollup.requests.len() as u64 {
-                llm_ok += rollup.llm_ok;
-                llm_failed += rollup.llm_failed;
-            } else {
-                // Partial-range session: count requests inside the range as ok calls.
-                llm_ok += session_req_in_range;
-            }
-        }
-    }
-
-    let tokens = aggregate_tokens(&filtered_requests);
-    let rates = aggregate_rates(&filtered_requests, llm_ok, llm_failed);
-    let models = build_model_rows(&filtered_requests, 3, true);
-
-    let heatmap_values: HashMap<Date, u64> = match metric {
-        UsageMetric::Tokens => daily_tokens.clone(),
-        UsageMetric::Sessions => daily_sessions.clone(),
-        UsageMetric::Cost => HashMap::new(),
-    };
-    let heatmap = build_heatmap(today, weeks, &heatmap_values);
-
-    // Streak is based on any session/token activity up to today (or yesterday if today is quiet).
-    let active_dates: BTreeSet<Date> = daily_sessions
-        .iter()
-        .filter(|&(_, &c)| c > 0)
-        .map(|(&d, _)| d)
-        .chain(
-            daily_tokens
-                .iter()
-                .filter(|&(_, &v)| v > 0)
-                .map(|(&d, _)| d),
-        )
-        .collect();
-    let active_days = active_dates.len() as u64;
-    let streak_days = compute_streak(today, &active_dates);
-
-    let today_label = format!("{} {:02}", month_abbr(today.month()), today.day());
-    let active_hours = ActiveHours {
-        today_label,
-        now_hour,
-        hourly_tokens,
-        today_tokens: today_has_tokens.then_some(today_tokens_sum),
-        today_cost: None,
-    };
-
-    OverallStats {
-        tokens,
-        rates,
-        sessions_count: sessions_in_range,
-        main_sessions: sessions_in_range,
-        delegated_sessions: 0,
-        active_days,
-        streak_days,
-        longest_streak: streak_days,
-        heatmap,
-        models,
-        keys: Vec::new(),
-        top_sessions: Vec::new(),
-        active_hours,
-    }
-}
-
 /// Projects a native Host `UsageQueryResult` into `OverallStats` for rendering.
 pub fn overall_stats_from_host(
     result: &UsageQueryResult,
@@ -309,27 +103,7 @@ pub fn overall_stats_from_host(
         .parse::<Date>()
         .unwrap_or_else(|_| now.to_zoned(tz.clone()).date());
 
-    let output = match (result.tokens.output, result.tokens.reasoning) {
-        (None, None) => None,
-        (o, r) => Some(o.unwrap_or(0).saturating_add(r.unwrap_or(0))),
-    };
-    let tokens = TokenSummary {
-        total: result.tokens.total,
-        input: result.tokens.input,
-        output,
-        cache_read: result.tokens.cache_read,
-        cache_write: result.tokens.cache_write,
-        cost: None,
-    };
-    let rates = RateSummary {
-        active_rpm: result.rates.active_rpm,
-        peak_rpm: result.rates.peak_rpm,
-        active_tpm: result.rates.active_tpm,
-        peak_tpm: result.rates.peak_tpm,
-        success_pct: result.rates.success_pct,
-        avg_ttft_ms: result.rates.avg_ttft_ms,
-        speed_tok_s: result.rates.speed_tok_s,
-    };
+    let (tokens, rates) = host_token_rates(result);
 
     let mut heatmap_values: HashMap<Date, u64> = HashMap::new();
     if metric != UsageMetric::Cost {
@@ -348,57 +122,7 @@ pub fn overall_stats_from_host(
     }
     let heatmap = build_heatmap(today, weeks, &heatmap_values);
 
-    // Disambiguate bare model suffixes when multiple providers share the same leaf.
-    let mut suffix_counts: HashMap<&str, usize> = HashMap::new();
-    for m in &result.by_model {
-        let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
-        *suffix_counts.entry(short).or_default() += 1;
-    }
-    let max_model_tokens = result.by_model.first().map(|m| m.total).unwrap_or(0);
-    let mut models = Vec::new();
-    let top_n = 3usize;
-    if result.by_model.len() > top_n {
-        let mut other = 0u64;
-        for (idx, m) in result.by_model.iter().enumerate() {
-            if idx < top_n {
-                let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
-                let label = if suffix_counts.get(short).copied().unwrap_or(0) == 1 {
-                    short.to_owned()
-                } else {
-                    m.model.clone()
-                };
-                models.push(ModelRow {
-                    label,
-                    tokens: m.total,
-                    share: model_share(m.total, max_model_tokens, 0),
-                    cost: None,
-                });
-            } else {
-                other = other.saturating_add(m.total);
-            }
-        }
-        models.push(ModelRow {
-            label: "other".to_owned(),
-            tokens: other,
-            share: model_share(other, max_model_tokens, 0),
-            cost: None,
-        });
-    } else {
-        for m in &result.by_model {
-            let short = m.model.rsplit('/').next().unwrap_or(m.model.as_str());
-            let label = if suffix_counts.get(short).copied().unwrap_or(0) == 1 {
-                short.to_owned()
-            } else {
-                m.model.clone()
-            };
-            models.push(ModelRow {
-                label,
-                tokens: m.total,
-                share: model_share(m.total, max_model_tokens, 0),
-                cost: None,
-            });
-        }
-    }
+    let models = host_model_rows(result, 3);
 
     let max_key_tokens = result.by_key.first().map(|k| k.total).unwrap_or(0);
     let keys: Vec<KeyRow> = result
@@ -408,7 +132,7 @@ pub fn overall_stats_from_host(
         .map(|k| KeyRow {
             label: k.key_profile.clone(),
             tokens: k.total,
-            share: model_share(k.total, max_key_tokens, 0),
+            share: model_share(k.total, max_key_tokens),
             requests: k.requests,
             sessions: k.sessions,
         })
@@ -442,7 +166,7 @@ pub fn overall_stats_from_host(
                 label,
                 model,
                 tokens: s.total,
-                share: model_share(s.total, max_sess_tokens, 0),
+                share: model_share(s.total, max_sess_tokens),
                 requests: s.requests,
                 is_delegated: s.is_delegated,
                 ephemeral: s.ephemeral,
@@ -478,6 +202,56 @@ pub fn overall_stats_from_host(
         top_sessions,
         active_hours,
     }
+}
+
+fn host_token_rates(result: &UsageQueryResult) -> (TokenSummary, RateSummary) {
+    let tokens = TokenSummary {
+        total: result.tokens.total,
+        input: result.tokens.input,
+        output: sum_optional([result.tokens.output, result.tokens.reasoning]),
+        cache_read: result.tokens.cache_read,
+        cache_write: result.tokens.cache_write,
+        cost: None,
+    };
+    let rates = RateSummary {
+        active_rpm: result.rates.active_rpm,
+        peak_rpm: result.rates.peak_rpm,
+        active_tpm: result.rates.active_tpm,
+        peak_tpm: result.rates.peak_tpm,
+        success_pct: result.rates.success_pct,
+        avg_ttft_ms: result.rates.avg_ttft_ms,
+        speed_tok_s: result.rates.speed_tok_s,
+    };
+    (tokens, rates)
+}
+
+fn host_model_rows(result: &UsageQueryResult, top_n: usize) -> Vec<ModelRow> {
+    let mut suffix_counts: HashMap<&str, usize> = HashMap::new();
+    for model in &result.by_model {
+        *suffix_counts.entry(model_leaf(&model.model)).or_default() += 1;
+    }
+    let max = result.by_model.first().map_or(0, |model| model.total);
+    let mut rows: Vec<_> = result
+        .by_model
+        .iter()
+        .take(top_n)
+        .map(|model| {
+            let leaf = model_leaf(&model.model);
+            let label = if suffix_counts[leaf] == 1 {
+                leaf
+            } else {
+                &model.model
+            };
+            model_row(label.to_owned(), model.total, max)
+        })
+        .collect();
+    if result.by_model.len() > top_n {
+        let other = result.by_model[top_n..]
+            .iter()
+            .fold(0u64, |total, model| total.saturating_add(model.total));
+        rows.push(model_row("other".to_owned(), other, max));
+    }
+    rows
 }
 
 pub(super) fn aggregate_tokens(requests: &[RequestSample]) -> TokenSummary {
@@ -547,8 +321,7 @@ pub(super) fn aggregate_rates(
             ttft_sum_ms += ttft as f64;
             ttft_count += 1;
         }
-        if !req.aborted
-            && let Some(out) = req.output_tokens
+        if let Some(out) = req.output_tokens
             && out >= 10
             && let (Some(ft), Some(dur)) = (req.first_token_ms, req.duration_ms)
             && let Some(gen_ms) = dur.checked_sub(ft)
@@ -593,26 +366,24 @@ pub(super) fn aggregate_rates(
     }
 }
 
-fn build_model_rows(requests: &[RequestSample], top_n: usize, group_other: bool) -> Vec<ModelRow> {
+fn build_model_rows(requests: &[RequestSample]) -> Vec<ModelRow> {
+    const TOP_N: usize = 4;
     let mut by_model: HashMap<&str, u64> = HashMap::new();
     for req in requests {
         let tok = req.total_tokens().unwrap_or(0);
         *by_model.entry(req.model.as_str()).or_default() += tok;
     }
-    if by_model.is_empty() {
-        return Vec::new();
-    }
     // Disambiguate bare suffixes when two providers expose the same model name.
     let mut suffix_counts: HashMap<&str, usize> = HashMap::new();
     for full in by_model.keys() {
-        let short = full.rsplit('/').next().unwrap_or(full);
+        let short = model_leaf(full);
         *suffix_counts.entry(short).or_default() += 1;
     }
 
     let mut items: Vec<(String, u64)> = by_model
         .into_iter()
         .map(|(full, tokens)| {
-            let short = full.rsplit('/').next().unwrap_or(full);
+            let short = model_leaf(full);
             let label = if suffix_counts.get(short).copied().unwrap_or(0) == 1 {
                 short.to_owned()
             } else {
@@ -623,44 +394,37 @@ fn build_model_rows(requests: &[RequestSample], top_n: usize, group_other: bool)
         .collect();
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    let grand_total: u64 = items.iter().map(|(_, t)| *t).sum();
-    let max_tokens = items.first().map(|(_, t)| *t).unwrap_or(0);
-
-    let mut rows = Vec::new();
-    if group_other && items.len() > top_n {
-        let mut other_tokens = 0u64;
-        for (i, (label, tokens)) in items.into_iter().enumerate() {
-            if i < top_n {
-                rows.push(ModelRow {
-                    label,
-                    tokens,
-                    share: model_share(tokens, max_tokens, grand_total),
-                    cost: None,
-                });
-            } else {
-                other_tokens = other_tokens.saturating_add(tokens);
-            }
-        }
-        rows.push(ModelRow {
-            label: "other".to_owned(),
-            tokens: other_tokens,
-            share: model_share(other_tokens, max_tokens, grand_total),
-            cost: None,
-        });
-    } else {
-        for (label, tokens) in items.into_iter().take(top_n) {
-            rows.push(ModelRow {
-                label,
-                tokens,
-                share: model_share(tokens, max_tokens, grand_total),
-                cost: None,
-            });
-        }
+    let max = items.first().map_or(0, |item| item.1);
+    let other = (items.len() > TOP_N).then(|| {
+        items[TOP_N..]
+            .iter()
+            .fold(0u64, |total, item| total.saturating_add(item.1))
+    });
+    let mut rows: Vec<_> = items
+        .into_iter()
+        .take(TOP_N)
+        .map(|(label, tokens)| model_row(label, tokens, max))
+        .collect();
+    if let Some(other) = other {
+        rows.push(model_row("other".to_owned(), other, max));
     }
     rows
 }
 
-fn model_share(tokens: u64, max_tokens: u64, _grand_total: u64) -> f64 {
+fn model_leaf(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
+}
+
+fn model_row(label: String, tokens: u64, max: u64) -> ModelRow {
+    ModelRow {
+        label,
+        tokens,
+        share: model_share(tokens, max),
+        cost: None,
+    }
+}
+
+fn model_share(tokens: u64, max_tokens: u64) -> f64 {
     if max_tokens == 0 {
         0.0
     } else {
@@ -759,33 +523,6 @@ fn bucket_level(value: u64, thresholds: Option<(u64, u64, u64, u64)>) -> u8 {
     } else {
         1
     }
-}
-
-fn compute_streak(today: Date, active_dates: &BTreeSet<Date>) -> u64 {
-    let mut cursor = if active_dates.contains(&today) {
-        today
-    } else if let Ok(yesterday) = today.checked_sub(1.days())
-        && active_dates.contains(&yesterday)
-    {
-        yesterday
-    } else {
-        return 0;
-    };
-    let mut streak = 0u64;
-    while active_dates.contains(&cursor) {
-        streak += 1;
-        let Ok(prev) = cursor.checked_sub(1.days()) else {
-            break;
-        };
-        cursor = prev;
-    }
-    streak
-}
-
-fn ms_to_zoned(ms: i64, tz: &TimeZone) -> Option<jiff::Zoned> {
-    JiffTimestamp::from_millisecond(ms)
-        .ok()
-        .map(|ts| ts.to_zoned(tz.clone()))
 }
 
 fn month_abbr(month: i8) -> &'static str {

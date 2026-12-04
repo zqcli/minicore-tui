@@ -638,6 +638,41 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
             .count(),
         0
     );
+
+    // A short task on this same long Session needs only its tail page, not a
+    // full walk of unrelated older history to fill the 24-record preview.
+    let (parent, next) = launch(&mut h, parent, &child, "short-reuse", "New short task").await;
+    next.text("Short task answer");
+    next.finish();
+    h.until(|app| {
+        card(app, "short-reuse").and_then(AgentCard::outcome) == Some(TurnOutcome::Completed)
+    })
+    .await;
+    let association = &card(&h.app, "short-reuse").unwrap().association;
+    let [range] = association.inputs.as_slice() else {
+        panic!("expected a single Turn for the short delegation");
+    };
+    let client = h.native.client.session(child);
+    let preview = crate::app::agent_cards::preview_history(
+        &client,
+        std::slice::from_ref(&range.turn.turn_id),
+        range.message_ids.first(),
+    )
+    .await
+    .unwrap();
+    assert!(preview.has_more(), "unrelated history must remain unread");
+    assert_eq!(preview.upper_bound - preview.lower_bound, 60);
+    assert!(
+        preview
+            .items
+            .iter()
+            .all(|row| row.turn_id.as_ref() == Some(&range.turn.turn_id))
+    );
+    assert!(preview.items.iter().any(|row| matches!(
+        &row.item,
+        minicore_host_core::HistoryItemData::Assistant { .. }
+    )));
+
     parent.text("Long child work recorded");
     parent.finish();
     settle(&mut h).await;
@@ -680,7 +715,14 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         .await;
         assert_eq!(h.app.inspected_target(), Some((a.clone(), false)));
         assert_eq!(h.app.inspected_session().unwrap().address(), a);
-        h.screen(110, 24);
+        let screen = h.render_text(110, 24);
+        assert!(
+            screen.contains(&format!(
+                "Message to agent · Session {}",
+                &a.session_id.as_str()[..6]
+            )),
+            "the selected child's dock must not change to the running sibling:\n{screen}"
+        );
         assert_eq!(h.app.task_inspector.composer.text(), "Continue alpha only");
         h.key(
             KeyCode::Enter,
@@ -1771,7 +1813,7 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
 async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     use crate::app::{Overlay, Panel, overlay::TaskFocus};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use minicore_host_protocol::{PauseReason, Scheduling};
+    use minicore_host_protocol::{PauseReason, Scheduling, SessionStatus};
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
     let child_ref = h.another_session().await;
@@ -1921,17 +1963,17 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     .await;
 
     // 7. Active compaction on the inspected child surfaces `compacting` in the 3-line Tasks list.
-    if let Some(child_session) = h.app.resident.find_mut(&child_ref) {
-        child_session.state.data.compaction =
-            Some(Box::new(minicore_host_core::CompactionActivity {
-                source: minicore_host_core::CompactionSource::Manual {
-                    operation_id: "00000000000000000099".parse().unwrap(),
-                },
-                state: minicore_host_protocol::CompactionState::Summarizing {},
-                cancellation_requested: false,
-                utility_usage: Vec::new(),
-            }));
-    }
+    let child_state = &mut h.app.resident.find_mut(&child_ref).unwrap().state.data;
+    let previous_status = child_state.status;
+    child_state.status = SessionStatus::Compacting;
+    child_state.compaction = Some(Box::new(minicore_host_core::CompactionActivity {
+        source: minicore_host_core::CompactionSource::Manual {
+            operation_id: "00000000000000000099".parse().unwrap(),
+        },
+        state: minicore_host_protocol::CompactionState::Summarizing {},
+        cancellation_requested: false,
+        utility_usage: Vec::new(),
+    }));
     let compacting_screen = h.render_text(124, 26);
     assert!(
         compacting_screen.contains("compacting"),
@@ -1941,14 +1983,11 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     // 8. Clear synthetic compaction: settled open child reports unified `idle`
     //    (sendable), main session reports `Idle` + `last_outcome: Some(Completed)`,
     //    and `/close` in Ctrl+B confirms via `Y` and transitions child to `closed` (read-only).
-    if let Some(child_session) = h.app.resident.find_mut(&child_ref) {
-        child_session.state.data.compaction = None;
-    }
+    let child_state = &mut h.app.resident.find_mut(&child_ref).unwrap().state.data;
+    child_state.compaction = None;
+    child_state.status = previous_status;
     let main_session = h.app.resident.current().unwrap();
-    assert_eq!(
-        main_session.status(),
-        minicore_host_protocol::SessionStatus::Idle
-    );
+    assert_eq!(main_session.status(), SessionStatus::Idle);
     assert_eq!(main_session.last_outcome(), Some(TurnOutcome::Completed));
     assert!(h.app.inspected_can_send());
     let idle_screen = h.render_text(124, 26);
@@ -1969,7 +2008,7 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     h.until(|app| {
         app.resident
             .find(&child_ref)
-            .is_some_and(|s| s.status() == minicore_host_protocol::SessionStatus::Closed)
+            .is_some_and(|s| s.status() == SessionStatus::Closed)
     })
     .await;
     assert!(!h.app.inspected_can_send());
@@ -2030,14 +2069,13 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
     assert_eq!(h.app.model_id(), Some(root_model.as_str()));
 
     h.app.task_inspector.composer.set_text("/reasoning ");
-    let rows = h.app.task_palette_rows();
-    assert_eq!(
-        rows.iter()
-            .map(|(level, _)| level.as_str())
-            .collect::<Vec<_>>(),
-        ["low", "medium"]
-    );
-    assert!(rows[1].1.starts_with("✓ current"));
+    let sheet = crate::ui::sheets::completion_sheet(&h.app, h.app.styles).unwrap();
+    let options: Vec<_> = sheet
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.mark))
+        .collect();
+    assert_eq!(options, [("low", Some(false)), ("medium", Some(true))]);
 
     h.app.task_inspector.composer.set_text("/reasoning low");
     h.app.submit_inspector_composer(false);

@@ -161,7 +161,7 @@ impl AgentCard {
             return None;
         }
         if let Some(state) = &self.state {
-            return Some(crate::app::session::state_status(&state.data));
+            return Some(state.data.status);
         }
         if self.outcome().is_some() {
             return Some(SessionStatus::Idle);

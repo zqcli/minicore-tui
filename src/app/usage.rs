@@ -11,6 +11,7 @@ use minicore_host_core::{
 use minicore_host_protocol::{CallOptions, SessionIdentity, SessionRef};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
+use ratatui::text::Line;
 
 use super::{App, Msg, NoticeLevel, Overlay};
 use crate::history::HistoryWindow;
@@ -21,9 +22,8 @@ use crate::ui::views::usage::{
 };
 use crate::usage::{
     ContextUsage, OverallPane, OverallStats, SessionFeatures, SessionRollup, SessionStats,
-    UsageMetric, UsageRange, UsageTab, compute_overall_stats, compute_session_stats,
-    format_overall_summary_text, format_session_summary_text, overall_stats_from_host,
-    session_stats_from_host,
+    UsageMetric, UsageRange, UsageTab, compute_session_stats, format_overall_summary_text,
+    format_session_summary_text, overall_stats_from_host, session_stats_from_host,
 };
 
 const SCAN_PAGE_SIZE: u64 = 200;
@@ -113,6 +113,25 @@ impl UsageOverlay {
             scroll: 0,
         }
     }
+
+    fn overall_scope(&self) -> OverallScope {
+        OverallScope {
+            range: self.range,
+            include_delegated: self.include_delegated,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OverallScope {
+    range: UsageRange,
+    include_delegated: bool,
+}
+
+enum OverallUsage {
+    Loading,
+    Ready(Box<UsageQueryResult>),
+    Failed,
 }
 
 /// Cached per-session numeric rollups, Host `usage.query` snapshots,
@@ -120,10 +139,9 @@ impl UsageOverlay {
 #[derive(Default)]
 pub struct UsageCache {
     pub rollups: HashMap<SessionRef, SessionRollup>,
-    pub overall_host: Option<UsageQueryResult>,
+    overall: Option<(OverallScope, OverallUsage)>,
     pub session_tree_host: Option<(SessionRef, UsageQueryResult)>,
     pub subagent_meta: HashMap<SessionRef, SubagentUsageMeta>,
-    pub overall_loading: bool,
     pub session_loading: bool,
     pub generation: u64,
     pub revision: u64,
@@ -183,7 +201,7 @@ impl App {
         if let Some(task) = self.usage_cache.scan_task.take() {
             task.abort();
         }
-        self.usage_cache.overall_loading = false;
+        self.usage_cache.overall = None;
         self.usage_cache.session_loading = false;
     }
 
@@ -595,19 +613,34 @@ impl App {
         }
     }
 
-    fn start_overall_usage_scan(&mut self) {
-        self.abort_usage_scan();
-        let (range, include_delegated) = match &self.overlay {
-            Overlay::Usage(u) => (u.range, u.include_delegated),
-            _ => (UsageRange::AllTime, true),
+    fn overall_usage_state(&self) -> Option<&OverallUsage> {
+        let Overlay::Usage(state) = &self.overlay else {
+            return None;
         };
+        let (scope, snapshot) = self.usage_cache.overall.as_ref()?;
+        (state.tab == UsageTab::Overall && *scope == state.overall_scope()).then_some(snapshot)
+    }
+
+    pub(super) fn overall_usage_result(&self) -> Option<&UsageQueryResult> {
+        match self.overall_usage_state()? {
+            OverallUsage::Ready(snapshot) => Some(snapshot),
+            _ => None,
+        }
+    }
+
+    fn start_overall_usage_scan(&mut self) {
+        let Overlay::Usage(state) = &self.overlay else {
+            return;
+        };
+        let scope = state.overall_scope();
+        self.abort_usage_scan();
         let (now, tz) = self.usage_clock();
         let tz_offset_minutes = now.to_zoned(tz).offset().seconds() / 60;
         let request = UsageQueryRequest {
-            range: range.to_host_kind(),
+            range: scope.range.to_host_kind(),
             model: None,
             key_profile: None,
-            include_delegated,
+            include_delegated: scope.include_delegated,
             tz_offset_minutes,
             date: None,
             top_sessions_limit: Some(12),
@@ -616,7 +649,8 @@ impl App {
         };
 
         let generation = self.usage_cache.generation;
-        self.usage_cache.overall_loading = true;
+        self.usage_cache.overall = Some((scope, OverallUsage::Loading));
+        self.usage_cache.layout.clear();
         let client = self.client.clone();
         let tx = self.tx.clone();
         let handle = tokio::spawn(async move {
@@ -638,20 +672,23 @@ impl App {
         generation: u64,
         result: Result<Box<UsageQueryResult>, String>,
     ) {
-        if generation != self.usage_cache.generation {
+        if generation != self.usage_cache.generation
+            || !matches!(self.overall_usage_state(), Some(OverallUsage::Loading))
+        {
             return;
         }
-        self.usage_cache.scan_task = None;
-        self.usage_cache.overall_loading = false;
-        match result {
-            Ok(snapshot) => {
-                self.usage_cache.overall_host = Some(*snapshot);
-                self.usage_cache.bump();
-            }
+        let state = match result {
+            Ok(snapshot) => OverallUsage::Ready(snapshot),
             Err(error) => {
                 self.notice(NoticeLevel::Error, format!("Usage query failed: {error}"));
+                OverallUsage::Failed
             }
+        };
+        if let Some((_, pending)) = &mut self.usage_cache.overall {
+            *pending = state;
         }
+        self.usage_cache.scan_task = None;
+        self.usage_cache.layout.clear();
     }
 
     pub(super) fn on_usage_session_tree_loaded(
@@ -864,9 +901,7 @@ impl App {
                 );
                 if sessions_mode {
                     let count = self
-                        .usage_cache
-                        .overall_host
-                        .as_ref()
+                        .overall_usage_result()
                         .map_or(0, |h| h.top_sessions.len().min(8));
                     if let Overlay::Usage(u) = &mut self.overlay
                         && count > 0
@@ -899,7 +934,7 @@ impl App {
             return;
         }
         let selected = state.selected_session;
-        let Some(host) = &self.usage_cache.overall_host else {
+        let Some(host) = self.overall_usage_result() else {
             return;
         };
         let Some(row) = host.top_sessions.get(selected) else {
@@ -997,7 +1032,9 @@ impl App {
                 format_session_summary_text(&self.compute_session_target_stats(&target))
             }
             UsageTab::Overall => {
-                let stats = self.compute_current_overall_stats(metric, range, 24);
+                let Some(stats) = self.compute_current_overall_stats(metric, 24) else {
+                    return;
+                };
                 format_overall_summary_text(&stats, metric, range)
             }
         };
@@ -1090,7 +1127,6 @@ impl App {
             {
                 Some("Loading…")
             }
-            UsageTab::Overall if self.usage_cache.overall_loading => Some("Loading…"),
             _ => None,
         };
         let fb = crate::ui::views::feedback(self, styles);
@@ -1118,18 +1154,17 @@ impl App {
             return;
         };
 
-        let day_hour = match tab {
-            UsageTab::Session => None,
-            UsageTab::Overall => {
-                let (now, tz) = self.usage_clock();
-                let z = now.to_zoned(tz);
-                let d = z.date();
-                Some((d.year(), d.month(), d.day(), z.hour().clamp(0, 23) as u8))
-            }
+        let (cache_revision, data_fingerprint) = if tab == UsageTab::Session {
+            (
+                self.usage_cache.revision,
+                self.session_usage_fingerprint(&active_target),
+            )
+        } else {
+            // Only the matching Host snapshot invalidates the Overall body.
+            (0, 0)
         };
-        let data_fingerprint = self.usage_data_fingerprint(tab, &active_target);
         let key = UsageLayoutKey {
-            cache_revision: self.usage_cache.revision,
+            cache_revision,
             tab,
             metric,
             range,
@@ -1140,7 +1175,6 @@ impl App {
             targets_count: target_labels.len(),
             has_session,
             data_fingerprint,
-            day_hour,
             content_w,
             compact_v,
             styles,
@@ -1186,26 +1220,33 @@ impl App {
                     )
                 }
                 UsageTab::Overall => {
-                    let weeks = heatmap_weeks_for_area(area);
-                    let stats = self.compute_current_overall_stats(metric, range, weeks);
-                    let clamped_selected = if stats.top_sessions.is_empty() {
-                        0
+                    if let Some(stats) =
+                        self.compute_current_overall_stats(metric, heatmap_weeks_for_area(area))
+                    {
+                        let clamped_selected =
+                            selected_session.min(stats.top_sessions.len().saturating_sub(1));
+                        let lines = build_overall_lines(
+                            &OverallRender {
+                                stats: &stats,
+                                metric,
+                                range,
+                                pane,
+                                selected_session: clamped_selected,
+                            },
+                            content_w,
+                            compact_v,
+                            styles,
+                        );
+                        (lines, clamped_selected)
                     } else {
-                        selected_session.min(stats.top_sessions.len() - 1)
-                    };
-                    let lines = build_overall_lines(
-                        &OverallRender {
-                            stats: &stats,
-                            metric,
-                            range,
-                            pane,
-                            selected_session: clamped_selected,
-                        },
-                        content_w,
-                        compact_v,
-                        styles,
-                    );
-                    (lines, clamped_selected)
+                        let line =
+                            if matches!(self.overall_usage_state(), Some(OverallUsage::Loading)) {
+                                Line::styled("Loading usage from Host…", styles.dim())
+                            } else {
+                                Line::styled("Usage unavailable · r retry", styles.failure())
+                            };
+                        (vec![line], 0)
+                    }
                 }
             };
             let mut stored_key = key;
@@ -1227,74 +1268,46 @@ impl App {
         }
     }
 
-    fn usage_data_fingerprint(&self, tab: UsageTab, active_target: &UsageSessionTarget) -> u64 {
+    fn session_usage_fingerprint(&self, active_target: &UsageSessionTarget) -> u64 {
         let mut h = DefaultHasher::new();
-        match tab {
-            UsageTab::Session => {
-                active_target.hash(&mut h);
-                match active_target {
-                    UsageSessionTarget::Main => {
-                        if let Some(session) = self.resident.current() {
-                            self.hash_session_usage_facts(&mut h, session);
-                        }
-                    }
-                    UsageSessionTarget::Subagent { target, .. } => {
-                        if let Some(session) = self.resident.find(target) {
-                            self.hash_session_usage_facts(&mut h, session);
-                        } else {
-                            if let Some(meta) = self.usage_cache.subagent_meta.get(target) {
-                                meta.info
-                                    .as_ref()
-                                    .map(|i| i.config.model.as_str())
-                                    .hash(&mut h);
-                                let ctx = ContextUsage::from_context(meta.context.as_ref(), None);
-                                ctx.used.hash(&mut h);
-                                ctx.limit.hash(&mut h);
-                                meta.host_fallback
-                                    .as_ref()
-                                    .map(|f| (f.tokens.total, f.requests_total, f.by_tool.len()))
-                                    .hash(&mut h);
-                            }
-                        }
-                    }
-                    UsageSessionTarget::Combined { subagents } => {
-                        subagents.hash(&mut h);
-                        if let Some(session) = self.resident.current() {
-                            self.hash_session_usage_facts(&mut h, session);
-                        }
-                        if let Some((root, tree)) = &self.usage_cache.session_tree_host {
-                            root.hash(&mut h);
-                            tree.tokens.total.hash(&mut h);
-                            tree.requests_total.hash(&mut h);
-                            tree.sessions_total.hash(&mut h);
-                            tree.by_tool.len().hash(&mut h);
-                            tree.by_model.len().hash(&mut h);
-                        }
+        active_target.hash(&mut h);
+        match active_target {
+            UsageSessionTarget::Main => {
+                if let Some(session) = self.resident.current() {
+                    self.hash_session_usage_facts(&mut h, session);
+                }
+            }
+            UsageSessionTarget::Subagent { target, .. } => {
+                if let Some(session) = self.resident.find(target) {
+                    self.hash_session_usage_facts(&mut h, session);
+                } else {
+                    if let Some(meta) = self.usage_cache.subagent_meta.get(target) {
+                        meta.info
+                            .as_ref()
+                            .map(|i| i.config.model.as_str())
+                            .hash(&mut h);
+                        let ctx = ContextUsage::from_context(meta.context.as_ref(), None);
+                        ctx.used.hash(&mut h);
+                        ctx.limit.hash(&mut h);
+                        meta.host_fallback
+                            .as_ref()
+                            .map(|f| (f.tokens.total, f.requests_total, f.by_tool.len()))
+                            .hash(&mut h);
                     }
                 }
             }
-            UsageTab::Overall => {
-                self.usage_cache.rollups.len().hash(&mut h);
-                if let Some(host) = &self.usage_cache.overall_host {
-                    true.hash(&mut h);
-                    host.tokens.total.hash(&mut h);
-                    host.sessions_total.hash(&mut h);
-                    host.active_days.hash(&mut h);
-                    host.daily.len().hash(&mut h);
-                    host.top_sessions.len().hash(&mut h);
-                    host.by_model.len().hash(&mut h);
-                    host.by_key.len().hash(&mut h);
-                    host.today_tokens.hash(&mut h);
-                    host.now_hour.hash(&mut h);
-                } else {
-                    false.hash(&mut h);
-                    let req_total: usize = self
-                        .usage_cache
-                        .rollups
-                        .values()
-                        .map(|r| r.requests.len())
-                        .sum();
-                    req_total.hash(&mut h);
+            UsageSessionTarget::Combined { subagents } => {
+                subagents.hash(&mut h);
+                if let Some(session) = self.resident.current() {
+                    self.hash_session_usage_facts(&mut h, session);
+                }
+                if let Some((root, tree)) = &self.usage_cache.session_tree_host {
+                    root.hash(&mut h);
+                    tree.tokens.total.hash(&mut h);
+                    tree.requests_total.hash(&mut h);
+                    tree.sessions_total.hash(&mut h);
+                    tree.by_tool.len().hash(&mut h);
+                    tree.by_model.len().hash(&mut h);
                 }
             }
         }
@@ -1549,15 +1562,17 @@ impl App {
     fn compute_current_overall_stats(
         &self,
         metric: UsageMetric,
-        range: UsageRange,
         weeks: usize,
-    ) -> OverallStats {
+    ) -> Option<OverallStats> {
+        let host_result = self.overall_usage_result()?;
         let (now, tz) = self.usage_clock();
-        if let Some(host_result) = &self.usage_cache.overall_host {
-            return overall_stats_from_host(host_result, metric, weeks, now, &tz);
-        }
-        let rollups: Vec<&SessionRollup> = self.usage_cache.rollups.values().collect();
-        compute_overall_stats(&rollups, metric, range, weeks, now, &tz)
+        Some(overall_stats_from_host(
+            host_result,
+            metric,
+            weeks,
+            now,
+            &tz,
+        ))
     }
 
     fn usage_clock(&self) -> (jiff::Timestamp, jiff::tz::TimeZone) {

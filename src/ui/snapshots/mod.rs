@@ -10,8 +10,8 @@ use minicore_host_core::{
 };
 use minicore_host_protocol::MessageMode::{FollowUp, Steer};
 use minicore_host_protocol::{
-    Fault, FaultKind, MessageMode, Scheduling, SessionConfig, SessionRef, Timestamp, ToolCallRef,
-    TurnId, TurnOutcome,
+    Fault, FaultKind, MessageMode, Scheduling, SessionConfig, SessionRef, SessionStatus, Timestamp,
+    ToolCallRef, TurnId, TurnOutcome,
 };
 use minicore_host_transport::HostClient;
 use ratatui::Terminal;
@@ -145,7 +145,7 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
         next_turn: state.next_turn.len(),
         agent_next_step: state.agent_next_step.len(),
         agent_next_turn: state.agent_next_turn.len(),
-        pending_interactions: usize::from(session.interaction.is_some()),
+        pending_interactions: state.pending_interactions.len(),
         owned_work: state.owned_work.clone(),
         block_reason: state.block_reason.clone(),
         metadata_fault: None,
@@ -173,6 +173,11 @@ pub(super) fn live(index: u64) -> LiveTurn {
         running_tool: None,
         interrupting: false,
     }
+}
+pub(super) fn set_running(session: &mut Session, live: LiveTurn) {
+    session.state.data.active_turn_id = Some(live.turn_id.clone());
+    session.state.data.status = SessionStatus::Running;
+    session.live = Some(live);
 }
 fn tool() -> ToolCall {
     let mut call = ToolCall::new(
@@ -766,7 +771,9 @@ fn observation_failure_stays_visible_without_claiming_an_empty_history() {
 fn a_paused_queue_says_how_to_go_on() {
     let mut app = app();
     queue(&mut app, &[("after the stop", FollowUp)]);
-    app.resident.current_mut().unwrap().state.data.scheduling = Scheduling::Paused;
+    let state = &mut app.resident.current_mut().unwrap().state.data;
+    state.scheduling = Scheduling::Paused;
+    state.status = SessionStatus::Paused;
     let paused = render(&mut app, 70, 12);
     assert!(
         paused.contains("after the stop · click / alt+↑ edit"),
@@ -823,6 +830,7 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
         .unwrap(),
     );
     session.state.data.scheduling = Scheduling::Paused;
+    session.state.data.status = SessionStatus::Paused;
     let rendered = render(&mut app, 100, 14);
     assert!(rendered.contains("also check Wuhan"), "{rendered}");
     assert!(!rendered.contains("discarded_inputs"), "{rendered}");
@@ -1537,8 +1545,7 @@ fn running_bash(app: &mut App) {
     let session = app.resident.current_mut().unwrap();
     let mut live = live(2);
     live.running_tool = Some("bash".into());
-    session.state.data.active_turn_id = Some(live.turn_id.clone());
-    session.live = Some(live);
+    set_running(session, live);
     app.started = std::time::Instant::now();
 }
 

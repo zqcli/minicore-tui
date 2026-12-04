@@ -1,7 +1,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_protocol::{
     CompactRequest, CompactionOutcome, CompactionState, ExecutionSettings, MessageMode,
-    OperationId, SessionConfigPatch, SessionOverrides, SessionRef, TurnId, TurnOutcome,
+    OperationId, SessionConfigPatch, SessionOverrides, SessionRef, SessionStatus, TurnId,
+    TurnOutcome,
 };
 
 use super::harness::Harness;
@@ -294,6 +295,7 @@ async fn live_compaction_is_inside_working_and_the_divider_toggles_only_its_summ
     let session = h.app.resident.current_mut().unwrap();
     let epoch = session.epoch;
     session.state.data.active_turn_id = Some(turn.clone());
+    session.state.data.status = SessionStatus::Running;
     let record = |position, turn_id, item| HistoryRecordData {
         position,
         recorded_at: Timestamp::now(),
@@ -1029,9 +1031,8 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     // Opening Overall triggers a single native HostClient::usage_query call.
     h.app
         .on_action(Action::OpenUsage(crate::usage::UsageTab::Overall));
-    h.until(|app| !app.usage_cache.overall_loading && app.usage_cache.overall_host.is_some())
-        .await;
-    let host_usage = h.app.usage_cache.overall_host.as_ref().unwrap();
+    h.until(|app| app.overall_usage_result().is_some()).await;
+    let host_usage = h.app.overall_usage_result().unwrap();
     assert_eq!(host_usage.tokens.input, Some(1_200));
     assert_eq!(host_usage.tokens.output, Some(100));
     assert_eq!(host_usage.tokens.cache_read, Some(3_600));
@@ -1093,15 +1094,11 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     h.app
         .on_action(Action::OpenUsage(crate::usage::UsageTab::Overall));
     h.until(|app| {
-        !app.usage_cache.overall_loading
-            && app
-                .usage_cache
-                .overall_host
-                .as_ref()
-                .is_some_and(|usage| usage.top_sessions.is_empty())
+        app.overall_usage_result()
+            .is_some_and(|usage| usage.top_sessions.is_empty())
     })
     .await;
-    let retained = h.app.usage_cache.overall_host.as_ref().unwrap();
+    let retained = h.app.overall_usage_result().unwrap();
     assert_eq!(retained.tokens.total, Some(5_100));
     assert_eq!(retained.requests_total, 1);
     h.app.close_usage();

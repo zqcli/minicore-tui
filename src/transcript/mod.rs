@@ -6,6 +6,7 @@ mod history;
 pub mod layout;
 mod tool_call;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use minicore_host_protocol::{MessageId, Timestamp, ToolCallRef, TurnId};
@@ -540,28 +541,56 @@ impl Transcript {
     /// run without a tool, or with a single step, keeps its rows: a summary
     /// would not be shorter.
     pub fn regroup(&mut self, turn: &TurnId) {
-        // History blocks carry their Turn on the record source, not the key.
-        let turn_of = |index: usize| {
-            self.blocks[index]
-                .turn_id()
-                .or_else(|| {
-                    self.metadata[index]
-                        .user
-                        .as_ref()
-                        .and_then(|user| user.turn_id.as_ref())
-                })
-                .or_else(|| {
-                    self.metadata[index]
-                        .history
-                        .iter()
-                        .find_map(|source| source.turn_id.as_ref())
-                })
-        };
-        let mut members = (0..self.blocks.len()).filter(|&index| turn_of(index) == Some(turn));
-        let Some(first) = members.next() else {
+        let mut members = (0..self.blocks.len()).filter(|&index| self.turn_of(index) == Some(turn));
+        if let Some(first) = members.next() {
+            let last = members.next_back().unwrap_or(first);
+            self.regroup_range(turn, first, last);
+        }
+    }
+
+    /// Recover the affected ranges together when a history page adds several Turns.
+    pub(crate) fn regroup_turns(&mut self, turns: HashSet<TurnId>) {
+        if turns.len() <= 1 {
+            if let Some(turn) = turns.iter().next() {
+                self.regroup(turn);
+            }
             return;
-        };
-        let last = members.next_back().unwrap_or(first);
+        }
+        let mut ranges: HashMap<_, Option<(usize, usize)>> =
+            turns.into_iter().map(|turn| (turn, None)).collect();
+        for index in 0..self.blocks.len() {
+            if let Some(range) = self.turn_of(index).and_then(|turn| ranges.get_mut(turn)) {
+                range.get_or_insert((index, index)).1 = index;
+            }
+        }
+        for (turn, range) in ranges {
+            if let Some((first, last)) = range {
+                self.regroup_range(&turn, first, last);
+            }
+        }
+    }
+
+    #[inline]
+    fn turn_of(&self, index: usize) -> Option<&TurnId> {
+        let meta = &self.metadata[index];
+        self.blocks[index]
+            .turn_id()
+            .or_else(|| meta.user.as_ref().and_then(|user| user.turn_id.as_ref()))
+            .or_else(|| {
+                meta.history
+                    .iter()
+                    .find_map(|source| source.turn_id.as_ref())
+            })
+    }
+
+    // A consumed steer starts a new run; a child's delivered result is a step.
+    fn starts_run(&self, index: usize) -> bool {
+        !self.metadata[index].absorbed
+            && (matches!(&self.blocks[index], Block::User { kind, .. } if *kind != UserKind::Delegated)
+                || matches!(&self.blocks[index], Block::AgentMessage { .. }))
+    }
+
+    fn regroup_range(&mut self, turn: &TurnId, first: usize, last: usize) {
         let end = self.blocks[first..=last]
             .iter()
             .rev()
@@ -574,25 +603,17 @@ impl Transcript {
                 } if turn_id == turn => Some((*duration, *changes)),
                 _ => None,
             });
-        // A user or agent message inside the Turn (a consumed steer) starts a new run.
-        // A child's delivered result is not one: it lives in its Agent card.
-        let starts_run = |index: usize| {
-            (matches!(&self.blocks[index], Block::User { kind, .. } if *kind != UserKind::Delegated)
-                || matches!(&self.blocks[index], Block::AgentMessage { .. }))
-                && !self.metadata[index].absorbed
-        };
         let mut segments: Vec<Vec<usize>> = vec![Vec::new()];
         for (index, meta) in self.metadata.iter().enumerate().take(last + 1).skip(first) {
-            if starts_run(index) {
+            if self.starts_run(index) {
                 if !segments.last().is_some_and(Vec::is_empty) {
                     segments.push(Vec::new());
                 }
-            } else if turn_of(index) == Some(turn) && !meta.absorbed {
+            } else if self.turn_of(index) == Some(turn) && !meta.absorbed {
                 segments.last_mut().expect("one segment").push(index);
             }
         }
         let count = segments.len();
-        let mut wanted: Vec<(usize, Grouping)> = Vec::new();
         for (segment, blocks) in segments.into_iter().enumerate() {
             let final_run = segment + 1 == count;
             let live = end.is_none() && final_run;
@@ -610,39 +631,35 @@ impl Transcript {
                         }
                 )
             };
-            let last_step = blocks.iter().rposition(|&index| {
-                is_tool_step(&self.blocks[index])
-                    || matches!(self.blocks[index], Block::Compaction { .. })
-            });
-            let last_answer = (!live)
+            let tail_block = (!live)
                 .then(|| {
-                    blocks.iter().rposition(|&index| {
-                        matches!(
-                            &self.blocks[index],
-                            Block::Assistant { text, .. } if !text.trim().is_empty()
-                        )
-                    })
+                    // The last answer is only final for this run if no later tool or
+                    // compaction step followed it.
+                    blocks
+                        .iter()
+                        .copied()
+                        .rev()
+                        .find(|&index| match &self.blocks[index] {
+                            Block::Assistant { text, .. } => !text.trim().is_empty(),
+                            block => {
+                                is_tool_step(block) || matches!(block, Block::Compaction { .. })
+                            }
+                        })
+                        .filter(|&index| matches!(self.blocks[index], Block::Assistant { .. }))
                 })
-                .flatten()
-                .filter(|&pos| last_step.is_none_or(|last| pos > last));
+                .flatten();
             let steps: Vec<usize> = blocks
                 .iter()
-                .enumerate()
-                .filter(|&(position, &index)| match &self.blocks[index] {
-                    Block::Tool(_)
-                    | Block::Compaction { .. }
-                    | Block::User {
-                        kind: UserKind::Delegated,
-                        ..
-                    } => true,
-                    // An empty response draws nothing and is no step.
+                .copied()
+                .filter(|&index| match &self.blocks[index] {
                     Block::Assistant {
                         text, reasoning, ..
-                    } if text.trim().is_empty() && reasoning.trim().is_empty() => false,
-                    Block::Assistant { .. } => Some(position) != last_answer,
-                    _ => false,
+                    } => {
+                        Some(index) != tail_block
+                            && (!text.trim().is_empty() || !reasoning.trim().is_empty())
+                    }
+                    block => is_tool_step(block) || matches!(block, Block::Compaction { .. }),
                 })
-                .map(|(_, &index)| index)
                 .collect();
             let tools = steps
                 .iter()
@@ -652,20 +669,9 @@ impl Transcript {
             // tool) so Working tracks progress immediately. Done, a run folds
             // when it has multiple tool/agent steps or any thinking on the
             // final answer.
-            let tail_block = last_answer.map(|pos| blocks[pos]);
-            let tail_thinking = tail_block.is_some_and(|index| {
-                matches!(
-                    &self.blocks[index],
-                    Block::Assistant { reasoning, .. } if !reasoning.trim().is_empty()
-                )
-            });
-            let has_thinking = tail_thinking
-                || steps.iter().any(|&index| {
-                    matches!(
-                        &self.blocks[index],
-                        Block::Assistant { reasoning, .. } if !reasoning.trim().is_empty()
-                    )
-                });
+            let has_reasoning = |index: usize| matches!(&self.blocks[index], Block::Assistant { reasoning, .. } if !reasoning.trim().is_empty());
+            let tail_thinking = tail_block.is_some_and(has_reasoning);
+            let has_thinking = tail_thinking || steps.iter().copied().any(has_reasoning);
             let grouped = if live {
                 !steps.is_empty()
             } else {
@@ -693,54 +699,53 @@ impl Transcript {
                 .unwrap_or(false);
             // One run is the whole Turn; a run a steer cut is timed from the
             // message that opened it to the message or end that closed it.
-            let duration = match (blocks.first(), blocks.last()) {
-                _ if live => None,
-                _ if count == 1 => end.and_then(|(duration, _)| duration),
-                (Some(&from), Some(&to)) => {
-                    let opened = (0..from).rev().find(|&at| starts_run(at));
-                    // The run's own blocks include the Turn's end.
-                    let closed = (to..self.blocks.len()).find(|&at| {
-                        starts_run(at) || matches!(self.blocks[at], Block::TurnEnd { .. })
-                    });
-                    opened
-                        .zip(closed)
-                        .and_then(|(opened, closed)| self.elapsed(opened, closed))
-                }
-                _ => None,
-            };
-            let summary = GroupSummary {
-                live,
-                thinking: steps.last().is_some_and(|&index| {
-                    matches!(
-                        &self.blocks[index],
-                        Block::Assistant {
-                            text,
-                            streaming: true,
-                            ..
-                        } if text.trim().is_empty()
-                    )
-                }),
-                duration,
-                tools,
-                failed: steps
-                    .iter()
-                    .filter(|&&index| match &self.blocks[index] {
-                        Block::Tool(call) => failed(call),
-                        Block::User {
-                            kind: UserKind::Delegated,
-                            text,
-                            ..
-                        } => crate::ui::delegated::summary(text)
-                            .is_some_and(|s| s.outcome == "failed" || s.fault.is_some()),
-                        _ => false,
-                    })
-                    .count(),
-                changes: end.filter(|_| final_run).and_then(|(_, changes)| changes),
-                latest: steps.last().and_then(|&index| latest(&self.blocks[index])),
-            };
-            // Only the head (or thinking-only tail) owns the summary. Boxing it
-            // keeps every other block's grouping small and avoids cloning it.
-            let mut summary = grouped.then(|| Box::new(summary));
+            let mut summary = grouped.then(|| {
+                let duration = match (blocks.first(), blocks.last()) {
+                    _ if live => None,
+                    _ if count == 1 => end.and_then(|(duration, _)| duration),
+                    (Some(&from), Some(&to)) => {
+                        let opened = (0..from).rev().find(|&at| self.starts_run(at));
+                        // The run's own blocks include the Turn's end.
+                        let closed = (to..self.blocks.len()).find(|&at| {
+                            self.starts_run(at) || matches!(self.blocks[at], Block::TurnEnd { .. })
+                        });
+                        opened
+                            .zip(closed)
+                            .and_then(|(opened, closed)| self.elapsed(opened, closed))
+                    }
+                    _ => None,
+                };
+                Box::new(GroupSummary {
+                    live,
+                    thinking: steps.last().is_some_and(|&index| {
+                        matches!(
+                            &self.blocks[index],
+                            Block::Assistant {
+                                text,
+                                streaming: true,
+                                ..
+                            } if text.trim().is_empty()
+                        )
+                    }),
+                    duration,
+                    tools,
+                    failed: steps
+                        .iter()
+                        .filter(|&&index| match &self.blocks[index] {
+                            Block::Tool(call) => failed(call),
+                            Block::User {
+                                kind: UserKind::Delegated,
+                                text,
+                                ..
+                            } => crate::ui::delegated::summary(text)
+                                .is_some_and(|s| s.outcome == "failed" || s.fault.is_some()),
+                            _ => false,
+                        })
+                        .count(),
+                    changes: end.filter(|_| final_run).and_then(|(_, changes)| changes),
+                    latest: steps.last().and_then(|&index| latest(&self.blocks[index])),
+                })
+            });
             let mut members = steps.iter().copied().peekable();
             for &index in &blocks {
                 let grouping = match grouped && members.next_if_eq(&index).is_some() {
@@ -765,13 +770,10 @@ impl Transcript {
                     },
                     _ => Grouping::None,
                 };
-                wanted.push((index, grouping));
-            }
-        }
-        for (index, grouping) in wanted {
-            if self.metadata[index].grouping != grouping {
-                self.metadata[index].grouping = grouping;
-                self.bump(index);
+                if self.metadata[index].grouping != grouping {
+                    self.metadata[index].grouping = grouping;
+                    self.bump(index);
+                }
             }
         }
     }
@@ -919,15 +921,31 @@ impl Transcript {
     }
 
     pub fn find_tool(&self, key: &ToolCallRef) -> Option<&ToolCall> {
-        self.tool_calls()
-            .rev()
-            .find(|call| call.key.call_ref() == Some(key))
+        match &self.blocks[self.tool_index(key)?] {
+            Block::Tool(call) => Some(call),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn ensure_tool(&mut self, key: &ToolCallRef, name: &str) -> (&mut ToolCall, bool) {
+        let at = self.tool_index(key);
+        let index = at
+            .unwrap_or_else(|| self.push(Block::Tool(Box::new(ToolCall::new(key.clone(), name)))));
+        self.bump(index);
+        let Block::Tool(call) = &mut self.blocks[index] else {
+            unreachable!()
+        };
+        (call, at.is_none())
+    }
+
+    fn tool_index(&self, key: &ToolCallRef) -> Option<usize> {
+        self.blocks.iter().rposition(
+            |block| matches!(block, Block::Tool(call) if call.key.call_ref() == Some(key)),
+        )
     }
 
     pub fn find_tool_mut(&mut self, key: &ToolCallRef) -> Option<&mut ToolCall> {
-        let at = self.blocks.iter().rposition(
-            |block| matches!(block, Block::Tool(call) if call.key.call_ref() == Some(key)),
-        )?;
+        let at = self.tool_index(key)?;
         self.bump(at);
         match &mut self.blocks[at] {
             Block::Tool(call) => Some(call),
@@ -943,9 +961,7 @@ impl Transcript {
         card: Option<Box<agent_card::AgentCard>>,
         visible_change: bool,
     ) -> Option<Box<agent_card::AgentCard>> {
-        let at = self.blocks.iter().rposition(
-            |block| matches!(block, Block::Tool(call) if call.key.call_ref() == Some(key)),
-        )?;
+        let at = self.tool_index(key)?;
         if visible_change {
             self.bump(at);
         }

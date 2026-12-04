@@ -139,9 +139,9 @@ impl App {
         if old_catalog.as_ref() != Some(&catalog_facts(&snapshot)) {
             self.refresh_catalogs();
         }
-        if old_revision != Some(snapshot.data.controller_revision) {
+        let controller_changed = old_revision != Some(snapshot.data.controller_revision);
+        if controller_changed {
             self.refresh_inputs(epoch);
-            self.refresh_context_for(epoch);
         }
         let current_interaction = self
             .session_mut(epoch)
@@ -158,9 +158,12 @@ impl App {
             snapshot.data.compaction.as_ref().map(|activity| {
                 serde_json::to_value(activity).expect("native compaction serializes")
             });
-        if compaction != previous_compaction {
-            self.refresh_history(epoch);
+        let compaction_changed = compaction != previous_compaction;
+        if controller_changed || compaction_changed {
             self.refresh_context_for(epoch);
+        }
+        if compaction_changed {
+            self.refresh_history(epoch);
             if let Some(activity) = &snapshot.data.compaction
                 && let CompactionState::Finished {
                     result: CompactionOutcome::Failed { fault },
@@ -227,6 +230,8 @@ impl App {
             }
             let state = &snapshot.data;
             row.lifecycle = state.lifecycle;
+            row.status = state.status;
+            row.last_outcome = state.last_outcome;
             row.scheduling = state.scheduling;
             row.pause_reasons.clone_from(&state.pause_reasons);
             row.residency = state.residency;
@@ -315,6 +320,10 @@ impl App {
                         | Overlay::Agents { .. }
                         | Overlay::Help { .. }
                         | Overlay::Error { .. }
+                        | Overlay::Usage(crate::app::usage::UsageOverlay {
+                            tab: crate::usage::UsageTab::Overall,
+                            ..
+                        })
                 ) {
                     self.overlay = Overlay::None;
                 }

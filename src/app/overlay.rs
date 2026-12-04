@@ -206,7 +206,6 @@ pub enum Panel {
 pub enum AsyncTaskItem<'a> {
     Agent(&'a crate::transcript::agent_card::AgentCard),
     StandaloneDelegated {
-        session_id: String,
         summary: crate::ui::delegated::Summary,
     },
 }
@@ -221,7 +220,7 @@ impl<'a> AsyncTaskItem<'a> {
     pub fn session_id(&self) -> &str {
         match self {
             Self::Agent(card) => card.key.child.session_id.as_str(),
-            Self::StandaloneDelegated { session_id, .. } => session_id.as_str(),
+            Self::StandaloneDelegated { summary } => summary.session_id.as_str(),
         }
     }
 
@@ -267,13 +266,7 @@ impl<'a> AsyncTaskItem<'a> {
 
     pub fn title(&self) -> String {
         match self {
-            Self::Agent(card) => {
-                if let Some(name) = self.task_name() {
-                    crate::wrap::sanitize(name).into_owned()
-                } else {
-                    crate::ui::agent_cards::task(card)
-                }
-            }
+            Self::Agent(card) => crate::ui::agent_cards::task(card),
             Self::StandaloneDelegated { summary, .. } => {
                 if let Some(member) = summary.member.as_deref().filter(|m| !m.trim().is_empty()) {
                     crate::wrap::sanitize(member.trim()).into_owned()
@@ -301,10 +294,10 @@ impl<'a> AsyncTaskItem<'a> {
                     return Some(session.status());
                 }
                 if let Some(state) = &card.state {
-                    return Some(super::session::state_status(&state.data));
+                    return Some(state.data.status);
                 }
                 if let Some(summary) = app.session_summary(&card.key.child) {
-                    return Some(super::session::summary_status(summary));
+                    return Some(summary.status);
                 }
                 card.live_status()
             }
@@ -614,13 +607,10 @@ impl<'a> AsyncTaskItem<'a> {
                     card.association.parent.session_id,
                 ),
             ),
-            Self::StandaloneDelegated {
-                session_id,
-                summary,
-            } => (
+            Self::StandaloneDelegated { summary } => (
                 summary.member.as_deref().unwrap_or(""),
                 summary.answer.as_deref().unwrap_or(""),
-                session_id.clone(),
+                summary.session_id.clone(),
             ),
         };
         let agent_id = match self {
@@ -784,10 +774,9 @@ pub(crate) fn task_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> TaskCounts 
     counts
 }
 
-/// All async tasks for the active conversation, aggregated per unique Child Session
-/// (never duplicating a member across multi-round continuations) and sorted by urgency
-/// (`waiting_input` → `running` → `paused` → `idle (failed)` → `idle` → `closed/released`).
-pub fn async_tasks(app: &super::App) -> Vec<AsyncTaskItem<'_>> {
+/// All async tasks for the active conversation, aggregated per unique child Session.
+/// The activity dock can count these without paying for display order.
+pub(crate) fn task_items(app: &App) -> Vec<AsyncTaskItem<'_>> {
     let Some(session) = app.resident.current() else {
         return Vec::new();
     };
@@ -805,14 +794,37 @@ pub fn async_tasks(app: &super::App) -> Vec<AsyncTaskItem<'_>> {
             && let Some(summary) = crate::ui::delegated::summary(text)
             && seen_sessions.insert(summary.session_id.clone())
         {
-            items.push(AsyncTaskItem::StandaloneDelegated {
-                session_id: summary.session_id.clone(),
-                summary,
-            });
+            items.push(AsyncTaskItem::StandaloneDelegated { summary });
         }
     }
+    items
+}
+
+/// Tasks list order: waiting input, running, paused, failed, idle, then closed/released.
+pub fn async_tasks(app: &App) -> Vec<AsyncTaskItem<'_>> {
+    let mut items = task_items(app);
     items.sort_by_key(|item| item.priority(app));
     items
+}
+
+/// Resolve the dock's inspected child without sorting or parsing unrelated tasks.
+pub(crate) fn selected_async_task(app: &App) -> Option<AsyncTaskItem<'_>> {
+    let Overlay::Delegations {
+        filter, selected, ..
+    } = &app.overlay
+    else {
+        return None;
+    };
+    if let Some(target) = &app.task_inspector.target {
+        let item = AsyncTaskItem::Agent(task_card(&app.resident, &app.agent_cards, target)?);
+        return item.matches_filter(filter, app).then_some(item);
+    }
+    // Only unanchored selection needs display order (including read-only receipts).
+    async_tasks(app)
+        .into_iter()
+        .filter(|item| item.matches_filter(filter, app))
+        .take(selected.saturating_add(1))
+        .last()
 }
 
 pub fn matching_async_tasks<'a>(
@@ -1118,7 +1130,7 @@ impl App {
         if let Some(live) = self.resident.find(&target) {
             return live.status().is_active();
         }
-        super::session::summary_status(info).is_active()
+        info.status.is_active()
     }
 
     pub(crate) fn picker_session_rows(&self, rows: &[SessionRef]) -> Vec<&SessionSummary> {
@@ -1594,18 +1606,6 @@ impl App {
             ]),
             _ => unreachable!(),
         };
-        // The same current mark as the pickers.
-        if let Some(current) = self.current_value(name) {
-            for (value, detail) in &mut rows {
-                if *value == current {
-                    *detail = if detail.is_empty() {
-                        "✓ current".to_owned()
-                    } else {
-                        format!("✓ current · {detail}")
-                    };
-                }
-            }
-        }
         rows.retain(|(value, _)| fuzzy_match(value, filter));
         rows.sort_by_key(|(value, _)| (value != filter, !value.starts_with(filter)));
         rows
@@ -1746,17 +1746,6 @@ impl App {
             ]),
             _ => Vec::new(),
         };
-        if let Some(current) = self.task_current_value(name) {
-            for (value, detail) in &mut rows {
-                if *value == current {
-                    *detail = if detail.is_empty() {
-                        "✓ current".to_owned()
-                    } else {
-                        format!("✓ current · {detail}")
-                    };
-                }
-            }
-        }
         rows.retain(|(value, _)| fuzzy_match(value, filter));
         rows.sort_by_key(|(value, _)| (value != filter, !value.starts_with(filter)));
         rows

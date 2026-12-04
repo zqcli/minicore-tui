@@ -301,7 +301,8 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
             .current()
             .and_then(|s| s.queue.as_ref())
             .is_some_and(|q| q.next_step.len() == 1 && q.next_turn.len() == 1);
-        let agent_ok = crate::app::inbox::agent_inbox_counts(app) == (2, 1);
+        let tasks = crate::app::overlay::task_items(app);
+        let agent_ok = crate::app::inbox::agent_inbox_counts(app, &tasks) == (2, 1);
         user_ok && agent_ok
     })
     .await;
@@ -321,6 +322,7 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
         screen.contains("2⇥ 1↳ · /inbox"),
         "expected Agent inbox badge on status bar:\n{screen}"
     );
+    assert!(screen.contains("1 running · ctrl+b"), "{screen}");
 
     // Clicking the editor top 1-line bar opens Inbox on `User` tab.
     let user_rect = h.app.user_queue_hit;
@@ -445,8 +447,11 @@ async fn inbox_rejects_agent_edits_without_removing_or_resending_messages() {
         );
     }
 
-    h.until(|app| crate::app::inbox::agent_inbox_counts(app) == (1, 1))
-        .await;
+    h.until(|app| {
+        let tasks = crate::app::overlay::task_items(app);
+        crate::app::inbox::agent_inbox_counts(app, &tasks) == (1, 1)
+    })
+    .await;
     h.app.composer.set_text("Keep my draft");
     h.app.open_inbox(InboxTab::Agent, None);
     h.until(|app| {

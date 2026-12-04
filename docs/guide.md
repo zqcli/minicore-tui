@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.15.4` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.6` · **Updated**: `2026-12-04`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -281,7 +281,9 @@ filtering, and `F4` toggles the dark/light theme from any view.
   reclaimed `memory` tasks), a pinned clickable `Agent` switcher strip appears
   above the body (`[Main]  <subagent-1>  ...  All (+N)`) using the exact same
   `Session` layout for every target (`←`/`→`, `[`/`]`, `0` Main, `1`–`9`
-  subagents, `a` combined `All (+N)`, or click).
+  subagents, `a` combined `All (+N)`, or click). `Overall` shows only the Host
+  total for the selected filters. It shows loading or an error instead of
+  substituting locally opened sessions or stale totals.
 - **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
   filters; `e` removes a User message from Host and loads it into the bottom

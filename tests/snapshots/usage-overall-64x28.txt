@@ -1,18 +1,18 @@
  ← Usage · Overall · All-Time                 Session [Overall]
  ──────────────────────────────────────────────────────────────
  ▎ TOTAL TOK          INPUT              OUTPUT               ┃
- ▎ 9.25M              1.87M              916.4k               ┃
+ ▎ 14.82M             1.90M              820k                 ┃
  ▎                                                            ┃
  ▎ CACHE READ         CACHE WRITE        COST                 ┃
- ▎ 5.55M              920.4k             —                    ┃
+ ▎ 12.10M             400k               —                    ┃
  ▎                                                            ┃
  ▎ PEAK RPM           PEAK TPM           SUCCESS              ┃
- ▎ 5 / min            183.7k / m         99.3%                ┃
+ ▎ 14 / min           612k / m           99.2%                ┃
  ▎                                                            ┃
  ▎ AVG TTFT           SPEED              CACHE HIT            ┃
- ▎ 1.22s              612.8 tok/s        74.8%                ┃
+ ▎ 1.12s              64.5 tok/s         86.4%                ┃
                                                               ┃
- ACTIVITY HEATMAP (18 WEEKS)        2 sessions · 12d streak   ┃
+ ACTIVITY HEATMAP (18 WEEKS)       110 sessions · 7d streak   ┃
          Aug            Sep         Oct         Nov           ┃
  Mon  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   ┃
       ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   ┃

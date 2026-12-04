@@ -1,6 +1,6 @@
 //! Terminal selection changes no Host default or execution owner.
 
-use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session, session::summary_status};
+use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session};
 use minicore_host_protocol::*;
 use std::collections::HashSet;
 
@@ -47,7 +47,7 @@ impl App {
             if residents.contains(&(&row.agent_id, &row.id)) {
                 continue;
             }
-            match summary_status(row) {
+            match row.status {
                 SessionStatus::WaitingInput => counts.1 += 1,
                 SessionStatus::Running | SessionStatus::Compacting => counts.0 += 1,
                 SessionStatus::Idle

@@ -822,10 +822,18 @@ impl App {
             .iter()
             .map(|range| range.turn.turn_id.clone())
             .collect();
+        let first_input = card
+            .association
+            .inputs
+            .first()
+            .and_then(|range| range.message_ids.first())
+            .cloned();
         self.spawn_msg(async move {
             Msg::AgentCardRead(
                 key,
-                Box::new(Read::History(preview_history(&client, &turns).await)),
+                Box::new(Read::History(
+                    preview_history(&client, &turns, first_input.as_ref()).await,
+                )),
             )
         });
     }
@@ -1170,31 +1178,34 @@ fn tool_ref(source: &ToolCallIdentity) -> ToolCallRef {
     }
 }
 
-async fn preview_history(
+pub(super) async fn preview_history(
     client: &SessionClient,
     turns: &[TurnId],
+    first_input: Option<&MessageId>,
 ) -> Result<HistoryWindow, HistoryError> {
     let mut window = HistoryWindow::tail(client, 60).await?;
     let mut records = Vec::new();
-    loop {
-        records.extend(
-            std::mem::take(&mut window.items)
-                .into_iter()
-                .filter(|record| {
-                    record
-                        .turn_id
-                        .as_ref()
-                        .is_some_and(|turn| turns.contains(turn))
-                }),
-        );
-        if records.len() >= agent_card::PREVIEW_BLOCKS || !window.has_more() {
+    'pages: loop {
+        for record in std::mem::take(&mut window.items).into_iter().rev() {
+            let Some(turn) = record.turn_id.as_ref().filter(|turn| turns.contains(turn)) else {
+                continue;
+            };
+            // The first bound input of the earliest associated Turn marks its
+            // beginning. The delegated prompt itself may be a later steer.
+            let reached_start = Some(turn) == turns.first()
+                && matches!(&record.item, HistoryItemData::User { message_id: Some(id), .. }
+                    if Some(id) == first_input);
+            records.push(record);
+            if reached_start || records.len() == agent_card::PREVIEW_BLOCKS {
+                break 'pages;
+            }
+        }
+        if !window.has_more() {
             break;
         }
         window.items = window.older(client, 60).await?;
     }
-    records.sort_by_key(|record| record.position);
-    let discard = records.len().saturating_sub(agent_card::PREVIEW_BLOCKS);
-    records.drain(..discard);
+    records.reverse();
     window.items = records;
     Ok(window)
 }

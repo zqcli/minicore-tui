@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// A prompt larger than this stays in memory only, so one huge paste cannot
 /// bloat a file that is rewritten on every submit.
-const MAX_RECORD_BYTES: usize = 32 << 10;
+pub(crate) const MAX_RECORD_BYTES: usize = 32 << 10;
 
 /// A prompt and the byte ranges of its paste chips.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,7 +31,7 @@ pub fn load(path: &Path) -> Vec<Record> {
 /// either the old history or the new one.
 pub fn save(path: &Path, records: &[Record]) -> std::io::Result<()> {
     let mut out = String::new();
-    for record in records.iter().filter(|r| r.text.len() <= MAX_RECORD_BYTES) {
+    for record in records {
         out.push_str(&serde_json::to_string(record).map_err(std::io::Error::other)?);
         out.push('\n');
     }
@@ -81,14 +81,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&path), vec![record("kept"), record("also")]);
-    }
-
-    #[test]
-    fn a_huge_prompt_is_not_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.jsonl");
-        let huge = "x".repeat(MAX_RECORD_BYTES + 1);
-        save(&path, &[record("small"), record(&huge)]).unwrap();
-        assert_eq!(load(&path), vec![record("small")]);
     }
 }

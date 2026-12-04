@@ -297,8 +297,7 @@ fn busy_session() -> Bench {
     live.state.requests = 2;
     live.running_tool = Some("bash".into());
     let session = bench.app.resident.current_mut().expect("session");
-    session.state.data.active_turn_id = Some(live.turn_id.clone());
-    session.live = Some(live);
+    snapshots::set_running(session, live);
     session.branch = Some("perf".into());
     session.context = Some(snapshots::context(
         session,

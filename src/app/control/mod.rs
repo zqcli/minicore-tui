@@ -10,26 +10,20 @@ use minicore_host_runtime::model::Usage;
 use minicore_host_transport::OutputBuffer;
 
 use super::{App, LiveTurn, NoticeLevel, Scroll, session::Output, tasks::OutputRead};
-use crate::transcript::{Block, HistorySource, RequestKey, ToolCall, ToolKey};
+use crate::transcript::{Block, HistorySource, RequestKey, ToolKey};
 
 const OUTPUT_PAGE_BYTES: u64 = 64 * 1024;
 
 impl App {
     pub(super) fn on_session_event(&mut self, epoch: u64, event: ObservationEvent) {
-        if let Some(source) = event_session(&event)
-            && !self
-                .resident
-                .get(epoch)
-                .is_some_and(|session| session.identity_matches(source))
-        {
+        let Some(session) = self.resident.get(epoch) else {
             return;
-        }
-        if let Some(source) = event_turn(&event)
-            && !self
-                .resident
-                .get(epoch)
-                .is_some_and(|session| session.turn_matches(source))
-        {
+        };
+        let matches = match event_turn(&event) {
+            Some(source) => session.turn_matches(source),
+            None => event_session(&event).is_none_or(|source| session.identity_matches(source)),
+        };
+        if !matches {
             return;
         }
         if let ObservationEvent::Activity(
@@ -40,15 +34,7 @@ impl App {
                 self.register_delegation(association);
             }
         }
-        // Output bytes change the body, not parent/child associations. Linking
-        // every delta scans all historical agent calls for no structural change.
-        let relink = !matches!(
-            &event,
-            ObservationEvent::Activity(
-                ActivityEvent::ModelOutput { .. } | ActivityEvent::ToolOutput { .. }
-            )
-        );
-        self.observe_output(epoch, &event);
+        let restarted = self.observe_output(epoch, &event);
         match event {
             ObservationEvent::State(StateEvent::Host { .. }) => {}
             ObservationEvent::State(StateEvent::Session { source, data }) => {
@@ -58,7 +44,7 @@ impl App {
                 self.apply_turn_state(epoch, source, data)
             }
             ObservationEvent::State(StateEvent::Toolcall { source, data }) => {
-                self.apply_tool_state(epoch, source, data)
+                self.apply_tool_state(epoch, source, &data, None)
             }
             ObservationEvent::Activity(ActivityEvent::MessageAccepted { source, data, .. }) => {
                 self.refresh_inputs(epoch);
@@ -103,12 +89,15 @@ impl App {
                 }
                 self.refresh_inputs(epoch);
             }
-            ObservationEvent::Activity(ActivityEvent::ModelOutput { .. }) => {}
+            ObservationEvent::Activity(ActivityEvent::ModelOutput { source, .. }) => {
+                self.apply_outputs(epoch, restarted.then_some(&source.turn.turn_id));
+            }
             ObservationEvent::Activity(ActivityEvent::ToolOutput { source, .. }) => {
                 let key = tool_ref(&source);
                 if self.session_mut(epoch).transcript.find_tool(&key).is_none() {
                     self.read_tool(epoch, key);
                 }
+                self.advance_outputs(epoch);
             }
             ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) => {
                 self.install_records(
@@ -129,17 +118,11 @@ impl App {
             ObservationEvent::Activity(ActivityEvent::ToolStarted { source, data }) => {
                 let key = tool_ref(&source);
                 let session = self.session_mut(epoch);
-                if session.transcript.find_tool(&key).is_none() {
-                    session.transcript.push(Block::Tool(Box::new(ToolCall::new(
-                        key.clone(),
-                        &data.name,
-                    ))));
-                }
-                session
-                    .transcript
-                    .find_tool_mut(&key)
-                    .expect("tool card inserted")
-                    .apply_invocation(&data);
+                let (call, _) = session.transcript.ensure_tool(&key, &data.name);
+                let relink = call.name == "agent" || data.name == "agent";
+                call.apply_invocation(&data);
+                self.regroup_tool(epoch, &key.turn_id, relink);
+                self.advance_outputs(epoch);
             }
             ObservationEvent::Activity(ActivityEvent::ToolFinished { source, data }) => {
                 let key = tool_ref(&source);
@@ -167,6 +150,7 @@ impl App {
                 } else {
                     self.read_tool(epoch, key);
                     self.refresh_history(epoch);
+                    self.advance_outputs(epoch);
                 }
             }
             ObservationEvent::Activity(ActivityEvent::TurnFinished { source, data }) => {
@@ -179,18 +163,6 @@ impl App {
                 ActivityEvent::InteractionRequested { .. }
                 | ActivityEvent::InteractionResolved { .. },
             ) => self.refresh_control_for(epoch),
-        }
-        self.advance_outputs(epoch);
-        // The live run folds as it goes, and the parent's dealings with a
-        // child join its card first so they never count as steps. Unchanged
-        // results bump nothing.
-        if let Some(session) = self.resident.get_mut(epoch)
-            && let Some(turn) = session.live.as_ref().map(|live| live.turn_id.clone())
-        {
-            if relink {
-                session.transcript.link_delegations();
-            }
-            session.transcript.regroup(&turn);
         }
     }
 
@@ -244,31 +216,31 @@ impl App {
         }
         let fresh = session.completed.insert(source.turn_id.clone());
         if let Some(outcome) = data.outcome {
-            if let (Some(position), Some(recorded_at), Some(finished_at)) =
-                (data.history_position, data.recorded_at, data.finished_at)
-            {
-                self.install_records(
-                    epoch,
-                    &[HistoryRecordData {
-                        delegations: Vec::new(),
-                        position,
-                        recorded_at,
-                        turn_id: Some(source.turn_id.clone()),
-                        response_index: None,
-                        item: HistoryItemData::TurnFinished {
-                            terminal: TurnTerminalData {
-                                finished_at,
-                                requests: data.requests,
-                                tool_rounds: data.tool_rounds,
-                                model_attempts: data.model_attempts.clone(),
-                                outcome,
-                                reason: data.fault.as_ref().map(|fault| fault.message().to_owned()),
-                            },
+            let record = data
+                .history_position
+                .zip(data.recorded_at.zip(data.finished_at))
+                .map(|(position, (recorded_at, finished_at))| HistoryRecordData {
+                    delegations: Vec::new(),
+                    position,
+                    recorded_at,
+                    turn_id: Some(source.turn_id.clone()),
+                    response_index: None,
+                    item: HistoryItemData::TurnFinished {
+                        terminal: TurnTerminalData {
+                            finished_at,
+                            requests: data.requests,
+                            tool_rounds: data.tool_rounds,
+                            model_attempts: data.model_attempts.clone(),
+                            outcome,
+                            reason: data.fault.as_ref().map(|fault| fault.message().to_owned()),
                         },
-                    }],
-                );
-            }
-            self.set_terminal_facts(epoch, &source.turn_id, &data);
+                    },
+                });
+            self.install_records_with_finish(
+                epoch,
+                record.as_slice(),
+                Some((&source.turn_id, &data, outcome)),
+            );
             if fresh && !self.resident.is_current(epoch) {
                 self.background_turn_ended(epoch, outcome);
             }
@@ -282,69 +254,82 @@ impl App {
         }
     }
 
-    fn apply_tool_state(&mut self, epoch: u64, source: ToolCallIdentity, data: ToolCallStateData) {
+    fn apply_tool_state(
+        &mut self,
+        epoch: u64,
+        source: ToolCallIdentity,
+        data: &ToolCallStateData,
+        details: Option<&ToolCallData>,
+    ) {
         let key = tool_ref(&source);
         let session = self.session_mut(epoch);
         if !session.turn_matches(&source.turn) {
             return;
         }
-        if session
+        let fresh = session
             .tool_revisions
             .get(&key)
-            .is_some_and(|(load, revision)| {
-                load == &source.turn.load_id && *revision >= data.runner_revision
-            })
-        {
+            .is_none_or(|(load, revision)| {
+                load != &source.turn.load_id || *revision < data.runner_revision
+            });
+        if !fresh && details.is_none() {
             return;
         }
-        session
-            .tool_revisions
-            .insert(key.clone(), (source.turn.load_id, data.runner_revision));
-        if session.transcript.find_tool(&key).is_none() {
-            session.transcript.push(Block::Tool(Box::new(ToolCall::new(
-                key.clone(),
-                &data.name,
-            ))));
+        if fresh {
+            session
+                .tool_revisions
+                .insert(key.clone(), (source.turn.load_id, data.runner_revision));
         }
-        let call = session
-            .transcript
-            .find_tool_mut(&key)
-            .expect("tool card inserted");
-        call.apply_state(&data);
-        let needs_arguments = call.arguments.is_none();
-        for association in &data.delegations {
-            self.register_delegation(association);
+
+        let (call, added) = session.transcript.ensure_tool(&key, &data.name);
+        let state = call.state;
+        let relink = call.name == "agent"
+            || data.name == "agent"
+            || !call.delegations.is_empty()
+            || !data.delegations.is_empty();
+        let mut regroup = added;
+        if let Some(details) = details {
+            call.set_arguments(&details.arguments);
+            regroup = true;
+        }
+        if fresh {
+            regroup |= call.name != data.name || call.delegations != data.delegations;
+            call.apply_state(data);
+        }
+        if let Some(result) = details.and_then(|details| details.result.as_ref()) {
+            call.apply_result(result);
+        }
+        let needs_arguments = fresh && call.arguments.is_none();
+        regroup |= state != call.state;
+        if fresh {
+            for association in &data.delegations {
+                self.register_delegation(association);
+            }
+        }
+        if regroup {
+            self.regroup_tool(epoch, &key.turn_id, relink);
         }
         if needs_arguments {
             self.read_tool(epoch, key);
         }
+        self.advance_outputs(epoch);
+    }
+
+    fn regroup_tool(&mut self, epoch: u64, turn: &TurnId, relink: bool) {
+        let transcript = &mut self.session_mut(epoch).transcript;
+        if relink {
+            transcript.link_delegations();
+        }
+        transcript.regroup(turn);
     }
 
     pub(super) fn install_tool(&mut self, epoch: u64, snapshot: ToolCallSnapshot) {
-        if !self.session_mut(epoch).turn_matches(&snapshot.source.turn) {
-            return;
-        }
-        let key = tool_ref(&snapshot.source);
-        if self.session_mut(epoch).transcript.find_tool(&key).is_none() {
-            self.session_mut(epoch)
-                .transcript
-                .push(Block::Tool(Box::new(ToolCall::new(
-                    key.clone(),
-                    &snapshot.data.state.name,
-                ))));
-        }
-        self.session_mut(epoch)
-            .transcript
-            .find_tool_mut(&key)
-            .expect("tool card inserted")
-            .set_arguments(&snapshot.data.arguments);
-        self.apply_tool_state(epoch, snapshot.source, snapshot.data.state.clone());
-        if let Some(result) = &snapshot.data.result
-            && let Some(call) = self.session_mut(epoch).transcript.find_tool_mut(&key)
-        {
-            call.apply_result(result);
-        }
-        self.advance_outputs(epoch);
+        self.apply_tool_state(
+            epoch,
+            snapshot.source,
+            &snapshot.data.state,
+            Some(&snapshot.data),
+        );
     }
 
     /// Explicit user recovery retries reads of their original native objects.
@@ -421,11 +406,15 @@ impl App {
                 *saving = Some(PersistenceState::Persisted);
             }
         }
-        self.advance_outputs(epoch);
     }
 
-    fn set_terminal_facts(&mut self, epoch: u64, turn_id: &TurnId, data: &TurnStateData) {
-        let Some(outcome) = data.outcome else { return };
+    fn set_terminal_facts(
+        &mut self,
+        epoch: u64,
+        turn_id: &TurnId,
+        data: &TurnStateData,
+        outcome: TurnOutcome,
+    ) -> bool {
         let session = self.session_mut(epoch);
         // The Turn as this terminal watched it run.
         let duration = session
@@ -435,21 +424,22 @@ impl App {
             .map(|live| live.started.elapsed());
         let changes = crate::transcript::turn_changes(session.transcript.blocks(), turn_id);
         let transcript = &mut session.transcript;
-        let at = transcript.blocks().iter().position(
+        let at = transcript.blocks().iter().rposition(
             |block| matches!(block, Block::TurnEnd { turn_id: known, .. } if known == turn_id),
         );
-        if let Some(at) = at {
-            if let Some(Block::TurnEnd {
-                saving,
-                duration: known_duration,
-                changes: known_changes,
-                ..
-            }) = transcript.block_mut(at)
-            {
-                *saving = Some(data.persistence);
-                *known_duration = known_duration.or(duration);
-                *known_changes = known_changes.or(changes);
-            }
+        if let Some(Block::TurnEnd {
+            saving,
+            duration: known_duration,
+            changes: known_changes,
+            ..
+        }) = at.and_then(|at| transcript.block_mut(at))
+        {
+            let regroup = (known_duration.is_none() && duration.is_some())
+                || (known_changes.is_none() && changes.is_some());
+            *saving = Some(data.persistence);
+            *known_duration = known_duration.or(duration);
+            *known_changes = known_changes.or(changes);
+            regroup
         } else {
             transcript.push(Block::TurnEnd {
                 turn_id: turn_id.clone(),
@@ -462,11 +452,38 @@ impl App {
                 changes,
                 saving: Some(data.persistence),
             });
+            true
         }
-        transcript.regroup(turn_id);
     }
 
     pub(super) fn install_records(&mut self, epoch: u64, records: &[HistoryRecordData]) {
+        self.install_records_with_finish(epoch, records, None);
+    }
+
+    fn install_records_with_finish(
+        &mut self,
+        epoch: u64,
+        records: &[HistoryRecordData],
+        finish: Option<(&TurnId, &TurnStateData, TurnOutcome)>,
+    ) {
+        let mut changed = self.project_records(epoch, records);
+        if let Some((turn, data, outcome)) = finish
+            && self.set_terminal_facts(epoch, turn, data, outcome)
+        {
+            changed.insert(turn.clone());
+        }
+        self.session_mut(epoch).transcript.regroup_turns(changed);
+        self.advance_outputs(epoch);
+    }
+
+    fn project_records(
+        &mut self,
+        epoch: u64,
+        records: &[HistoryRecordData],
+    ) -> std::collections::HashSet<TurnId> {
+        if records.is_empty() {
+            return Default::default();
+        }
         let anchor = match self.scroll_for(epoch) {
             Scroll::Anchor { block, offset } => {
                 anchor_for(&self.session_mut(epoch).transcript, block)
@@ -475,7 +492,7 @@ impl App {
             Scroll::Follow => None,
         };
         let session = self.session_mut(epoch);
-        session
+        let changed = session
             .transcript
             .install_observed_history(records, session.state.data.active_turn_id.as_ref());
         for record in records {
@@ -492,7 +509,7 @@ impl App {
         }
         self.install_delegation_records(epoch, records);
         self.ingest_usage_records(epoch, records);
-        self.advance_outputs(epoch);
+        changed
     }
 
     fn output_source_matches(&self, epoch: u64, source: &OutputSource) -> bool {
@@ -521,7 +538,7 @@ impl App {
         session.outputs.len() - 1
     }
 
-    fn observe_output(&mut self, epoch: u64, event: &ObservationEvent) {
+    fn observe_output(&mut self, epoch: u64, event: &ObservationEvent) -> bool {
         let (source, channels) = match event {
             ObservationEvent::Activity(ActivityEvent::ModelOutput { source, data }) => (
                 OutputSource::Model {
@@ -553,10 +570,11 @@ impl App {
                     .map(|position| position.channel.clone())
                     .collect(),
             ),
-            _ => return,
+            _ => return false,
         };
         // A retry after partial streaming restarts the model output from byte 0;
         // drop the stale buffer and unfinished block text before feeding the new attempt.
+        let mut reset = false;
         if let ObservationEvent::Activity(ActivityEvent::ModelOutput {
             source: model,
             data,
@@ -584,12 +602,10 @@ impl App {
                         streaming: true,
                         ..
                     } = session.transcript.assistant_mut(&key)
+                    && let Some(body) = model_channel(&data.channel, text, reasoning)
                 {
-                    match data.channel.as_str() {
-                        "text" => text.clear(),
-                        "reasoning" => reasoning.clear(),
-                        _ => {}
-                    }
+                    reset = !body.is_empty();
+                    body.clear();
                 }
             }
         }
@@ -610,6 +626,7 @@ impl App {
                 self.error(error);
             }
         }
+        reset
     }
 
     pub(super) fn output_read_result(
@@ -645,12 +662,14 @@ impl App {
             self.notice(NoticeLevel::Error, error);
         }
         self.advance_outputs(epoch);
-        self.session_mut(epoch)
-            .transcript
-            .regroup(&output_turn(&source).turn_id);
     }
 
     fn advance_outputs(&mut self, epoch: u64) {
+        self.apply_outputs(epoch, None);
+    }
+
+    fn apply_outputs(&mut self, epoch: u64, restarted: Option<&TurnId>) {
+        let mut regroup = restarted;
         let session = self.session_mut(epoch);
         let mut reads = Vec::new();
         for output in &mut session.outputs {
@@ -668,12 +687,12 @@ impl App {
                             && let Block::Assistant {
                                 reasoning, text, ..
                             } = session.transcript.assistant_mut(&key)
+                            && let Some(body) = model_channel(&output.channel, text, reasoning)
                         {
-                            match output.channel.as_str() {
-                                "text" => text.push_str(delta),
-                                "reasoning" => reasoning.push_str(delta),
-                                _ => {}
-                            }
+                            body.push_str(delta);
+                            // A reduction receives bytes for only one model
+                            // source. Tool output does not change Working.
+                            regroup = Some(&source.turn.turn_id);
                         }
                         output.rendered = output.buffer.text().len();
                     }
@@ -692,6 +711,9 @@ impl App {
                 output.reading = true;
                 reads.push((source.clone(), request));
             }
+        }
+        if let Some(turn) = regroup {
+            session.transcript.regroup(turn);
         }
         let mut closed = Vec::new();
         session.outputs.retain(|output| {
@@ -717,6 +739,17 @@ pub(super) fn session_snapshot(source: SessionIdentity, data: SessionStateData) 
         agent_id: source.agent_id,
         session_id: source.session_id,
         data,
+    }
+}
+fn model_channel<'a>(
+    channel: &str,
+    text: &'a mut String,
+    reasoning: &'a mut String,
+) -> Option<&'a mut String> {
+    match channel {
+        "text" => Some(text),
+        "reasoning" => Some(reasoning),
+        _ => None,
     }
 }
 fn tool_ref(source: &ToolCallIdentity) -> ToolCallRef {

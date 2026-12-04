@@ -19,8 +19,7 @@ use minicore_host_runtime::model::Usage;
 use minicore_host_runtime::tools::ToolResultOutcome;
 
 pub use compute::{
-    compute_overall_stats, compute_session_stats, overall_stats_from_host, quantile_thresholds,
-    session_stats_from_host,
+    compute_session_stats, overall_stats_from_host, quantile_thresholds, session_stats_from_host,
 };
 pub use format::{
     format_compact_tokens, format_cost, format_overall_peak_rpm, format_overall_peak_tpm,
@@ -104,16 +103,6 @@ impl UsageRange {
         }
     }
 
-    pub fn days(self) -> Option<i64> {
-        match self {
-            Self::AllTime => None,
-            Self::Year1 => Some(365),
-            Self::Days90 => Some(90),
-            Self::Days30 => Some(30),
-            Self::Days7 => Some(7),
-        }
-    }
-
     pub fn to_host_kind(self) -> UsageRangeKind {
         match self {
             Self::AllTime => UsageRangeKind::AllTime,
@@ -164,7 +153,6 @@ pub struct RequestSample {
     pub cache_write_tokens: Option<u64>,
     pub first_token_ms: Option<u64>,
     pub duration_ms: Option<u64>,
-    pub aborted: bool,
 }
 
 impl RequestSample {
@@ -224,8 +212,6 @@ pub struct SessionRollup {
     pub llm_failed: u64,
     pub messages: MessageCounts,
     pub tools: BTreeMap<String, ToolStat>,
-    /// Activity timestamps seen in this session (UTC ms).
-    pub activity_timestamps_ms: Vec<i64>,
     /// Exclusive end of contiguous history already counted from position zero.
     pub(crate) covered_through: u64,
     pub(crate) source: Option<SessionIdentity>,
@@ -267,20 +253,14 @@ impl SessionRollup {
             {
                 continue;
             }
-            let recorded_ms = crate::ui::blocks::timestamp(record.recorded_at).as_millisecond();
             match &record.item {
-                HistoryItemData::User { received_at, .. } => {
+                HistoryItemData::User { .. } => {
                     self.messages.user += 1;
-                    self.activity_timestamps_ms.push(
-                        crate::ui::blocks::timestamp(received_at.unwrap_or(record.recorded_at))
-                            .as_millisecond(),
-                    );
                 }
                 HistoryItemData::Assistant { response } => {
                     self.tokens.add(response.usage);
                     self.messages.assistant += 1;
                     self.llm_ok += 1;
-                    self.activity_timestamps_ms.push(recorded_ms);
                     let model = response
                         .model
                         .as_ref()
@@ -289,7 +269,8 @@ impl SessionRollup {
                     let output_tokens = generated_output_tokens(response.usage);
                     self.requests.push(RequestSample {
                         position: record.position,
-                        recorded_at_ms: recorded_ms,
+                        recorded_at_ms: crate::ui::blocks::timestamp(record.recorded_at)
+                            .as_millisecond(),
                         model,
                         input_tokens: response.usage.input_tokens(),
                         output_tokens,
@@ -297,7 +278,6 @@ impl SessionRollup {
                         cache_write_tokens: response.usage.cache_write_tokens(),
                         first_token_ms: response.timing.and_then(|t| t.first_token_ms),
                         duration_ms: response.timing.and_then(|t| t.duration_ms),
-                        aborted: false,
                     });
                 }
                 HistoryItemData::Partial { .. } => {

@@ -122,7 +122,7 @@ impl Cell {
         self.glyph.is_none() && self.text.is_empty()
     }
 
-    fn display_width(&self) -> usize {
+    pub(super) fn display_width(&self) -> usize {
         let g = self.glyph.map_or(0, |(glyph, _)| width(glyph));
         g + width(&sanitize(&self.text))
     }
@@ -213,8 +213,6 @@ pub enum Kind {
     Arrow,
     /// Details align in a shared column; optional right-aligned badge.
     Column,
-    /// Detail sits at the right edge.
-    Session,
 }
 
 /// Recorded geometry of the last rendered sheet or inline completion popup for
@@ -381,9 +379,7 @@ pub struct Sheet {
     pub title: String,
     /// Scope or count shown at the right of the title row.
     pub status: Option<String>,
-    /// Legacy `key desc` string separated by ` · ` (used when `footer` is empty).
-    pub hint: String,
-    /// Preferred structured bottom hint items.
+    /// Structured bottom hint items.
     pub footer: Vec<FooterItem>,
     /// Unified left-side filter/input bar.
     pub filter_bar: Option<FilterBar>,
@@ -410,11 +406,10 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(title: impl Into<String>, hint: impl Into<String>) -> Self {
+    pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
             status: None,
-            hint: hint.into(),
             footer: Vec::new(),
             filter_bar: None,
             tabs: Vec::new(),
@@ -651,7 +646,7 @@ impl Sheet {
         }
         lines.truncate(height.saturating_sub(1));
         let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
-        lines.push(self.bottom_border(styles, cells));
+        lines.push(hint_border_items(&self.footer, styles, cells));
 
         BuiltLayout {
             lines,
@@ -699,21 +694,6 @@ impl Sheet {
             }
             (None, true) => Line::default(),
         }
-    }
-
-    fn bottom_border(&self, styles: Styles, cells: usize) -> Line<'static> {
-        if !self.footer.is_empty() {
-            return hint_border_items(&self.footer, styles, cells);
-        }
-        if self.hint.is_empty() {
-            return Line::styled("─".repeat(cells), styles.border());
-        }
-        let clipped = truncate(&self.hint, cells.saturating_sub(4));
-        let pairs: Vec<(&str, &str)> = clipped
-            .split(" · ")
-            .map(|part| part.split_once(' ').unwrap_or((part, "")))
-            .collect();
-        hint_border(&pairs, styles, cells)
     }
 
     /// Where the details start in a [`Kind::Column`] sheet.
@@ -842,17 +822,16 @@ impl Sheet {
     ) -> Line<'static> {
         let row = &self.rows[index - self.row_window.map_or(0, |(first, _)| first)];
         let selected = self.selected == Some(index);
-        let session = self.kind == Kind::Session || !self.columns.is_empty();
         let current = row.mark == Some(true);
 
-        let show_session_mark = !session || cells >= 20;
-        let pointer = match (selected, session && !show_session_mark && current) {
+        let compact_mark = !self.columns.is_empty() && cells < 20;
+        let pointer = match (selected, compact_mark && current) {
             (true, _) => "▎ ",
             (false, true) => "✓ ",
             (false, false) => "  ",
         };
         let mark = match row.mark {
-            _ if !show_session_mark => "",
+            _ if compact_mark => "",
             Some(true) => "✓ ",
             Some(false) => "  ",
             None => "",
@@ -1001,7 +980,7 @@ impl Sheet {
             return finish_row_line(spans, selected, styles);
         }
 
-        // Standard Arrow / Column / Session layouts (also supports custom_prefix for /tree).
+        // Simple rows (including the custom prefix used by /tree).
         let badge = sanitize(&row.badge);
         let badge_w = if !badge.is_empty() && room > width(&badge) + 12 {
             width(&badge)
@@ -1012,18 +991,6 @@ impl Sheet {
         let body_room = room.saturating_sub(badge_reserve);
 
         let detail = sanitize(&row.detail);
-        let detail = if session {
-            let id = detail
-                .split_once(" · ")
-                .map_or(detail.as_ref(), |(id, _)| id);
-            if body_room <= width(id) + 1 {
-                wrap::truncate(id, body_room)
-            } else {
-                wrap::truncate(&detail, body_room.saturating_sub(1))
-            }
-        } else {
-            detail.into_owned()
-        };
 
         let args_clean = sanitize(&row.args);
         let used_in_body = match self.kind {
@@ -1083,29 +1050,6 @@ impl Sheet {
                     used = left_w + gap + width(&d);
                     spans.push(Span::raw(" ".repeat(gap)));
                     spans.push(Span::styled(d, detail_style));
-                }
-                used
-            }
-            Kind::Session => {
-                let prefix_w = width(&row.prefix);
-                let label_room = body_room.saturating_sub(prefix_w + width(&detail) + 2);
-                let label = truncate(&row.label, label_room);
-                let gap = body_room.saturating_sub(prefix_w + width(&label) + width(&detail));
-                let used = prefix_w + width(&label) + gap + width(&detail);
-                if !row.prefix.is_empty() {
-                    spans.push(Span::styled(
-                        row.prefix.clone(),
-                        if selected {
-                            styles.text()
-                        } else {
-                            styles.card_rail()
-                        },
-                    ));
-                }
-                spans.push(Span::styled(label, label_style));
-                if !detail.is_empty() {
-                    spans.push(Span::raw(" ".repeat(gap)));
-                    spans.push(Span::styled(detail, detail_style));
                 }
                 used
             }
@@ -1318,12 +1262,6 @@ pub(crate) fn title_border(
     Line::from(spans)
 }
 
-/// Shared bottom border carrying structured key hints (`─ key verb  ... ───`).
-pub(crate) fn hint_border(hints: &[(&str, &str)], styles: Styles, cells: usize) -> Line<'static> {
-    let items: Vec<FooterItem> = hints.iter().map(|&(k, v)| FooterItem::key(k, v)).collect();
-    hint_border_items(&items, styles, cells)
-}
-
 fn footer_item_spans(item: &FooterItem, styles: Styles) -> Vec<Span<'static>> {
     match item {
         FooterItem::Prompt { text, tone } => {
@@ -1372,7 +1310,7 @@ pub(crate) fn hint_border_items(
 ) -> Line<'static> {
     let border = styles.border();
     if items.is_empty() || cells < 4 {
-        return Line::styled("─".repeat(cells), border);
+        return Line::from(Span::styled("─".repeat(cells), border));
     }
 
     // Separate a trailing `esc` / `n/esc` key so it pins cleanly to the right edge.
@@ -1713,7 +1651,11 @@ mod tests {
 
     #[test]
     fn the_frame_carries_the_title_above_and_the_hint_below() {
-        let sheet = Sheet::new("Title", "enter open · esc close")
+        let sheet = Sheet::new("Title")
+            .footer(vec![
+                FooterItem::key("enter", "open"),
+                FooterItem::key("esc", "close"),
+            ])
             .status("3 sessions")
             .rows(rows(2))
             .selected(Some(0));
@@ -1728,9 +1670,7 @@ mod tests {
 
     #[test]
     fn a_search_sheet_puts_the_unified_slash_prompt_under_the_title() {
-        let sheet = Sheet::new("Model", "esc cancel")
-            .search("gpt")
-            .rows(rows(1));
+        let sheet = Sheet::new("Model").search("gpt").rows(rows(1));
         let lines = capture(&sheet, 30);
         assert_eq!(lines[1], "  / gpt▌");
         assert!(lines[2].contains("row 00"), "{lines:?}");
@@ -1740,7 +1680,7 @@ mod tests {
     fn overflow_lists_render_a_tracked_scrollbar_and_top_progress_without_an_extra_row() {
         let palette = Palette::dark();
         let styles = Styles::of(palette);
-        let sheet = Sheet::new("Models", "hint")
+        let sheet = Sheet::new("Models")
             .status("25 models")
             .rows(rows(25))
             .selected(Some(12));
@@ -1767,9 +1707,7 @@ mod tests {
     #[test]
     fn a_short_list_has_no_scrollbar() {
         let styles = Styles::of(Palette::dark());
-        let sheet = Sheet::new("Models", "hint")
-            .rows(rows(10))
-            .selected(Some(3));
+        let sheet = Sheet::new("Models").rows(rows(10)).selected(Some(3));
         let mut terminal = Terminal::new(TestBackend::new(30, sheet.height())).unwrap();
         let mut hit = SheetHitArea::default();
         terminal
@@ -1783,20 +1721,22 @@ mod tests {
     #[test]
     fn a_cramped_area_shrinks_the_list_and_keeps_the_selection() {
         let styles = Styles::of(Palette::dark());
-        let sheet = Sheet::new("Models", "hint")
+        let sheet = Sheet::new("Models")
+            .footer(vec![FooterItem::key("esc", "close")])
             .rows(rows(25))
             .selected(Some(20));
         let lines: Vec<String> = sheet.lines(styles, 30, 8).iter().map(text).collect();
         assert_eq!(lines.len(), 8);
         assert!(lines.iter().any(|line| line.starts_with("▎ row 20")));
-        assert!(lines[7].starts_with("─ hint ─"), "{:?}", lines[7]);
+        assert!(lines[7].starts_with("─ esc close ─"), "{:?}", lines[7]);
     }
 
     #[test]
     fn windowed_rows_preserve_rendering_selection_and_scrollbar_geometry() {
         let styles = Styles::of(Palette::dark());
         let build = |rows| {
-            Sheet::new("Files", "enter open")
+            Sheet::new("Files")
+                .footer(vec![FooterItem::key("enter", "open")])
                 .columns(vec![ColumnSpec::right(6, 6, 32, 3)])
                 .max_rows(8)
                 .rows(rows)
@@ -1849,7 +1789,7 @@ mod tests {
     fn structured_columns_align_vertically_and_protect_selected_contrast() {
         for palette in [Palette::dark(), Palette::light()] {
             let styles = Styles::of(palette);
-            let sheet = Sheet::new("Sessions", "")
+            let sheet = Sheet::new("Sessions")
                 .columns(vec![
                     ColumnSpec::left(8, 12, 48, 2),
                     ColumnSpec::right(3, 5, 30, 3),
@@ -1888,7 +1828,7 @@ mod tests {
     #[test]
     fn toolbar_combines_filter_and_clickable_tabs_on_one_row() {
         let styles = Styles::of(Palette::dark());
-        let sheet = Sheet::new("Inbox", "")
+        let sheet = Sheet::new("Inbox")
             .filter_bar(FilterBar::filter("", false).placeholder("filter"))
             .tabs(vec![
                 TabItem::new(0, "All (3)", true),
@@ -1953,7 +1893,7 @@ mod tests {
     fn the_border_uses_the_border_colour_across_the_width() {
         let palette = Palette::dark();
         let styles = Styles::of(palette);
-        let sheet = Sheet::new("T", "h");
+        let sheet = Sheet::new("T");
         let mut terminal = Terminal::new(TestBackend::new(20, sheet.height())).unwrap();
         terminal
             .draw(|frame| render(frame, frame.area(), styles, &sheet))
@@ -1968,9 +1908,11 @@ mod tests {
 
     #[test]
     fn control_characters_never_reach_the_terminal() {
-        let sheet = Sheet::new("Ti\u{1b}]52;x\u{7}tle", "h\u{1b}[2Jint")
+        let sheet = Sheet::new("Ti\u{1b}]52;x\u{7}tle")
+            .footer(vec![FooterItem::prompt("h\u{1b}[2Jint", Tone::Plain)])
             .rows(vec![Row::new("a\u{1b}[31mred", "b\u{7}")]);
         let joined = capture(&sheet, 60).join("\n");
+        assert!(joined.contains("hint"), "{joined:?}");
         assert!(!joined.contains('\u{1b}'), "{joined:?}");
         assert!(!joined.contains('\u{7}'), "{joined:?}");
     }
@@ -1985,15 +1927,15 @@ mod tests {
 
     #[test]
     fn fixed_notes_height_prevents_sheet_height_bounce() {
-        let short = Sheet::new("Sessions", "")
+        let short = Sheet::new("Sessions")
             .rows(rows(3))
             .notes(vec![Line::raw("  meta")])
             .notes_height(2);
-        let full = Sheet::new("Sessions", "")
+        let full = Sheet::new("Sessions")
             .rows(rows(3))
             .notes(vec![Line::raw("  meta"), Line::raw("  › preview")])
             .notes_height(2);
-        let tall = Sheet::new("Sessions", "")
+        let tall = Sheet::new("Sessions")
             .rows(rows(3))
             .notes(vec![
                 Line::raw("  meta"),

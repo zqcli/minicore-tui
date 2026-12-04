@@ -14,6 +14,14 @@ fn interaction(request: Value, name: &str, call: &str) -> crate::app::PendingInt
     }
 }
 
+fn set_interaction(session: &mut Session, pending: crate::app::PendingInteraction) {
+    let state = &mut session.state.data;
+    state.active_turn_id = Some(pending.turn_id.clone());
+    state.pending_interactions = vec![pending.data.clone()];
+    state.status = SessionStatus::WaitingInput;
+    session.interaction = Some(pending);
+}
+
 #[test]
 fn an_approval_shows_the_tool_its_target_and_its_input() {
     let mut app = app();
@@ -38,7 +46,7 @@ fn an_approval_shows_the_tool_its_target_and_its_input() {
     call.detail = "notes/approval.txt".into();
     call.arguments = Some(serde_json::json!({"content":"Approval fixture executed.\nsecond line"}));
     session.transcript.push(Block::Tool(Box::new(call)));
-    session.interaction = Some(approval());
+    set_interaction(session, approval());
     let rendered = render(&mut app, 80, 24);
     assert!(rendered.contains("write  notes/approval.txt"), "{rendered}");
     assert!(
@@ -57,11 +65,12 @@ fn an_approval_shows_the_tool_its_target_and_its_input() {
 fn a_choice_question_uses_input_wording_and_its_native_choice_index() {
     use crossterm::event::{KeyCode, KeyEvent};
     let mut app = app();
-    app.resident.current_mut().unwrap().interaction = Some(interaction(
+    let pending = interaction(
         json!({"kind":"tool_input","request":{"prompt":"Which branch?","choices":["main","feature"],"answer_kind":"single_choice"}}),
         "question",
         "question",
-    ));
+    );
+    set_interaction(app.resident.current_mut().unwrap(), pending);
     let screen = render(&mut app, 90, 24);
     assert!(screen.contains("Waiting for input"), "{screen}");
     assert!(screen.contains("esc cancel turn"), "{screen}");
@@ -91,7 +100,7 @@ fn pending_and_submitted_interactions_allow_session_navigation_without_losing_th
             pending.submitted = submitted;
             let turn_id = pending.turn_id.clone();
             let interaction_id = pending.data.interaction_id.clone();
-            session.interaction = Some(pending);
+            set_interaction(session, pending);
             session.interaction_editor.set_text("retained answer");
             assert!(
                 app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
@@ -116,11 +125,12 @@ fn a_text_question_uses_its_separate_editor_without_exposing_the_draft() {
     let mut app = app();
     app.composer.set_text("unsent conversation draft");
     let session = app.resident.current_mut().unwrap();
-    session.interaction = Some(interaction(
+    let pending = interaction(
         json!({"kind":"tool_input","request":{"prompt":"Which branch should be used?","choices":[],"answer_kind":"text"}}),
         "question",
         "question",
-    ));
+    );
+    set_interaction(session, pending);
     session.interaction_editor.set_text("feature/answer-editor");
     let rendered = render(&mut app, 90, 25);
     assert!(
@@ -142,10 +152,9 @@ fn a_text_question_uses_its_separate_editor_without_exposing_the_draft() {
 fn the_sessions_picker_shows_live_and_unloaded_sessions_across_agents() {
     let mut app = app();
     let mut running = session(&app, 2, "Port the lexer");
-    running.state.data.active_turn_id = Some(turn_id(2));
-    running.live = Some(live(2));
+    set_running(&mut running, live(2));
     let mut asking = session(&app, 3, "Clean the build");
-    asking.interaction = Some(approval());
+    set_interaction(&mut asking, approval());
     let mut done = session(&app, 4, "Write the docs");
     done.unseen = true;
     let mut other = catalog(&session(&app, 5, "Review the parser"));
@@ -189,8 +198,7 @@ fn session_picker_keeps_ids_when_distinct_long_titles_clip_alike() {
                 info.residency = minicore_host_protocol::Residency::Unloaded;
                 app.agents[0].sessions.push(info);
             } else {
-                session.state.data.active_turn_id = Some(turn_id(index));
-                session.live = Some(live(index));
+                set_running(&mut session, live(index));
                 app.agents[0].sessions.push(catalog(&session));
                 app.resident.insert(session);
             }
@@ -277,8 +285,7 @@ fn session_picker_keeps_ids_when_narrow_rows_have_long_unicode_metadata() {
             serde_json::from_value(json!({"path":format!("/work/{}", "项目工作区".repeat(20))}))
                 .unwrap(),
         );
-        session.state.data.active_turn_id = Some(turn_id(index));
-        session.live = Some(live(index));
+        set_running(&mut session, live(index));
         app.agents[0].sessions.push(catalog(&session));
         app.resident.insert(session);
     }
@@ -578,6 +585,7 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
     running.id = "11111111111111111111".parse().unwrap();
     running.title = Some("Active build task".into());
     running.active_turn_id = Some(TurnId::new().unwrap());
+    running.status = SessionStatus::Running;
 
     let mut idle = app.agents[0].sessions[0].clone();
     idle.id = "22222222222222222222".parse().unwrap();

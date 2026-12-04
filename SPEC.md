@@ -12,6 +12,7 @@ this specification defines how things look and behave, and why.
 ## Table of Contents
 
 - [Principles](#principles)
+- [Host authority and TUI projections](#host-authority-and-tui-projections)
 - [Grid](#grid)
 - [Vertical rhythm](#vertical-rhythm)
 - [Screen layers](#screen-layers)
@@ -33,8 +34,9 @@ this specification defines how things look and behave, and why.
 3. **One row per fact until asked.** A step of work is one row, and so is a
    whole delegation. Detail opens in place (click or Ctrl+O) and closes the
    same way; errors wait inside the opened card.
-4. **Show what is true now.** Status, counts and hints come from native Host
-   state. A hint appears only when its key does something at that moment.
+4. **Show what is true now.** Business facts come from the Host; the TUI
+   presents them under the rules below. A hint appears only when its key does
+   something at that moment.
 5. **One vocabulary.** The same thing has the same name, glyph and key
    everywhere (see [Wording](#wording)).
 6. **Stable reading position.** Rendering, folding and history loading never
@@ -62,6 +64,27 @@ this specification defines how things look and behave, and why.
     minimum composer height, symmetric outer margins, tool-card breathing room,
     and responsive rendering across wide and narrow terminals — intact unless
     explicitly requested.
+
+## Host authority and TUI projections
+
+- **The Host owns business facts.** Use its APIs for execution status, permission
+  and lifecycle decisions, persisted history and global accounting. Do not
+  reproduce Host policy in the TUI or infer a complete fact from the Sessions or
+  history pages this client happens to have loaded. If a fact is missing from
+  the API, add it at the Host boundary rather than creating a second source of
+  truth in the TUI.
+- **The TUI owns presentation.** It may filter, sort, format, page or render Host
+  data, and calculate explicitly scoped view values such as visible row counts
+  or a breakdown of a named Session. These projections must not change the
+  scope or meaning of a Host fact. A cache can reuse a matching Host result; it
+  is not a substitute for data from a different Host, Session or query.
+- **Show absence honestly.** Keep results tied to their current scope and
+  filters. While a new query is pending or fails, show loading or an error
+  with retry instead of presenting an older or partial result as current.
+  Do not treat unknown values as zero. For example, `/usage → Overall` reads
+  the Host ledger for the selected time range and delegation filter; it never
+  sums the TUI's open Sessions as a fallback. Session and Tasks may still
+  present their own explicitly scoped usage.
 
 ## Grid
 

@@ -139,45 +139,31 @@ impl RemoteServer {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let tls_config = match endpoint.protocol {
-            Some(RemoteProtocol::Ws) => None,
-            Some(RemoteProtocol::Wss) => match (cert, key) {
-                (Some(cert), Some(key)) => {
-                    let cert = PathBuf::from(cert);
-                    let key = PathBuf::from(key);
-                    let loaded =
-                        tokio::task::spawn_blocking(move || load_tls_server_config(&cert, &key))
-                            .await
-                            .map_err(|_| "TLS preparation worker failed".to_owned())?
-                            .map_err(str::to_owned)?;
-                    Some(loaded)
-                }
-                _ => {
-                    return Err(
-                        "wss:// requires remote.tls_cert and remote.tls_key in tui.json (or use ws:// for plain WebSocket / reverse proxy)"
-                            .to_owned(),
-                    );
-                }
-            },
-            None => match (cert, key) {
-                (Some(cert), Some(key)) => {
-                    let cert = PathBuf::from(cert);
-                    let key = PathBuf::from(key);
-                    let loaded =
-                        tokio::task::spawn_blocking(move || load_tls_server_config(&cert, &key))
-                            .await
-                            .map_err(|_| "TLS preparation worker failed".to_owned())?
-                            .map_err(str::to_owned)?;
-                    Some(loaded)
-                }
-                (None, None) => None,
-                _ => {
-                    return Err(
-                        "remote.tls_cert and remote.tls_key must both be set for WSS, or both omitted for plain WS"
-                            .to_owned(),
-                    );
-                }
-            },
+        let tls_paths = match (endpoint.protocol, cert, key) {
+            (Some(RemoteProtocol::Ws), _, _) | (None, None, None) => None,
+            (_, Some(cert), Some(key)) => Some((PathBuf::from(cert), PathBuf::from(key))),
+            (Some(RemoteProtocol::Wss), ..) => {
+                return Err(
+                    "wss:// requires remote.tls_cert and remote.tls_key in tui.json (or use ws:// for plain WebSocket / reverse proxy)"
+                        .to_owned(),
+                );
+            }
+            (None, ..) => {
+                return Err(
+                    "remote.tls_cert and remote.tls_key must both be set for WSS, or both omitted for plain WS"
+                        .to_owned(),
+                );
+            }
+        };
+        let tls_config = if let Some((cert, key)) = tls_paths {
+            Some(
+                tokio::task::spawn_blocking(move || load_tls_server_config(&cert, &key))
+                    .await
+                    .map_err(|_| "TLS preparation worker failed".to_owned())?
+                    .map_err(str::to_owned)?,
+            )
+        } else {
+            None
         };
 
         let listener = TcpListener::bind(endpoint.addr).await.map_err(|error| {

@@ -63,6 +63,12 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
     std::fs::write(dir.path().join("a"), "a changed\n").unwrap();
     std::fs::write(dir.path().join("c"), "c refreshed\nsecond added line\n").unwrap();
     h.ctrl(KeyCode::Char('r'));
+    h.press(KeyCode::Up);
+    assert!(matches!(&h.app.overlay, Overlay::Diff(d)
+        if d.current().is_some_and(|f| f.path == "b")
+        && d.read_queries().is_empty()
+        && d.status.starts_with("Refreshing")));
+    h.press(KeyCode::Down);
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 3))
         .await;
     let Overlay::Diff(diff) = &h.app.overlay else {
@@ -147,7 +153,7 @@ async fn session_diff_tab_needs_no_git_workspace_and_ignores_previous_view_resul
     h.app.on_diff_file(
         DiffQuery {
             view_id: previous,
-            path: "old.txt".into(),
+            file: 0,
         },
         Ok(Vec::new()),
     );
@@ -345,7 +351,7 @@ async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
         _ => unreachable!(),
     };
     h.app.load_selected_diff();
-    let a = queries(&h.app)[0].clone();
+    let a = queries(&h.app)[0];
     // New selections can use a second slot, but never start unbounded reads.
     for index in [1, 2, 3, 0] {
         if let Overlay::Diff(diff) = &mut h.app.overlay {
@@ -355,13 +361,13 @@ async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
         let active = queries(&h.app);
         assert_eq!(active.len(), 2);
         assert!(active.contains(&a));
-        assert!(active.iter().any(|query| query.path == "b"));
+        assert!(active.iter().any(|query| query.file == 1));
     }
     let b = queries(&h.app)
         .into_iter()
-        .find(|query| query.path == "b")
+        .find(|query| query.file == 1)
         .unwrap();
-    h.app.on_diff_file(a.clone(), Ok(Vec::new()));
+    h.app.on_diff_file(a, Ok(Vec::new()));
     // A is now shown; no background read may consume the second slot.
     assert_eq!(queries(&h.app), std::slice::from_ref(&b));
     if let Overlay::Diff(diff) = &mut h.app.overlay {
@@ -377,7 +383,7 @@ async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
     h.app.load_selected_diff();
     let d = queries(&h.app)
         .into_iter()
-        .find(|query| query.path == "d")
+        .find(|query| query.file == 3)
         .unwrap();
     assert_eq!(queries(&h.app).len(), 2);
     h.app.on_diff_file(d, Ok(Vec::new()));
@@ -385,8 +391,8 @@ async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
     h.app.on_diff_file(b, Ok(Vec::new()));
     let c = queries(&h.app);
     assert_eq!(c.len(), 1);
-    assert_eq!(c[0].path, "c");
-    h.app.on_diff_file(c[0].clone(), Ok(Vec::new()));
+    assert_eq!(c[0].file, 2);
+    h.app.on_diff_file(c[0], Ok(Vec::new()));
     assert!(queries(&h.app).is_empty());
     h.finish().await;
 }

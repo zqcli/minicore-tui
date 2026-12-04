@@ -12,13 +12,24 @@ pub type Tx = mpsc::Sender<Msg>;
 pub const MESSAGE_CAPACITY: usize = 256;
 const PAGE: u64 = 60;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Tasks(std::cell::RefCell<Vec<tokio::task::AbortHandle>>);
 impl Tasks {
     pub fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
         let mut tasks = self.0.borrow_mut();
         tasks.retain(|task| !task.is_finished());
         tasks.push(tokio::spawn(work).abort_handle());
+    }
+
+    pub(super) fn spawn_session(
+        &self,
+        tx: Tx,
+        epoch: u64,
+        work: impl Future<Output = SessionOp> + Send + 'static,
+    ) {
+        self.spawn(async move {
+            let _ = tx.send(Msg::Session(epoch, Box::new(work.await))).await;
+        });
     }
 }
 impl Drop for Tasks {
@@ -355,14 +366,11 @@ impl App {
         epoch: u64,
         work: impl Future<Output = SessionOp> + Send + 'static,
     ) {
-        let tx = self.tx.clone();
         self.resident
             .get(epoch)
             .expect("resident task target")
             .tasks
-            .spawn(async move {
-                let _ = tx.send(Msg::Session(epoch, Box::new(work.await))).await;
-            });
+            .spawn_session(self.tx.clone(), epoch, work);
     }
     pub(super) fn spawn_msg(&self, work: impl Future<Output = Msg> + Send + 'static) {
         let tx = self.tx.clone();

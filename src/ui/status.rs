@@ -376,7 +376,8 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
             keys.push(plain("esc interrupt".into()));
         }
     }
-    let (agent_steer, agent_follow) = crate::app::inbox::agent_inbox_counts(app);
+    let tasks = crate::app::overlay::task_items(app);
+    let (agent_steer, agent_follow) = crate::app::inbox::agent_inbox_counts(app, &tasks);
     if agent_steer > 0 || agent_follow > 0 {
         let mut badge = Vec::new();
         if agent_steer > 0 {
@@ -391,7 +392,6 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
         badge.push(Span::styled(" · /inbox", faint));
         keys.push((RightKeyKind::InboxBadge, badge));
     }
-    let tasks = crate::app::overlay::async_tasks(app);
     if !tasks.is_empty() {
         let crate::app::overlay::TaskCounts {
             needs_input,
@@ -555,19 +555,11 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
 /// Status row left side while `Ctrl+B` Async Tasks Inspector is open:
 /// shows the selected child's own live Working state or a clear reply target.
 fn inspector_activity_left(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
-    let crate::app::Overlay::Delegations {
-        filter,
-        selected,
-        focus,
-        ..
-    } = &app.overlay
-    else {
+    let crate::app::Overlay::Delegations { focus, .. } = &app.overlay else {
         return None;
     };
-    let all = crate::app::overlay::async_tasks(app);
-    let matched = crate::app::overlay::matching_async_tasks(app, &all, filter);
-    let item = matched[app.inspector_index(&matched, *selected)?];
-    let short_id = item.short_id().to_owned();
+    let item = crate::app::overlay::selected_async_task(app)?;
+    let short_id = item.short_id();
     if let Some(child) = app.inspected_session()
         && child.is_busy()
     {

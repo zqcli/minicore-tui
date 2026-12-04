@@ -1014,7 +1014,7 @@ impl App {
             return session.status().can_send();
         }
         if let Some(summary) = self.session_summary(&target) {
-            return session::summary_status(summary).can_send();
+            return summary.status.can_send();
         }
         true
     }

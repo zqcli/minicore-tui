@@ -12,22 +12,25 @@ use minicore_host_protocol::{
 
 use super::{App, Msg, NoticeLevel, Overlay, tasks};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkspaceRowKind {
-    CurrentDir,
-    ParentDir,
-    Folder,
-    Recent,
-    Root,
+#[derive(Clone, Copy)]
+pub enum WorkspaceRow<'a> {
+    CurrentDir(&'a str),
+    ParentDir(&'a str),
+    Folder(&'a DirectoryEntry),
+    Recent(&'a str),
+    Root(&'a str),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkspaceRow {
-    pub kind: WorkspaceRowKind,
-    pub label: String,
-    pub detail: String,
-    pub path: String,
-    pub is_active: bool,
+impl<'a> WorkspaceRow<'a> {
+    pub fn path(self) -> &'a str {
+        match self {
+            Self::CurrentDir(path)
+            | Self::ParentDir(path)
+            | Self::Recent(path)
+            | Self::Root(path) => path,
+            Self::Folder(entry) => &entry.path,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -46,107 +49,42 @@ pub struct WorkspacePicker {
 }
 
 impl WorkspacePicker {
-    pub fn rows(&self, active_workspace: Option<&str>) -> Vec<WorkspaceRow> {
+    pub fn rows(&self) -> Vec<WorkspaceRow<'_>> {
+        use WorkspaceRow::{CurrentDir, Folder, ParentDir, Recent, Root};
+
         let query = self.filter.trim();
+        let matches = |s: &str| super::picker::fuzzy_match(s, query);
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
 
-        if !self.directory.is_empty() {
-            let dir_name = Path::new(&self.directory)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| self.directory.clone());
-            if query.is_empty()
-                || super::picker::fuzzy_match(&dir_name, query)
-                || super::picker::fuzzy_match(&self.directory, query)
-            {
-                rows.push(WorkspaceRow {
-                    kind: WorkspaceRowKind::CurrentDir,
-                    label: format!(". ({dir_name})"),
-                    detail: "select current directory".into(),
-                    path: self.directory.clone(),
-                    is_active: active_workspace == Some(self.directory.as_str()),
-                });
-                seen.insert(self.directory.clone());
-            }
+        let directory = self.directory.as_str();
+        if !directory.is_empty() && matches(directory) {
+            rows.push(CurrentDir(directory));
+            seen.insert(directory);
         }
-
         if query.is_empty()
-            && let Some(parent) = &self.parent
+            && let Some(path) = &self.parent
         {
-            rows.push(WorkspaceRow {
-                kind: WorkspaceRowKind::ParentDir,
-                label: "../".into(),
-                detail: "parent directory".into(),
-                path: parent.clone(),
-                is_active: false,
-            });
+            rows.push(ParentDir(path));
         }
-
         for entry in &self.entries {
-            if entry.is_file {
-                continue;
+            if !entry.is_file && (matches(&entry.name) || matches(&entry.path)) {
+                rows.push(Folder(entry));
+                seen.insert(entry.path.as_str());
             }
-            if !super::picker::fuzzy_match(&entry.name, query)
-                && !super::picker::fuzzy_match(&entry.path, query)
-            {
-                continue;
-            }
-            seen.insert(entry.path.clone());
-            rows.push(WorkspaceRow {
-                kind: WorkspaceRowKind::Folder,
-                label: format!("{}/", entry.name),
-                detail: "folder".into(),
-                path: entry.path.clone(),
-                is_active: active_workspace == Some(entry.path.as_str()),
-            });
         }
-
-        for recent in &self.recent {
-            if seen.contains(recent) {
-                continue;
+        for path in self
+            .recent
+            .iter()
+            .map(|path| Recent(path))
+            .chain(self.roots.iter().map(|path| Root(path)))
+        {
+            let key = path.path();
+            if !seen.contains(key) && (matches(key) || matches(&display_path(key))) {
+                rows.push(path);
+                seen.insert(key);
             }
-            let display = display_path(recent);
-            let name = Path::new(recent)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| display.clone());
-            if !super::picker::fuzzy_match(&name, query)
-                && !super::picker::fuzzy_match(&display, query)
-                && !super::picker::fuzzy_match(recent, query)
-            {
-                continue;
-            }
-            seen.insert(recent.clone());
-            rows.push(WorkspaceRow {
-                kind: WorkspaceRowKind::Recent,
-                label: display,
-                detail: "recent".into(),
-                path: recent.clone(),
-                is_active: active_workspace == Some(recent.as_str()),
-            });
         }
-
-        for root in &self.roots {
-            if seen.contains(root) {
-                continue;
-            }
-            let display = display_path(root);
-            if !super::picker::fuzzy_match(&display, query)
-                && !super::picker::fuzzy_match(root, query)
-            {
-                continue;
-            }
-            seen.insert(root.clone());
-            rows.push(WorkspaceRow {
-                kind: WorkspaceRowKind::Root,
-                label: display,
-                detail: "root".into(),
-                path: root.clone(),
-                is_active: active_workspace == Some(root.as_str()),
-            });
-        }
-
         rows
     }
 }
@@ -229,7 +167,6 @@ fn local_list_dirs(path: &Path) -> Result<DirectoryListResult, String> {
             is_file: false,
         });
     }
-    entries.sort_by_key(|a| a.name.to_lowercase());
     let parent = canonical
         .parent()
         .filter(|p| *p != canonical.as_path())
@@ -715,7 +652,6 @@ impl App {
     }
 
     pub(super) fn descend_workspace(&mut self) {
-        let active = self.active_workspace_path().map(str::to_owned);
         let target = match &self.overlay {
             Overlay::Workspace { selected, picker } => {
                 if picker.pending.is_some() {
@@ -729,14 +665,10 @@ impl App {
                             .into_owned(),
                     )
                 } else {
-                    let rows = picker.rows(active.as_deref());
-                    rows.get(*selected).and_then(|row| match row.kind {
-                        WorkspaceRowKind::CurrentDir => None,
-                        WorkspaceRowKind::ParentDir
-                        | WorkspaceRowKind::Folder
-                        | WorkspaceRowKind::Recent
-                        | WorkspaceRowKind::Root => Some(row.path.clone()),
-                    })
+                    match picker.rows().get(*selected) {
+                        Some(WorkspaceRow::CurrentDir(_)) | None => None,
+                        Some(row) => Some(row.path().to_owned()),
+                    }
                 }
             }
             _ => None,
@@ -747,7 +679,6 @@ impl App {
     }
 
     pub(super) fn accept_workspace(&mut self) {
-        let active = self.active_workspace_path().map(str::to_owned);
         enum Decision {
             None,
             Browse(String),
@@ -760,12 +691,9 @@ impl App {
                 } else if looks_like_path(&picker.filter) {
                     Decision::Apply(picker.filter.trim().to_owned())
                 } else {
-                    let rows = picker.rows(active.as_deref());
-                    match rows.get(*selected) {
-                        Some(row) if row.kind == WorkspaceRowKind::ParentDir => {
-                            Decision::Browse(row.path.clone())
-                        }
-                        Some(row) => Decision::Apply(row.path.clone()),
+                    match picker.rows().get(*selected) {
+                        Some(WorkspaceRow::ParentDir(path)) => Decision::Browse((*path).to_owned()),
+                        Some(row) => Decision::Apply(row.path().to_owned()),
                         None => Decision::None,
                     }
                 }

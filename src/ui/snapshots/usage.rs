@@ -1,7 +1,7 @@
 use super::*;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 fn usage_fixture() -> Fixture {
-    use jiff::ToSpan;
     use minicore_host_core::{
         ContextBoundModel, ContextHistory, ContextHistorySave, ContextQueuedInputs,
         ContextResponseUsage, ContextTurnBinding, SessionContextData, SessionContextSnapshot,
@@ -13,7 +13,7 @@ fn usage_fixture() -> Fixture {
     conversation(&mut fixture);
     let now = "2026-11-28T10:30:00Z".parse::<jiff::Timestamp>().unwrap();
     let tz = jiff::tz::TimeZone::UTC;
-    fixture.usage_cache.clock_override = Some((now, tz.clone()));
+    fixture.usage_cache.clock_override = Some((now, tz));
 
     let target = fixture.resident.current().unwrap().address();
     let base_ts = "2026-11-28T09:00:00Z"
@@ -69,9 +69,7 @@ fn usage_fixture() -> Fixture {
             cache_write_tokens: Some(cw),
             first_token_ms: Some(1_120),
             duration_ms: Some(13_500),
-            aborted: false,
         });
-        session_rollup.activity_timestamps_ms.push(ts_ms);
     }
 
     // Populate context snapshot for CONTEXT WINDOW (LAST REQ): 68.4k / 200k (34.2%).
@@ -166,437 +164,12 @@ fn usage_fixture() -> Fixture {
         });
     fixture.usage_cache.rollups.insert(target, session_rollup);
 
-    // Add deterministic historical sessions spanning 24 weeks for Overall heatmap & hourly bars.
-    let today = now.to_zoned(tz.clone()).date();
-    let mut history_rollup = crate::usage::SessionRollup::default();
-    let mut pos = 0u64;
-    for days_ago in 0..150i64 {
-        if days_ago >= 12 && days_ago % 3 == 0 {
-            continue;
-        }
-        let day = today.checked_sub(days_ago.days()).unwrap();
-        let hour: i8 = if days_ago == 0 {
-            8
-        } else {
-            ((days_ago * 7) % 18 + 4) as i8
-        };
-        let ts_ms = day
-            .at(hour, 15, 0, 0)
-            .to_zoned(tz.clone())
-            .unwrap()
-            .timestamp()
-            .as_millisecond();
-        let scale = ((days_ago as u64 * 37 + 13) % 10 + 1) * 15_000;
-        let model = match days_ago % 4 {
-            0 => "anthropic/opus-4-5",
-            1 => "anthropic/haiku-4-5",
-            2 => "openai/gpt-6-luna",
-            _ => "anthropic/sonnet-4-5",
-        };
-        history_rollup.requests.push(crate::usage::RequestSample {
-            position: pos,
-            recorded_at_ms: ts_ms,
-            model: model.into(),
-            input_tokens: Some(scale / 5),
-            output_tokens: Some(scale / 10),
-            cache_read_tokens: Some((scale * 3) / 5),
-            cache_write_tokens: Some(scale / 10),
-            first_token_ms: Some(1_240),
-            duration_ms: Some(14_000),
-            aborted: false,
-        });
-        history_rollup.activity_timestamps_ms.push(ts_ms);
-        history_rollup.llm_ok += 1;
-        pos += 1;
-    }
-    // Add hourly peaks for today (06..=10).
-    for (h, tok) in [
-        (6i8, 40_000u64),
-        (7, 90_000),
-        (8, 160_000),
-        (9, 130_000),
-        (10, 80_000),
-    ] {
-        let ts_ms = today
-            .at(h, 5, 0, 0)
-            .to_zoned(tz.clone())
-            .unwrap()
-            .timestamp()
-            .as_millisecond();
-        history_rollup.requests.push(crate::usage::RequestSample {
-            position: pos,
-            recorded_at_ms: ts_ms,
-            model: "anthropic/sonnet-4-5".into(),
-            input_tokens: Some(tok / 4),
-            output_tokens: Some(tok / 10),
-            cache_read_tokens: Some(tok / 2),
-            cache_write_tokens: Some(tok / 10),
-            first_token_ms: Some(1_100),
-            duration_ms: Some(10_000),
-            aborted: false,
-        });
-        history_rollup.activity_timestamps_ms.push(ts_ms);
-        history_rollup.llm_ok += 1;
-        pos += 1;
-    }
-    fixture.usage_cache.rollups.insert(
-        SessionRef {
-            agent_id: native_id(1).parse().unwrap(),
-            session_id: native_id(2).parse().unwrap(),
-        },
-        history_rollup,
-    );
     fixture
 }
 
-#[test]
-fn usage_session_view_120x34() {
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-    snapshot("usage-session-120x34", render(&mut app, 120, 34));
-}
-
-#[test]
-fn usage_overall_view_120x34() {
-    let mut app = usage_fixture();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Overall,
-    ));
-    snapshot("usage-overall-120x34", render(&mut app, 120, 34));
-}
-
-#[test]
-fn usage_session_view_80x28() {
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-    snapshot("usage-session-80x28", render(&mut app, 80, 28));
-}
-
-#[test]
-fn usage_overall_view_80x28() {
-    let mut app = usage_fixture();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Overall,
-    ));
-    snapshot("usage-overall-80x28", render(&mut app, 80, 28));
-}
-
-#[test]
-fn usage_session_view_64x28() {
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-    snapshot("usage-session-64x28", render(&mut app, 64, 28));
-}
-
-#[test]
-fn usage_overall_view_64x28() {
-    let mut app = usage_fixture();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Overall,
-    ));
-    snapshot("usage-overall-64x28", render(&mut app, 64, 28));
-}
-
-#[test]
-fn usage_view_narrow_no_color_and_interactions() {
-    use crossterm::event::{
-        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-    };
-
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-
-    // Full-screen read-only usage view hides the inactive composer and caret.
-    let backend = TestBackend::new(80, 28);
-    let mut terminal = Terminal::new(backend).unwrap();
-    let mut caret = None;
-    terminal
-        .draw(|frame| {
-            caret = crate::ui::draw(frame, &mut app);
-        })
-        .unwrap();
-    assert!(caret.is_none(), "usage view must hide composer caret");
-    let rendered_80 = render(&mut app, 80, 28);
-    assert!(
-        !rendered_80.contains("view open") && !rendered_80.contains("Message…"),
-        "full-screen read-only usage view must hide the inactive composer:\n{rendered_80}"
-    );
-    assert!(
-        rendered_80.contains("← Usage"),
-        "full-screen usage view must show back title:\n{rendered_80}"
-    );
-
-    // Narrow <60 cols stacks bottom columns and wraps KPIs to 3x4 without panicking.
-    let narrow_session = render(&mut app, 52, 56);
-    assert!(narrow_session.contains("Usage"), "{narrow_session}");
-    assert!(narrow_session.contains("BY MODEL"), "{narrow_session}");
-    assert!(narrow_session.contains("TOP TOOLS"), "{narrow_session}");
-    assert!(
-        narrow_session.contains("ACTIVE FEATURES"),
-        "{narrow_session}"
-    );
-    assert!(
-        narrow_session.contains("ENABLED TOOLS (6)"),
-        "{narrow_session}"
-    );
-    assert!(
-        narrow_session.contains("trigger 95%") && narrow_session.contains("target 50%"),
-        "compaction must display both trigger and target percentages:\n{narrow_session}"
-    );
-    // On shorter 52x28 terminals, Down/PageDown scrolls cleanly to the stacked panes.
-    app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
-    let narrow_scrolled = render(&mut app, 52, 28);
-    assert!(narrow_scrolled.contains("TOP TOOLS"), "{narrow_scrolled}");
-
-    // Tab switches to Overall, `m` cycles Metric, `t` cycles Range, `c` shows Copied badge.
-    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert!(matches!(
-        &app.overlay,
-        Overlay::Usage(u) if u.tab == crate::usage::UsageTab::Overall
-    ));
-    let overall_80 = render(&mut app, 80, 28);
-    assert!(overall_80.contains("ACTIVITY HEATMAP"), "{overall_80}");
-    // Heatmap Sunday row must have no blank tail — future cells use solid blocks too.
-    let sun_line = overall_80
-        .lines()
-        .find(|line| line.trim_start().starts_with("Sun"))
-        .expect("heatmap Sunday row");
-    assert_eq!(
-        sun_line.matches("██").count(),
-        24,
-        "all 24 weeks including future Sunday cell must be filled with solid blocks: {sun_line:?}"
-    );
-
-    app.on_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
-    assert!(matches!(
-        &app.overlay,
-        Overlay::Usage(u) if u.metric == crate::usage::UsageMetric::Cost
-    ));
-    app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
-    assert!(matches!(
-        &app.overlay,
-        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Days90
-    ));
-    // Direct range shortcuts 1..5 select 7d/30d/90d/1y/All-Time.
-    app.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
-    assert!(matches!(
-        &app.overlay,
-        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Days7
-    ));
-    app.on_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
-    assert!(matches!(
-        &app.overlay,
-        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Year1
-    ));
-    app.on_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE));
-    assert!(matches!(
-        &app.overlay,
-        Overlay::Usage(u) if u.range == crate::usage::UsageRange::AllTime
-    ));
-    // `d` toggles include_delegated and reflects `Main only` in top subtitle.
-    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
-    let main_only = render(&mut app, 80, 28);
-    assert!(
-        main_only.contains("Main only"),
-        "toggling d should show Main only in header:\n{main_only}"
-    );
-    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
-    // `k` cycles Models -> Keys -> Sessions -> Models.
-    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-    let keys_view = render(&mut app, 80, 28);
-    assert!(keys_view.contains("BY KEY · PROVIDER"), "{keys_view}");
-    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-    let sessions_view = render(&mut app, 80, 28);
-    assert!(sessions_view.contains("TOP SESSIONS"), "{sessions_view}");
-    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-    app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
-    // `c` dispatches an async clipboard write that completes with `Msg::Flash`;
-    // deliver the completion synchronously in this pure rendering test.
-    app.on_msg(Msg::Flash("Copied usage summary".into()));
-    let with_copied = render(&mut app, 80, 28);
-    assert!(with_copied.contains("✓ Copied"), "{with_copied}");
-
-    // Wide 180x42 terminal fills the full viewport width without a narrow cap.
-    let wide_overall = render(&mut app, 180, 42);
-    let top_rule = wide_overall.lines().nth(1).expect("top rule row");
-    assert_eq!(
-        top_rule.matches('─').count(),
-        178,
-        "full-screen usage header rule must span full symmetric inner width: {top_rule:?}"
-    );
-    let wide_sun = wide_overall
-        .lines()
-        .find(|line| line.trim_start().starts_with("Sun"))
-        .expect("wide heatmap Sunday row");
-    assert_eq!(
-        wide_sun.matches("██").count(),
-        58,
-        "wide 180-col heatmap must fill full width (58 weeks): {wide_sun:?}"
-    );
-
-    // NO_COLOR plain palette renders cleanly without colors using shade blocks.
-    app.styles = Styles::of(Palette::plain());
-    let plain = render(&mut app, 80, 28);
-    assert!(plain.contains("ACTIVITY HEATMAP"), "{plain}");
-    assert!(plain.contains("░░"), "plain mode uses shade tiles: {plain}");
-
-    // Clicking the `← Usage` back header closes the view.
-    let back = app.usage_hit.back_btn;
-    assert!(!back.is_empty(), "back button hit rect must be populated");
-    app.on_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: back.x,
-        row: back.y,
-        modifiers: KeyModifiers::NONE,
-    });
-    assert!(app.overlay.is_none());
-}
-
-#[test]
-#[ignore = "dumps true-color Ratatui buffers to JSON for visual QA screenshots"]
-fn dump_usage_frames_for_visual_qa() {
-    use ratatui::style::{Color, Modifier};
-    let out_dir = std::env::var("USAGE_DUMP_DIR").expect("set USAGE_DUMP_DIR");
-    std::fs::create_dir_all(&out_dir).unwrap();
-
-    fn color_json(c: Color) -> String {
-        match c {
-            Color::Rgb(r, g, b) => format!("[{r},{g},{b}]"),
-            _ => "null".to_string(),
-        }
-    }
-
-    let cases: &[(&str, crate::usage::UsageTab, u16, u16, bool)] = &[
-        (
-            "session_180x42_dark",
-            crate::usage::UsageTab::Session,
-            180,
-            42,
-            true,
-        ),
-        (
-            "overall_180x42_dark",
-            crate::usage::UsageTab::Overall,
-            180,
-            42,
-            true,
-        ),
-        (
-            "overall_180x42_light",
-            crate::usage::UsageTab::Overall,
-            180,
-            42,
-            false,
-        ),
-        (
-            "session_120x34_dark",
-            crate::usage::UsageTab::Session,
-            120,
-            34,
-            true,
-        ),
-        (
-            "overall_120x34_dark",
-            crate::usage::UsageTab::Overall,
-            120,
-            34,
-            true,
-        ),
-        (
-            "session_120x34_light",
-            crate::usage::UsageTab::Session,
-            120,
-            34,
-            false,
-        ),
-        (
-            "overall_120x34_light",
-            crate::usage::UsageTab::Overall,
-            120,
-            34,
-            false,
-        ),
-        (
-            "session_80x28_dark",
-            crate::usage::UsageTab::Session,
-            80,
-            28,
-            true,
-        ),
-        (
-            "overall_80x28_dark",
-            crate::usage::UsageTab::Overall,
-            80,
-            28,
-            true,
-        ),
-        (
-            "overall_64x28_dark",
-            crate::usage::UsageTab::Overall,
-            64,
-            28,
-            true,
-        ),
-    ];
-
-    for &(name, tab, w, h, dark) in cases {
-        let mut app = usage_fixture();
-        let _rt = app._runtime.enter();
-        app.styles = Styles::of(if dark {
-            Palette::dark()
-        } else {
-            Palette::light()
-        });
-        app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(tab));
-        let backend = TestBackend::new(w, h);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| {
-                crate::ui::draw(frame, &mut app);
-            })
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let mut rows = Vec::with_capacity(h as usize);
-        for y in 0..h {
-            let mut cells = Vec::with_capacity(w as usize);
-            for x in 0..w {
-                let c = &buf[(x, y)];
-                let sym = serde_json::to_string(c.symbol()).unwrap();
-                let bold = c.modifier.contains(Modifier::BOLD);
-                let dim = c.modifier.contains(Modifier::DIM);
-                let italic = c.modifier.contains(Modifier::ITALIC);
-                cells.push(format!(
-                    "{{\"s\":{sym},\"fg\":{},\"bg\":{},\"b\":{bold},\"d\":{dim},\"i\":{italic}}}",
-                    color_json(c.fg),
-                    color_json(c.bg),
-                ));
-            }
-            rows.push(format!("[{}]", cells.join(",")));
-        }
-        let json = format!(
-            "{{\"width\":{w},\"height\":{h},\"dark\":{dark},\"rows\":[{}]}}",
-            rows.join(",")
-        );
-        std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
-    }
-
-    // Also dump the new 0.13.4 Host-backed Overall `BY KEY · PROVIDER` and `TOP SESSIONS` panes.
-    let mut host_app = usage_fixture();
-    let _rt = host_app._runtime.enter();
-    host_app.usage_cache.overall_host = Some(minicore_host_core::UsageQueryResult {
+// Ready-state layout is tested against a native response, not reconstructed history.
+fn overall_fixture() -> minicore_host_core::UsageQueryResult {
+    minicore_host_core::UsageQueryResult {
         tokens: minicore_host_core::UsageTokenTotals {
             total: Some(14_820_000),
             input: Some(1_900_000),
@@ -786,7 +359,417 @@ fn dump_usage_frames_for_visual_qa() {
         available_keys: vec!["cus-resp · CUS_RESP_API_KEY".into()],
         messages: Default::default(),
         by_tool: Vec::new(),
+    }
+}
+
+fn complete_overall_fixture(app: &mut App) {
+    app.on_msg(Msg::UsageOverallLoaded {
+        generation: app.usage_cache.generation,
+        result: Ok(Box::new(overall_fixture())),
     });
+}
+
+#[test]
+fn usage_session_view_120x34() {
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+    snapshot("usage-session-120x34", render(&mut app, 120, 34));
+}
+
+#[test]
+fn usage_overall_view_120x34() {
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(crate::usage::UsageTab::Overall);
+    complete_overall_fixture(&mut app);
+    snapshot("usage-overall-120x34", render(&mut app, 120, 34));
+}
+
+#[test]
+fn usage_session_view_80x28() {
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+    snapshot("usage-session-80x28", render(&mut app, 80, 28));
+}
+
+#[test]
+fn usage_overall_view_80x28() {
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(crate::usage::UsageTab::Overall);
+    complete_overall_fixture(&mut app);
+    snapshot("usage-overall-80x28", render(&mut app, 80, 28));
+}
+
+#[test]
+fn usage_session_view_64x28() {
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+    snapshot("usage-session-64x28", render(&mut app, 64, 28));
+}
+
+#[test]
+fn usage_overall_view_64x28() {
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(crate::usage::UsageTab::Overall);
+    complete_overall_fixture(&mut app);
+    snapshot("usage-overall-64x28", render(&mut app, 64, 28));
+}
+
+#[test]
+fn usage_view_narrow_no_color_and_interactions() {
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+
+    // Full-screen read-only usage view hides the inactive composer and caret.
+    let backend = TestBackend::new(80, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut caret = None;
+    terminal
+        .draw(|frame| {
+            caret = crate::ui::draw(frame, &mut app);
+        })
+        .unwrap();
+    assert!(caret.is_none(), "usage view must hide composer caret");
+    let rendered_80 = render(&mut app, 80, 28);
+    assert!(
+        !rendered_80.contains("view open") && !rendered_80.contains("Message…"),
+        "full-screen read-only usage view must hide the inactive composer:\n{rendered_80}"
+    );
+    assert!(
+        rendered_80.contains("← Usage"),
+        "full-screen usage view must show back title:\n{rendered_80}"
+    );
+
+    // Narrow <60 cols stacks bottom columns and wraps KPIs to 3x4 without panicking.
+    let narrow_session = render(&mut app, 52, 56);
+    assert!(narrow_session.contains("Usage"), "{narrow_session}");
+    assert!(narrow_session.contains("BY MODEL"), "{narrow_session}");
+    assert!(narrow_session.contains("TOP TOOLS"), "{narrow_session}");
+    assert!(
+        narrow_session.contains("ACTIVE FEATURES"),
+        "{narrow_session}"
+    );
+    assert!(
+        narrow_session.contains("ENABLED TOOLS (6)"),
+        "{narrow_session}"
+    );
+    assert!(
+        narrow_session.contains("trigger 95%") && narrow_session.contains("target 50%"),
+        "compaction must display both trigger and target percentages:\n{narrow_session}"
+    );
+    // On shorter 52x28 terminals, Down/PageDown scrolls cleanly to the stacked panes.
+    app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    let narrow_scrolled = render(&mut app, 52, 28);
+    assert!(narrow_scrolled.contains("TOP TOOLS"), "{narrow_scrolled}");
+
+    // Tab switches to Overall, `m` cycles Metric, `t` cycles Range, `c` shows Copied badge.
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.tab == crate::usage::UsageTab::Overall
+    ));
+    complete_overall_fixture(&mut app);
+    let overall_80 = render(&mut app, 80, 28);
+    assert!(overall_80.contains("ACTIVITY HEATMAP"), "{overall_80}");
+    // Heatmap Sunday row must have no blank tail — future cells use solid blocks too.
+    let sun_line = overall_80
+        .lines()
+        .find(|line| line.trim_start().starts_with("Sun"))
+        .expect("heatmap Sunday row");
+    assert_eq!(
+        sun_line.matches("██").count(),
+        24,
+        "all 24 weeks including future Sunday cell must be filled with solid blocks: {sun_line:?}"
+    );
+
+    app.on_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.metric == crate::usage::UsageMetric::Cost
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Days90
+    ));
+    // Direct range shortcuts 1..5 select 7d/30d/90d/1y/All-Time.
+    app.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Days7
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::Year1
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE));
+    assert!(matches!(
+        &app.overlay,
+        Overlay::Usage(u) if u.range == crate::usage::UsageRange::AllTime
+    ));
+    // `d` toggles include_delegated and reflects `Main only` in top subtitle.
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    let main_only = render(&mut app, 80, 28);
+    assert!(
+        main_only.contains("Main only"),
+        "toggling d should show Main only in header:\n{main_only}"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    complete_overall_fixture(&mut app);
+    // `k` cycles Models -> Keys -> Sessions -> Models.
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let keys_view = render(&mut app, 80, 28);
+    assert!(keys_view.contains("BY KEY · PROVIDER"), "{keys_view}");
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let sessions_view = render(&mut app, 80, 28);
+    assert!(sessions_view.contains("TOP SESSIONS"), "{sessions_view}");
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+    // `c` dispatches an async clipboard write that completes with `Msg::Flash`;
+    // deliver the completion synchronously in this pure rendering test.
+    app.on_msg(Msg::Flash("Copied usage summary".into()));
+    let with_copied = render(&mut app, 80, 28);
+    assert!(with_copied.contains("✓ Copied"), "{with_copied}");
+
+    // Wide 180x42 terminal fills the full viewport width without a narrow cap.
+    let wide_overall = render(&mut app, 180, 42);
+    let top_rule = wide_overall.lines().nth(1).expect("top rule row");
+    assert_eq!(
+        top_rule.matches('─').count(),
+        178,
+        "full-screen usage header rule must span full symmetric inner width: {top_rule:?}"
+    );
+    let wide_sun = wide_overall
+        .lines()
+        .find(|line| line.trim_start().starts_with("Sun"))
+        .expect("wide heatmap Sunday row");
+    assert_eq!(
+        wide_sun.matches("██").count(),
+        58,
+        "wide 180-col heatmap must fill full width (58 weeks): {wide_sun:?}"
+    );
+
+    // NO_COLOR plain palette renders cleanly without colors using shade blocks.
+    app.styles = Styles::of(Palette::plain());
+    let plain = render(&mut app, 80, 28);
+    assert!(plain.contains("ACTIVITY HEATMAP"), "{plain}");
+    assert!(plain.contains("░░"), "plain mode uses shade tiles: {plain}");
+
+    // Clicking the `← Usage` back header closes the view.
+    let back = app.usage_hit.back_btn;
+    assert!(!back.is_empty(), "back button hit rect must be populated");
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: back.x,
+        row: back.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn usage_overall_uses_only_the_requested_host_snapshot() {
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(crate::usage::UsageTab::Overall);
+    let pending = render(&mut app, 100, 30);
+    assert!(pending.contains("Loading usage from Host…"), "{pending}");
+    assert!(!pending.contains("TOTAL TOK"), "{pending}");
+
+    let all_time = app.usage_cache.generation;
+    complete_overall_fixture(&mut app);
+    let ready = render(&mut app, 100, 30);
+    assert!(ready.contains("14.82M"), "{ready}");
+
+    app.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    app.on_msg(Msg::UsageOverallLoaded {
+        generation: all_time,
+        result: Ok(Box::new(overall_fixture())),
+    });
+    let pending = render(&mut app, 100, 30);
+    assert!(pending.contains("7d · Main only"), "{pending}");
+    assert!(pending.contains("Loading usage from Host…"), "{pending}");
+    assert!(!pending.contains("TOTAL TOK"), "{pending}");
+
+    app.on_msg(Msg::UsageOverallLoaded {
+        generation: app.usage_cache.generation,
+        result: Err("test query fault".into()),
+    });
+    let failed = render(&mut app, 100, 30);
+    assert!(failed.contains("Usage unavailable · r retry"), "{failed}");
+    assert!(!failed.contains("TOTAL TOK"), "{failed}");
+
+    app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    let mut filtered = overall_fixture();
+    filtered.tokens.total = Some(42_000);
+    app.on_msg(Msg::UsageOverallLoaded {
+        generation: app.usage_cache.generation,
+        result: Ok(Box::new(filtered)),
+    });
+    let retried = render(&mut app, 100, 30);
+    assert!(retried.contains("42k"), "{retried}");
+    assert!(!retried.contains("14.82M"), "{retried}");
+}
+
+#[test]
+#[ignore = "dumps true-color Ratatui buffers to JSON for visual QA screenshots"]
+fn dump_usage_frames_for_visual_qa() {
+    use ratatui::style::{Color, Modifier};
+    let out_dir = std::env::var("USAGE_DUMP_DIR").expect("set USAGE_DUMP_DIR");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    fn color_json(c: Color) -> String {
+        match c {
+            Color::Rgb(r, g, b) => format!("[{r},{g},{b}]"),
+            _ => "null".to_string(),
+        }
+    }
+
+    let cases: &[(&str, crate::usage::UsageTab, u16, u16, bool)] = &[
+        (
+            "session_180x42_dark",
+            crate::usage::UsageTab::Session,
+            180,
+            42,
+            true,
+        ),
+        (
+            "overall_180x42_dark",
+            crate::usage::UsageTab::Overall,
+            180,
+            42,
+            true,
+        ),
+        (
+            "overall_180x42_light",
+            crate::usage::UsageTab::Overall,
+            180,
+            42,
+            false,
+        ),
+        (
+            "session_120x34_dark",
+            crate::usage::UsageTab::Session,
+            120,
+            34,
+            true,
+        ),
+        (
+            "overall_120x34_dark",
+            crate::usage::UsageTab::Overall,
+            120,
+            34,
+            true,
+        ),
+        (
+            "session_120x34_light",
+            crate::usage::UsageTab::Session,
+            120,
+            34,
+            false,
+        ),
+        (
+            "overall_120x34_light",
+            crate::usage::UsageTab::Overall,
+            120,
+            34,
+            false,
+        ),
+        (
+            "session_80x28_dark",
+            crate::usage::UsageTab::Session,
+            80,
+            28,
+            true,
+        ),
+        (
+            "overall_80x28_dark",
+            crate::usage::UsageTab::Overall,
+            80,
+            28,
+            true,
+        ),
+        (
+            "overall_64x28_dark",
+            crate::usage::UsageTab::Overall,
+            64,
+            28,
+            true,
+        ),
+    ];
+
+    for &(name, tab, w, h, dark) in cases {
+        let mut app = usage_fixture();
+        let _rt = app._runtime.enter();
+        app.styles = Styles::of(if dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        });
+        if tab == crate::usage::UsageTab::Overall {
+            app.open_usage(tab);
+            complete_overall_fixture(&mut app.app);
+        } else {
+            app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(tab));
+        }
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::ui::draw(frame, &mut app);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut rows = Vec::with_capacity(h as usize);
+        for y in 0..h {
+            let mut cells = Vec::with_capacity(w as usize);
+            for x in 0..w {
+                let c = &buf[(x, y)];
+                let sym = serde_json::to_string(c.symbol()).unwrap();
+                let bold = c.modifier.contains(Modifier::BOLD);
+                let dim = c.modifier.contains(Modifier::DIM);
+                let italic = c.modifier.contains(Modifier::ITALIC);
+                cells.push(format!(
+                    "{{\"s\":{sym},\"fg\":{},\"bg\":{},\"b\":{bold},\"d\":{dim},\"i\":{italic}}}",
+                    color_json(c.fg),
+                    color_json(c.bg),
+                ));
+            }
+            rows.push(format!("[{}]", cells.join(",")));
+        }
+        let json = format!(
+            "{{\"width\":{w},\"height\":{h},\"dark\":{dark},\"rows\":[{}]}}",
+            rows.join(",")
+        );
+        std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
+    }
+
+    // Also dump the new 0.13.4 Host-backed Overall `BY KEY · PROVIDER` and `TOP SESSIONS` panes.
+    let mut host_app = usage_fixture();
+    let _rt = host_app._runtime.enter();
+    host_app.open_usage(crate::usage::UsageTab::Overall);
+    complete_overall_fixture(&mut host_app.app);
     for (name, pane) in [
         ("overall_120x34_keys_dark", crate::usage::OverallPane::Keys),
         (
@@ -933,7 +916,6 @@ fn usage_session_switches_between_main_subagents_and_combined() {
         cache_write_tokens: Some(500),
         first_token_ms: Some(400),
         duration_ms: Some(2_400),
-        aborted: false,
     });
     app.usage_cache
         .rollups

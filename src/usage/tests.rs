@@ -1,7 +1,5 @@
 use super::compute::{aggregate_rates, aggregate_tokens};
 use super::*;
-use jiff::ToSpan;
-use jiff::tz::TimeZone;
 use minicore_host_core::{ModelResponseData, ToolResultData, TurnTerminalData};
 use minicore_host_runtime::model::{ModelFinishReason, ModelTiming};
 use minicore_host_runtime::tools::ToolOutput;
@@ -28,7 +26,6 @@ fn sample_req(
         cache_write_tokens: cache_write,
         first_token_ms,
         duration_ms,
-        aborted: false,
     }
 }
 
@@ -250,19 +247,7 @@ fn success_rate_excludes_user_aborted_and_counts_retries_and_failures() {
 }
 
 #[test]
-fn speed_excludes_short_outputs_under_10_tokens_and_aborted_samples() {
-    let mut aborted = sample_req(
-        1,
-        1_000,
-        "m",
-        Some(10),
-        Some(100),
-        None,
-        None,
-        Some(200),
-        Some(1_200),
-    );
-    aborted.aborted = true;
+fn speed_excludes_short_outputs_under_10_tokens() {
     let tiny = sample_req(
         2,
         2_000,
@@ -274,7 +259,7 @@ fn speed_excludes_short_outputs_under_10_tokens_and_aborted_samples() {
         Some(200),
         Some(1_200),
     );
-    let rates = aggregate_rates(&[aborted, tiny], 2, 0);
+    let rates = aggregate_rates(&[tiny], 1, 0);
     assert_eq!(rates.speed_tok_s, None);
     // TTFT still averages valid timing samples.
     assert_eq!(rates.avg_ttft_ms, Some(200.0));
@@ -290,52 +275,4 @@ fn dsh_segmented_bar_preserves_exact_width_and_minimum_one_cell_for_nonzero() {
     let with_zero = segment_widths([18, 34, 86, 0], 72);
     assert_eq!(with_zero.iter().sum::<usize>(), 72);
     assert_eq!(with_zero[3], 0);
-}
-
-#[test]
-fn heatmap_quantile_bucketing_streak_and_active_hours_work_deterministically() {
-    let tz = TimeZone::UTC;
-    let now = "2026-11-28T10:30:00Z".parse::<JiffTimestamp>().unwrap();
-    let today = now.to_zoned(tz.clone()).date();
-
-    let mut rollup = SessionRollup::default();
-    // 5 consecutive days ending today with distinct token magnitudes.
-    for (i, tok) in [100u64, 500, 1_500, 5_000, 20_000].into_iter().enumerate() {
-        let day = today.checked_sub((4 - i as i64).days()).unwrap();
-        let ts = day
-            .at(9, 0, 0, 0)
-            .to_zoned(tz.clone())
-            .unwrap()
-            .timestamp()
-            .as_millisecond();
-        rollup.requests.push(sample_req(
-            i as u64,
-            ts,
-            "p/sonnet-4-5",
-            Some(tok),
-            Some(0),
-            None,
-            None,
-            None,
-            None,
-        ));
-        rollup.activity_timestamps_ms.push(ts);
-        rollup.llm_ok += 1;
-    }
-    let overall = compute_overall_stats(
-        &[&rollup],
-        UsageMetric::Tokens,
-        UsageRange::AllTime,
-        24,
-        now,
-        &tz,
-    );
-    assert_eq!(overall.streak_days, 5);
-    assert_eq!(overall.sessions_count, 1);
-    assert_eq!(overall.heatmap.weeks, 24);
-    assert!(overall.heatmap.has_data);
-    assert_eq!(overall.active_hours.now_hour, 10);
-    assert_eq!(overall.active_hours.today_label, "Nov 28");
-    assert_eq!(overall.active_hours.sparkline_chars().len(), 11);
-    assert_eq!(overall.active_hours.today_tokens, Some(20_000));
 }

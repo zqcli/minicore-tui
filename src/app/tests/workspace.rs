@@ -97,6 +97,9 @@ async fn clicking_footer_workspace_opens_picker_and_navigates_and_creates_direct
     let repo_b = dir.path().join("repo-b");
     std::fs::create_dir(&repo_a).unwrap();
     std::fs::create_dir(&repo_b).unwrap();
+    for i in 0..12 {
+        std::fs::create_dir(dir.path().join(format!("extra-{i:02}"))).unwrap();
+    }
     let repo_a_canon = repo_a.canonicalize().unwrap();
     let repo_b_canon = repo_b.canonicalize().unwrap();
 
@@ -148,10 +151,28 @@ async fn clicking_footer_workspace_opens_picker_and_navigates_and_creates_direct
     picker_loaded(&mut h).await;
     assert!(dir.path().join("repo-c").is_dir());
 
-    // Ascend back, filter to `repo-b`, and press Enter to apply it.
+    // Filtering still finds folders outside the initial window.
     h.press(KeyCode::Left);
     picker_loaded(&mut h).await;
     h.type_text("repo-b");
+    assert!(h.render_text(80, 20).contains("repo-b/"));
+
+    // Page to the end, then select the intended folder using its scrolled row.
+    h.ctrl(KeyCode::Char('u'));
+    h.press(KeyCode::PageDown);
+    h.press(KeyCode::PageDown);
+    let screen = h.render_text(80, 20);
+    let row = screen
+        .lines()
+        .position(|line| line.contains("repo-b/"))
+        .unwrap();
+    assert!(h.app.sheet_hit.first > 0);
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: h.app.sheet_hit.area.x + 1,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    }));
     h.press(KeyCode::Enter);
     h.until(|app| {
         app.resident

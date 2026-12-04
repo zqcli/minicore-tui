@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use super::{App, Overlay, SessionOp};
+use super::{App, Overlay, Session, SessionOp, Tx, tasks::Tasks};
 use crate::wrap::sanitize;
 use minicore_host_protocol::{CallError, CallOptions, SessionIdentity};
 use minicore_host_transport::SessionClient;
@@ -85,11 +85,11 @@ impl DiffLocation {
     }
 }
 
-/// Which path's hunks a read is for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A file index is valid only for the list installed in this generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiffQuery {
     pub view_id: u64,
-    pub path: String,
+    pub file: usize,
 }
 
 /// One row of a file's diff, before it is styled.
@@ -290,9 +290,9 @@ pub struct DiffTab {
     rows: Vec<DiffRow>,
     pub status: String,
     loaded: bool,
-    row_cache: HashMap<String, CachedFileDiff>,
-    /// Unique paths awaiting a read, with the selected file at the front.
-    pending: VecDeque<(String, Vec<ChangeRef>)>,
+    row_cache: HashMap<usize, CachedFileDiff>,
+    /// Unique indices into `files`, with a newly selected file at the front.
+    pending: VecDeque<usize>,
 }
 
 /// Diff content plus the active view's hit areas and read generation.
@@ -306,6 +306,8 @@ pub struct DiffState {
     pub layout: crate::ui::views::diff::DiffLayout,
     active: DiffTab,
     cached_tabs: [Option<DiffTab>; 2],
+    /// Page reads end when this generation or the whole view is dropped.
+    reads: Tasks,
     /// At most two reads. Only a new selection can use the second slot.
     in_flight: Vec<DiffQuery>,
     /// Refreshed and switched views reject every older completion.
@@ -330,6 +332,8 @@ impl DiffState {
     pub fn set_files(&mut self, files: Vec<DiffFile>) {
         let selected_path = self.current().map(|file| file.path.clone());
         self.files = files;
+        self.loaded = true;
+        self.row_cache.clear();
         self.refresh_visible();
         let selected = selected_path
             .and_then(|path| {
@@ -384,7 +388,9 @@ impl DiffState {
         self.selected = index.min(len.saturating_sub(1));
         self.scroll = 0;
         self.set_rows(Vec::new());
-        self.status.clear();
+        if self.loaded {
+            self.status.clear();
+        }
     }
 
     pub fn rows(&self) -> &[DiffRow] {
@@ -408,14 +414,10 @@ impl DiffState {
         if !self.has_location_tabs() || self.location == location {
             return false;
         }
-        let path = self.current().map(|file| file.path.clone());
+        let file = self.current_index();
         self.location = location;
         self.refresh_visible();
-        let selected = path.and_then(|path| {
-            self.visible
-                .iter()
-                .position(|&i| self.files[i].path == path)
-        });
+        let selected = file.and_then(|file| self.visible.iter().position(|&i| i == file));
         if let Some(selected) = selected {
             self.selected = selected;
             false
@@ -426,52 +428,75 @@ impl DiffState {
     }
 
     pub fn current(&self) -> Option<&DiffFile> {
-        let idx = self.selected.min(self.visible.len().saturating_sub(1));
-        self.visible.get(idx).and_then(|&real| self.files.get(real))
+        self.current_index().map(|index| &self.files[index])
     }
 
-    /// Moves a whole tab without copying its fields. Its outstanding read is
-    /// queued again; the new generation rejects the old task's completion.
+    fn current_index(&self) -> Option<usize> {
+        let idx = self.selected.min(self.visible.len().saturating_sub(1));
+        self.visible.get(idx).copied()
+    }
+
+    fn retire_reads(&mut self, view_id: u64) -> Vec<DiffQuery> {
+        self.reads = Tasks::default();
+        self.view_id = view_id;
+        std::mem::take(&mut self.in_flight)
+    }
+
+    fn refresh(&mut self, view_id: u64) {
+        drop(self.retire_reads(view_id));
+        self.loaded = false;
+        self.row_cache.clear();
+        self.pending.clear();
+        self.set_rows(Vec::new());
+        self.status = format!("Refreshing {}…", self.mode.description());
+    }
+
+    /// Move the tab without copying it. Outstanding reads stop and are queued
+    /// for when the user returns; already enqueued completions stay stale.
     fn switch_tab(&mut self, mode: DiffMode, view_id: u64) -> bool {
-        for query in std::mem::take(&mut self.in_flight).into_iter().rev() {
-            if let Some(file) = self.files.iter().find(|file| file.path == query.path) {
-                let pending = (file.path.clone(), file.change_refs.clone());
-                self.pending.push_front(pending);
-            }
+        for query in self.retire_reads(view_id).into_iter().rev() {
+            self.pending.push_front(query.file);
         }
         let next = self.cached_tabs[mode.slot()].take().unwrap_or_default();
         let previous = std::mem::replace(&mut self.active, next);
         self.cached_tabs[self.mode.slot()] = previous.loaded.then_some(previous);
         self.mode = mode;
-        self.view_id = view_id;
         self.layout.clear();
         self.loaded
     }
 
-    fn cache_file_diff(&mut self, path: &str, rows: Vec<DiffRow>, status: String, evict: bool) {
+    fn request_files(&self, tx: Tx, session: &Session) {
+        let client = session.client.clone();
+        let source = session.identity();
+        let workspace = session
+            .info
+            .config
+            .workspace
+            .as_ref()
+            .map(|root| root.path.clone());
+        let view_id = self.view_id;
+        let mode = self.mode;
+        self.reads.spawn_session(tx, session.epoch, async move {
+            SessionOp::ChangeFiles(
+                view_id,
+                read_changes(&client, &source, mode, workspace).await,
+            )
+        });
+    }
+
+    fn cache_file_diff(&mut self, file: usize, rows: Vec<DiffRow>, status: String, evict: bool) {
         if rows.len() > MAX_CACHED_DIFF_ROWS {
             return;
         }
-        if !self.row_cache.contains_key(path) && self.row_cache.len() >= MAX_CACHED_DIFF_FILES {
+        if !self.row_cache.contains_key(&file) && self.row_cache.len() >= MAX_CACHED_DIFF_FILES {
             if !evict {
                 return;
             }
-            let current_path = self.current().map(|file| file.path.as_str());
-            if let Some(victim) = self
-                .row_cache
-                .keys()
-                .find(|candidate| {
-                    Some(candidate.as_str()) != current_path && candidate.as_str() != path
-                })
-                .cloned()
-            {
-                self.row_cache.remove(&victim);
-            } else {
-                return;
-            }
+            // This is the selected file, not yet in the full cache.
+            let victim = *self.row_cache.keys().next().expect("full diff cache");
+            self.row_cache.remove(&victim);
         }
-        self.row_cache
-            .insert(path.to_owned(), CachedFileDiff { rows, status });
+        self.row_cache.insert(file, CachedFileDiff { rows, status });
     }
 
     #[cfg(test)]
@@ -492,124 +517,49 @@ impl DiffState {
 
 impl App {
     pub(super) fn open_diff(&mut self, mode: DiffMode) -> DiffState {
-        let view_id = self.next_operation();
-        let Some(session) = self.resident.current() else {
-            return DiffState {
-                mode,
-                active: DiffTab {
-                    status: "No Session selected.".into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-        };
-        let epoch = session.epoch;
-        let client = session.client.clone();
-        let source = session.identity();
-        let workspace = session
-            .info
-            .config
-            .workspace
-            .as_ref()
-            .map(|root| root.path.clone());
-        self.spawn_for(epoch, async move {
-            SessionOp::ChangeFiles(
-                view_id,
-                read_changes(&client, &source, mode, workspace).await,
-            )
-        });
-        DiffState {
-            view_id,
+        let mut diff = DiffState {
+            view_id: self.next_operation(),
             mode,
-            active: DiffTab {
-                status: format!("Loading {}…", mode.description()),
-                ..Default::default()
-            },
             ..Default::default()
+        };
+        if let Some(session) = self.resident.current() {
+            diff.status = format!("Loading {}…", mode.description());
+            diff.request_files(self.tx.clone(), session);
+        } else {
+            diff.status = "No Session selected.".into();
         }
+        diff
     }
 
     /// Re-reads the selected source while `/diff` stays open.
     pub(super) fn refresh_diff(&mut self) {
         let view_id = self.next_operation();
-        let Some(session) = self.resident.current() else {
+        let (Overlay::Diff(diff), Some(session)) = (&mut self.overlay, self.resident.current())
+        else {
             return;
         };
-        let epoch = session.epoch;
-        let client = session.client.clone();
-        let source = session.identity();
-        let workspace = session
-            .info
-            .config
-            .workspace
-            .as_ref()
-            .map(|root| root.path.clone());
-        let Overlay::Diff(diff) = &mut self.overlay else {
-            return;
-        };
-        let mode = diff.mode;
-        diff.view_id = view_id;
-        diff.loaded = false;
-        diff.row_cache.clear();
-        diff.cached_tabs[mode.slot()] = None;
-        diff.in_flight.clear();
-        diff.pending.clear();
-        diff.set_rows(Vec::new());
-        diff.status = format!("Refreshing {}…", mode.description());
-        self.spawn_for(epoch, async move {
-            SessionOp::ChangeFiles(
-                view_id,
-                read_changes(&client, &source, mode, workspace).await,
-            )
-        });
+        diff.refresh(view_id);
+        diff.request_files(self.tx.clone(), session);
     }
 
     pub(super) fn select_diff_mode(&mut self, mode: DiffMode) {
-        let Some(session) = self.resident.current() else {
-            return;
-        };
-        let epoch = session.epoch;
-        let client = session.client.clone();
-        let source = session.identity();
-        let workspace = session
-            .info
-            .config
-            .workspace
-            .as_ref()
-            .map(|root| root.path.clone());
-        let already_active = matches!(&self.overlay, Overlay::Diff(diff) if diff.mode == mode);
-        if already_active || !matches!(self.overlay, Overlay::Diff(_)) {
+        if !matches!(&self.overlay, Overlay::Diff(diff) if diff.mode != mode) {
             return;
         }
         let view_id = self.next_operation();
-        let (restored, needs_selected, has_pending) = {
-            let Overlay::Diff(diff) = &mut self.overlay else {
-                return;
-            };
-            if diff.switch_tab(mode, view_id) {
-                let needs_selected = diff.rows.is_empty() && diff.current().is_some();
-                let has_pending = !diff.pending.is_empty();
-                (true, needs_selected, has_pending)
-            } else {
-                diff.status = format!("Loading {}…", mode.description());
-                (false, false, false)
-            }
+        let (Overlay::Diff(diff), Some(session)) = (&mut self.overlay, self.resident.current())
+        else {
+            return;
         };
-        if restored {
-            if needs_selected {
-                self.load_selected_diff();
-            }
-            if has_pending {
-                self.measure_next_diff_row();
-            }
+        if !diff.switch_tab(mode, view_id) {
+            diff.status = format!("Loading {}…", mode.description());
+            diff.request_files(self.tx.clone(), session);
             return;
         }
-        self.spawn_for(epoch, async move {
-            SessionOp::ChangeFiles(
-                view_id,
-                read_changes(&client, &source, mode, workspace).await,
-            )
-        });
+        if diff.rows.is_empty() && diff.current().is_some() {
+            self.load_selected_diff();
+        }
+        self.measure_next_diff_row();
     }
 
     pub(super) fn select_diff_location(&mut self, location: DiffLocation) {
@@ -637,8 +587,6 @@ impl App {
         };
         // Workspace change references describe Git status, not content versions;
         // refresh the counts and hunks even when those references are unchanged.
-        diff.loaded = true;
-        diff.row_cache.clear();
         diff.workspace = list.workspace;
         diff.workspace_warning = list.workspace_warning;
         if !diff.has_location_tabs() {
@@ -649,14 +597,7 @@ impl App {
             diff.status = format!("No {}", diff.mode.description());
             return;
         }
-        diff.status.clear();
-        diff.in_flight.clear();
-        diff.pending = diff
-            .files
-            .iter()
-            .filter(|file| file.lines.is_none() && !file.failed && !file.change_refs.is_empty())
-            .map(|file| (file.path.clone(), file.change_refs.clone()))
-            .collect();
+        diff.pending = (0..diff.files.len()).collect();
         // Paint the current selection first, then measure the remaining files.
         self.load_selected_diff();
         self.measure_next_diff_row();
@@ -665,23 +606,30 @@ impl App {
     /// Prefetch one path at a time, leaving the second slot for a new selection.
     /// If both slots are occupied, that selection stays at the queue's front.
     fn measure_next_diff_row(&mut self) {
-        let Overlay::Diff(diff) = &mut self.overlay else {
+        let (Overlay::Diff(diff), Some(session)) = (&mut self.overlay, self.resident.current())
+        else {
             return;
         };
-        let Some((next_path, _)) = diff.pending.front() else {
-            return;
-        };
-        let selected = diff.current().is_some_and(|file| &file.path == next_path);
-        if diff.in_flight.len() >= 2 || (!diff.in_flight.is_empty() && !selected) {
+        if diff.in_flight.len() >= 2
+            || (!diff.in_flight.is_empty() && diff.pending.front().copied() != diff.current_index())
+        {
             return;
         }
-        let (path, refs) = diff.pending.pop_front().expect("nonempty pending reads");
+        let Some(file) = diff.pending.pop_front() else {
+            return;
+        };
         let query = DiffQuery {
             view_id: diff.view_id,
-            path,
+            file,
         };
-        diff.in_flight.push(query.clone());
-        self.read_diff(query, refs);
+        diff.in_flight.push(query);
+        let refs = diff.files[file].change_refs.clone();
+        let client = session.client.clone();
+        let source = session.identity();
+        diff.reads
+            .spawn_session(self.tx.clone(), session.epoch, async move {
+                SessionOp::DiffFile(query, read_diffs(&client, &source, refs).await)
+            });
     }
 
     /// Reads the selected file's records; serves directly from the in-memory
@@ -690,38 +638,29 @@ impl App {
         let Overlay::Diff(diff) = &mut self.overlay else {
             return;
         };
-        let Some(file) = diff.current().filter(|file| !file.change_refs.is_empty()) else {
+        // The old list may remain visible during refresh, but its indices
+        // must not be used for reads in the new generation.
+        let Some(file) = diff
+            .current_index()
+            .filter(|&index| diff.loaded && !diff.files[index].change_refs.is_empty())
+        else {
             return;
         };
-        let path = file.path.clone();
-        if let Some(cached) = diff.row_cache.get(&path).cloned() {
+        if let Some(cached) = diff.row_cache.get(&file).cloned() {
             diff.set_rows(cached.rows);
             diff.status = cached.status;
             return;
         }
         let query = DiffQuery {
             view_id: diff.view_id,
-            path,
+            file,
         };
         if diff.in_flight.contains(&query) {
             return;
         }
-        let refs = file.change_refs.clone();
-        diff.pending.retain(|(path, _)| *path != query.path);
-        diff.pending.push_front((query.path, refs));
+        diff.pending.retain(|&index| index != file);
+        diff.pending.push_front(file);
         self.measure_next_diff_row();
-    }
-
-    fn read_diff(&self, query: DiffQuery, refs: Vec<ChangeRef>) {
-        let Some(session) = self.resident.current() else {
-            return;
-        };
-        let epoch = session.epoch;
-        let client = session.client.clone();
-        let source = session.identity();
-        self.spawn_for(epoch, async move {
-            SessionOp::DiffFile(query, read_diffs(&client, &source, refs).await)
-        });
     }
 
     pub(super) fn on_diff_file(
@@ -736,15 +675,13 @@ impl App {
             return;
         };
         diff.in_flight.swap_remove(index);
-        let shown = diff.current().is_some_and(|file| file.path == query.path);
-        let file = diff.files.iter_mut().find(|file| file.path == query.path);
+        let shown = diff.current_index() == Some(query.file);
+        let file = &mut diff.active.files[query.file];
         match result {
             Ok(pages) => {
                 let (added, removed) = measure(&pages);
-                if let Some(file) = file {
-                    file.lines = Some((added, removed));
-                    file.failed = false;
-                }
+                file.lines = Some((added, removed));
+                file.failed = false;
                 let approx_lines: usize = pages
                     .iter()
                     .flat_map(|page| &page.hunks)
@@ -753,7 +690,7 @@ impl App {
                 let should_cache = approx_lines <= MAX_CACHED_DIFF_ROWS
                     && (shown
                         || diff.row_cache.len() < MAX_CACHED_DIFF_FILES
-                        || diff.row_cache.contains_key(&query.path));
+                        || diff.row_cache.contains_key(&query.file));
                 if shown || should_cache {
                     let tools: Vec<Option<String>> = pages
                         .iter()
@@ -789,7 +726,7 @@ impl App {
                     if shown {
                         if should_cache {
                             diff.cache_file_diff(
-                                &query.path,
+                                query.file,
                                 built_rows.clone(),
                                 file_status.clone(),
                                 true,
@@ -799,14 +736,12 @@ impl App {
                         diff.scroll = 0;
                         diff.status = file_status;
                     } else if should_cache {
-                        diff.cache_file_diff(&query.path, built_rows, file_status, false);
+                        diff.cache_file_diff(query.file, built_rows, file_status, false);
                     }
                 }
             }
             Err(error) => {
-                if let Some(file) = file {
-                    file.failed = true;
-                }
+                file.failed = true;
                 if shown {
                     diff.set_rows(Vec::new());
                     diff.status = error.to_string();
@@ -1123,16 +1058,15 @@ mod tests {
     #[test]
     fn switching_tabs_moves_complete_state_and_requeues_the_unfinished_read_once() {
         let mut diff = state();
-        diff.loaded = true;
         diff.view_id = 1;
         diff.focus = crate::ui::views::split::PaneFocus::Detail;
         diff.scroll = 9;
         diff.set_rows(vec![DiffRow::Note("kept".into())]);
         diff.in_flight.push(DiffQuery {
             view_id: 1,
-            path: "a.rs".into(),
+            file: 0,
         });
-        diff.pending.push_back(("b.rs".into(), Vec::new()));
+        diff.pending.push_back(1);
         assert!(!diff.switch_tab(DiffMode::Session, 2));
         assert!(diff.in_flight.is_empty());
         assert!(diff.files.is_empty());
@@ -1142,17 +1076,43 @@ mod tests {
         assert_eq!(diff.focus, crate::ui::views::split::PaneFocus::Detail);
         assert_eq!(diff.scroll, 9);
         assert_eq!(diff.rows(), &[DiffRow::Note("kept".into())]);
-        assert_eq!(
-            diff.pending
-                .iter()
-                .map(|(path, _)| path.as_str())
-                .collect::<Vec<_>>(),
-            ["a.rs", "b.rs"]
-        );
+        assert_eq!(diff.pending, [0, 1]);
         assert_eq!(diff.view_id, 3);
         assert!(diff.switch_tab(DiffMode::Session, 4));
         assert_eq!(diff.status, "No recorded Session changes");
         assert!(diff.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retiring_the_diff_reads_drops_a_pending_page_on_tab_refresh_and_close() {
+        use crate::testing::real_bounded;
+        use tokio::sync::{mpsc, oneshot};
+
+        async fn hold_page(diff: &DiffState, tx: &Tx) -> oneshot::Sender<()> {
+            let (started, waiting) = oneshot::channel();
+            let (continue_read, next_page) = oneshot::channel();
+            diff.reads.spawn_session(tx.clone(), 1, async move {
+                started.send(()).unwrap();
+                next_page.await.unwrap();
+                panic!("retired diff read advanced to another page");
+            });
+            real_bounded(waiting).await.unwrap();
+            continue_read
+        }
+
+        let (tx, _messages) = mpsc::channel(1);
+        let mut diff = state();
+        let mut page = hold_page(&diff, &tx).await;
+        diff.switch_tab(DiffMode::Session, 1);
+        real_bounded(page.closed()).await;
+
+        let mut page = hold_page(&diff, &tx).await;
+        diff.refresh(2);
+        real_bounded(page.closed()).await;
+
+        let mut page = hold_page(&diff, &tx).await;
+        drop(diff);
+        real_bounded(page.closed()).await;
     }
 
     fn fragmented_diff(text: &str, offset: usize, complete: bool) -> DiffResult {
