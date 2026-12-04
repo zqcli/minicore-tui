@@ -1,8 +1,13 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.6` · **Updated**: `2026-12-04`
+> - **Baseline**: `0.15.7` · **Updated**: `2026-12-04`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.7 — 2026-12-04
+
+- Pin MiniCore Host 0.15.7 for corrected agent inspection and registered error propagation.
+- No terminal UI behavior changes.
 
 ## 0.15.6 — 2026-12-04
 
