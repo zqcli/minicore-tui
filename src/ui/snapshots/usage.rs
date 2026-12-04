@@ -972,46 +972,46 @@ fn usage_session_switches_between_main_subagents_and_combined() {
             host_fallback: Some(reviewer_host),
         },
     );
-    app.usage_cache.session_tree_host = Some((
-        main_ref.clone(),
-        UsageQueryResult {
-            tokens: UsageTokenTotals {
-                total: Some(88_000),
-                input: Some(20_000),
-                output: Some(8_000),
-                reasoning: None,
-                cache_read: Some(60_000),
-                cache_write: None,
-                cache_hit_pct: Some(75.0),
-            },
-            sessions_total: 3,
-            main_sessions: 1,
-            delegated_sessions: 2,
-            requests_total: 6,
-            top_sessions: vec![SessionUsageRow {
-                agent_id: child_b.agent_id.clone(),
-                session_id: child_b.session_id.clone(),
-                title: None,
-                preview: None,
-                model: "openai/gpt-5.4-mini".into(),
-                is_delegated: true,
-                delegated_tasks: 0,
-                requests: 1,
-                total: 9_000,
-                cache_hit_pct: Some(75.0),
-                last_activity_ms: 1_795_860_010_000,
-                ephemeral: true,
-                delegated_by: Some(main_ref.clone()),
-                delegation_root: Some(main_ref.clone()),
-                member_name: Some("reviewer".into()),
-            }],
-            ..UsageQueryResult::default()
+    let tree = UsageQueryResult {
+        tokens: UsageTokenTotals {
+            total: Some(88_000),
+            input: Some(20_000),
+            output: Some(8_000),
+            reasoning: None,
+            cache_read: Some(60_000),
+            cache_write: None,
+            cache_hit_pct: Some(75.0),
         },
-    ));
-
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
+        sessions_total: 3,
+        main_sessions: 1,
+        delegated_sessions: 2,
+        requests_total: 6,
+        top_sessions: vec![SessionUsageRow {
+            agent_id: child_b.agent_id.clone(),
+            session_id: child_b.session_id.clone(),
+            title: None,
+            preview: None,
+            model: "openai/gpt-5.4-mini".into(),
+            is_delegated: true,
+            delegated_tasks: 0,
+            requests: 1,
+            total: 9_000,
+            cache_hit_pct: Some(75.0),
+            last_activity_ms: 1_795_860_010_000,
+            ephemeral: true,
+            delegated_by: Some(main_ref.clone()),
+            delegation_root: Some(main_ref.clone()),
+            member_name: Some("reviewer".into()),
+        }],
+        ..UsageQueryResult::default()
+    };
+    app.open_usage(crate::usage::UsageTab::Session);
+    let original_generation = app.usage_cache.generation;
+    app.on_msg(Msg::UsageSessionTreeLoaded {
+        generation: original_generation,
+        root: main_ref.clone(),
+        result: Ok(Box::new(tree.clone())),
+    });
 
     // Default selection is Main, with switcher strip listing Main, subagents, and All (+2).
     let main_screen = render(&mut app, 120, 36);
@@ -1046,6 +1046,39 @@ fn usage_session_switches_between_main_subagents_and_combined() {
 
     // `a` jumps to combined `All (+2)` rollup and labels context window as Main.
     app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    app.on_msg(Msg::UsageSessionTreeLoaded {
+        generation: original_generation,
+        root: main_ref.clone(),
+        result: Ok(Box::new(tree.clone())),
+    });
+    let loading = render(&mut app, 120, 36);
+    assert!(loading.contains("[All (+2)]"), "{loading}");
+    assert!(
+        loading.contains("Loading combined usage from Host"),
+        "{loading}"
+    );
+    assert!(!loading.contains("88k"), "{loading}");
+    assert!(!loading.contains("MAIN CONTEXT WINDOW"), "{loading}");
+
+    let generation = app.usage_cache.generation;
+    app.on_msg(Msg::UsageSessionTreeLoaded {
+        generation,
+        root: main_ref.clone(),
+        result: Err("ledger unavailable".into()),
+    });
+    let failed = render(&mut app, 120, 36);
+    assert!(failed.contains("ledger unavailable"), "{failed}");
+    assert!(failed.contains("[All (+2)]"), "{failed}");
+    assert!(!failed.contains("88k"), "{failed}");
+    assert!(!failed.contains("MAIN CONTEXT WINDOW"), "{failed}");
+
+    app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    let generation = app.usage_cache.generation;
+    app.on_msg(Msg::UsageSessionTreeLoaded {
+        generation,
+        root: main_ref,
+        result: Ok(Box::new(tree)),
+    });
     let combined_screen = render(&mut app, 120, 36);
     assert!(combined_screen.contains("[All (+2)]"), "{combined_screen}");
     assert!(

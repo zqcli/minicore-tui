@@ -71,7 +71,13 @@ stay predictable across sessions and repositories:
 4. **Remove redundant guards, not correctness.** Show why a path is duplicate
    or unreachable before deleting it. Preserve protections for real races,
    stale replies, identity changes, incomplete data and supported UX.
-5. **Prove the result.** Pin a before/after baseline and run the same normal
+5. **Do not hide failures by changing the answer.** Keep loading, success and
+   failure distinct. Do not turn a failed lookup into “not configured”, unknown
+   into zero, or a partial, stale or differently scoped result into a current
+   one. Show the actual error at the affected surface and offer a retry when
+   useful. Retain a fallback only when it preserves the requested meaning or
+   is presented as an explicit alternative. See [Host authority in SPEC](../SPEC.md#host-authority-and-tui-projections).
+6. **Prove the result.** Pin a before/after baseline and run the same normal
    and stress scenarios. Report scenario timings and production, test and
    benchmark line counts separately. Slimming should net-reduce production
    code; explain any exception. Keep one-off A/B fixtures in verification

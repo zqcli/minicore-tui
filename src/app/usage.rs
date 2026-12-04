@@ -134,13 +134,27 @@ enum OverallUsage {
     Failed,
 }
 
+enum SessionTreeState {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+struct SessionTreeUsage {
+    root: SessionRef,
+    state: SessionTreeState,
+    // A previous successful response may still supply navigation labels.
+    // Only Ready authorizes displaying its totals.
+    snapshot: Option<Box<UsageQueryResult>>,
+}
+
 /// Cached per-session numeric rollups, Host `usage.query` snapshots,
 /// laid-out `/usage` body cache, and cancellable background query handles.
 #[derive(Default)]
 pub struct UsageCache {
     pub rollups: HashMap<SessionRef, SessionRollup>,
     overall: Option<(OverallScope, OverallUsage)>,
-    pub session_tree_host: Option<(SessionRef, UsageQueryResult)>,
+    session_tree: Option<SessionTreeUsage>,
     pub subagent_meta: HashMap<SessionRef, SubagentUsageMeta>,
     pub session_loading: bool,
     pub generation: u64,
@@ -260,8 +274,9 @@ impl App {
         }
 
         // 3. Reclaimed ephemeral (Memory) and historical children from Host's native usage ledger.
-        if let Some((cached_root, tree)) = &self.usage_cache.session_tree_host
-            && cached_root == &root
+        if let Some(tree) = self
+            .session_tree_usage()
+            .and_then(|query| query.snapshot.as_deref())
         {
             for row in &tree.top_sessions {
                 if !row.is_delegated {
@@ -366,14 +381,32 @@ impl App {
                 if let Some(root) = self.resident.current().map(|s| s.address()) {
                     self.abort_usage_scan();
                     let generation = self.usage_cache.generation;
-                    self.usage_cache.session_loading = true;
                     self.spawn_session_tree_query(generation, root);
                 }
             }
         }
     }
 
+    fn session_tree_usage(&self) -> Option<&SessionTreeUsage> {
+        let session = self.resident.current()?;
+        self.usage_cache.session_tree.as_ref().filter(|query| {
+            query.root.agent_id == session.info.agent_id && query.root.session_id == session.info.id
+        })
+    }
+
     fn spawn_session_tree_query(&mut self, generation: u64, root: SessionRef) {
+        let snapshot = self
+            .usage_cache
+            .session_tree
+            .take()
+            .filter(|query| query.root == root)
+            .and_then(|query| query.snapshot);
+        self.usage_cache.session_tree = Some(SessionTreeUsage {
+            root: root.clone(),
+            state: SessionTreeState::Loading,
+            snapshot,
+        });
+        self.usage_cache.layout.clear();
         let (now, tz) = self.usage_clock();
         let tz_offset_minutes = now.to_zoned(tz).offset().seconds() / 60;
         let request = UsageQueryRequest {
@@ -697,15 +730,33 @@ impl App {
         root: SessionRef,
         result: Result<Box<UsageQueryResult>, String>,
     ) {
-        if generation != self.usage_cache.generation {
+        if generation != self.usage_cache.generation
+            || !self.session_tree_usage().is_some_and(|query| {
+                query.root == root && matches!(query.state, SessionTreeState::Loading)
+            })
+        {
             return;
         }
         self.usage_cache.scan_task = None;
-        self.usage_cache.session_loading = false;
-        if let Ok(snapshot) = result {
-            self.usage_cache.session_tree_host = Some((root, *snapshot));
-            self.usage_cache.bump();
+        let query = self
+            .usage_cache
+            .session_tree
+            .as_mut()
+            .expect("matching Usage query");
+        match result {
+            Ok(snapshot) => {
+                query.snapshot = Some(snapshot);
+                query.state = SessionTreeState::Ready;
+            }
+            Err(error) => {
+                query.state = SessionTreeState::Failed(error.clone());
+                self.notice(
+                    NoticeLevel::Error,
+                    format!("Combined usage query failed: {error}"),
+                );
+            }
         }
+        self.usage_cache.bump();
     }
 
     pub(super) fn on_usage_subagent_loaded(
@@ -1029,7 +1080,10 @@ impl App {
                     .get(idx)
                     .cloned()
                     .unwrap_or(UsageSessionTarget::Main);
-                format_session_summary_text(&self.compute_session_target_stats(&target))
+                let Some(stats) = self.compute_session_target_stats(&target) else {
+                    return;
+                };
+                format_session_summary_text(&stats)
             }
             UsageTab::Overall => {
                 let Some(stats) = self.compute_current_overall_stats(metric, 24) else {
@@ -1183,41 +1237,47 @@ impl App {
         if !self.usage_cache.layout.matches(&key) {
             let (lines, clamped_selected) = match tab {
                 UsageTab::Session => {
-                    let stats = self.compute_session_target_stats(&active_target);
-                    let context_label = match &active_target {
-                        UsageSessionTarget::Combined { .. } => "MAIN CONTEXT WINDOW (LAST REQ)",
-                        _ => "CONTEXT WINDOW (LAST REQ)",
-                    };
-                    let ephemeral_note = match &active_target {
-                        UsageSessionTarget::Subagent {
-                            target,
-                            ephemeral: true,
-                            ..
-                        } if self.resident.find(target).is_none()
-                            && self
-                                .usage_cache
-                                .subagent_meta
-                                .get(target)
-                                .is_none_or(|m| m.info.is_none()) =>
-                        {
-                            Some(
-                                "Memory subagent already released; retained usage metrics shown from Host ledger.",
-                            )
-                        }
-                        _ => None,
-                    };
-                    (
-                        build_session_lines_scoped(
-                            has_session,
-                            &stats,
-                            context_label,
-                            ephemeral_note,
-                            content_w,
-                            compact_v,
-                            styles,
-                        ),
-                        selected_session,
-                    )
+                    if let Some(stats) = self.compute_session_target_stats(&active_target) {
+                        let context_label = match &active_target {
+                            UsageSessionTarget::Combined { .. } => "MAIN CONTEXT WINDOW (LAST REQ)",
+                            _ => "CONTEXT WINDOW (LAST REQ)",
+                        };
+                        let ephemeral_note = match &active_target {
+                            UsageSessionTarget::Subagent {
+                                target,
+                                ephemeral: true,
+                                ..
+                            } if self.resident.find(target).is_none()
+                                && self
+                                    .usage_cache
+                                    .subagent_meta
+                                    .get(target)
+                                    .is_none_or(|m| m.info.is_none()) =>
+                            {
+                                Some(
+                                    "Memory subagent already released; retained usage metrics shown from Host ledger.",
+                                )
+                            }
+                            _ => None,
+                        };
+                        (
+                            build_session_lines_scoped(
+                                has_session,
+                                &stats,
+                                context_label,
+                                ephemeral_note,
+                                content_w,
+                                compact_v,
+                                styles,
+                            ),
+                            selected_session,
+                        )
+                    } else {
+                        (
+                            self.session_tree_message(content_w, styles),
+                            selected_session,
+                        )
+                    }
                 }
                 UsageTab::Overall => {
                     if let Some(stats) =
@@ -1301,14 +1361,6 @@ impl App {
                 if let Some(session) = self.resident.current() {
                     self.hash_session_usage_facts(&mut h, session);
                 }
-                if let Some((root, tree)) = &self.usage_cache.session_tree_host {
-                    root.hash(&mut h);
-                    tree.tokens.total.hash(&mut h);
-                    tree.requests_total.hash(&mut h);
-                    tree.sessions_total.hash(&mut h);
-                    tree.by_tool.len().hash(&mut h);
-                    tree.by_model.len().hash(&mut h);
-                }
             }
         }
         h.finish()
@@ -1371,8 +1423,31 @@ impl App {
         }
     }
 
-    fn compute_session_target_stats(&self, target: &UsageSessionTarget) -> SessionStats {
-        match target {
+    fn session_tree_message(&self, width: usize, styles: Styles) -> Vec<Line<'static>> {
+        let (text, style) = match self.session_tree_usage().map(|query| &query.state) {
+            Some(SessionTreeState::Loading) => {
+                ("Loading combined usage from Host…".to_owned(), styles.dim())
+            }
+            Some(SessionTreeState::Failed(error)) => (
+                format!(
+                    "Combined usage unavailable · r retry: {}",
+                    crate::wrap::sanitize(error)
+                ),
+                styles.failure(),
+            ),
+            _ => (
+                "Combined usage unavailable · r retry".to_owned(),
+                styles.failure(),
+            ),
+        };
+        crate::wrap::wrap(&text, width)
+            .into_iter()
+            .map(|row| Line::styled(row, style))
+            .collect()
+    }
+
+    fn compute_session_target_stats(&self, target: &UsageSessionTarget) -> Option<SessionStats> {
+        Some(match target {
             UsageSessionTarget::Main => self.compute_current_session_stats(),
             UsageSessionTarget::Subagent { target, .. } => {
                 if let Some(session) = self.resident.find(target) {
@@ -1391,7 +1466,7 @@ impl App {
                     });
                     let mut stats = compute_session_stats(rollup, ctx, declared_window);
                     stats.features = Some(self.session_features_for(&session.info, false));
-                    return stats;
+                    return Some(stats);
                 }
                 let meta = self.usage_cache.subagent_meta.get(target);
                 let info = meta.and_then(|m| m.info.as_ref());
@@ -1417,27 +1492,23 @@ impl App {
                 stats
             }
             UsageSessionTarget::Combined { .. } => {
-                let Some(main) = self.resident.current() else {
-                    return SessionStats::default();
-                };
-                let root = main.address();
+                let main = self.resident.current()?;
+                let query = self.session_tree_usage()?;
+                if !matches!(query.state, SessionTreeState::Ready) {
+                    return None;
+                }
+                let tree = query.snapshot.as_deref().expect("ready Usage snapshot");
                 let declared_window = self
                     .models
                     .iter()
                     .find(|m| m.model == main.info.config.model)
                     .map(|m| m.context_window);
-                let mut stats = if let Some((cached_root, tree)) =
-                    &self.usage_cache.session_tree_host
-                    && cached_root == &root
-                {
-                    session_stats_from_host(tree, main.context.as_ref(), declared_window)
-                } else {
-                    self.compute_current_session_stats()
-                };
+                let mut stats =
+                    session_stats_from_host(tree, main.context.as_ref(), declared_window);
                 stats.features = Some(self.session_features_for(&main.info, true));
                 stats
             }
-        }
+        })
     }
 
     fn compute_current_session_stats(&self) -> SessionStats {

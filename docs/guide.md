@@ -282,8 +282,10 @@ filtering, and `F4` toggles the dark/light theme from any view.
   above the body (`[Main]  <subagent-1>  ...  All (+N)`) using the exact same
   `Session` layout for every target (`←`/`→`, `[`/`]`, `0` Main, `1`–`9`
   subagents, `a` combined `All (+N)`, or click). `Overall` shows only the Host
-  total for the selected filters. It shows loading or an error instead of
-  substituting locally opened sessions or stale totals.
+  total for the selected filters. `All (+N)` likewise shows only the Host's
+  aggregate for that Session tree. Pending or failed queries show loading or
+  an error; they do not substitute locally opened Sessions, the main Session,
+  or stale totals. Press `r` to retry.
 - **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
   filters; `e` removes a User message from Host and loads it into the bottom
