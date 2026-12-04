@@ -981,5 +981,39 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
 
     h.app.close_usage();
     assert!(h.app.overlay.is_none());
+    let client = h.native.client.clone();
+    let session = client.session(target);
+    let opts = crate::app::tasks::options;
+    session
+        .delete(
+            minicore_host_protocol::SessionDeleteRequest {
+                operation_id: OperationId::new().unwrap(),
+                close: true,
+            },
+            opts(),
+        )
+        .await
+        .unwrap();
+    real_bounded(async {
+        while session.info(opts()).await.is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    h.app
+        .on_action(Action::OpenUsage(crate::usage::UsageTab::Overall));
+    h.until(|app| {
+        !app.usage_cache.overall_loading
+            && app
+                .usage_cache
+                .overall_host
+                .as_ref()
+                .is_some_and(|usage| usage.top_sessions.is_empty())
+    })
+    .await;
+    let retained = h.app.usage_cache.overall_host.as_ref().unwrap();
+    assert_eq!(retained.tokens.total, Some(5_100));
+    assert_eq!(retained.requests_total, 1);
+    h.app.close_usage();
     h.finish().await;
 }

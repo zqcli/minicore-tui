@@ -1,6 +1,6 @@
 [package]
 name = "minicore-tui"
-version = "0.15.5"
+version = "0.15.6"
 edition = "2024"
 description = "A pi-style coding agent TUI with an embedded MiniCore Host"
 license = "MIT OR Apache-2.0"
@@ -12,15 +12,15 @@ arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 base64 = "0.22"
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-minicore-host-config = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-core = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-diagnostics = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-local-tools = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-protocol = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-resources = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-runtime = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-transport = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-workspace = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
+minicore-host-config = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-core = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-diagnostics = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-local-tools = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-protocol = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-resources = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-runtime = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-transport = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-workspace = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform"] }
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -38,8 +38,8 @@ unicode-width = "0.2"
 clipboard-win = "5"
 
 [dev-dependencies]
-minicore-host-provider = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
-minicore-host-tools = { git = "https://github.com/zqcli/minicore-host", rev = "12657abe1cc414eb38a369bcb91d194ab0a0f5ef", version = "0.15.5" }
+minicore-host-provider = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
+minicore-host-tools = { git = "https://github.com/zqcli/minicore-host", rev = "b51d807979cd5f501df7350e0f3099b322348348", version = "0.15.6" }
 tokio = { version = "1", features = ["test-util"] }
 
 [profile.dev]

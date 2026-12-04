@@ -1,8 +1,12 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.4` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.6` · **Updated**: `2026-12-04`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.6 — 2026-12-04
+
+- Embed MiniCore Host 0.15.6. Overall usage retains already-recorded totals from deleted Sessions without retaining their rows in Top Sessions.
 
 ## 0.15.4 — 2026-12-03
 
