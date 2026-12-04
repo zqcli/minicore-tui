@@ -1,6 +1,6 @@
 //! The Mermaid viewer owns its pan coordinates and scrollbar hit targets.
 
-use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
 use super::{App, Overlay, scrollbar};
@@ -127,17 +127,19 @@ impl Mermaid {
 }
 
 impl App {
-    pub(super) fn on_mermaid_key(&mut self, code: KeyCode) {
+    pub(super) fn on_mermaid_key(&mut self, key: KeyEvent) {
         let Overlay::Mermaid(view) = &mut self.overlay else {
             return;
         };
+        let code = super::keys::ascii_key(key.code);
+        let plain = super::keys::is_plain(key);
         match code {
             KeyCode::Esc => self.overlay = Overlay::None,
-            KeyCode::Char('c') => {
+            KeyCode::Char('c') if plain => {
                 let source = view.source.clone();
                 self.copy(source);
             }
-            KeyCode::Char('s') if !view.lines.is_empty() => {
+            KeyCode::Char('s') if plain && !view.lines.is_empty() => {
                 view.showing_source = !view.showing_source;
                 view.width = if view.showing_source {
                     view.source_width
@@ -175,5 +177,61 @@ impl App {
             return true;
         }
         view.mouse(event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::KeyModifiers;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::testing::NativeHost;
+
+    #[tokio::test]
+    async fn viewer_shortcuts_ignore_ctrl_alt_and_keep_plain_uppercase() {
+        let native = NativeHost::new().await;
+        let (tx, messages) = mpsc::channel(16);
+        let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
+        app.overlay = Overlay::Mermaid(Box::new(Mermaid::new("flowchart LR\nA --> B".into())));
+        assert!(matches!(&app.overlay, Overlay::Mermaid(view) if !view.lines.is_empty()));
+
+        // On this current-thread runtime, a queued copy owns one sender until
+        // polled. Check dispatch without running any system clipboard writes.
+        for modifiers in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+            KeyModifiers::NONE,
+            KeyModifiers::SHIFT,
+        ] {
+            let plain = !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            for letter in ['c', 'C'] {
+                let before = messages.sender_strong_count();
+                assert!(
+                    app.on_key(KeyEvent::new(KeyCode::Char(letter), modifiers))
+                        .is_none()
+                );
+                assert_eq!(messages.sender_strong_count(), before + usize::from(plain));
+            }
+            for letter in ['s', 'S'] {
+                assert!(
+                    app.on_key(KeyEvent::new(KeyCode::Char(letter), modifiers))
+                        .is_none()
+                );
+                assert!(matches!(&app.overlay, Overlay::Mermaid(view)
+                    if view.showing_source == (plain && letter == 's')));
+            }
+        }
+
+        app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        assert!(matches!(&app.overlay, Overlay::Mermaid(view) if view.x > 0));
+        app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        assert!(matches!(&app.overlay, Overlay::Mermaid(view) if view.x == 0));
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::CONTROL));
+        assert!(app.overlay.is_none());
+        drop(app); // Abort the queued copy jobs before the runtime can poll them.
+        native.finish().await;
     }
 }

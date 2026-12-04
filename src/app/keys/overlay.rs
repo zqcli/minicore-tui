@@ -99,7 +99,7 @@ impl App {
 
     pub(super) fn on_overlay_key(&mut self, key: KeyEvent) -> Option<Action> {
         if matches!(self.overlay, Overlay::Mermaid(_)) {
-            self.on_mermaid_key(super::ascii_key(key.code));
+            self.on_mermaid_key(key);
             return None;
         }
         if matches!(self.overlay, Overlay::Tree(_)) {
