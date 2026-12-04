@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.15.0` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.8` · **Updated**: `2026-12-03`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -23,6 +23,11 @@
   - **Plan**: Skip Sessions with non-empty drafts or unconfirmed sends during LRU eviction, or store them in an address-keyed side table restored seamlessly on reopen.
 
 ### P2 — Views, Markdown & Remote Control
+
+- [ ] **`T17` [P2] Show failed single-Session usage reads without displaying false zeros**
+  - **Location**: `src/app/usage.rs`
+  - **Problem**: If history loading fails and the Host usage fallback also errors, the view can discard the error and present an empty rollup as zero or display a partial rollup without a warning.
+  - **Plan**: Render the actual Host error or unknown state, distinguish incomplete results from confirmed zero, and offer the existing refresh action without recomputing Overall in TUI.
 
 - [ ] **`T4` [P2] In-place `/diff` refresh retains stale file selection and content when changed files disappear**
   - **Location**: `src/app/diff.rs`, `src/ui/views/diff.rs`

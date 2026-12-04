@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.15.6` · **Updated**: `2026-12-04`
+> - **Baseline**: `0.15.8` · **Updated**: `2026-12-04`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -134,6 +134,8 @@ Key embedded-Host rules for TUI users:
 - `/reload` rereads the startup-bound directory without sending a candidate,
   refreshes catalogs, outbound profiles, custom headers and local templates, and
   leaves restart-only changes (logging, listener) untouched until restart.
+  If the Host publishes configuration but a Session migration fails, TUI
+  refreshes the applied catalogs and displays the migration error.
 
 ## Prompt templates
 
@@ -216,6 +218,12 @@ filtering, and `F4` toggles the dark/light theme from any view.
 | `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
 | Click tool / `∴` thinking / `▸ Worked` / `Context compacted` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content across screens with accelerating edge auto-scroll (chrome excluded) |
 | Click failed Turn / Turn-end with changes | Open full `/error` view or live `/diff` workspace |
+
+**Mermaid:** click `↗ Mermaid preview` in the main transcript to open the
+viewer. Arrow keys, Page Up/Down and the wheel pan the view; drag the horizontal
+scrollbar to pan across wide diagrams. Press `s` to switch between source and
+diagram, `c` to copy the source, or `Esc` to go back. Ctrl/Alt combinations do
+not trigger `c` or `s`.
 
 ## Pickers, views & interactions
 
