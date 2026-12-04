@@ -594,6 +594,7 @@ impl App {
                         HostReloadResult::PartiallyApplied {
                             config_revision,
                             agents,
+                            session_error,
                         } => {
                             if let Some(templates) = reloaded.templates {
                                 self.templates = templates;
@@ -626,9 +627,14 @@ impl App {
                                     }
                                     _ => None,
                                 })
+                                .chain(
+                                    session_error
+                                        .iter()
+                                        .map(|error| format!("Session model update: {error}")),
+                                )
                                 .collect::<Vec<_>>()
                                 .join(", ");
-                            self.notice(NoticeLevel::Error, format!("Host configuration {config_revision} applied with partial Agent results; inspect the Agent catalog. Failed declarations: {failed}"));
+                            self.notice(NoticeLevel::Error, format!("Host configuration {config_revision} partially applied. Failed updates: {failed}"));
                         }
                         HostReloadResult::RestartRequired { fields, .. } => {
                             let fields = fields

@@ -1024,35 +1024,56 @@ async fn agent_creation_opens_its_actual_default_and_late_results_preserve_navig
 
 #[tokio::test(start_paused = true)]
 async fn partial_reload_result_projection_refreshes_native_state_and_preserves_the_session() {
-    let mut h = Harness::opened().await;
-    let target = h.app.resident.current().unwrap().address();
-    h.app.reloading = true;
-    h.app
-        .on_msg(Msg::Reloaded(Ok(Box::new(crate::app::Reloaded {
-            result: HostReloadResult::PartiallyApplied {
-                config_revision: ConfigRevision::default(),
-                agents: vec![AgentConfigurationResult::Failed {
-                    key: "coding".into(),
-                    agent_id: Some(target.agent_id.clone()),
-                    error: Fault::new(
-                        FaultKind::HostStorageUnavailable,
-                        "explicit reload-result fixture",
-                    ),
-                }],
-            },
-            templates: Some(Vec::new()),
-        }))));
-    assert!(!h.app.reloading);
-    assert!(h.app.catalog_loading);
-    assert!(h.app.notices.iter().any(|notice| {
-        notice.level == crate::app::NoticeLevel::Error
-            && notice.text.contains("partial Agent results")
-            && notice.text.contains("coding")
-            && notice.text.contains("explicit reload-result fixture")
-    }));
-    h.until(|app| !app.catalog_loading).await;
-    assert_eq!(h.app.resident.current().unwrap().address(), target);
-    h.finish().await;
+    for (agent_failed, session_failed) in [(true, false), (false, true), (true, true)] {
+        let mut h = Harness::opened().await;
+        let target = h.app.resident.current().unwrap().address();
+        h.app.templates = vec![crate::app::templates::Template::parse("old".into(), "old")];
+        h.app.reloading = true;
+        let agents = if agent_failed {
+            vec![AgentConfigurationResult::Failed {
+                key: "coding".into(),
+                agent_id: Some(target.agent_id.clone()),
+                error: Fault::new(
+                    FaultKind::HostStorageUnavailable,
+                    "explicit reload-result fixture",
+                ),
+            }]
+        } else {
+            Vec::new()
+        };
+        h.app
+            .on_msg(Msg::Reloaded(Ok(Box::new(crate::app::Reloaded {
+                result: HostReloadResult::PartiallyApplied {
+                    config_revision: ConfigRevision::default(),
+                    agents,
+                    session_error: session_failed.then(|| {
+                        Fault::new(
+                            FaultKind::SessionHistoryWriteFailed,
+                            "explicit Session save fixture",
+                        )
+                    }),
+                },
+                templates: Some(vec![crate::app::templates::Template::parse(
+                    "new".into(),
+                    "new",
+                )]),
+            }))));
+        assert!(!h.app.reloading);
+        assert!(h.app.catalog_loading);
+        assert_eq!(h.app.templates[0].name, "new");
+        assert!(h.app.notices.iter().any(|notice| {
+            notice.level == crate::app::NoticeLevel::Error
+                && notice.text.contains("partially applied")
+                && (!agent_failed || notice.text.contains("coding: HOST_STORAGE_UNAVAILABLE"))
+                && (!session_failed
+                    || notice
+                        .text
+                        .contains("Session model update: SESSION_HISTORY_WRITE_FAILED"))
+        }));
+        h.until(|app| !app.catalog_loading).await;
+        assert_eq!(h.app.resident.current().unwrap().address(), target);
+        h.finish().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]
