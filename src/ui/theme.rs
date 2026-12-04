@@ -91,7 +91,7 @@ impl Palette {
             mint: Color::Rgb(166, 227, 161),
             amber: Color::Rgb(249, 226, 175),
             heading: Color::Rgb(137, 180, 250),
-            inline_code: Color::Rgb(137, 180, 250),
+            inline_code: Color::Rgb(0xcb, 0xa6, 0xf7),
             code_block: Color::Rgb(166, 173, 200),
             added: Color::Rgb(166, 227, 161),
             removed: Color::Rgb(243, 139, 168),

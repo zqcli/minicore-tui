@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use super::render;
+use super::render_inner;
 use crate::ui::rails::indent;
 use crate::ui::theme::Styles;
 
@@ -17,6 +17,7 @@ pub struct StreamRenderer {
     base: Style,
     /// Columns every row is moved right by, so the cached rows are final.
     inset: usize,
+    previews: bool,
     scan: Scan,
     /// Final rows: one chunk per commit and the tail last, so a delta copies
     /// none of the committed rows.
@@ -34,6 +35,7 @@ impl StreamRenderer {
             width,
             base,
             inset: 0,
+            previews: false,
             scan: Scan::default(),
             chunks: Vec::new(),
             has_tail: false,
@@ -43,6 +45,11 @@ impl StreamRenderer {
 
     pub fn inset(mut self, columns: usize) -> Self {
         self.inset = columns;
+        self
+    }
+
+    pub fn previews(mut self) -> Self {
+        self.previews = true;
         self
     }
 
@@ -61,7 +68,9 @@ impl StreamRenderer {
         match text.strip_prefix(self.text.as_str()) {
             Some(delta) => self.push(delta),
             None => {
+                let previews = self.previews;
                 *self = Self::new(self.width, self.base).inset(self.inset);
+                self.previews = previews;
                 self.text.push_str(text);
             }
         }
@@ -103,7 +112,14 @@ impl StreamRenderer {
         range: impl std::slice::SliceIndex<str, Output = str>,
         styles: &Styles,
     ) -> Option<Arc<[Line<'static>]>> {
-        let rows = render(&self.text[range], self.width, styles, self.base);
+        let rows = render_inner(
+            &self.text[range],
+            self.width,
+            styles,
+            self.base,
+            true,
+            self.previews,
+        );
         if rows.is_empty() {
             return None;
         }
@@ -232,7 +248,7 @@ impl Scan {
     }
 }
 
-fn fence_open(content: &str) -> Option<(u8, usize)> {
+pub(super) fn fence_open(content: &str) -> Option<(u8, usize)> {
     let marker = *content.as_bytes().first()?;
     if marker != b'`' && marker != b'~' {
         return None;
@@ -278,6 +294,7 @@ fn is_list_marker(trimmed: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::render;
     use super::*;
     use crate::ui::theme::Palette;
 

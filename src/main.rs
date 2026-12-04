@@ -302,8 +302,9 @@ async fn run() -> i32 {
                 app.quit = true;
             }
             Some(message) = msg_rx.recv() => {
-                app.on_msg(message);
-                frames.mark(Cause::Event);
+                if app.on_msg(message) {
+                    frames.mark(Cause::Event);
+                }
             }
             maybe_event = term_rx.recv() => {
                 match maybe_event {
@@ -396,11 +397,13 @@ async fn run() -> i32 {
                 failed = Some(format!("draw failed: {error}"));
                 break;
             }
+            app.sync_terminal();
             frames.drawn(started.elapsed());
             next_frame = tokio::time::Instant::now() + FRAME;
         }
-        app.sync_terminal();
         if app.quit {
+            // A quit signal can arrive before a pending frame's deadline.
+            app.sync_terminal();
             break;
         }
     }

@@ -312,3 +312,81 @@ async fn diff_tab_switch_and_file_navigation_use_in_memory_cache_until_refresh_o
     assert!(text(diff).contains("+b after reopen"));
     h.finish().await;
 }
+
+#[tokio::test]
+async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
+    use minicore_host_protocol::{ToolCallId, ToolCallRef};
+    use minicore_host_workspace::ChangeRef;
+    let mut h = Harness::opened().await;
+    let mut diff = DiffState::default();
+    let reference = ChangeRef::Tool {
+        session_id: h.native.target.session_id.clone(),
+        index: 0,
+        tool_call: ToolCallRef {
+            turn_id: "00000000000000000002".parse().unwrap(),
+            tool_call_id: ToolCallId("fixture".into()),
+        },
+    };
+    diff.set_files(
+        ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|path| DiffFile {
+                path: path.into(),
+                kind: ChangeKind::Modified,
+                lines: None,
+                failed: false,
+                change_refs: vec![reference.clone()],
+            })
+            .collect(),
+    );
+    h.app.overlay = Overlay::Diff(Box::new(diff));
+    let queries = |app: &crate::app::App| match &app.overlay {
+        Overlay::Diff(diff) => diff.read_queries().to_vec(),
+        _ => unreachable!(),
+    };
+    h.app.load_selected_diff();
+    let a = queries(&h.app)[0].clone();
+    // New selections can use a second slot, but never start unbounded reads.
+    for index in [1, 2, 3, 0] {
+        if let Overlay::Diff(diff) = &mut h.app.overlay {
+            diff.select(index);
+        }
+        h.app.load_selected_diff();
+        let active = queries(&h.app);
+        assert_eq!(active.len(), 2);
+        assert!(active.contains(&a));
+        assert!(active.iter().any(|query| query.path == "b"));
+    }
+    let b = queries(&h.app)
+        .into_iter()
+        .find(|query| query.path == "b")
+        .unwrap();
+    h.app.on_diff_file(a.clone(), Ok(Vec::new()));
+    // A is now shown; no background read may consume the second slot.
+    assert_eq!(queries(&h.app), std::slice::from_ref(&b));
+    if let Overlay::Diff(diff) = &mut h.app.overlay {
+        diff.scroll = 7;
+    }
+    h.app.on_diff_file(a, Ok(Vec::new()));
+    assert!(matches!(&h.app.overlay, Overlay::Diff(diff)
+        if diff.scroll == 7 && diff.read_queries() == std::slice::from_ref(&b)));
+    // Select D while B remains unresolved: D must start immediately, ahead of C.
+    if let Overlay::Diff(diff) = &mut h.app.overlay {
+        diff.select(3);
+    }
+    h.app.load_selected_diff();
+    let d = queries(&h.app)
+        .into_iter()
+        .find(|query| query.path == "d")
+        .unwrap();
+    assert_eq!(queries(&h.app).len(), 2);
+    h.app.on_diff_file(d, Ok(Vec::new()));
+    assert_eq!(queries(&h.app), std::slice::from_ref(&b));
+    h.app.on_diff_file(b, Ok(Vec::new()));
+    let c = queries(&h.app);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].path, "c");
+    h.app.on_diff_file(c[0].clone(), Ok(Vec::new()));
+    assert!(queries(&h.app).is_empty());
+    h.finish().await;
+}

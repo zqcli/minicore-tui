@@ -61,7 +61,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     let sheet = sheets::sheet(app, styles).filter(|_| !app.overlay.is_view());
     let completion = sheets::completion_sheet(app, styles);
     let inner_width = gutter(area).width;
-    let dock = status::dock(app, styles, inner_width, area.height);
+    let show_editor = sheet.is_none() && !matches!(app.overlay, Overlay::Tree(_));
+    let dock = status::dock(app, styles, inner_width, area.height, show_editor);
     let slot = if read_only_view {
         0
     } else if let Overlay::Tree(tree) = &app.overlay {

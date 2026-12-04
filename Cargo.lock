@@ -108,6 +108,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "boxmaid"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "646fa9671ff6b6139974dd24d79b17129e7217be5929ef4500d516f369a9f676"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1435,6 +1444,7 @@ version = "0.15.6"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "boxmaid",
  "clipboard-win",
  "crossterm",
  "futures-util",

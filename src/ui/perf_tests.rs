@@ -379,3 +379,51 @@ fn grouped_stream() {
         report("update + regroup + draw", &mut updates);
     }
 }
+
+#[test]
+#[ignore]
+fn mermaid_view() {
+    for (name, source) in [
+        (
+            "tall",
+            format!(
+                "flowchart TD\n{}",
+                (0..55)
+                    .map(|i| format!("N{i}[步骤 {i}] --> N{}[步骤 {}]\n", i + 1, i + 1))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            "wide",
+            format!(
+                "sequenceDiagram\n{}\nA0->>A19: 请求\n",
+                (0..20)
+                    .map(|i| format!("participant A{i} as 主机节点{i}\n"))
+                    .collect::<String>()
+            ),
+        ),
+    ] {
+        let mut bench = Bench::new();
+        let started = Instant::now();
+        let view = crate::app::mermaid::Mermaid::new(source);
+        let open = started.elapsed();
+        println!(
+            "Mermaid {name}: {} rows, open layout {:.0}us",
+            view.total_rows(),
+            micros(open)
+        );
+        bench.app.overlay = crate::app::Overlay::Mermaid(Box::new(view));
+        bench.draw();
+        let mut frames: Vec<_> = (0..350)
+            .map(|i| {
+                if let crate::app::Overlay::Mermaid(view) = &mut bench.app.overlay {
+                    view.x = view.width.saturating_sub(140).saturating_sub(i % 32);
+                    view.y = i % 75;
+                }
+                bench.draw()
+            })
+            .collect();
+        assert!(frames.iter().any(|frame| !frame.is_zero()));
+        report(&format!("Mermaid {name} pan"), &mut frames);
+    }
+}

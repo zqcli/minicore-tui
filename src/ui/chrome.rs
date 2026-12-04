@@ -1,6 +1,8 @@
 //! Shared UI chrome primitives reused across bottom sheets, inline popups,
 //! split workspaces (`Ctrl+B`, `/diff`) and scrollable single-pane views.
 
+use std::sync::Arc;
+
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -247,30 +249,19 @@ pub fn highlight_line(line: &Line<'static>, from: u16, to: u16) -> Line<'static>
     }
 }
 
-/// Renders scrollable `lines` into `area` with an automatic right-edge scrollbar
-/// thumb whenever content exceeds the viewport. Returns the clamped scroll top.
-pub fn render_scrollable_lines(
-    frame: &mut Frame,
-    area: Rect,
-    lines: &[Line<'static>],
-    scroll: usize,
-    styles: Styles,
-) -> usize {
-    render_scrollable_lines_selected(frame, area, lines, scroll, true, None, styles).0
+/// The visible styled rows and, for cached layouts, their shared copy text.
+pub struct ScrollLines<'a> {
+    pub styled: &'a [Line<'static>],
+    pub copy_text: Option<&'a Arc<[String]>>,
 }
 
-/// Renders scrollable `lines` into `area`, reserving the scrollbar column on
-/// overflow so text never reflows, while painting the scrollbar only when
-/// `show_scrollbar` is true.
-pub fn render_scrollable_lines_with_scrollbar(
-    frame: &mut Frame,
-    area: Rect,
-    lines: &[Line<'static>],
-    scroll: usize,
-    show_scrollbar: bool,
-    styles: Styles,
-) -> usize {
-    render_scrollable_lines_selected(frame, area, lines, scroll, show_scrollbar, None, styles).0
+impl<'a> From<&'a [Line<'static>]> for ScrollLines<'a> {
+    fn from(styled: &'a [Line<'static>]) -> Self {
+        Self {
+            styled,
+            copy_text: None,
+        }
+    }
 }
 
 /// Renders scrollable `lines` with optional logical-row selection highlight and
@@ -278,7 +269,7 @@ pub fn render_scrollable_lines_with_scrollbar(
 pub fn render_scrollable_lines_selected(
     frame: &mut Frame,
     area: Rect,
-    lines: &[Line<'static>],
+    lines: ScrollLines<'_>,
     scroll: usize,
     show_scrollbar: bool,
     selection: Option<selection::Drag>,
@@ -287,6 +278,10 @@ pub fn render_scrollable_lines_selected(
     if area.is_empty() {
         return (0, selection::ViewSurface::default());
     }
+    let ScrollLines {
+        styled: lines,
+        copy_text,
+    } = lines;
     let visible = usize::from(area.height);
     let start = scroll.min(lines.len().saturating_sub(visible));
     let thumb = scrollbar::thumb(visible, lines.len(), start);
@@ -321,7 +316,9 @@ pub fn render_scrollable_lines_selected(
         area: Rect::new(area.x, area.y, content_width, area.height),
         scroll: start,
         total_rows: lines.len(),
-        lines: lines.iter().map(ToString::to_string).collect(),
+        lines: copy_text
+            .cloned()
+            .unwrap_or_else(|| lines.iter().map(ToString::to_string).collect()),
     };
     (start, surface)
 }

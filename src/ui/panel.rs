@@ -396,6 +396,8 @@ pub struct Sheet {
     /// Column specs for `row.cells`.
     pub columns: Vec<ColumnSpec>,
     pub rows: Vec<Row>,
+    /// For a prebuilt visible slice: logical first row and full list length.
+    row_window: Option<(usize, usize)>,
     pub selected: Option<usize>,
     pub kind: Kind,
     /// Maximum visible rows before windowing scrolls.
@@ -420,6 +422,7 @@ impl Sheet {
             lead_columns: Vec::new(),
             columns: Vec::new(),
             rows: Vec::new(),
+            row_window: None,
             selected: None,
             kind: Kind::default(),
             max_rows: MAX_ROWS,
@@ -430,7 +433,20 @@ impl Sheet {
 
     pub fn rows(mut self, rows: Vec<Row>) -> Self {
         self.rows = rows;
+        self.row_window = None;
         self
+    }
+
+    /// Supplies the `max_rows` window around the selection, without constructing
+    /// every row. Use stable column widths when off-screen rows affect sizing.
+    pub fn windowed_rows(mut self, rows: Vec<Row>, first: usize, total: usize) -> Self {
+        self.rows = rows;
+        self.row_window = Some((first, total));
+        self
+    }
+
+    fn len(&self) -> usize {
+        self.row_window.map_or(self.rows.len(), |(_, total)| total)
     }
 
     pub fn selected(mut self, selected: Option<usize>) -> Self {
@@ -512,11 +528,11 @@ impl Sheet {
     }
 
     fn visible_rows(&self) -> usize {
-        self.rows.len().min(self.max_rows)
+        self.len().min(self.max_rows)
     }
 
     fn effective_notes_len(&self) -> usize {
-        if !self.rows.is_empty()
+        if self.len() > 0
             && let Some(fixed) = self.notes_height
         {
             fixed
@@ -526,7 +542,7 @@ impl Sheet {
     }
 
     fn needs_notes_divider(&self) -> bool {
-        if self.rows.is_empty() {
+        if self.len() == 0 {
             return false;
         }
         let target = self.effective_notes_len();
@@ -557,15 +573,15 @@ impl Sheet {
     }
 
     fn title_status(&self, list_rows: usize) -> Option<String> {
-        let scrolling = list_rows > 0 && self.rows.len() > list_rows;
+        let scrolling = list_rows > 0 && self.len() > list_rows;
         match (scrolling, self.status.as_deref()) {
             (true, Some(s)) if !s.is_empty() && !s.contains(" of ") && !s.contains('/') => {
-                let at = self.selected.map_or(1, |idx| idx + 1).min(self.rows.len());
-                Some(format!("{at}/{} · {s}", self.rows.len()))
+                let at = self.selected.map_or(1, |idx| idx + 1).min(self.len());
+                Some(format!("{at}/{} · {s}", self.len()))
             }
             (true, None | Some("")) => {
-                let at = self.selected.map_or(1, |idx| idx + 1).min(self.rows.len());
-                Some(format!("{at}/{}", self.rows.len()))
+                let at = self.selected.map_or(1, |idx| idx + 1).min(self.len());
+                Some(format!("{at}/{}", self.len()))
             }
             (_, Some(s)) if !s.is_empty() => Some(s.to_owned()),
             _ => None,
@@ -578,10 +594,10 @@ impl Sheet {
         let list = self
             .visible_rows()
             .min(height.saturating_sub(self.chrome()));
-        let window = picker::window(self.selected.unwrap_or(0), self.rows.len(), list);
+        let window = picker::window(self.selected.unwrap_or(0), self.len(), list);
         let first = window.start;
         let thumb = (list > 0)
-            .then(|| scrollbar::thumb(list, self.rows.len(), first))
+            .then(|| scrollbar::thumb(list, self.len(), first))
             .flatten();
         let row_cells = if thumb.is_some() {
             cells.saturating_sub(2).max(1)
@@ -602,7 +618,13 @@ impl Sheet {
         lines.extend(self.body.iter().cloned());
 
         let list_offset = lines.len();
-        let column = self.label_column();
+        let column =
+            if self.kind == Kind::Column && self.columns.is_empty() && self.lead_columns.is_empty()
+            {
+                self.label_column()
+            } else {
+                0
+            };
         let show_mark_col = row_cells >= 20 && self.rows.iter().any(|r| r.mark.is_some());
         let body_avail = row_cells.saturating_sub(POINTER + usize::from(show_mark_col) * 2);
         let (lead_widths, trail_widths) = self.resolve_columns(body_avail);
@@ -818,7 +840,7 @@ impl Sheet {
         trail_widths: &[usize],
         index: usize,
     ) -> Line<'static> {
-        let row = &self.rows[index];
+        let row = &self.rows[index - self.row_window.map_or(0, |(first, _)| first)];
         let selected = self.selected == Some(index);
         let session = self.kind == Kind::Session || !self.columns.is_empty();
         let current = row.mark == Some(true);
@@ -1585,7 +1607,7 @@ pub fn render_hit(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) 
         list_y,
         list_rows: layout.rendered_rows,
         first: layout.first,
-        total: sheet.rows.len(),
+        total: sheet.len(),
         tabs: tabs_hits,
         filter: filter_hit,
         scrollbar: scrollbar_hit,
@@ -1768,6 +1790,59 @@ mod tests {
         assert_eq!(lines.len(), 8);
         assert!(lines.iter().any(|line| line.starts_with("▎ row 20")));
         assert!(lines[7].starts_with("─ hint ─"), "{:?}", lines[7]);
+    }
+
+    #[test]
+    fn windowed_rows_preserve_rendering_selection_and_scrollbar_geometry() {
+        let styles = Styles::of(Palette::dark());
+        let build = |rows| {
+            Sheet::new("Files", "enter open")
+                .columns(vec![ColumnSpec::right(6, 6, 32, 3)])
+                .max_rows(8)
+                .rows(rows)
+        };
+        for total in [0usize, 1, 8, 9, 25] {
+            let all: Vec<_> = (0..total)
+                .map(|index| {
+                    Row::new(format!("entry {index}"), "").cells(vec![Cell::new(
+                        if index % 3 == 0 { "folder" } else { "file" },
+                        Tone::Dim,
+                    )])
+                })
+                .collect();
+            for selected in [0, total / 2, total.saturating_sub(1)] {
+                let selection = (total > 0).then_some(selected);
+                let window = picker::window(selected, total, 8);
+                let full = build(all.clone()).selected(selection);
+                let partial = build(Vec::new())
+                    .windowed_rows(all[window.clone()].to_vec(), window.start, total)
+                    .selected(selection);
+                assert_eq!(full.height(), partial.height());
+                for width in [20, 80] {
+                    for height in [4, 7, 12, 30] {
+                        let mut full_terminal =
+                            Terminal::new(TestBackend::new(width, height)).unwrap();
+                        let mut partial_terminal =
+                            Terminal::new(TestBackend::new(width, height)).unwrap();
+                        let mut expected = SheetHitArea::default();
+                        let mut actual = SheetHitArea::default();
+                        full_terminal
+                            .draw(|frame| expected = render_hit(frame, frame.area(), styles, &full))
+                            .unwrap();
+                        partial_terminal
+                            .draw(|frame| {
+                                actual = render_hit(frame, frame.area(), styles, &partial)
+                            })
+                            .unwrap();
+                        assert_eq!(
+                            full_terminal.backend().buffer(),
+                            partial_terminal.backend().buffer()
+                        );
+                        assert_eq!(expected, actual);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

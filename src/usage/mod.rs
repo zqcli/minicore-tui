@@ -14,7 +14,7 @@ use jiff::Timestamp as JiffTimestamp;
 use minicore_host_core::{
     HistoryItemData, HistoryRecordData, SessionContextSnapshot, UsageRangeKind,
 };
-use minicore_host_protocol::{AgentId, SessionId, Timestamp, TurnOutcome};
+use minicore_host_protocol::{AgentId, SessionId, SessionIdentity, Timestamp, TurnOutcome};
 use minicore_host_runtime::model::Usage;
 use minicore_host_runtime::tools::ToolResultOutcome;
 
@@ -224,12 +224,29 @@ pub struct SessionRollup {
     pub llm_failed: u64,
     pub messages: MessageCounts,
     pub tools: BTreeMap<String, ToolStat>,
-    /// Earliest and latest activity timestamps seen in this session (UTC ms).
+    /// Activity timestamps seen in this session (UTC ms).
     pub activity_timestamps_ms: Vec<i64>,
+    /// Exclusive end of contiguous history already counted from position zero.
+    pub(crate) covered_through: u64,
+    pub(crate) source: Option<SessionIdentity>,
+    pub(crate) tokens: crate::transcript::TokenTotals,
+    /// Only out-of-order positions above the frontier, not the whole history.
     seen_positions: BTreeSet<u64>,
 }
 
 impl SessionRollup {
+    pub(crate) fn bind_source(&mut self, source: &SessionIdentity) {
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|previous| previous != source)
+        {
+            *self = Self::default();
+        }
+        self.source = Some(source.clone());
+    }
+
+    #[cfg(test)]
     pub fn from_records(records: &[HistoryRecordData], fallback_model: Option<&str>) -> Self {
         let mut rollup = Self::default();
         rollup.ingest(records, fallback_model);
@@ -240,7 +257,14 @@ impl SessionRollup {
     pub fn ingest(&mut self, records: &[HistoryRecordData], fallback_model: Option<&str>) {
         let fallback = fallback_model.unwrap_or("unknown");
         for record in records {
-            if !self.seen_positions.insert(record.position) {
+            if record.position == self.covered_through {
+                self.covered_through += 1;
+                while self.seen_positions.remove(&self.covered_through) {
+                    self.covered_through += 1;
+                }
+            } else if record.position < self.covered_through
+                || !self.seen_positions.insert(record.position)
+            {
                 continue;
             }
             let recorded_ms = crate::ui::blocks::timestamp(record.recorded_at).as_millisecond();
@@ -253,6 +277,7 @@ impl SessionRollup {
                     );
                 }
                 HistoryItemData::Assistant { response } => {
+                    self.tokens.add(response.usage);
                     self.messages.assistant += 1;
                     self.llm_ok += 1;
                     self.activity_timestamps_ms.push(recorded_ms);

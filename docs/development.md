@@ -1,12 +1,13 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Team engineering standards, verification commands, real-Host test rules, snapshots & Visual QA workflow, Windows rules, CI, and paired Host-TUI release process.
-> - **Baseline**: `0.15.4` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.6` · **Updated**: `2026-12-04`
 > - **Update when**: Team workflow standards, quality gates, snapshot/Visual QA procedures, CI pipelines, or release/packaging rules change.
 
 ## Table of Contents
 
 - [Team engineering & handover standards](#team-engineering--handover-standards)
+- [Simplification and performance rules](#simplification-and-performance-rules)
 - [Verification commands & testing rules](#verification-commands--testing-rules)
 - [Snapshots, Visual QA & performance checks](#snapshots-visual-qa--performance-checks)
 - [Cross-platform & Windows rules](#cross-platform--windows-rules)
@@ -56,6 +57,25 @@ stay predictable across sessions and repositories:
    (`src/ui/views/help.rs`), [README.md](../README.md),
    [CHANGELOG.md](../CHANGELOG.md), [docs/requirements.md](requirements.md) and
    [docs/architecture.md](architecture.md) in sync.
+
+## Simplification and performance rules
+
+1. **Skip work before speeding it up.** Do not build hidden UI, redraw for
+   unrelated events, or scan state a change cannot affect.
+2. **Use one path for one job.** Reuse the existing source of truth and remove
+   superseded code, messages, state and redundant tests when replacing a path.
+   Keep paths separate when their user-visible semantics differ.
+3. **Process changes and visible rows first.** Reuse valid results. Add a cache
+   only after a workload shows it is useful, with clear ownership and
+   invalidation. Do not introduce a general framework for one view.
+4. **Remove redundant guards, not correctness.** Show why a path is duplicate
+   or unreachable before deleting it. Preserve protections for real races,
+   stale replies, identity changes, incomplete data and supported UX.
+5. **Prove the result.** Pin a before/after baseline and run the same normal
+   and stress scenarios. Report scenario timings and production, test and
+   benchmark line counts separately. Slimming should net-reduce production
+   code; explain any exception. Keep one-off A/B fixtures in verification
+   artifacts, not in shipped source.
 
 ## Verification commands & testing rules
 

@@ -1,6 +1,6 @@
 //! Install results only into their captured resident Session.
 
-use super::{App, Session, SessionOp, UsageHistory, tasks};
+use super::{App, Session, SessionOp, tasks};
 use minicore_host_protocol::*;
 
 impl App {
@@ -40,11 +40,22 @@ impl App {
             self.select_session(Some(epoch));
         }
         self.pump_subscription(epoch, opened.subscription);
-        self.refresh_session_details_for(epoch);
-        self.refresh_workspace_for(epoch);
-        if select {
-            self.load_inspector_usage(&target);
+        let session = self.session_mut(epoch);
+        let info_stale = session
+            .context
+            .as_ref()
+            .is_some_and(|context| context.data.config_revision > session.info.config_revision);
+        let context_stale = session.context.as_ref().is_none_or(|context| {
+            context.data.load_id != session.state.data.load_id
+                || context.data.controller_revision < session.state.data.controller_revision
+        });
+        if info_stale {
+            self.refresh_session_info_for(epoch);
         }
+        if context_stale {
+            self.refresh_context_for(epoch);
+        }
+        self.refresh_workspace_for(epoch);
         epoch
     }
     pub(super) fn on_op(&mut self, epoch: u64, op: SessionOp) {
@@ -169,7 +180,12 @@ impl App {
                                 context.data.controller_revision >= old.data.controller_revision
                             })
                         {
+                            let info_stale =
+                                context.data.config_revision > session.info.config_revision;
                             session.context = Some(context);
+                            if info_stale {
+                                self.refresh_session_info_for(epoch);
+                            }
                         }
                     }
                     Err(error) => self.error(error),
@@ -205,17 +221,6 @@ impl App {
                 } else if std::mem::take(&mut self.session_mut(epoch).workspace_due) {
                     self.refresh_workspace_for(epoch);
                 }
-            }
-            SessionOp::OlderUsage { usage, complete } => {
-                let session = self.session_mut(epoch);
-                for (position, usage) in usage {
-                    session.transcript.record_usage(position, usage);
-                }
-                session.usage_history = if complete {
-                    UsageHistory::Complete
-                } else {
-                    UsageHistory::Incomplete
-                };
             }
             SessionOp::History(result) => {
                 self.session_mut(epoch).history_refreshing = false;

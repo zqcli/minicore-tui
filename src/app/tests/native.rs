@@ -647,6 +647,96 @@ async fn launch_model_override_is_consumed_by_only_the_initial_open() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn mermaid_preview_click_opens_the_exact_diagram_and_pans_with_mouse_and_keys() {
+    use crate::app::Overlay;
+
+    let mut h = Harness::opened().await;
+    submit(&mut h, "Draw a wide diagram", false);
+    let call = h.next_call().await;
+    let second = format!(
+        "sequenceDiagram\nparticipant A as {}\nparticipant B as RightSide\nA->>B: request",
+        "左侧".repeat(28)
+    );
+    let reply =
+        format!("```mermaid\nflowchart LR\nFirst --> Diagram\n```\n\n```mermaid\n{second}\n```");
+    call.text(&reply);
+    call.finish();
+    h.until(|app| {
+        let session = app.resident.current().unwrap();
+        session.state.data.active_turn_id.is_none()
+            && session.transcript.blocks().iter().any(|block| matches!(block, Block::TurnEnd { .. }))
+            && app.local_inputs.is_empty()
+            && session.turn_reads.is_empty()
+            && session.transcript.blocks().iter().any(|block| {
+                matches!(block, Block::Assistant { text, streaming: false, .. } if text == &reply)
+            })
+    })
+    .await;
+
+    let transcript = h.render_text(30, 40);
+    let viewport = h.app.layout.viewport;
+    let (x, y) = (viewport.origin.1..viewport.origin.1 + viewport.height as u16)
+        .rev()
+        .find_map(|y| {
+            let row = h.app.layout.row_line(y)?;
+            let title = crate::ui::markdown::preview_columns(row)?;
+            Some((viewport.origin.0 + title.start as u16, y))
+        })
+        .unwrap_or_else(|| panic!("wide diagrams still have a clickable title: {transcript}"));
+    let mouse = |h: &mut Harness, kind, column, row| {
+        assert!(h.app.on_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE
+        }));
+    };
+    mouse(&mut h, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(&mut h, MouseEventKind::Up(MouseButton::Left), x, y);
+    let screen = h.render_text(30, 40);
+    assert!(
+        screen.contains("Mermaid · diagram") && !screen.contains("RightSide"),
+        "{screen}"
+    );
+    let Overlay::Mermaid(view) = &h.app.overlay else {
+        panic!("viewer not open")
+    };
+    assert_eq!(view.source, second);
+    let track = view.track;
+    assert!(!track.is_empty());
+    h.press(KeyCode::Right);
+    assert!(matches!(&h.app.overlay, Overlay::Mermaid(view) if view.x > 0));
+    h.press(KeyCode::Left);
+    mouse(
+        &mut h,
+        MouseEventKind::Down(MouseButton::Left),
+        track.x,
+        track.y,
+    );
+    mouse(
+        &mut h,
+        MouseEventKind::Drag(MouseButton::Left),
+        track.right() - 1,
+        track.y,
+    );
+    mouse(
+        &mut h,
+        MouseEventKind::Up(MouseButton::Left),
+        track.right() - 1,
+        track.y,
+    );
+    let screen = h.render_text(30, 40);
+    assert!(screen.contains("RightSide"), "{screen}");
+    assert!(matches!(&h.app.overlay, Overlay::Mermaid(view)
+        if view.x == view.width - usize::from(view.body.width) && view.grab.is_none()));
+    h.press(KeyCode::Char('s'));
+    assert!(h.render_text(30, 40).contains("sequenceDiagram"));
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn submitted_input_streams_then_installs_one_native_terminal_result() {
     let mut h = Harness::opened().await;
     let target = h.native.target.clone();
@@ -911,11 +1001,11 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
                 .usage_cache
                 .rollups
                 .get(&target)
-                .is_some_and(|(_, r)| r.requests.len() == 1)
+                .is_some_and(|r| r.requests.len() == 1)
     })
     .await;
 
-    let (_, rollup) = h.app.usage_cache.rollups.get(&target).unwrap();
+    let rollup = h.app.usage_cache.rollups.get(&target).unwrap();
     let req = &rollup.requests[0];
     assert_eq!(req.model, "fixture/gated");
     assert_eq!(req.input_tokens, Some(1_200));

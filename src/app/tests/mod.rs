@@ -13,3 +13,5 @@ mod remote;
 
 mod tree;
 mod workspace;
+
+mod refresh;

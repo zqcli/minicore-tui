@@ -136,6 +136,7 @@ pub enum Overlay {
     },
     Diff(Box<DiffState>),
     Tree(Box<super::tree::TreeState>),
+    Mermaid(Box<super::mermaid::Mermaid>),
     /// Find in the transcript.
     Find {
         query: String,
@@ -166,6 +167,7 @@ impl Overlay {
         matches!(
             self,
             Self::Diff(_)
+                | Self::Mermaid(_)
                 | Self::Delegations { .. }
                 | Self::Help { .. }
                 | Self::Error { .. }
@@ -420,47 +422,6 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
-    pub fn subtitle(&self, app: &App) -> String {
-        match self {
-            Self::Agent(card) => {
-                let mut detail = crate::ui::agent_cards::status(card);
-                if let Some((_, turn)) = &card.turn
-                    && turn.tool_rounds > 0
-                {
-                    detail.push_str(&format!(
-                        " · {}",
-                        crate::ui::blocks::plural(turn.tool_rounds, "tool round")
-                    ));
-                }
-                let agent = self.agent_name(app);
-                let role = self.role_name(app);
-                match (agent.as_deref(), role.as_deref()) {
-                    (Some(a), Some(r)) if !a.eq_ignore_ascii_case(r) => {
-                        detail.push_str(&format!(" · {a}/{r}"));
-                    }
-                    (Some(a), _) => detail.push_str(&format!(" · {a}")),
-                    (None, Some(r)) => detail.push_str(&format!(" · {r}")),
-                    (None, None) => {}
-                }
-                let (steer, follow) = self.pending_inbox(app);
-                if steer > 0 || follow > 0 {
-                    let mut badge = Vec::new();
-                    if steer > 0 {
-                        badge.push(format!("{steer}⇥"));
-                    }
-                    if follow > 0 {
-                        badge.push(format!("{follow}↳"));
-                    }
-                    detail.push_str(&format!(" · {}", badge.join(" ")));
-                }
-                detail
-            }
-            Self::StandaloneDelegated { summary, .. } => {
-                format!("{} · unloaded origin", summary.outcome)
-            }
-        }
-    }
-
     pub fn needs_input(&self, app: &App) -> bool {
         self.effective_status(app) == Some(minicore_host_protocol::SessionStatus::WaitingInput)
     }
@@ -504,35 +465,6 @@ impl<'a> AsyncTaskItem<'a> {
         self.effective_status(app) == Some(minicore_host_protocol::SessionStatus::Compacting)
     }
 
-    pub fn pause_label(&self, app: &App) -> Option<&'static str> {
-        let Self::Agent(card) = self else {
-            return None;
-        };
-        let state = app
-            .resident
-            .find(&card.key.child)
-            .map(|session| &session.state)
-            .or(card.state.as_ref())?;
-        if state.data.scheduling != minicore_host_protocol::Scheduling::Paused {
-            return None;
-        }
-        Some(
-            if state
-                .data
-                .pause_reasons
-                .contains(&minicore_host_protocol::PauseReason::ParentPaused)
-                && !state
-                    .data
-                    .pause_reasons
-                    .contains(&minicore_host_protocol::PauseReason::Explicit)
-            {
-                "paused (parent)"
-            } else {
-                "paused"
-            },
-        )
-    }
-
     /// Concise owner/identity metadata for row 2 of the 3-line Tasks card.
     pub fn meta_line(
         &self,
@@ -541,9 +473,6 @@ impl<'a> AsyncTaskItem<'a> {
         names: &HashMap<String, String>,
     ) -> String {
         let mut parts = Vec::new();
-        if self.kind_label() != "agent" {
-            parts.push(format!("[{}]", self.kind_label()));
-        }
         let agent = self.agent_name(app);
         let role = self.role_name(app);
         match (agent.as_deref(), role.as_deref()) {
@@ -601,7 +530,9 @@ impl<'a> AsyncTaskItem<'a> {
             ) => 1,
             Some(minicore_host_protocol::SessionStatus::Paused) => 2,
             Some(minicore_host_protocol::SessionStatus::Idle) => {
-                if self.is_failed(app) {
+                if self.effective_last_outcome(app)
+                    == Some(minicore_host_protocol::TurnOutcome::Failed)
+                {
                     3
                 } else {
                     4
@@ -769,6 +700,90 @@ impl<'a> AsyncTaskItem<'a> {
     }
 }
 
+/// Cards in the same precedence order as the Tasks list: current transcript
+/// newest first, followed by root-scoped cards retained outside that transcript.
+fn task_cards<'a>(
+    resident: &'a super::resident::Sessions,
+    cards: &'a super::agent_cards::Cards,
+) -> impl Iterator<Item = &'a crate::transcript::agent_card::AgentCard> {
+    resident.current().into_iter().flat_map(move |session| {
+        session
+            .transcript
+            .blocks()
+            .iter()
+            .rev()
+            .filter_map(|block| match block {
+                crate::transcript::Block::Tool(call) => call.agent_card.as_deref(),
+                _ => None,
+            })
+            .chain(cards.cards_for_root(session.address(), resident))
+    })
+}
+
+/// Resolve one explicitly selected child without building, filtering and sorting
+/// the entire Tasks list. An active delegation still wins over an older result.
+pub(crate) fn task_card<'a>(
+    resident: &'a super::resident::Sessions,
+    cards: &'a super::agent_cards::Cards,
+    target: &SessionRef,
+) -> Option<&'a crate::transcript::agent_card::AgentCard> {
+    let mut completed = None;
+    for card in task_cards(resident, cards).filter(|card| &card.association.child == target) {
+        if card.association.completion.is_none() {
+            return Some(card);
+        }
+        completed.get_or_insert(card);
+    }
+    completed
+}
+
+/// Unique agent tasks, without parsing historical result messages or sorting
+/// the visible list. Animation needs only this live-state projection.
+fn agent_tasks(app: &App) -> impl Iterator<Item = &crate::transcript::agent_card::AgentCard> {
+    let (active, completed): (Vec<_>, Vec<_>) = task_cards(&app.resident, &app.agent_cards)
+        .partition(|card| card.association.completion.is_none());
+    let mut seen = std::collections::HashSet::new();
+    active
+        .into_iter()
+        .chain(completed)
+        .filter(move |card| seen.insert(card.key.child.session_id.as_str()))
+}
+
+pub(super) fn has_running_tasks(app: &App) -> bool {
+    agent_tasks(app).any(|card| AsyncTaskItem::Agent(card).is_running(app))
+}
+
+#[derive(Default)]
+pub(crate) struct TaskCounts {
+    pub needs_input: usize,
+    pub running: usize,
+    pub paused: usize,
+    pub idle: usize,
+    pub failed: usize,
+    pub closed: usize,
+}
+
+pub(crate) fn task_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> TaskCounts {
+    use minicore_host_protocol::{SessionStatus, TurnOutcome};
+    let mut counts = TaskCounts::default();
+    for item in items {
+        match item.effective_status(app) {
+            Some(SessionStatus::WaitingInput) => counts.needs_input += 1,
+            Some(SessionStatus::Running | SessionStatus::Compacting | SessionStatus::Blocked) => {
+                counts.running += 1
+            }
+            Some(SessionStatus::Paused) => counts.paused += 1,
+            Some(SessionStatus::Idle) => {
+                counts.idle += 1;
+                counts.failed +=
+                    usize::from(item.effective_last_outcome(app) == Some(TurnOutcome::Failed));
+            }
+            Some(SessionStatus::Closing | SessionStatus::Closed) | None => counts.closed += 1,
+        }
+    }
+    counts
+}
+
 /// All async tasks for the active conversation, aggregated per unique Child Session
 /// (never duplicating a member across multi-round continuations) and sorted by urgency
 /// (`waiting_input` → `running` → `paused` → `idle (failed)` → `idle` → `closed/released`).
@@ -776,34 +791,11 @@ pub fn async_tasks(app: &super::App) -> Vec<AsyncTaskItem<'_>> {
     let Some(session) = app.resident.current() else {
         return Vec::new();
     };
-    let root_addr = session.address();
-    let mut seen_sessions = std::collections::HashSet::new();
-    let mut items = Vec::new();
-    // 1. Collect cards from parent transcript (newest first) + root-scoped observers,
-    //    preferring an actively running delegation card for a given child Session if one exists.
-    let mut all_cards: Vec<&crate::transcript::agent_card::AgentCard> = session
-        .transcript
-        .blocks()
+    let mut items: Vec<_> = agent_tasks(app).map(AsyncTaskItem::Agent).collect();
+    let mut seen_sessions: std::collections::HashSet<_> = items
         .iter()
-        .rev()
-        .filter_map(|block| match block {
-            crate::transcript::Block::Tool(call) => call.agent_card.as_deref(),
-            _ => None,
-        })
+        .map(|item| item.session_id().to_owned())
         .collect();
-    all_cards.extend(app.agent_cards.cards_for_root(&root_addr, &app.resident));
-    // Prefer cards with an active delegation first, preserving newest-first order within each tier.
-    for active_pass in [true, false] {
-        for card in &all_cards {
-            let is_active = card.association.completion.is_none();
-            if is_active != active_pass {
-                continue;
-            }
-            if seen_sessions.insert(card.key.child.session_id.to_string()) {
-                items.push(AsyncTaskItem::Agent(card));
-            }
-        }
-    }
     for block in session.transcript.blocks().iter().rev() {
         if let crate::transcript::Block::User {
             kind: crate::transcript::UserKind::Delegated,
@@ -1129,53 +1121,61 @@ impl App {
         super::session::summary_status(info).is_active()
     }
 
+    pub(crate) fn picker_session_rows(&self, rows: &[SessionRef]) -> Vec<&SessionSummary> {
+        let catalog: HashMap<_, _> = self
+            .sessions()
+            .map(|info| ((&info.agent_id, &info.id), info))
+            .collect();
+        rows.iter()
+            .filter_map(|target| {
+                catalog
+                    .get(&(&target.agent_id, &target.session_id))
+                    .copied()
+            })
+            .collect()
+    }
+
     pub(crate) fn picker_sessions_scoped(
         &self,
         rows: &[SessionRef],
         scope: SessionScope,
         filter: &str,
     ) -> Vec<&SessionSummary> {
+        self.filter_picker_sessions(&self.picker_session_rows(rows), scope, filter)
+    }
+
+    pub(crate) fn filter_picker_sessions<'a>(
+        &self,
+        rows: &[&'a SessionSummary],
+        scope: SessionScope,
+        filter: &str,
+    ) -> Vec<&'a SessionSummary> {
         let workspace = self.workspace.to_string_lossy();
-        let catalog: HashMap<_, _> = self
-            .sessions()
-            .map(|info| ((&info.agent_id, &info.id), info))
-            .collect();
         matching_sessions(
-            rows.iter()
-                .filter_map(|target| {
-                    catalog
-                        .get(&(&target.agent_id, &target.session_id))
-                        .copied()
-                })
-                .filter(|info| match scope {
-                    SessionScope::All => true,
-                    SessionScope::Running => self.session_is_running(info),
-                    SessionScope::Workspace => info
-                        .workspace
-                        .as_ref()
-                        .is_some_and(|value| value.path == workspace),
-                }),
+            rows.iter().copied().filter(|info| match scope {
+                SessionScope::All => true,
+                SessionScope::Running => self.session_is_running(info),
+                SessionScope::Workspace => info
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|value| value.path == workspace),
+            }),
             filter,
         )
     }
 
-    /// Returns total, running, and current-workspace counts across `rows` and
-    /// whether multiple workspaces are represented (controlling the scope tabs).
     pub(crate) fn sessions_scope_counts(&self, rows: &[SessionRef]) -> SessionScopeCounts {
+        self.count_picker_sessions(&self.picker_session_rows(rows))
+    }
+
+    /// Count and filter one resolved catalog, rather than rebuilding the lookup
+    /// separately for the scope tabs and rows on every frame.
+    pub(crate) fn count_picker_sessions(&self, rows: &[&SessionSummary]) -> SessionScopeCounts {
         let workspace = self.workspace.to_string_lossy();
-        let catalog: HashMap<_, _> = self
-            .sessions()
-            .map(|info| ((&info.agent_id, &info.id), info))
-            .collect();
-        let mut total = 0usize;
         let mut running = 0usize;
         let mut same_workspace = 0usize;
         let mut other_ws = false;
-        for target in rows {
-            let Some(info) = catalog.get(&(&target.agent_id, &target.session_id)) else {
-                continue;
-            };
-            total += 1;
+        for info in rows {
             if self.session_is_running(info) {
                 running += 1;
             }
@@ -1190,7 +1190,7 @@ impl App {
             }
         }
         SessionScopeCounts {
-            total,
+            total: rows.len(),
             running,
             same_workspace,
             has_multi_workspace: other_ws && same_workspace > 0,
@@ -1708,8 +1708,14 @@ impl App {
                 .map(|model| (model.model.to_string(), sheets::model_details(model)))
                 .collect(),
             "reasoning" => self
-                .reasoning_levels()
-                .iter()
+                .inspected_session()
+                .and_then(|session| {
+                    self.models
+                        .iter()
+                        .find(|model| model.model == session.info.config.model)
+                })
+                .into_iter()
+                .flat_map(|model| &model.supported_reasoning)
                 .map(|level| {
                     (
                         sheets::reasoning_label(*level).to_owned(),

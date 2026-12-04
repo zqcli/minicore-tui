@@ -57,7 +57,7 @@ async fn settle(h: &mut Harness) {
                 break;
             }
             tokio::select! {
-                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
                 Some(call) = h.native.calls.recv() => {
                     call.text("Recorded completion");
                     call.finish();

@@ -130,7 +130,9 @@ async fn remote_off_cancels_pending_start_before_handoff_and_key_replacement() {
         loop {
             match h.messages.recv().await.unwrap() {
                 Msg::RemoteStarted(result) => break result,
-                message => h.app.on_msg(message),
+                message => {
+                    h.app.on_msg(message);
+                }
             }
         }
     })

@@ -233,7 +233,8 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
         | Overlay::Remote { .. }
         | Overlay::Diff(_)
         | Overlay::Tree(_)
-        | Overlay::Usage(_) => return None,
+        | Overlay::Usage(_)
+        | Overlay::Mermaid(_) => return None,
     })
 }
 
@@ -364,9 +365,19 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             Some(sheet)
         }
         Overlay::Files { selected, browser } => {
-            let rows: Vec<Row> = browser
-                .rows()
-                .into_iter()
+            let matching = browser.rows();
+            let total = matching.len();
+            let first = crate::app::picker::window(*selected, total, COMPLETION_ROWS).start;
+            // A directory is wider than a file label; keep this column stable
+            // while scrolling without allocating off-screen rows.
+            let kind_width = if browser.rows().next().is_some_and(|entry| !entry.is_file) {
+                6
+            } else {
+                4
+            };
+            let rows: Vec<Row> = matching
+                .skip(first)
+                .take(COMPLETION_ROWS)
                 .map(|entry| {
                     let (label, kind_label, kind_tone) = if entry.is_file {
                         (entry.name.clone(), "file", Tone::Faint)
@@ -379,7 +390,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             let status = if browser.pending.is_some() {
                 "Loading…".into()
             } else {
-                plural(rows.len() as u64, "item")
+                plural(total as u64, "item")
             };
             let dir_display = crate::app::workspace::display_path(&browser.directory);
             let mut footer = vec![
@@ -392,7 +403,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             footer.push(FooterItem::key("esc", "close"));
 
             let mut sheet = Sheet::new("Files", "")
-                .columns(vec![ColumnSpec::right(4, 8, 32, 3)])
+                .columns(vec![ColumnSpec::right(kind_width, kind_width, 32, 3)])
                 .max_rows(COMPLETION_ROWS)
                 .status(status)
                 .filter_bar(FilterBar::filter(&browser.filter, true))
@@ -405,7 +416,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 Some((error.as_str(), styles.failure()))
             } else if Path::new(&browser.filter).is_absolute() {
                 Some(("Enter to open this path", styles.dim()))
-            } else if rows.is_empty() && browser.pending.is_none() {
+            } else if total == 0 && browser.pending.is_none() {
                 Some((
                     "No matching entries · type an absolute path to jump",
                     styles.dim(),
@@ -421,8 +432,8 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             }
             Some(
                 sheet
-                    .rows(rows)
-                    .selected((!browser.rows().is_empty()).then_some(*selected)),
+                    .windowed_rows(rows, first, total)
+                    .selected((total > 0).then_some(*selected)),
             )
         }
         Overlay::Delegations {
@@ -543,13 +554,14 @@ fn sessions_sheet(
             ]);
     }
 
-    let counts = app.sessions_scope_counts(rows);
+    let catalog = app.picker_session_rows(rows);
+    let counts = app.count_picker_sessions(&catalog);
     let effective_scope = if !counts.has_multi_workspace && scope == SessionScope::Workspace {
         SessionScope::All
     } else {
         scope
     };
-    let shown = app.picker_sessions_scoped(rows, effective_scope, filter);
+    let shown = app.filter_picker_sessions(&catalog, effective_scope, filter);
     let workspace = app.workspace.to_string_lossy();
 
     let status = if shown.len() == counts.total && effective_scope == SessionScope::All {
@@ -1921,7 +1933,8 @@ fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
         // Collect enclosing ancestor continuation bars from parent upward.
         let mut stems = Vec::new();
         let mut anc = parent;
-        while let Some(gp) = parent_of[anc] {
+        while stems.len() < MAX_STEMS {
+            let Some(gp) = parent_of[anc] else { break };
             let has_more_siblings = last_child_of[gp].is_some_and(|last| last > anc);
             stems.push(has_more_siblings);
             anc = gp;
@@ -1929,11 +1942,10 @@ fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
         stems.reverse();
 
         let mut out = String::new();
-        let skipped = stems.len().saturating_sub(MAX_STEMS);
-        if skipped > 0 {
+        if parent_of[anc].is_some() {
             out.push_str("… ");
         }
-        for &bar in stems.iter().skip(skipped) {
+        for &bar in &stems {
             out.push_str(if bar { "│  " } else { "   " });
         }
         let is_last = last_child_of[parent] == Some(i);
@@ -2365,6 +2377,32 @@ mod tests {
         // Filtering out Root leaves Child A without a dangling connector.
         let filtered = vec![&child_a, &grandchild];
         assert_eq!(session_tree_prefixes(&filtered), ["", "└─ "]);
+    }
+
+    #[test]
+    fn session_tree_prefix_depth_is_bounded_without_losing_nearest_stems() {
+        let chain: Vec<_> = (0..1000)
+            .map(|index| {
+                let mut node = info();
+                node.id = format!("{index:020}").parse().unwrap();
+                if index > 0 {
+                    node.tree_parent = Some(minicore_host_protocol::SessionRef {
+                        agent_id: node.agent_id.clone(),
+                        session_id: format!("{:020}", index - 1).parse().unwrap(),
+                    });
+                }
+                node
+            })
+            .collect();
+        let prefixes = session_tree_prefixes(&chain.iter().collect::<Vec<_>>());
+        assert_eq!(prefixes[0], "");
+        assert_eq!(prefixes[1], "└─ ");
+        assert_eq!(prefixes[5], "            └─ ");
+        assert!(
+            prefixes[6..]
+                .iter()
+                .all(|prefix| prefix == "…             └─ ")
+        );
     }
 
     #[test]

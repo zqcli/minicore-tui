@@ -1048,7 +1048,7 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
     let working = Grouping::Head {
         turn: turn_id(),
         segment: 0,
-        summary: summary.clone(),
+        summary: Box::new(summary.clone()),
         open: false,
     };
     let working_rows = text(&render_with(
@@ -1069,7 +1069,7 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
     let worked = Grouping::Head {
         turn: turn_id(),
         segment: 0,
-        summary,
+        summary: Box::new(summary),
         open: false,
     };
     let worked_rows = text(&render_with(

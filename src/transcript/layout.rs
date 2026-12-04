@@ -274,16 +274,23 @@ impl<S> Layout<S> {
         while index > 0 && self.height(index - 1) == 0 {
             index -= 1;
         }
-        while index < self.cached.len() && self.prefix[index] < to {
+        let mut row = self.prefix.get(index).copied().unwrap_or(0);
+        while index < self.cached.len() && row < to {
             if !self.cached[index].fits(self.width, self.fold) {
                 let revision = self.cached[index].revision;
                 let grouped = self.cached[index].grouped;
                 self.cached[index] =
                     self.render_entry(index, &blocks[index], revision, grouped, render_block);
-                self.rebuild_prefix(index);
                 rendered = true;
             }
+            // Keep this window exact while settling; update the untouched suffix
+            // once, rather than walking it again for every changed block.
+            row = self.place_at(index, row);
+            self.prefix[index + 1] = row;
             index += 1;
+        }
+        if rendered {
+            self.rebuild_prefix(index);
         }
         self.stats.prepare_max = self.stats.prepare_max.max(started.elapsed());
         rendered
@@ -323,22 +330,27 @@ impl<S> Layout<S> {
             self.prefix.truncate(from + 1);
         }
         let mut row = *self.prefix.last().unwrap_or(&0);
-        for cached in &mut self.cached[from..] {
-            let body_height = cached.rows.len() - usize::from(cached.separated);
-            let separated = row > 0 && body_height > 0;
-            if separated != cached.separated {
-                if separated {
-                    cached.rows.chunks.insert(0, self.separator.clone());
-                    cached.rows.len += 1;
-                } else {
-                    cached.rows.chunks.remove(0);
-                    cached.rows.len -= 1;
-                }
-                cached.separated = separated;
-            }
-            row += cached.rows.len();
+        for index in from..self.cached.len() {
+            row = self.place_at(index, row);
             self.prefix.push(row);
         }
+    }
+
+    fn place_at(&mut self, index: usize, row: usize) -> usize {
+        let cached = &mut self.cached[index];
+        let body_height = cached.rows.len() - usize::from(cached.separated);
+        let separated = row > 0 && body_height > 0;
+        if separated != cached.separated {
+            if separated {
+                cached.rows.chunks.insert(0, self.separator.clone());
+                cached.rows.len += 1;
+            } else {
+                cached.rows.chunks.remove(0);
+                cached.rows.len -= 1;
+            }
+            cached.separated = separated;
+        }
+        row + cached.rows.len()
     }
 
     /// Total rendered height across all blocks.
@@ -439,6 +451,13 @@ impl<S> Layout<S> {
     pub fn doc_line(&self, doc_row: usize) -> Option<&Line<'static>> {
         let (block, offset) = self.line_at(doc_row)?;
         self.cached.get(block)?.rows.iter_from(offset).next()
+    }
+
+    pub fn block_lines(&self, block: usize) -> impl Iterator<Item = &Line<'static>> {
+        self.cached
+            .get(block)
+            .into_iter()
+            .flat_map(|cached| cached.rows.iter_from(usize::from(cached.separated)))
     }
 
     /// The text of the row the last frame drew at screen row `row`.
@@ -1056,6 +1075,26 @@ mod tests {
             window,
             ["row 0", "", "row 0", "", "row 0", "", "row 0", "", "row 0"]
         );
+    }
+
+    #[test]
+    fn settling_a_batch_matches_fresh_layout_when_zero_height_blocks_change() {
+        let blocks = (0..400).map(|_| user("body")).collect::<Vec<_>>();
+        let mut layout = Layout::<()>::default();
+        layout.prepare(&blocks, 0..400, ungrouped, 80, fold(), &mut |_, i, _| {
+            lines(i % 4)
+        });
+        let mut render = |_: &mut (), i, _: &Block| lines((i + 1) % 3);
+        layout.prepare(&blocks, 0..400, ungrouped, 40, fold(), &mut render);
+        while layout.settle(&blocks, 0, 1000, &mut render) {}
+        let mut fresh = Layout::<()>::default();
+        fresh.prepare(&blocks, 0..400, ungrouped, 40, fold(), &mut render);
+        assert_eq!(layout.prefix, fresh.prefix);
+        assert_eq!(layout.visible(0, 1000), fresh.visible(0, 1000));
+        for row in 0..layout.total_rows() {
+            let (block, offset) = layout.anchor(row);
+            assert_eq!(layout.anchor_row(block, offset), row);
+        }
     }
 
     #[test]

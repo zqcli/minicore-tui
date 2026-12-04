@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.15.4` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.6` · **Updated**: `2026-12-04`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)
@@ -57,6 +57,8 @@ first, then pin the pushed commit SHA in `Cargo.toml` (see [docs/development.md]
 
 ## Non-Negotiable Rules
 
+- For performance work and code slimming, follow the
+  [simplification and performance rules](docs/development.md#simplification-and-performance-rules).
 - Stable Rust only; `unsafe` is forbidden. Always use `--locked` and never commit
   local `[patch]` path overrides.
 - `ui::draw` performs zero Host calls or filesystem I/O; idle views have no

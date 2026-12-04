@@ -98,6 +98,14 @@ place and the title the name's.
 5. Markdown keeps one blank row between paragraphs, headings and lists.
    Tables have one rule under the header, and rules between body rows only
    when a row wraps.
+6. A closed, top-level Mermaid fence in an assistant answer can show a
+   Unicode preview for flowcharts and sequence diagrams. Click its underlined
+   title to open the standard full-screen viewer, even when the diagram does
+   not fit in the transcript. The viewer keeps whole geometry rows, scrolls
+   with arrow keys and a draggable bottom track, and can show or copy source.
+   Escape returns to the chat. Transcript drag-to-copy stays unchanged.
+   Open fences, overly large input and unsupported families remain source.
+   Existing `/copy` and `/export` retain the original Markdown.
 
 ## Screen layers
 
@@ -400,7 +408,8 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 | `card_bg` | Expanded card surface (success uses the same surface) |
 | `card_failure_bg` | Failed expanded card surface |
 | `thinking_rail`, `notice_rail`, `status_rail`, `card_rail` | One neutral grey |
-| `heading`, `inline_code` | Markdown headings and inline code (accent family) |
+| `heading` | Primary Markdown heading and card headings (blue) |
+| `inline_code` | Inline Markdown code (Mocha mauve in dark mode; accent blue in light mode) |
 | `code_block` | Code block text (muted) |
 | `selection_bg`, `selection_fg` | Mouse selection and the selected sheet row |
 
@@ -590,7 +599,7 @@ confirms; Enter, `n` and Esc cancel.
    `views::page::render`, `views::split::layout_panes`) and reuse `ui::chrome`
    helpers (`draw_rule`, `draw_scrollbar`, `render_tabs`, `prompt_line`,
    `draw_filter_header`, `paint_highlight_band`, `section_header`, `key_hints`,
-   `kv_lines`, `render_scrollable_lines`) instead of hand-rolling custom chrome? If a new shared pattern is needed, promote it
+   `kv_lines`, `render_scrollable_lines_selected`) instead of hand-rolling custom chrome? If a new shared pattern is needed, promote it
    into `ui::chrome` or `ui::panel` so all peer views stay identical.
 2. Does it sit on the grid: glyphs and rails in column 0, text in column 2,
    and a group's steps one level in?

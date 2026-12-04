@@ -4,7 +4,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::commands::{self, Executed};
-use crate::app::composer::Composer;
 use crate::app::{Action, App, NoticeLevel, Panel, Scroll};
 use crate::transcript::Block;
 use minicore_host_protocol::ReasoningPreference;
@@ -71,27 +70,8 @@ impl App {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let code = super::ascii_key(key.code);
         // With no draft, Shift+Home and Shift+End keep scrolling like Home and End.
-        if shift && !self.composer.is_empty() {
-            let word = ctrl || alt;
-            let motion: Option<fn(&mut Composer)> = match key.code {
-                KeyCode::Left if word => Some(Composer::move_word_left),
-                KeyCode::Left => Some(Composer::move_left),
-                KeyCode::Right if word => Some(Composer::move_word_right),
-                KeyCode::Right => Some(Composer::move_right),
-                KeyCode::Home => Some(Composer::move_home),
-                KeyCode::End => Some(Composer::move_end),
-                KeyCode::Up if !word => Some(|c| {
-                    c.move_up();
-                }),
-                KeyCode::Down if !word => Some(|c| {
-                    c.move_down();
-                }),
-                _ => None,
-            };
-            if let Some(motion) = motion {
-                self.composer.extend_selection(motion);
-                return None;
-            }
+        if !self.composer.is_empty() && super::select_text(&mut self.composer, key) {
+            return None;
         }
         if !matches!(code, KeyCode::Char('c') if ctrl) {
             self.quit_armed = None;
@@ -167,39 +147,12 @@ impl App {
                 return Some(Action::CycleModel { forward: !shift });
             }
             KeyCode::Char('f') if ctrl => self.open_panel(Panel::Find),
-            KeyCode::Char('a') if ctrl => self.composer.move_home(),
-            KeyCode::Char('e') if ctrl => self.composer.move_end(),
-            KeyCode::Char('u') if ctrl => self.composer.delete_to_line_start(),
-            KeyCode::Char('k') if ctrl => self.composer.delete_to_line_end(),
-            // Many terminals send Ctrl+Backspace as ^H.
-            KeyCode::Char('w' | 'h') if ctrl => self.composer.delete_word_left(),
-            KeyCode::Char('z') if ctrl => {
-                self.composer.undo();
-            }
-            KeyCode::Char('y') if ctrl => {
-                self.composer.redo();
-            }
             KeyCode::BackTab => return self.next_reasoning().map(Action::SetReasoning),
             // Mid-word `@` is text, as in an address.
             KeyCode::Char('@') if self.word_start() == self.composer.cursor() => {
                 self.composer.type_char('@');
                 self.open_panel(Panel::Files);
             }
-            KeyCode::Char('d') if alt => self.composer.delete_word_right(),
-            KeyCode::Char(_) if ctrl => {}
-            KeyCode::Char(_) => {
-                if let KeyCode::Char(character) = key.code {
-                    self.composer.type_char(character);
-                }
-            }
-            KeyCode::Backspace if ctrl || alt => self.composer.delete_word_left(),
-            KeyCode::Backspace => self.composer.backspace(),
-            KeyCode::Delete if alt => self.composer.delete_word_right(),
-            KeyCode::Delete => self.composer.delete(),
-            KeyCode::Left if ctrl || alt => self.composer.move_word_left(),
-            KeyCode::Right if ctrl || alt => self.composer.move_word_right(),
-            KeyCode::Left => self.composer.move_left(),
-            KeyCode::Right => self.composer.move_right(),
             // Arrows move inside a multi-line draft and only browse history at
             // its first and last line.
             KeyCode::Up if alt => return Some(Action::RecallQueued),
@@ -232,7 +185,7 @@ impl App {
             KeyCode::PageUp => self.scroll_by(-self.page_rows()),
             KeyCode::PageDown => self.scroll_by(self.page_rows()),
             KeyCode::F(1) => self.open_panel(Panel::Help),
-            _ => {}
+            _ => super::edit_text(&mut self.composer, key),
         }
         None
     }

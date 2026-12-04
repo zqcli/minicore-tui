@@ -3,6 +3,7 @@
 //! smoothly and copies the complete multi-screen range on release.
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::layout::Rect;
@@ -125,7 +126,7 @@ pub struct ViewSurface {
     pub area: Rect,
     pub scroll: usize,
     pub total_rows: usize,
-    pub lines: Vec<String>,
+    pub lines: Arc<[String]>,
 }
 
 /// The logical text of `drag` across rows `[from.row..=to.row]`, joined with

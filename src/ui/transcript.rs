@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -34,10 +35,14 @@ pub struct RenderState {
     pub header_rows: usize,
 }
 
+type ReasoningChunk = (Arc<[Line<'static>]>, Arc<[Line<'static>]>);
+
 struct Stream {
     width: u16,
     text: StreamRenderer,
     reasoning: StreamRenderer,
+    /// Decorations of immutable reasoning chunks; the changed tail alone is rebuilt.
+    thinking: Vec<ReasoningChunk>,
 }
 
 impl Stream {
@@ -45,8 +50,11 @@ impl Stream {
         let inner = blocks::text_width(width as usize);
         Self {
             width,
-            text: StreamRenderer::new(inner, styles.text()).inset(blocks::INSET + inset),
+            text: StreamRenderer::new(inner, styles.text())
+                .inset(blocks::INSET + inset)
+                .previews(),
             reasoning: StreamRenderer::new(inner, blocks::thinking_style(styles)),
+            thinking: Vec::new(),
         }
     }
 }
@@ -104,35 +112,56 @@ impl RenderState {
             *stream = Stream::new(inner, inset, styles);
         }
         stream.text.reset(text);
-        stream.reasoning.reset(&blocks::reasoning_source(reasoning));
-        let thinking: Vec<&Line<'static>> = stream
-            .reasoning
-            .rows(&styles)
-            .iter()
-            .flat_map(|chunk| chunk.iter())
-            .collect();
-        let mut head = blocks::thinking_rows(
-            &thinking,
-            expanded.unwrap_or(fold.expanded),
-            fold.show_reasoning,
-            styles,
-            inner as usize,
-        );
-        let reply = stream.text.rows(&styles);
-        if !head.is_empty() && !reply.is_empty() {
-            head.push(Line::default());
+        let indented = |line| {
+            if inset == 0 {
+                line
+            } else {
+                super::rails::indent(line, inset)
+            }
+        };
+        let mut rows = Rows::default();
+        if fold.show_reasoning {
+            stream.reasoning.reset(&blocks::reasoning_source(reasoning));
+            let thinking = stream.reasoning.rows(&styles);
+            if expanded.unwrap_or(fold.expanded) {
+                let kept = stream
+                    .thinking
+                    .iter()
+                    .zip(thinking)
+                    .take_while(|((source, _), next)| Arc::ptr_eq(source, next))
+                    .count();
+                stream.thinking.truncate(kept);
+                stream.thinking.extend(thinking[kept..].iter().map(|chunk| {
+                    let decorated = chunk
+                        .iter()
+                        .map(|line| indented(blocks::thinking_line(line, styles, inner as usize)))
+                        .collect();
+                    (chunk.clone(), decorated)
+                }));
+                for (_, chunk) in &stream.thinking {
+                    rows.push(chunk.clone());
+                }
+            } else {
+                let head = blocks::thinking_rows(
+                    thinking.iter().flat_map(|chunk| chunk.iter()),
+                    thinking.iter().map(|chunk| chunk.len()).sum(),
+                    false,
+                    styles,
+                    inner as usize,
+                );
+                rows = head.into_iter().map(indented).collect::<Vec<_>>().into();
+            }
+        } else {
+            rows = blocks::hidden_thinking(reasoning, styles, inner as usize)
+                .into_iter()
+                .map(indented)
+                .collect::<Vec<_>>()
+                .into();
         }
-        let mut rows = Rows::from(
-            head.into_iter()
-                .map(|line| {
-                    if inset == 0 {
-                        line
-                    } else {
-                        super::rails::indent(line, inset)
-                    }
-                })
-                .collect::<Vec<_>>(),
-        );
+        let reply = stream.text.rows(&styles);
+        if rows.iter_from(0).next().is_some() && !reply.is_empty() {
+            rows.push(vec![indented(Line::default())].into());
+        }
         for chunk in reply {
             rows.push(chunk.clone());
         }
@@ -963,10 +992,15 @@ mod tests {
                 state.prepare((width, styles), transcript.blocks());
                 // The first delta can turn an ungrouped response into a member.
                 state.render(block, &Grouping::None, (width, Fold::default(), styles));
-                let mut prefix = None;
-                for (expanded, show_reasoning) in
-                    [(true, true), (false, true), (false, false), (true, false)]
-                {
+                let (mut reply_prefix, mut reasoning_prefix) = (None, None);
+                for (expanded, show_reasoning) in [
+                    (true, false),
+                    (true, true),
+                    (false, true),
+                    (false, false),
+                    (true, false),
+                    (true, true),
+                ] {
                     let fold = Fold {
                         expanded,
                         groups_expanded: expanded,
@@ -979,26 +1013,74 @@ mod tests {
                         expected.iter().collect::<Vec<_>>(),
                         "shape {shape}, width {width}, fold {fold:?}"
                     );
-                    if let Some(stream) = state.streams.get_mut(&request) {
-                        let current = (
-                            stream.text.rows(&styles)[0].clone(),
-                            stream.reasoning.rows(&styles)[0].clone(),
-                        );
-                        if let Some((reply, reasoning)) = &prefix {
-                            assert!(Arc::ptr_eq(reply, &current.0));
-                            assert!(Arc::ptr_eq(reasoning, &current.1));
-                        }
-                        prefix = Some(current);
+                    let stream = state.streams.get_mut(&request).expect("seeded stream");
+                    let reply = &stream.text.rows(&styles)[0];
+                    assert!(Arc::ptr_eq(
+                        reply_prefix.get_or_insert_with(|| reply.clone()),
+                        reply
+                    ));
+                    let reasoning = stream.reasoning.rows(&styles).first();
+                    if let Some(prefix) = &reasoning_prefix {
+                        assert!(reasoning.is_some_and(|chunk| Arc::ptr_eq(prefix, chunk)));
+                    } else if show_reasoning && (shape == 0 || expanded && width >= 24) {
+                        reasoning_prefix =
+                            Some(reasoning.expect("visible streamed reasoning").clone());
+                    } else {
+                        // Hidden reasoning and the narrow grouped fallback do
+                        // not warm a stream's reasoning cache.
+                        assert!(reasoning.is_none());
                     }
-                }
-                if width >= 24 {
-                    assert!(
-                        prefix.is_some(),
-                        "grouped assistants must use the stream cache"
-                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn hidden_reasoning_skips_layout_and_expanded_chunks_survive_tail_updates() {
+        let key = RequestKey::response("00000000000000000001".parse().unwrap(), 0);
+        let mut block = Block::Assistant {
+            key: key.clone(),
+            reasoning: "# Plan\n\nStable **reasoning**.\n\nNext step.".into(),
+            text: String::new(),
+            streaming: true,
+            partial: false,
+            expanded: None,
+        };
+        let styles = Styles::of(crate::ui::theme::Palette::dark());
+        let mut state = RenderState::default();
+        let mut fold = Fold {
+            expanded: true,
+            groups_expanded: true,
+            show_reasoning: false,
+        };
+        let hidden = state.render(&block, &Grouping::None, (60, fold, styles));
+        assert!(
+            hidden
+                .iter_from(0)
+                .any(|line| line.to_string().contains("Thinking..."))
+        );
+        assert!(
+            state
+                .streams
+                .get_mut(&key)
+                .unwrap()
+                .reasoning
+                .rows(&styles)
+                .is_empty()
+        );
+        fold.show_reasoning = true;
+        state.render(&block, &Grouping::None, (60, fold, styles));
+        let first = state.streams[&key].thinking[0].1.clone();
+        if let Block::Assistant { reasoning, .. } = &mut block {
+            reasoning.push_str(" More details.");
+        }
+        let actual = state.render(&block, &Grouping::None, (60, fold, styles));
+        assert!(Arc::ptr_eq(&first, &state.streams[&key].thinking[0].1));
+        let expected = blocks::render(&block, styles, 60, fold);
+        assert_eq!(
+            actual.iter_from(0).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
     }
 
     #[test]

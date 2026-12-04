@@ -25,23 +25,29 @@ pub(crate) struct Cards {
 }
 
 impl Cards {
-    /// Root-scoped cards keep their identity when attached to a resident parent.
+    /// Root-scoped cards outside the current transcript, including cards attached
+    /// to a resident child. The caller already reads current-transcript cards.
     pub(crate) fn cards_for_root<'a>(
         &'a self,
-        root: &SessionRef,
+        root: SessionRef,
         resident: &'a Sessions,
-    ) -> Vec<&'a AgentCard> {
+    ) -> impl Iterator<Item = &'a AgentCard> + 'a {
         self.observers
             .values()
-            .filter_map(|observer| agent_card(resident, observer))
-            .filter(|card| {
+            .filter(move |observer| {
+                observer
+                    .location
+                    .as_ref()
+                    .is_none_or(|(epoch, _)| !resident.is_current(*epoch))
+            })
+            .filter_map(move |observer| agent_card(resident, observer))
+            .filter(move |card| {
                 card.association
                     .root
                     .as_ref()
                     .unwrap_or(&card.association.parent)
-                    == root
+                    == &root
             })
-            .collect()
     }
 }
 
@@ -442,7 +448,7 @@ impl App {
         }
     }
 
-    fn agent_key(&self, source: &TurnIdentity) -> Option<DelegationKey> {
+    pub(super) fn agent_key(&self, source: &TurnIdentity) -> Option<DelegationKey> {
         self.agent_cards
             .observers
             .iter()

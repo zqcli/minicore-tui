@@ -13,6 +13,7 @@ pub mod inbox;
 pub mod keys;
 mod live;
 mod local_files;
+pub mod mermaid;
 mod mouse;
 mod notify;
 mod ops;
@@ -38,7 +39,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use minicore_host_core::{
-    AgentSummary, ModelDescription, ObservationEvent, SessionSnapshot, StateEvent,
+    ActivityEvent, AgentSummary, ModelDescription, ObservationEvent, SessionSnapshot, StateEvent,
 };
 use minicore_host_protocol::*;
 use minicore_host_transport::HostClient;
@@ -52,7 +53,7 @@ use crate::ui::views;
 
 pub use actions::{Action, Answer};
 pub use overlay::{Overlay, Panel, TaskFocus};
-pub use session::{LiveStatus, LiveTurn, PendingInteraction, Session, UsageHistory};
+pub use session::{LiveStatus, LiveTurn, PendingInteraction, Session};
 pub use tasks::{MESSAGE_CAPACITY, SessionOp, Tx, bootstrap};
 
 /// State for the `Ctrl+B` Async Tasks Inspector: its own transcript layout cache,
@@ -154,13 +155,17 @@ pub enum Msg {
     RemoteStarted(Result<Box<crate::host::RemoteServer>, String>),
     RemoteStatus(minicore_host_core::NetworkStatus),
     RemoteFailed(String),
-    UsageRollup {
-        generation: u64,
-        target: SessionRef,
-        last_activity: Timestamp,
-        rollup: Box<crate::usage::SessionRollup>,
-        progress: Option<(usize, usize)>,
-    },
+    UsagePage(
+        u64,
+        minicore_host_protocol::SessionIdentity,
+        Vec<minicore_host_core::HistoryRecordData>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    UsageHistoryDone(
+        u64,
+        SessionRef,
+        Option<Box<minicore_host_core::UsageQueryResult>>,
+    ),
     UsageOverallLoaded {
         generation: u64,
         result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
@@ -175,11 +180,6 @@ pub enum Msg {
         target: SessionRef,
         info: Option<Box<minicore_host_core::SessionInfo>>,
         context: Option<Box<minicore_host_core::SessionContextSnapshot>>,
-        rollup: Option<Box<crate::usage::SessionRollup>>,
-        host_fallback: Option<Box<minicore_host_core::UsageQueryResult>>,
-    },
-    UsageScanDone {
-        generation: u64,
     },
     InboxInputs(SessionRef, Result<InputList, String>),
     InboxRemoved {
@@ -440,7 +440,21 @@ impl App {
             remote_start: actions::RemoteStartup::Idle,
         }
     }
-    pub fn on_msg(&mut self, msg: Msg) {
+    /// Applies a message and reports whether a frame may have changed.
+    pub fn on_msg(&mut self, msg: Msg) -> bool {
+        // The Host-wide subscription observes child cards. Ordinary output for
+        // every other Session is handled by its own subscription, if resident.
+        if let Msg::HostObserved(event) = &msg
+            && matches!(
+                event.as_ref(),
+                ObservationEvent::Activity(
+                    ActivityEvent::ModelOutput { .. } | ActivityEvent::ToolOutput { .. }
+                )
+            )
+            && control::event_turn(event).is_some_and(|source| self.agent_key(source).is_none())
+        {
+            return false;
+        }
         match msg {
             Msg::LocalPushed(id, result) => self.on_local_pushed(id, result),
             Msg::Failed(reason) => self.fatal = Some(Fatal { reason }),
@@ -466,7 +480,9 @@ impl App {
                 if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
                     self.refresh_session_info_for(epoch);
                 }
-                self.with_notice_for(&target, |app| app.on_msg(Msg::RefreshCatalogs(result)));
+                self.with_notice_for(&target, |app| {
+                    app.on_msg(Msg::RefreshCatalogs(result));
+                });
             }
             Msg::RefreshCatalogs(result) => {
                 if let Err(error) = result {
@@ -485,7 +501,7 @@ impl App {
             Msg::AgentCardRead(key, read) => self.agent_card_read(key, *read),
             Msg::Opened(generation, target, result) => {
                 if self.opening_target.as_ref() != Some(&(generation, target.clone())) {
-                    return;
+                    return false;
                 }
                 self.opening_target = None;
                 self.loading_session = false;
@@ -508,7 +524,7 @@ impl App {
                                 .evict_idle_except(self.task_inspector.target.as_ref(), 8);
                         }
                         if self.task_inspector.target.as_ref() == Some(&target) {
-                            self.load_inspector_usage(&target);
+                            self.load_usage_history(target.clone());
                             self.task_inspector.layout.clear();
                         }
                     }
@@ -667,13 +683,14 @@ impl App {
                 }
             }
             Msg::RemoteFailed(error) => self.on_remote_failed(error),
-            Msg::UsageRollup {
-                generation,
-                target,
-                last_activity,
-                rollup,
-                progress,
-            } => self.on_usage_rollup(generation, target, last_activity, *rollup, progress),
+            Msg::UsagePage(read, source, records, consumed) => {
+                self.on_usage_page(read, source, &records);
+                drop(records);
+                let _ = consumed.send(());
+            }
+            Msg::UsageHistoryDone(read, target, fallback) => {
+                self.on_usage_history_done(read, target, fallback.map(|r| *r))
+            }
             Msg::UsageOverallLoaded { generation, result } => {
                 self.on_usage_overall_loaded(generation, result)
             }
@@ -687,21 +704,17 @@ impl App {
                 target,
                 info,
                 context,
-                rollup,
-                host_fallback,
             } => self.on_usage_subagent_loaded(
                 generation,
                 target,
                 info.map(|v| *v),
                 context.map(|v| *v),
-                rollup.map(|v| *v),
-                host_fallback.map(|v| *v),
             ),
-            Msg::UsageScanDone { generation } => self.on_usage_scan_done(generation),
         }
         self.retire_removed_sessions();
         self.retire_agent_observers();
         self.resolve_agent_location();
+        true
     }
     fn install_catalogs(&mut self, ready: Ready) {
         if let Some(models) = ready.models {
@@ -770,9 +783,7 @@ impl App {
         self.status_label().is_some()
             || (matches!(self.overlay, Overlay::Delegations { .. })
                 && self.inspected_session().is_some_and(Session::is_busy))
-            || overlay::async_tasks(self)
-                .iter()
-                .any(|item| item.is_running(self))
+            || overlay::has_running_tasks(self)
     }
     pub fn next_expiry(&self) -> Option<tokio::time::Instant> {
         self.notices
@@ -977,16 +988,18 @@ impl App {
         else {
             return None;
         };
+        if let Some(target) = &self.task_inspector.target {
+            let unavailable = overlay::task_card(&self.resident, &self.agent_cards, target)
+                .is_none_or(|card| {
+                    card.history_unavailable
+                        || !overlay::AsyncTaskItem::Agent(card).matches_filter(filter, self)
+                });
+            return Some((target.clone(), unavailable));
+        }
         let all = overlay::async_tasks(self);
         let matched = overlay::matching_async_tasks(self, &all, filter);
         self.inspector_index(&matched, *selected)
             .and_then(|idx| matched[idx].open_target())
-            .or_else(|| {
-                self.task_inspector
-                    .target
-                    .clone()
-                    .map(|target| (target, true))
-            })
     }
 
     /// Whether the currently selected `Ctrl+B` task can receive direct messages.
@@ -1074,7 +1087,7 @@ impl App {
             return;
         }
         if self.resident.find(&target).is_some() {
-            self.load_inspector_usage(&target);
+            self.load_usage_history(target.clone());
             return;
         }
         if self.task_inspector.loading.as_ref() == Some(&target) {
@@ -1425,10 +1438,7 @@ impl App {
                     match commands::resolve_model(&self.models, arg) {
                         Ok(model) => self.update_session_for(
                             epoch,
-                            SessionConfigPatch {
-                                model: Some(model.model.clone()),
-                                ..Default::default()
-                            },
+                            self.model_patch(Some(config.model.as_str()), model.model.clone()),
                         ),
                         Err(error) => self.notice(NoticeLevel::Error, error),
                     }

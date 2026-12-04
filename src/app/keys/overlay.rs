@@ -98,6 +98,10 @@ impl App {
     }
 
     pub(super) fn on_overlay_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if matches!(self.overlay, Overlay::Mermaid(_)) {
+            self.on_mermaid_key(super::ascii_key(key.code));
+            return None;
+        }
         if matches!(self.overlay, Overlay::Tree(_)) {
             self.on_tree_key(key);
             return None;
@@ -469,7 +473,7 @@ impl App {
             Overlay::Find { .. } => self.find_step(delta > 0),
             Overlay::Unconfirmed { .. } => self.move_local_input(delta),
             Overlay::Tree(tree) => tree.move_by(delta),
-            Overlay::Confirm { .. } | Overlay::Usage(_) | Overlay::None => {}
+            Overlay::Confirm { .. } | Overlay::Usage(_) | Overlay::Mermaid(_) | Overlay::None => {}
         }
     }
 
@@ -1300,6 +1304,7 @@ impl App {
             | Overlay::Remote { .. }
             | Overlay::Diff(_)
             | Overlay::Usage(_)
+            | Overlay::Mermaid(_)
             | Overlay::Inbox { .. }
             | Overlay::None => None,
         }

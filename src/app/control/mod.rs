@@ -40,6 +40,14 @@ impl App {
                 self.register_delegation(association);
             }
         }
+        // Output bytes change the body, not parent/child associations. Linking
+        // every delta scans all historical agent calls for no structural change.
+        let relink = !matches!(
+            &event,
+            ObservationEvent::Activity(
+                ActivityEvent::ModelOutput { .. } | ActivityEvent::ToolOutput { .. }
+            )
+        );
         self.observe_output(epoch, &event);
         match event {
             ObservationEvent::State(StateEvent::Host { .. }) => {}
@@ -179,7 +187,9 @@ impl App {
         if let Some(session) = self.resident.get_mut(epoch)
             && let Some(turn) = session.live.as_ref().map(|live| live.turn_id.clone())
         {
-            session.transcript.link_delegations();
+            if relink {
+                session.transcript.link_delegations();
+            }
             session.transcript.regroup(&turn);
         }
     }

@@ -1,6 +1,7 @@
 //! Draws the composer: the rail, the draft with its paste chips and the cursor.
 //! The editing model lives in [`crate::app::composer`].
 
+use std::cell::Ref;
 use std::ops::Range;
 
 use ratatui::text::{Line, Span};
@@ -29,8 +30,6 @@ pub enum Editor {
     LiveBusy,
     /// Session queue is paused; enter resumes or sends a draft.
     LivePaused,
-    /// A full-screen view owns the keys.
-    View,
     /// The `Ctrl+B` child message composer when the task list or detail has focus.
     TaskInactive,
     /// The current session is closed and takes no input.
@@ -39,19 +38,19 @@ pub enum Editor {
 
 impl Editor {
     /// Shown faint in place of an empty draft.
-    fn placeholder(self) -> Option<&'static str> {
+    fn placeholder(self) -> &'static str {
         match self {
-            Self::Live => Some("Message… · / commands · @ files"),
-            Self::LiveBusy => Some("Steer… · alt+enter follow-up"),
-            Self::LivePaused => Some("Session paused · /continue resumes or type to queue"),
-            Self::View => Some("view open · esc back"),
-            Self::TaskInactive => Some("enter or click here to message this agent…"),
-            Self::Closed => Some("session closed · /new starts a new one"),
+            Self::Live => "Message… · / commands · @ files",
+            Self::LiveBusy => "Steer… · alt+enter follow-up",
+            Self::LivePaused => "Session paused · /continue resumes or type to queue",
+            Self::TaskInactive => "enter or click here to message this agent…",
+            Self::Closed => "session closed · /new starts a new one",
         }
     }
 }
 
 /// The sanitized draft and its editing stops, of which a paste chip has only two.
+#[derive(Default)]
 struct Shown {
     text: String,
     chips: Vec<Range<usize>>,
@@ -101,11 +100,8 @@ impl Shown {
     }
 
     fn display(&self, raw: usize) -> usize {
-        self.stops
-            .iter()
-            .rev()
-            .find(|(_, at)| *at <= raw)
-            .map_or(0, |(at, _)| *at)
+        let index = self.stops.partition_point(|(_, at)| *at <= raw);
+        self.stops[index.saturating_sub(1)].0
     }
 
     fn raw(&self, display: usize) -> usize {
@@ -118,14 +114,22 @@ impl Shown {
     }
 }
 
-struct Geometry {
+/// Text/width layout shared by painting and pointer hit-testing. Cursor and
+/// selection remain live and never invalidate the immutable rows.
+#[derive(Default)]
+pub(crate) struct Layout {
+    key: Option<(u64, u16)>,
     shown: Shown,
     rows: Vec<Range<usize>>,
+    limit: usize,
+}
+
+struct Geometry<'a> {
+    layout: Ref<'a, Layout>,
     cursor: (usize, usize),
     target: usize,
     top: usize,
     blank: usize,
-    limit: usize,
 }
 
 fn visible_end(text: &str, range: &Range<usize>, limit: usize) -> usize {
@@ -139,39 +143,53 @@ fn visible_end(text: &str, range: &Range<usize>, limit: usize) -> usize {
     range.end
 }
 
-fn geometry(composer: &Composer, width: u16, max_rows: usize) -> Geometry {
-    // Column 0 is the rail `▎`, column 1 is left padding, and the last column
-    // is right padding so editor text aligns with the global 2-column grid.
-    let limit = usize::from(width).max(4) - 3;
-    let shown = Shown::new(composer);
-    let caret = shown.display(composer.cursor());
-    let mut shape = shown.text.clone().into_bytes();
-    for chip in &shown.chips {
-        for byte in &mut shape[chip.clone()] {
-            if *byte == b' ' {
-                *byte = b'_';
+fn layout(composer: &Composer, width: u16) -> Ref<'_, Layout> {
+    let key = (composer.version(), width);
+    if composer.layout.borrow().key != Some(key) {
+        // Column 0 is the rail, column 1 left padding, and one right pad.
+        let limit = usize::from(width).max(4) - 3;
+        let shown = Shown::new(composer);
+        let mut shape = shown.text.clone().into_bytes();
+        for chip in &shown.chips {
+            for byte in &mut shape[chip.clone()] {
+                if *byte == b' ' {
+                    *byte = b'_';
+                }
             }
         }
-    }
-    let shape = String::from_utf8(shape).expect("only ASCII spaces were replaced");
-    let mut rows = Vec::new();
-    let mut cursor = (0, 0);
-    let mut offset = 0;
-    for line in shape.split('\n') {
-        let ranges = wrap::breaks(line, limit);
-        let end = offset + line.len();
-        if (offset..=end).contains(&caret) {
-            let at = caret - offset;
-            let index = ranges.iter().rposition(|r| r.start <= at).unwrap_or(0);
-            let from = offset + ranges[index].start.min(at);
-            cursor = (
-                rows.len() + index,
-                wrap::width(&shown.text[from..caret]).min(limit),
+        let shape = String::from_utf8(shape).expect("only ASCII spaces were replaced");
+        let mut rows = Vec::new();
+        let mut offset = 0;
+        for line in shape.split('\n') {
+            rows.extend(
+                wrap::breaks(line, limit)
+                    .into_iter()
+                    .map(|r| offset + r.start..offset + r.end),
             );
+            offset += line.len() + 1;
         }
-        rows.extend(ranges.into_iter().map(|r| offset + r.start..offset + r.end));
-        offset = end + 1;
+        *composer.layout.borrow_mut() = Layout {
+            key: Some(key),
+            shown,
+            rows,
+            limit,
+        };
     }
+    composer.layout.borrow()
+}
+
+fn geometry(composer: &Composer, width: u16, max_rows: usize) -> Geometry<'_> {
+    let layout = layout(composer, width);
+    let caret = layout.shown.display(composer.cursor());
+    let index = layout
+        .rows
+        .partition_point(|r| r.start <= caret)
+        .saturating_sub(1);
+    let cursor = (
+        index,
+        wrap::width(&layout.shown.text[layout.rows[index].start..caret]).min(layout.limit),
+    );
+    let rows = &layout.rows;
     let target = rows.len().clamp(MIN_ROWS, max_rows.max(MIN_ROWS));
     let top = if rows.len() > target {
         composer
@@ -185,13 +203,11 @@ fn geometry(composer: &Composer, width: u16, max_rows: usize) -> Geometry {
     };
     let blank = target.saturating_sub(rows.len()) / 2;
     Geometry {
-        shown,
-        rows,
+        layout,
         cursor,
         target,
         top,
         blank,
-        limit,
     }
 }
 
@@ -205,11 +221,12 @@ pub fn hit_test_row(
     column: u16,
 ) -> usize {
     let g = geometry(composer, width, max_rows);
-    let index =
-        (g.top as isize + row - g.blank as isize).clamp(0, g.rows.len() as isize - 1) as usize;
-    let range = &g.rows[index];
-    let text = &g.shown.text[range.start..visible_end(&g.shown.text, range, g.limit)];
-    let column = usize::from(column.saturating_sub(2)).min(g.limit);
+    let index = (g.top as isize + row - g.blank as isize).clamp(0, g.layout.rows.len() as isize - 1)
+        as usize;
+    let range = &g.layout.rows[index];
+    let text =
+        &g.layout.shown.text[range.start..visible_end(&g.layout.shown.text, range, g.layout.limit)];
+    let column = usize::from(column.saturating_sub(2)).min(g.layout.limit);
     let mut used = 0;
     let mut display = range.start + text.len();
     for (at, grapheme) in text.grapheme_indices(true) {
@@ -220,7 +237,7 @@ pub fn hit_test_row(
         }
         used += cells;
     }
-    g.shown.raw(display)
+    g.layout.shown.raw(display)
 }
 
 /// The editor rows and caret (row, column), including padding and scrolling.
@@ -235,17 +252,19 @@ pub fn render(
     composer.view_top.set(g.top);
     let selection = composer
         .selection()
-        .map(|r| g.shown.display(r.start)..g.shown.display(r.end));
+        .map(|r| g.layout.shown.display(r.start)..g.layout.shown.display(r.end));
     let mut body: Vec<Vec<Span<'static>>> = g
+        .layout
         .rows
         .iter()
         .skip(g.top)
         .take(g.target)
         .map(|range| {
-            let text = &g.shown.text[range.start..visible_end(&g.shown.text, range, g.limit)];
+            let text = &g.layout.shown.text
+                [range.start..visible_end(&g.layout.shown.text, range, g.layout.limit)];
             let end = range.start + text.len();
             let mut boundaries = vec![range.start, end];
-            for chip in &g.shown.chips {
+            for chip in &g.layout.shown.chips {
                 boundaries.extend([
                     chip.start.clamp(range.start, end),
                     chip.end.clamp(range.start, end),
@@ -264,7 +283,7 @@ pub fn render(
                 .map(|pair| {
                     let from = pair[0];
                     let to = pair[1];
-                    let mut style = if g.shown.chips.iter().any(|r| r.contains(&from)) {
+                    let mut style = if g.layout.shown.chips.iter().any(|r| r.contains(&from)) {
                         styles.paste_chip()
                     } else {
                         styles.text()
@@ -275,11 +294,11 @@ pub fn render(
                     {
                         style = style.patch(styles.selection());
                     }
-                    Span::styled(g.shown.text[from..to].to_owned(), style)
+                    Span::styled(g.layout.shown.text[from..to].to_owned(), style)
                 })
                 .collect();
             // A selected newline has one visible cell even on an otherwise empty row.
-            if g.shown.text.as_bytes().get(range.end) == Some(&b'\n')
+            if g.layout.shown.text.as_bytes().get(range.end) == Some(&b'\n')
                 && selection.as_ref().is_some_and(|r| r.contains(&range.end))
             {
                 spans.push(Span::styled(" ", styles.selection()));
@@ -287,11 +306,10 @@ pub fn render(
             spans
         })
         .collect();
-    if composer.is_empty()
-        && let Some(placeholder) = editor.placeholder()
-    {
+    if composer.is_empty() {
+        let placeholder = editor.placeholder();
         body = vec![vec![Span::styled(
-            wrap::truncate(placeholder, g.limit),
+            wrap::truncate(placeholder, g.layout.limit),
             styles.faint(),
         )]];
     }
@@ -301,7 +319,7 @@ pub fn render(
         .collect();
     lines.extend(body.into_iter().map(|spans| row(spans, width, styles)));
     lines.resize_with(g.target, || row(Vec::new(), width, styles));
-    if matches!(editor, Editor::View | Editor::TaskInactive) {
+    if matches!(editor, Editor::TaskInactive) {
         for span in lines.iter_mut().flat_map(|line| &mut line.spans) {
             span.style = span.style.patch(styles.faint());
         }
@@ -390,6 +408,37 @@ mod tests {
                     c.move_left();
                 }
             }
+        }
+    }
+
+    #[test]
+    fn layout_refreshes_for_width_edits_undo_and_independent_editors() {
+        let mut a = composer("alpha beta 中文 gamma delta");
+        let b = composer("a second independent draft");
+        assert_eq!(a.version(), b.version());
+        for c in [&a, &b, &a] {
+            for width in [12, 36, 12] {
+                let cached = drawn(c, width);
+                c.layout.borrow_mut().key = None;
+                assert_eq!(drawn(c, width), cached);
+            }
+        }
+        for operation in 0..6 {
+            match operation {
+                0 => a.insert(&big_paste(15)),
+                1 => {
+                    a.undo();
+                }
+                2 => {
+                    a.redo();
+                }
+                3 => a.restore_text("external editor result"),
+                4 => a.clear(),
+                _ => a.set_text("new draft"),
+            }
+            let cached = drawn(&a, 30);
+            a.layout.borrow_mut().key = None;
+            assert_eq!(drawn(&a, 30), cached, "operation {operation}");
         }
     }
 

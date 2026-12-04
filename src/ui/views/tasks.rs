@@ -10,7 +10,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::app::overlay::{AsyncTaskItem, TaskFocus, async_tasks, matching_async_tasks};
-use crate::app::{App, Overlay, UsageHistory};
+use crate::app::{App, Overlay};
 use crate::transcript::{TokenTotals, layout::Fold};
 use crate::ui::chrome;
 use crate::ui::panel::truncate;
@@ -54,9 +54,19 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
     app.task_inspector.inbox_hit = None;
     app.task_inspector.fallback_scrollbar = None;
 
+    let top = super::top_chrome_rows(area.height);
+    let body = Rect {
+        y: area.y + top,
+        height: area.height.saturating_sub(top + 1),
+        ..area
+    };
+    let list_visible = !body.is_empty()
+        && (split::is_split(body.width, body.height) || (!detail_open && focus == TaskFocus::List));
+
     let (
         title,
         list_rows,
+        list_first,
         selected,
         total,
         needs_more,
@@ -73,11 +83,14 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
     ) = {
         let all = async_tasks(app);
         let matched = matching_async_tasks(app, &all, &filter);
-        let needs_input = all.iter().filter(|item| item.needs_input(app)).count();
-        let running = all.iter().filter(|item| item.is_running(app)).count();
-        let paused = all.iter().filter(|item| item.is_paused(app)).count();
-        let idle = all.iter().filter(|item| item.is_idle(app)).count();
-        let closed = all.iter().filter(|item| item.is_closed(app)).count();
+        let crate::app::overlay::TaskCounts {
+            needs_input,
+            running,
+            paused,
+            idle,
+            closed,
+            ..
+        } = crate::app::overlay::task_counts(app, &all);
 
         let mut summary = Vec::new();
         if !filter.trim().is_empty() {
@@ -116,8 +129,20 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         let current = selected.map(|index| matched[index]);
 
         let list_col = list_column_width(area.width);
+        let (list_first, visible_slots) = if list_visible {
+            split::list_window(
+                selected.unwrap_or(0),
+                matched.len(),
+                usize::from(body.height.saturating_sub(2)),
+                ITEM_HEIGHT,
+            )
+        } else {
+            (0, 0)
+        };
         let rows: Vec<ListRow> = matched
             .iter()
+            .skip(list_first)
+            .take(visible_slots)
             .map(|item| {
                 let (glyph, glyph_style) = item.glyph(app, styles);
                 let elapsed = if item.is_running(app)
@@ -187,6 +212,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         (
             title,
             rows,
+            list_first,
             selected,
             all.len(),
             has_more,
@@ -203,12 +229,6 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         )
     };
 
-    let top = super::top_chrome_rows(area.height);
-    let body = Rect {
-        y: area.y + top,
-        height: area.height.saturating_sub(top + 1),
-        ..area
-    };
     let hints: Vec<(&str, &str)> = match focus {
         TaskFocus::Composer => vec![
             ("enter", "send"),
@@ -266,6 +286,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             styles,
             &ListView {
                 items: &list_rows,
+                first: list_first,
                 filter: &filter,
                 selected,
                 total,
@@ -326,20 +347,18 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             )
         })
         .or_else(|| catalog.map(|session| (session.model.as_str(), session.reasoning)));
-    let usage = child.map_or(preview_usage, |session| session.transcript.token_totals());
-    let usage_label = match child {
-        Some(session)
-            if session.observation_error.is_none()
-                && (session.usage_history == UsageHistory::Complete
-                    || session
-                        .history
-                        .as_ref()
-                        .is_some_and(|window| !window.has_more())) =>
-        {
-            "Tokens"
-        }
-        Some(session) if session.usage_history == UsageHistory::Reading => "Counting history",
-        _ => "Observed tokens",
+    let usage = target
+        .and_then(|target| app.usage_cache.rollups.get(target))
+        .map_or_else(
+            || child.map_or(preview_usage, |s| s.transcript.token_totals()),
+            |rollup| rollup.tokens,
+        );
+    let usage_label = if target.is_some_and(|t| app.usage_complete(t)) {
+        "Tokens"
+    } else if target.is_some_and(|t| app.usage_reading(t)) {
+        "Counting history"
+    } else {
+        "Observed tokens"
     };
     let state = child
         .map(|session| (session.state.data.mode, session.state.data.residency))
@@ -476,26 +495,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
 
     // Fallback while background open settles (~5ms) or for released/unloaded tasks.
     if let Some((target, _)) = &target_ref
-        && let Some(parent) = app.resident.current()
-        && let Some(card) = parent
-            .transcript
-            .blocks()
-            .iter()
-            .rev()
-            .find_map(|block| {
-                let crate::transcript::Block::Tool(call) = block else {
-                    return None;
-                };
-                call.agent_card
-                    .as_deref()
-                    .filter(|card| &card.key.child == target)
-            })
-            .or_else(|| {
-                app.agent_cards
-                    .cards_for_root(&parent.address(), &app.resident)
-                    .into_iter()
-                    .find(|card| &card.key.child == target)
-            })
+        && let Some(card) = crate::app::overlay::task_card(&app.resident, &app.agent_cards, target)
     {
         if !card.transcript.blocks().is_empty() {
             if card.truncated && transcript_area.height > 1 {
@@ -534,7 +534,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         let (clamped, surface) = chrome::render_scrollable_lines_selected(
             frame,
             transcript_area,
-            &lines,
+            lines.as_slice().into(),
             app.task_inspector.fallback_scroll,
             show_scrollbar,
             app.selection,
@@ -551,7 +551,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         let (clamped, surface) = chrome::render_scrollable_lines_selected(
             frame,
             transcript_area,
-            &lines,
+            lines.as_slice().into(),
             app.task_inspector.fallback_scroll,
             show_scrollbar,
             app.selection,
@@ -708,6 +708,7 @@ struct ListRow {
 
 struct ListView<'a> {
     items: &'a [ListRow],
+    first: usize,
     filter: &'a str,
     selected: Option<usize>,
     total: usize,
@@ -718,6 +719,7 @@ struct ListView<'a> {
 fn render_list(frame: &mut Frame, area: Rect, styles: Styles, list: &ListView<'_>) -> usize {
     let ListView {
         items,
+        first,
         filter,
         selected,
         total,
@@ -756,21 +758,10 @@ fn render_list(frame: &mut Frame, area: Rect, styles: Styles, list: &ListView<'_
         return 0;
     }
 
-    let (first, visible_slots) = split::list_window(
-        selected.unwrap_or(0),
-        items.len(),
-        usize::from(list_body.height),
-        ITEM_HEIGHT,
-    );
     let width = usize::from(list_body.width);
 
-    for (slot, (idx, item)) in items
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(visible_slots)
-        .enumerate()
-    {
+    for (slot, item) in items.iter().enumerate() {
+        let idx = first + slot;
         let y = list_body.y + (slot * ITEM_HEIGHT) as u16;
         if y >= list_body.bottom() {
             break;

@@ -1,6 +1,6 @@
 //! The diff view: its state and the reads that fill it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use super::{App, Overlay, SessionOp};
@@ -272,66 +272,58 @@ struct CachedFileDiff {
     status: String,
 }
 
-/// In-memory snapshot of an inactive `/diff` tab (`Git` or `Session`) kept only
-/// for the lifetime of the currently open `/diff` overlay.
-#[derive(Debug)]
-struct DiffTabSnapshot {
-    workspace: Option<PathBuf>,
-    workspace_warning: Option<String>,
-    location: DiffLocation,
-    files: Vec<DiffFile>,
-    filter: String,
-    selected: usize,
-    focus: crate::ui::views::split::PaneFocus,
-    detail_open: bool,
-    scroll: usize,
+/// One tab's content and navigation state, kept while `/diff` remains open.
+/// Both the active and inactive tab use the same representation.
+#[derive(Debug, Default)]
+pub struct DiffTab {
+    pub workspace: Option<PathBuf>,
+    pub workspace_warning: Option<String>,
+    pub location: DiffLocation,
+    pub files: Vec<DiffFile>,
+    /// Filtered indices, rebuilt only when the list or filter changes.
+    visible: Vec<usize>,
+    pub filter: String,
+    pub selected: usize,
+    pub focus: crate::ui::views::split::PaneFocus,
+    pub detail_open: bool,
+    pub scroll: usize,
     rows: Vec<DiffRow>,
-    status: String,
+    pub status: String,
+    loaded: bool,
     row_cache: HashMap<String, CachedFileDiff>,
-    pending_paths: Vec<(String, Vec<ChangeRef>)>,
+    /// Unique paths awaiting a read, with the selected file at the front.
+    pending: VecDeque<(String, Vec<ChangeRef>)>,
 }
 
-/// The open diff view: the file list from `changes.list` and, for the selected
-/// file, its rows from `changes.diff`, sharing the `Ctrl+B` split-pane model.
+/// Diff content plus the active view's hit areas and read generation.
 #[derive(Debug, Default)]
 pub struct DiffState {
     pub mode: DiffMode,
     pub mode_tabs: Vec<(ratatui::layout::Rect, DiffMode)>,
-    pub workspace: Option<PathBuf>,
-    pub workspace_warning: Option<String>,
-    pub location: DiffLocation,
     pub tabs: Vec<(ratatui::layout::Rect, DiffLocation)>,
-    pub files: Vec<DiffFile>,
-    /// Cached indices into `self.files` matching `filter` and `location`,
-    /// recomputed only when files, filter, location or workspace change.
-    visible: Vec<usize>,
-    pub filter: String,
-    /// Index into `matching_files()`.
-    pub selected: usize,
-    pub focus: crate::ui::views::split::PaneFocus,
-    /// On narrow terminals (`< 96` cols), toggles between file list and hunks.
-    pub detail_open: bool,
-    pub scroll: usize,
-    /// Rendered hunk viewport height, used for PageUp/PageDown steps.
     pub visible_rows: usize,
     pub hit: crate::ui::views::split::SplitHitAreas,
-    /// The selected file's diff; empty while it loads.
-    rows: Vec<DiffRow>,
     pub layout: crate::ui::views::diff::DiffLayout,
-    /// Why there is nothing to show, or what failed.
-    pub status: String,
-    /// Whether the active tab has completed at least one `changes.list` load.
-    loaded: bool,
-    /// Bounded in-memory hunk cache for files in the active tab (cleared on `r` / close).
-    row_cache: HashMap<String, CachedFileDiff>,
-    /// Inactive tab snapshots (`[Workspace, Session]`) kept in memory while `/diff` stays open.
-    cached_tabs: [Option<DiffTabSnapshot>; 2],
-    /// Files still to be measured, so each is read once.
-    pending: Vec<(DiffQuery, Vec<ChangeRef>)>,
-    /// The one read in flight.
-    in_flight: Option<DiffQuery>,
-    /// A new read batch invalidates results from a closed or refreshed view.
+    active: DiffTab,
+    cached_tabs: [Option<DiffTab>; 2],
+    /// At most two reads. Only a new selection can use the second slot.
+    in_flight: Vec<DiffQuery>,
+    /// Refreshed and switched views reject every older completion.
     view_id: u64,
+}
+
+impl std::ops::Deref for DiffState {
+    type Target = DiffTab;
+
+    fn deref(&self) -> &DiffTab {
+        &self.active
+    }
+}
+
+impl std::ops::DerefMut for DiffState {
+    fn deref_mut(&mut self) -> &mut DiffTab {
+        &mut self.active
+    }
 }
 
 impl DiffState {
@@ -352,13 +344,21 @@ impl DiffState {
     /// Recomputes cached [`Self::matching_indices`] after `files`, `filter`,
     /// `location`, or `workspace` changes.
     pub fn refresh_visible(&mut self) {
-        let query = self.filter.trim();
-        self.visible.clear();
-        for (idx, file) in self.files.iter().enumerate() {
-            let location_matches = match self.location {
+        let DiffTab {
+            filter,
+            visible,
+            files,
+            location,
+            workspace,
+            ..
+        } = &mut self.active;
+        let query = filter.trim();
+        visible.clear();
+        for (idx, file) in files.iter().enumerate() {
+            let location_matches = match *location {
                 DiffLocation::All => true,
                 location => {
-                    self.workspace
+                    workspace
                         .as_ref()
                         .is_some_and(|root| Path::new(&file.path).starts_with(root))
                         == (location == DiffLocation::Inside)
@@ -367,7 +367,7 @@ impl DiffState {
             if location_matches
                 && (query.is_empty() || super::picker::fuzzy_match(&file.path, query))
             {
-                self.visible.push(idx);
+                visible.push(idx);
             }
         }
     }
@@ -397,7 +397,7 @@ impl DiffState {
     }
 
     pub fn prepare_layout(&mut self, width: usize, styles: crate::ui::theme::Styles) {
-        self.layout.prepare(&self.rows, width, styles);
+        self.layout.prepare(&self.active.rows, width, styles);
     }
 
     pub fn has_location_tabs(&self) -> bool {
@@ -430,77 +430,22 @@ impl DiffState {
         self.visible.get(idx).and_then(|&real| self.files.get(real))
     }
 
-    /// Saves the active tab into `cached_tabs` when it has finished loading.
-    fn park_active_tab(&mut self) {
-        let slot = self.mode.slot();
-        if !self.loaded {
-            self.cached_tabs[slot] = None;
-            return;
-        }
-        let mut pending_paths = Vec::with_capacity(self.pending.len() + 1);
-        if let Some(in_flight) = self.in_flight.take()
-            && let Some(file) = self
-                .files
-                .iter()
-                .find(|file| file.path == in_flight.path && file.lines.is_none() && !file.failed)
-            && !file.change_refs.is_empty()
-        {
-            pending_paths.push((file.path.clone(), file.change_refs.clone()));
-        }
-        for (query, refs) in self.pending.drain(..) {
-            if !pending_paths.iter().any(|(path, _)| path == &query.path) {
-                pending_paths.push((query.path, refs));
+    /// Moves a whole tab without copying its fields. Its outstanding read is
+    /// queued again; the new generation rejects the old task's completion.
+    fn switch_tab(&mut self, mode: DiffMode, view_id: u64) -> bool {
+        for query in std::mem::take(&mut self.in_flight).into_iter().rev() {
+            if let Some(file) = self.files.iter().find(|file| file.path == query.path) {
+                let pending = (file.path.clone(), file.change_refs.clone());
+                self.pending.push_front(pending);
             }
         }
-        self.cached_tabs[slot] = Some(DiffTabSnapshot {
-            workspace: self.workspace.take(),
-            workspace_warning: self.workspace_warning.take(),
-            location: self.location,
-            files: std::mem::take(&mut self.files),
-            filter: std::mem::take(&mut self.filter),
-            selected: self.selected,
-            focus: self.focus,
-            detail_open: self.detail_open,
-            scroll: self.scroll,
-            rows: std::mem::take(&mut self.rows),
-            status: std::mem::take(&mut self.status),
-            row_cache: std::mem::take(&mut self.row_cache),
-            pending_paths,
-        });
-        self.visible.clear();
-        self.layout.clear();
-        self.loaded = false;
-    }
-
-    /// Restores a previously parked tab snapshot if available.
-    fn restore_cached_tab(&mut self, mode: DiffMode, view_id: u64) -> bool {
-        let Some(snapshot) = self.cached_tabs[mode.slot()].take() else {
-            return false;
-        };
+        let next = self.cached_tabs[mode.slot()].take().unwrap_or_default();
+        let previous = std::mem::replace(&mut self.active, next);
+        self.cached_tabs[self.mode.slot()] = previous.loaded.then_some(previous);
         self.mode = mode;
-        self.workspace = snapshot.workspace;
-        self.workspace_warning = snapshot.workspace_warning;
-        self.location = snapshot.location;
-        self.files = snapshot.files;
-        self.filter = snapshot.filter;
-        self.selected = snapshot.selected;
-        self.focus = snapshot.focus;
-        self.detail_open = snapshot.detail_open;
-        self.scroll = snapshot.scroll;
-        self.rows = snapshot.rows;
-        self.status = snapshot.status;
-        self.row_cache = snapshot.row_cache;
-        self.layout.clear();
         self.view_id = view_id;
-        self.in_flight = None;
-        self.pending = snapshot
-            .pending_paths
-            .into_iter()
-            .map(|(path, refs)| (DiffQuery { view_id, path }, refs))
-            .collect();
-        self.loaded = true;
-        self.refresh_visible();
-        true
+        self.layout.clear();
+        self.loaded
     }
 
     fn cache_file_diff(&mut self, path: &str, rows: Vec<DiffRow>, status: String, evict: bool) {
@@ -530,6 +475,11 @@ impl DiffState {
     }
 
     #[cfg(test)]
+    pub(crate) fn read_queries(&self) -> &[DiffQuery] {
+        &self.in_flight
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_tab_cached(&self, mode: DiffMode) -> bool {
         self.cached_tabs[mode.slot()].is_some()
     }
@@ -546,13 +496,16 @@ impl App {
         let Some(session) = self.resident.current() else {
             return DiffState {
                 mode,
-                status: "No Session selected.".into(),
+                active: DiffTab {
+                    status: "No Session selected.".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
         };
         let epoch = session.epoch;
         let client = session.client.clone();
-        let source = session_source(session);
+        let source = session.identity();
         let workspace = session
             .info
             .config
@@ -568,7 +521,10 @@ impl App {
         DiffState {
             view_id,
             mode,
-            status: format!("Loading {}…", mode.description()),
+            active: DiffTab {
+                status: format!("Loading {}…", mode.description()),
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -581,7 +537,7 @@ impl App {
         };
         let epoch = session.epoch;
         let client = session.client.clone();
-        let source = session_source(session);
+        let source = session.identity();
         let workspace = session
             .info
             .config
@@ -596,7 +552,7 @@ impl App {
         diff.loaded = false;
         diff.row_cache.clear();
         diff.cached_tabs[mode.slot()] = None;
-        diff.in_flight = None;
+        diff.in_flight.clear();
         diff.pending.clear();
         diff.set_rows(Vec::new());
         diff.status = format!("Refreshing {}…", mode.description());
@@ -614,7 +570,7 @@ impl App {
         };
         let epoch = session.epoch;
         let client = session.client.clone();
-        let source = session_source(session);
+        let source = session.identity();
         let workspace = session
             .info
             .config
@@ -630,29 +586,11 @@ impl App {
             let Overlay::Diff(diff) = &mut self.overlay else {
                 return;
             };
-            diff.park_active_tab();
-            if diff.restore_cached_tab(mode, view_id) {
+            if diff.switch_tab(mode, view_id) {
                 let needs_selected = diff.rows.is_empty() && diff.current().is_some();
                 let has_pending = !diff.pending.is_empty();
                 (true, needs_selected, has_pending)
             } else {
-                diff.mode = mode;
-                diff.location = DiffLocation::All;
-                diff.workspace = None;
-                diff.workspace_warning = None;
-                diff.files.clear();
-                diff.visible.clear();
-                diff.filter.clear();
-                diff.selected = 0;
-                diff.scroll = 0;
-                diff.focus = crate::ui::views::split::PaneFocus::List;
-                diff.detail_open = false;
-                diff.view_id = view_id;
-                diff.loaded = false;
-                diff.row_cache.clear();
-                diff.in_flight = None;
-                diff.pending.clear();
-                diff.set_rows(Vec::new());
                 diff.status = format!("Loading {}…", mode.description());
                 (false, false, false)
             }
@@ -712,35 +650,37 @@ impl App {
             return;
         }
         diff.status.clear();
-        diff.in_flight = None;
+        diff.in_flight.clear();
         diff.pending = diff
             .files
             .iter()
             .filter(|file| file.lines.is_none() && !file.failed && !file.change_refs.is_empty())
-            .map(|file| {
-                let query = DiffQuery {
-                    view_id: diff.view_id,
-                    path: file.path.clone(),
-                };
-                (query, file.change_refs.clone())
-            })
+            .map(|file| (file.path.clone(), file.change_refs.clone()))
             .collect();
         // Paint the current selection first, then measure the remaining files.
         self.load_selected_diff();
         self.measure_next_diff_row();
     }
 
-    /// Starts the next unmeasured file's read; one at a time keeps within the
-    /// Host workspace reads.
+    /// Prefetch one path at a time, leaving the second slot for a new selection.
+    /// If both slots are occupied, that selection stays at the queue's front.
     fn measure_next_diff_row(&mut self) {
         let Overlay::Diff(diff) = &mut self.overlay else {
             return;
         };
-        if diff.in_flight.is_some() || diff.pending.is_empty() {
+        let Some((next_path, _)) = diff.pending.front() else {
+            return;
+        };
+        let selected = diff.current().is_some_and(|file| &file.path == next_path);
+        if diff.in_flight.len() >= 2 || (!diff.in_flight.is_empty() && !selected) {
             return;
         }
-        let (query, refs) = diff.pending.remove(0);
-        diff.in_flight = Some(query.clone());
+        let (path, refs) = diff.pending.pop_front().expect("nonempty pending reads");
+        let query = DiffQuery {
+            view_id: diff.view_id,
+            path,
+        };
+        diff.in_flight.push(query.clone());
         self.read_diff(query, refs);
     }
 
@@ -763,13 +703,13 @@ impl App {
             view_id: diff.view_id,
             path,
         };
-        if diff.in_flight.as_ref() == Some(&query) {
+        if diff.in_flight.contains(&query) {
             return;
         }
         let refs = file.change_refs.clone();
-        diff.pending.retain(|(pending, _)| *pending != query);
-        diff.in_flight = Some(query.clone());
-        self.read_diff(query, refs);
+        diff.pending.retain(|(path, _)| *path != query.path);
+        diff.pending.push_front((query.path, refs));
+        self.measure_next_diff_row();
     }
 
     fn read_diff(&self, query: DiffQuery, refs: Vec<ChangeRef>) {
@@ -778,7 +718,7 @@ impl App {
         };
         let epoch = session.epoch;
         let client = session.client.clone();
-        let source = session_source(session);
+        let source = session.identity();
         self.spawn_for(epoch, async move {
             SessionOp::DiffFile(query, read_diffs(&client, &source, refs).await)
         });
@@ -792,12 +732,10 @@ impl App {
         let Overlay::Diff(diff) = &mut self.overlay else {
             return;
         };
-        if diff.view_id != query.view_id {
+        let Some(index) = diff.in_flight.iter().position(|pending| pending == &query) else {
             return;
-        }
-        if diff.in_flight.as_ref() == Some(&query) {
-            diff.in_flight = None;
-        }
+        };
+        diff.in_flight.swap_remove(index);
         let shown = diff.current().is_some_and(|file| file.path == query.path);
         let file = diff.files.iter_mut().find(|file| file.path == query.path);
         match result {
@@ -911,15 +849,6 @@ pub struct DiffFiles {
     pub records: Vec<ChangeRecord>,
     pub workspace: Option<PathBuf>,
     pub workspace_warning: Option<String>,
-}
-
-fn session_source(session: &super::Session) -> SessionIdentity {
-    SessionIdentity {
-        host_id: session.state.host_id.clone(),
-        host_incarnation: session.state.host_incarnation.clone(),
-        agent_id: session.info.agent_id.clone(),
-        session_id: session.info.id.clone(),
-    }
 }
 
 pub async fn read_changes(
@@ -1189,6 +1118,41 @@ mod tests {
         assert!(diff.rows.is_empty() && diff.scroll == 0);
         diff.set_files(Vec::new());
         assert_eq!((diff.current(), diff.selected), (None, 0));
+    }
+
+    #[test]
+    fn switching_tabs_moves_complete_state_and_requeues_the_unfinished_read_once() {
+        let mut diff = state();
+        diff.loaded = true;
+        diff.view_id = 1;
+        diff.focus = crate::ui::views::split::PaneFocus::Detail;
+        diff.scroll = 9;
+        diff.set_rows(vec![DiffRow::Note("kept".into())]);
+        diff.in_flight.push(DiffQuery {
+            view_id: 1,
+            path: "a.rs".into(),
+        });
+        diff.pending.push_back(("b.rs".into(), Vec::new()));
+        assert!(!diff.switch_tab(DiffMode::Session, 2));
+        assert!(diff.in_flight.is_empty());
+        assert!(diff.files.is_empty());
+        diff.loaded = true;
+        diff.status = "No recorded Session changes".into();
+        assert!(diff.switch_tab(DiffMode::Workspace, 3));
+        assert_eq!(diff.focus, crate::ui::views::split::PaneFocus::Detail);
+        assert_eq!(diff.scroll, 9);
+        assert_eq!(diff.rows(), &[DiffRow::Note("kept".into())]);
+        assert_eq!(
+            diff.pending
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            ["a.rs", "b.rs"]
+        );
+        assert_eq!(diff.view_id, 3);
+        assert!(diff.switch_tab(DiffMode::Session, 4));
+        assert_eq!(diff.status, "No recorded Session changes");
+        assert!(diff.pending.is_empty());
     }
 
     fn fragmented_diff(text: &str, offset: usize, complete: bool) -> DiffResult {

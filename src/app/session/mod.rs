@@ -57,15 +57,6 @@ use crate::transcript::{Block, Transcript};
 
 pub const ARM_AFTER: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum UsageHistory {
-    #[default]
-    Unread,
-    Reading,
-    Complete,
-    Incomplete,
-}
-
 pub struct Session {
     pub info: SessionInfo,
     pub epoch: u64,
@@ -73,7 +64,6 @@ pub struct Session {
     pub state: SessionSnapshot,
     pub transcript: Transcript,
     pub history: Option<HistoryWindow>,
-    pub usage_history: UsageHistory,
     pub history_upper_bound: u64,
     pub loading_older: bool,
     pub jump_to_top: bool,
@@ -191,7 +181,6 @@ impl Session {
             client,
             transcript: Transcript::default(),
             history: None,
-            usage_history: UsageHistory::default(),
             history_upper_bound: 0,
             loading_older: false,
             jump_to_top: false,
@@ -344,6 +333,15 @@ impl Session {
                 _ => None,
             })
     }
+    pub(super) fn identity(&self) -> SessionIdentity {
+        SessionIdentity {
+            host_id: self.state.host_id.clone(),
+            host_incarnation: self.state.host_incarnation.clone(),
+            agent_id: self.info.agent_id.clone(),
+            session_id: self.info.id.clone(),
+        }
+    }
+
     pub fn identity_matches(&self, source: &SessionIdentity) -> bool {
         source.host_id == self.state.host_id
             && source.host_incarnation == self.state.host_incarnation

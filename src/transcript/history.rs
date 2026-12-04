@@ -22,7 +22,7 @@ pub struct TokenTotals {
 }
 
 impl TokenTotals {
-    fn add(&mut self, usage: Usage) {
+    pub(crate) fn add(&mut self, usage: Usage) {
         // Host usage separates generated text and reasoning. If only one is
         // known, show its subtotal with the existing incomplete marker.
         let output = usage.output_tokens();

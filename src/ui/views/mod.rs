@@ -6,6 +6,7 @@ pub mod context;
 pub mod diff;
 mod error;
 pub mod help;
+mod mermaid;
 pub mod page;
 pub mod remote;
 pub mod split;
@@ -205,6 +206,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
     }
     let selection = app.selection;
     match &mut app.overlay {
+        Overlay::Mermaid(view) => {
+            mermaid::render(frame, area, styles, view, fb.as_ref());
+            app.view_surface = None;
+        }
         Overlay::Diff(diff) => {
             app.view_surface =
                 diff::render_selected(frame, area, styles, diff, selection, fb.as_ref());

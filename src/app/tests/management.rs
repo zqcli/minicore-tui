@@ -121,7 +121,9 @@ async fn rename_refreshes_metadata(navigate: bool) {
                 Msg::SessionRenamed(_, Err(error)) | Msg::RefreshCatalogs(Err(error)) => {
                     panic!("rename failed: {error}")
                 }
-                _ => h.app.on_msg(message),
+                _ => {
+                    h.app.on_msg(message);
+                }
             }
         }
     })
@@ -344,7 +346,9 @@ async fn take_agent_created(
                     return (message, target);
                 }
                 Msg::AgentCreated(_, Err(error)) => panic!("Agent creation failed: {error}"),
-                _ => app.on_msg(message),
+                _ => {
+                    app.on_msg(message);
+                }
             }
         }
     })

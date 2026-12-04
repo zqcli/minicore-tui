@@ -22,6 +22,21 @@ fn options() -> Options {
 /// Renders `text` into lines no wider than `width`. Blocks are separated by one
 /// blank line; nothing separates the items of a tight list.
 pub fn render(text: &str, width: usize, styles: &Styles, base: Style) -> Vec<Line<'static>> {
+    render_inner(text, width, styles, base, false, false)
+}
+
+pub fn render_reply(text: &str, width: usize, styles: &Styles, base: Style) -> Vec<Line<'static>> {
+    render_inner(text, width, styles, base, false, true)
+}
+
+fn render_inner(
+    text: &str,
+    width: usize,
+    styles: &Styles,
+    base: Style,
+    streaming: bool,
+    previews: bool,
+) -> Vec<Line<'static>> {
     let source = wrap::sanitize(text);
     if width < 4 {
         return wrap::wrapped(&source, width, base);
@@ -43,14 +58,100 @@ pub fn render(text: &str, width: usize, styles: &Styles, base: Style) -> Vec<Lin
         table: None,
         cell: false,
     };
-    for event in Parser::new_ext(&prepared, options()) {
-        builder.event(event);
+    for (event, range) in Parser::new_ext(&prepared, options()).into_offset_iter() {
+        let diagram = previews
+            && is_mermaid(&event)
+            && (!streaming || range.end < prepared.len() || prepared.ends_with('\n'))
+            && preview_body(&prepared[range]).is_some();
+        builder.event(event, diagram);
     }
     builder.flush();
     if builder.separated {
         builder.out.pop();
     }
     builder.out
+}
+
+const PREVIEW: &str = "↗ Mermaid preview";
+
+fn is_mermaid(event: &Event<'_>) -> bool {
+    matches!(event, Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+        if info.split_whitespace().next() == Some("mermaid"))
+}
+
+// CommonMark also emits TagEnd at EOF for an unfinished fence.
+fn preview_body(fence: &str) -> Option<&str> {
+    let (open, body) = fence.split_once('\n')?;
+    let (source, last) = body.trim_end_matches(['\r', '\n']).rsplit_once('\n')?;
+    let (marker, len) = stream::fence_open(open)?;
+    let close = last.trim_start_matches(' ');
+    let indent = last.len() - close.len();
+    let close = close.trim_end_matches(' ');
+    if indent > 3 || close.len() < len || !close.bytes().all(|byte| byte == marker) {
+        return None;
+    }
+    // Bound work on the UI thread before sending text to the graph layout.
+    if source.len() > 8_192 || source.lines().nth(100).is_some() {
+        return None;
+    }
+    let kind = source
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("%%"))?
+        .split_whitespace()
+        .next()?;
+    matches!(kind, "flowchart" | "graph" | "sequenceDiagram").then_some(source)
+}
+
+pub fn preview_source(text: &str, index: usize) -> Option<String> {
+    let text = wrap::sanitize(text);
+    let mut nested = 0;
+    Parser::new_ext(&text, options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::List(_) | Tag::BlockQuote(_)) => {
+                nested += 1;
+                None
+            }
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_)) => {
+                nested -= 1;
+                None
+            }
+            _ if nested == 0 && is_mermaid(&event) => preview_body(&text[range]),
+            _ => None,
+        })
+        .nth(index)
+        .map(str::to_owned)
+}
+
+/// Only the renderer's underlined chrome link opens a preview, not source text.
+pub fn preview_columns(line: &Line<'_>) -> Option<std::ops::Range<usize>> {
+    let mut col = 0;
+    for span in &line.spans {
+        let end = col + wrap::width(&span.content);
+        if span.style.sub_modifier.contains(Modifier::HIDDEN)
+            && span.style.add_modifier.contains(Modifier::UNDERLINED)
+            && span.content.starts_with('↗')
+        {
+            return Some(col..end);
+        }
+        col = end;
+    }
+    None
+}
+
+pub fn diagram_lines(source: &str, width: usize) -> Option<Vec<String>> {
+    let picture = boxmaid::render(
+        source,
+        &boxmaid::Options {
+            width,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let rows = picture.lines();
+    (!rows.is_empty() && (width == 0 || rows.iter().all(|row| wrap::width(row) <= width)))
+        .then_some(rows)
 }
 
 /// Private-use marker inserted beside `**` adjacent to CJK punctuation so
@@ -220,6 +321,7 @@ enum Open {
 struct CodeBuf {
     lang: String,
     text: String,
+    diagram: bool,
 }
 
 struct ListState {
@@ -274,9 +376,9 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn event(&mut self, event: Event<'_>) {
+    fn event(&mut self, event: Event<'_>, diagram: bool) {
         match event {
-            Event::Start(tag) => self.start(tag),
+            Event::Start(tag) => self.start(tag, diagram),
             Event::End(tag) => self.end(tag),
             Event::Text(text) => self.text(&text),
             Event::Code(text) => {
@@ -313,7 +415,7 @@ impl Builder<'_> {
         }
     }
 
-    fn start(&mut self, tag: Tag<'_>) {
+    fn start(&mut self, tag: Tag<'_>, diagram: bool) {
         match tag {
             Tag::Paragraph => match self.lists.last_mut() {
                 Some(list) => list.loose = true,
@@ -340,6 +442,7 @@ impl Builder<'_> {
                 self.code = Some(CodeBuf {
                     lang,
                     text: String::new(),
+                    diagram: diagram && self.lists.is_empty() && self.quote == 0,
                 });
             }
             Tag::BlockQuote(_) => {
@@ -608,25 +711,40 @@ impl Builder<'_> {
                 Span::raw("  ")
             }
         };
+        let text = code.text.strip_suffix('\n').unwrap_or(&code.text);
+        let room = width.saturating_sub(2);
+        let diagram = (code.diagram && room != 0)
+            .then(|| diagram_lines(text, room))
+            .flatten();
+        let (label, label_style) = if code.diagram {
+            (PREVIEW, self.styles.link())
+        } else {
+            (code.lang.as_str(), fence)
+        };
         // The language names the block; a light chrome rail frames top-level
         // code blocks without ever appearing in copied selection text.
-        let mut lines: Vec<Line<'static>> = (!code.lang.is_empty())
+        let mut lines: Vec<Line<'static>> = (!label.is_empty())
             .then(|| {
                 if top_level {
                     Line::from(vec![
                         chrome_span(Span::styled("│ ", fence)),
-                        chrome_span(Span::styled(
-                            wrap::truncate(&code.lang, width.saturating_sub(2)),
-                            fence,
-                        )),
+                        chrome_span(Span::styled(wrap::truncate(label, room), label_style)),
                     ])
                 } else {
-                    Line::from(Span::styled(wrap::truncate(&code.lang, width), fence))
+                    Line::from(Span::styled(wrap::truncate(label, width), fence))
                 }
             })
             .into_iter()
             .collect();
-        let text = code.text.strip_suffix('\n').unwrap_or(&code.text);
+        if let Some(diagram) = diagram {
+            lines.extend(
+                diagram
+                    .into_iter()
+                    .map(|line| Line::from(vec![rail(), Span::styled(line, body)])),
+            );
+            self.emit(lines);
+            return;
+        }
         for line in text.split('\n') {
             if line.is_empty() {
                 lines.push(if top_level {
@@ -794,7 +912,7 @@ mod tests {
     }
 
     fn plain(text: &str, width: usize) -> Vec<String> {
-        render(text, width, &styles(), Style::default())
+        render_reply(text, width, &styles(), Style::default())
             .iter()
             .map(|line| line.to_string())
             .collect()
@@ -864,6 +982,32 @@ mod tests {
             style_of(&lines, "bi").add_modifier,
             Modifier::BOLD | Modifier::ITALIC
         );
+    }
+
+    #[test]
+    fn dark_mocha_distinguishes_inline_code_from_links_without_changing_light() {
+        use ratatui::style::Color;
+
+        let input = "`example` [docs](https://example.test)";
+        for (palette, code, link) in [
+            (
+                Palette::dark(),
+                Color::Rgb(0xcb, 0xa6, 0xf7),
+                Color::Rgb(0x89, 0xb4, 0xfa),
+            ),
+            (
+                Palette::light(),
+                Color::Rgb(0x1e, 0x66, 0xf5),
+                Color::Rgb(0x1e, 0x66, 0xf5),
+            ),
+        ] {
+            let styles = Styles::of(palette);
+            let lines = render(input, 80, &styles, styles.text());
+            assert_eq!(style_of(&lines, "example").fg, Some(code));
+            let link_style = style_of(&lines, "docs");
+            assert_eq!(link_style.fg, Some(link));
+            assert!(link_style.add_modifier.contains(Modifier::UNDERLINED));
+        }
     }
 
     #[test]
@@ -973,6 +1117,81 @@ mod tests {
         assert_eq!(rule, ["a", "", "─".repeat(10).as_str(), "", "b"]);
         assert_eq!(plain("---", 120), ["─".repeat(80)]);
         assert_eq!(style_of(&styled("---", 20), "─"), styles().faint());
+    }
+
+    #[test]
+    fn closed_mermaid_renders_chinese_flowcharts_and_sequences() {
+        for fence in ["```", "~~~~"] {
+            for source in [
+                "flowchart LR\n  A[主会话] <--> B[子代理]",
+                "sequenceDiagram\n  participant A as 主会话\n  participant B as 子代理\n  A->>B: 请求\n  B-->>A: 回复",
+            ] {
+                let rows = plain(&format!("{fence}mermaid\n{source}\n{fence}"), 80);
+                assert_eq!(rows[0], "│ ↗ Mermaid preview");
+                assert!(rows.iter().all(|row| wrap::width(row) <= 80));
+                let text = rows.join("\n");
+                assert!(text.contains("主会话") && text.contains("子代理"), "{text}");
+                assert!(text.contains('─'), "{text}");
+                assert!(text.contains('◄') && text.contains('►'), "{text}");
+                assert!(!text.contains(source.lines().next().unwrap()), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn open_unsupported_or_nested_mermaid_keeps_source() {
+        let flow = "```mermaid\nflowchart LR\n  A[Long label] --> B[Other label]";
+        for (source, width) in [
+            (flow.to_owned(), 80),
+            (format!("{flow}\n    ```"), 80),
+            (
+                "> ```mermaid\n> flowchart LR\n> A --> B\n> ```".to_owned(),
+                80,
+            ),
+            ("```mermaid\npie\n\"A\" : 1\n```".to_owned(), 80),
+        ] {
+            let rows = plain(&source, width);
+            assert!(rows[0].contains("mermaid") && !rows[0].contains("preview"));
+            assert!(rows.iter().all(|row| wrap::width(row) <= width));
+        }
+    }
+
+    #[test]
+    fn wide_mermaid_keeps_a_link_and_click_ordinals_skip_unsupported_fences() {
+        let text = "```mermaid\npie\n\"A\" : 1\n```\n\n```mermaid\nflowchart LR\nA --> B\n```\n\n```mermaid\nsequenceDiagram\nparticipant A as Long label\nparticipant B as Other label\nA->>B: request\n```";
+        let rows = render_reply(text, 12, &styles(), Style::default());
+        assert_eq!(rows.iter().filter_map(preview_columns).count(), 2);
+        assert!(
+            rows.iter()
+                .any(|row| row.to_string().contains("sequenceDi"))
+        );
+        assert!(preview_source(text, 0).unwrap().starts_with("flowchart LR"));
+        assert!(
+            preview_source(text, 1)
+                .unwrap()
+                .starts_with("sequenceDiagram")
+        );
+        assert_eq!(preview_source(text, 2), None);
+    }
+
+    #[test]
+    fn mermaid_stream_waits_for_a_complete_closing_line() {
+        let styles = styles();
+        let mut stream = StreamRenderer::new(80, styles.text()).previews();
+        stream.push("```mermaid\nflowchart LR\nA --> B\n");
+        assert_eq!(stream.rows(&styles)[0][0].to_string(), "│ mermaid");
+        stream.push("```");
+        assert_eq!(stream.rows(&styles)[0][0].to_string(), "│ mermaid");
+        stream.push("\n");
+        assert_eq!(
+            stream.rows(&styles)[0][0].to_string(),
+            "│ ↗ Mermaid preview"
+        );
+        stream.push("\nThen continue.");
+        assert_eq!(
+            stream.rows(&styles)[0][0].to_string(),
+            "│ ↗ Mermaid preview"
+        );
     }
 
     #[test]

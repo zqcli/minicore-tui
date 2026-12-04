@@ -108,6 +108,32 @@ async fn completion_rows_and_fullscreen_sheets_are_not_editing_hit_targets() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hidden_drafts_keep_their_viewport_until_the_editor_returns() {
+    let mut h = Harness::opened().await;
+    h.app
+        .composer
+        .set_text(&"a long line to wrap 中文 ".repeat(1000));
+    h.screen(80, 24);
+    let top = h.app.composer.view_top.get();
+    assert!(top > 0);
+    for panel in [Panel::Help, Panel::Sessions] {
+        h.app.open_panel(panel);
+        h.screen(30, 20);
+        assert_eq!(
+            h.app.composer.view_top.get(),
+            top,
+            "hidden editor must not reshape"
+        );
+        assert!(h.app.composer_area.is_empty());
+    }
+    h.app.overlay = Overlay::None;
+    h.screen(30, 20);
+    assert!(h.app.composer.view_top.get() > top);
+    assert!(!h.app.composer_area.is_empty());
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn dragging_outside_editor_scrolls_long_drafts_and_keeps_the_anchor() {
     let mut h = Harness::opened().await;
     h.app.composer.set_text(&"line\n".repeat(20));

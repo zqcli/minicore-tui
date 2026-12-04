@@ -2,7 +2,7 @@
 //! tokens. The buffer holds the real text; the user sees each large paste as one
 //! atomic `[paste #N +L lines]` chip, and [`Projection`] maps between the two.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -259,6 +259,7 @@ pub struct Composer {
     /// First body row the last frame showed of a draft taller than the editor;
     /// kept so the window only scrolls when the cursor leaves it.
     pub view_top: Cell<usize>,
+    pub(crate) layout: RefCell<crate::ui::composer::Layout>,
 }
 
 impl Composer {

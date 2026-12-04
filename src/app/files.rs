@@ -12,7 +12,8 @@ pub struct FileBrowser {
     pub id: u64,
     pub directory: String,
     pub filter: String,
-    pub entries: Vec<DirectoryEntry>,
+    entries: Vec<DirectoryEntry>,
+    matches: Vec<usize>,
     pub pending: Option<(u64, String)>,
     pub error: Option<String>,
     draft_version: u64,
@@ -20,12 +21,19 @@ pub struct FileBrowser {
 }
 
 impl FileBrowser {
-    pub fn rows(&self) -> Vec<&DirectoryEntry> {
+    pub fn rows(&self) -> impl ExactSizeIterator<Item = &DirectoryEntry> {
+        self.matches.iter().map(|&index| &self.entries[index])
+    }
+
+    fn refilter(&mut self) {
         let query = self.filter.trim();
-        self.entries
+        self.matches = self
+            .entries
             .iter()
-            .filter(|entry| super::picker::fuzzy_match(&entry.name, query))
-            .collect()
+            .enumerate()
+            .filter(|(_, entry)| super::picker::fuzzy_match(&entry.name, query))
+            .map(|(index, _)| index)
+            .collect();
     }
 }
 
@@ -180,6 +188,7 @@ impl App {
                 if browser.filter == query {
                     browser.filter.clear();
                 }
+                browser.refilter();
                 *selected = 0;
             }
         }
@@ -191,6 +200,7 @@ impl App {
         };
         let text = text.replace(['\r', '\n'], " ");
         browser.filter.push_str(&crate::wrap::sanitize(&text));
+        browser.refilter();
         browser.error = None;
         *selected = 0;
     }
@@ -210,6 +220,7 @@ impl App {
             KeyCode::Char('u') if ctrl => {
                 if let Overlay::Files { selected, browser } = &mut self.overlay {
                     browser.filter.clear();
+                    browser.refilter();
                     browser.error = None;
                     *selected = 0;
                 }
@@ -217,6 +228,7 @@ impl App {
             KeyCode::Backspace => {
                 if let Overlay::Files { selected, browser } = &mut self.overlay {
                     browser.filter.pop();
+                    browser.refilter();
                     browser.error = None;
                     *selected = 0;
                 }
@@ -241,7 +253,7 @@ impl App {
             self.browse_files(browser.filter.clone());
             return;
         }
-        let Some(entry) = browser.rows().get(*selected).copied() else {
+        let Some(entry) = browser.rows().nth(*selected) else {
             return;
         };
         let path = entry.path.clone();

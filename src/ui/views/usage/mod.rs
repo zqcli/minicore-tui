@@ -324,7 +324,7 @@ pub fn render_lines(
     let (clamped, surface) = chrome::render_scrollable_lines_selected(
         frame,
         body,
-        lines,
+        lines.into(),
         chrome.scroll,
         true,
         selection,

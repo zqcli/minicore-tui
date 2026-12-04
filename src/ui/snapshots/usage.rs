@@ -133,7 +133,6 @@ fn usage_fixture() -> Fixture {
         },
     });
 
-    let ts_now = Timestamp::from_unix_milliseconds(now.as_millisecond()).unwrap();
     if let Some(session) = fixture.resident.current_mut() {
         session.info.config.web_search = Some(minicore_host_protocol::WebSearchMode::Live);
         session.info.config.tools = ["read", "write", "edit", "apply_patch", "bash", "agent"]
@@ -165,10 +164,7 @@ fn usage_fixture() -> Fixture {
             active_network: minicore_host_core::DIRECT_NETWORK.into(),
             custom_header_count: 0,
         });
-    fixture
-        .usage_cache
-        .rollups
-        .insert(target, (ts_now, session_rollup));
+    fixture.usage_cache.rollups.insert(target, session_rollup);
 
     // Add deterministic historical sessions spanning 24 weeks for Overall heatmap & hourly bars.
     let today = now.to_zoned(tz.clone()).date();
@@ -248,7 +244,7 @@ fn usage_fixture() -> Fixture {
             agent_id: native_id(1).parse().unwrap(),
             session_id: native_id(2).parse().unwrap(),
         },
-        (ts_now, history_rollup),
+        history_rollup,
     );
     fixture
 }
@@ -892,7 +888,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
         ModelUsageRow, SessionUsageRow, ToolUsageRow, UsageMessageTotals, UsageQueryResult,
         UsageRateTotals, UsageTokenTotals,
     };
-    use minicore_host_protocol::{SessionId, SessionRef, Timestamp};
+    use minicore_host_protocol::{SessionId, SessionRef};
 
     let mut app = usage_fixture();
     let _rt = app._runtime.enter();
@@ -941,7 +937,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     });
     app.usage_cache
         .rollups
-        .insert(child_a.clone(), (Timestamp::now(), child_a_rollup));
+        .insert(child_a.clone(), child_a_rollup);
 
     // Reclaimed Memory subagent (`reviewer`) comes purely from Host's scoped usage ledger.
     let reviewer_host = UsageQueryResult {

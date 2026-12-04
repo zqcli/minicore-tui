@@ -1,6 +1,8 @@
 //! The `/diff` Git diff workspace: a compact 1-line searchable file list beside
 //! the scrollable hunks of the selected file, built on the shared [`super::split`]
-//! two-pane engine so its layout, focus model and mouse behavior match `Ctrl+B`.
+//! two-pane engine so its layout, focus model and mouse use behavior match `Ctrl+B`.
+
+use std::sync::Arc;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -28,6 +30,7 @@ const FILE_COLUMN: u16 = 36;
 pub struct DiffLayout {
     key: Option<(usize, Styles)>,
     lines: Vec<Line<'static>>,
+    copy_text: Arc<[String]>,
     #[cfg(test)]
     builds: usize,
 }
@@ -36,6 +39,7 @@ impl DiffLayout {
     pub fn clear(&mut self) {
         self.key = None;
         self.lines.clear();
+        self.copy_text = Arc::default();
     }
 
     pub(crate) fn prepare(&mut self, rows: &[DiffRow], width: usize, styles: Styles) {
@@ -64,6 +68,7 @@ impl DiffLayout {
                 self.lines.push(Line::from(spans));
             }
         }
+        self.copy_text = self.lines.iter().map(ToString::to_string).collect();
         self.key = Some((width, styles));
         #[cfg(test)]
         {
@@ -561,7 +566,10 @@ fn render_hunks(
     let (clamped, surface) = chrome::render_scrollable_lines_selected(
         frame,
         content,
-        &diff.layout.lines,
+        chrome::ScrollLines {
+            styled: &diff.layout.lines,
+            copy_text: Some(&diff.layout.copy_text),
+        },
         diff.scroll,
         true,
         selection,
@@ -960,6 +968,82 @@ mod tests {
             view.layout.lines.is_empty(),
             "changing files releases the old layout"
         );
+    }
+
+    #[test]
+    fn diff_scroll_shares_offscreen_copy_text_until_file_or_width_changes() {
+        let mut diff = view();
+        diff.focus = PaneFocus::Detail;
+        diff.set_rows(
+            (0..100)
+                .map(|i| DiffRow::Note(format!("row {i}")))
+                .collect(),
+        );
+        let styles = Styles::of(Palette::dark());
+        let draw = |diff: &mut DiffState, width| {
+            let mut surface = None;
+            let _ = capture(
+                |frame| {
+                    surface = render_selected(frame, frame.area(), styles, diff, None, None);
+                },
+                width,
+                12,
+            );
+            surface.unwrap()
+        };
+        let top = draw(&mut diff, 60);
+        diff.scroll = 30;
+        let scrolled = draw(&mut diff, 60);
+        assert!(Arc::ptr_eq(&top.lines, &scrolled.lines));
+        assert!(scrolled.lines[70].contains("row 70"));
+        let resized = draw(&mut diff, 70);
+        assert!(!Arc::ptr_eq(&top.lines, &resized.lines));
+        diff.set_rows(vec![DiffRow::Note("new file".into())]);
+        let changed = draw(&mut diff, 70);
+        assert!(!Arc::ptr_eq(&resized.lines, &changed.lines));
+        assert!(changed.lines[0].contains("new file"));
+    }
+
+    #[test]
+    #[ignore]
+    fn diff_scroll_performance() {
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::time::Instant;
+
+        let mut diff = view();
+        diff.focus = PaneFocus::Detail;
+        diff.set_rows(
+            (0..20_000)
+                .map(|i| DiffRow::Note(format!("row {i} {}", "中文 example content ".repeat(6))))
+                .collect(),
+        );
+        let styles = Styles::of(Palette::dark());
+        let mut terminal = Terminal::new(TestBackend::new(140, 45)).unwrap();
+        let now = Instant::now();
+        terminal
+            .draw(|f| render(f, f.area(), styles, &mut diff, None))
+            .unwrap();
+        println!(
+            "Diff first layout {} rows: {:.0}us",
+            diff.layout.lines.len(),
+            now.elapsed().as_secs_f64() * 1e6
+        );
+        let mut times: Vec<_> = (0..200)
+            .map(|i| {
+                diff.scroll = i * 10;
+                let now = Instant::now();
+                terminal
+                    .draw(|f| render(f, f.area(), styles, &mut diff, None))
+                    .unwrap();
+                now.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "Diff warm scroll: p50 {:.0}us p95 {:.0}us",
+            times[99], times[189]
+        );
+        assert_eq!(diff.layout.builds, 1);
     }
 
     #[test]

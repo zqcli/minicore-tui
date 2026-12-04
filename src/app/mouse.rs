@@ -13,6 +13,9 @@ impl App {
     /// have changed; plain pointer motion elsewhere does not.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
         let cell = (mouse.column, mouse.row);
+        if matches!(self.overlay, Overlay::Mermaid(_)) {
+            return self.on_mermaid_mouse(mouse);
+        }
         if matches!(self.overlay, Overlay::Tree(_)) {
             return self.on_tree_mouse(mouse);
         }
@@ -893,6 +896,28 @@ impl App {
         };
         if line < header {
             return false;
+        }
+        if self.layout.viewport.area().contains((column, row).into())
+            && let Some(columns) = self
+                .layout
+                .row_line(row)
+                .and_then(crate::ui::markdown::preview_columns)
+            && columns.contains(&usize::from(column - self.layout.viewport.origin.0))
+            && let Some(Block::Assistant { text, .. }) = self
+                .resident
+                .current()
+                .and_then(|session| session.transcript.blocks().get(index))
+        {
+            let ordinal = self
+                .layout
+                .block_lines(index)
+                .take(line)
+                .filter(|row| crate::ui::markdown::preview_columns(row).is_some())
+                .count();
+            if let Some(source) = crate::ui::markdown::preview_source(text, ordinal) {
+                self.overlay = Overlay::Mermaid(Box::new(super::mermaid::Mermaid::new(source)));
+                return true;
+            }
         }
         let all_expanded = self.tools_expanded;
         let groups_expanded = self.groups_expanded;

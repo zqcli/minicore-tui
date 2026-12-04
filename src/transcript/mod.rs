@@ -107,7 +107,7 @@ pub enum Grouping {
     Head {
         turn: TurnId,
         segment: usize,
-        summary: GroupSummary,
+        summary: Box<GroupSummary>,
         open: bool,
     },
     /// A later step: draws nothing while the group is closed.
@@ -123,7 +123,7 @@ pub enum Grouping {
     Tail {
         turn: TurnId,
         segment: usize,
-        summary: Option<GroupSummary>,
+        summary: Option<Box<GroupSummary>>,
         open: bool,
     },
 }
@@ -679,10 +679,18 @@ impl Transcript {
                 .first()
                 .copied()
                 .or(tail_block.filter(|_| tail_thinking));
-            let open = head_index.is_some_and(|index| {
-                let current = &self.metadata[index].grouping;
-                current.key() == Some((turn, segment)) && current.is_open()
-            });
+            // Older pages can add a run or its missing head. Preserve the fold
+            // from a loaded member instead of tying it to a changing ordinal.
+            let open = blocks
+                .iter()
+                .find_map(|&index| {
+                    let current = &self.metadata[index].grouping;
+                    current
+                        .key()
+                        .filter(|(owner, _)| *owner == turn)
+                        .map(|_| current.is_open())
+                })
+                .unwrap_or(false);
             // One run is the whole Turn; a run a steer cut is timed from the
             // message that opened it to the message or end that closed it.
             let duration = match (blocks.first(), blocks.last()) {
@@ -730,13 +738,16 @@ impl Transcript {
                 changes: end.filter(|_| final_run).and_then(|(_, changes)| changes),
                 latest: steps.last().and_then(|&index| latest(&self.blocks[index])),
             };
+            // Only the head (or thinking-only tail) owns the summary. Boxing it
+            // keeps every other block's grouping small and avoids cloning it.
+            let mut summary = grouped.then(|| Box::new(summary));
             let mut members = steps.iter().copied().peekable();
             for &index in &blocks {
                 let grouping = match grouped && members.next_if_eq(&index).is_some() {
                     true if Some(index) == head_index => Grouping::Head {
                         turn: turn.clone(),
                         segment,
-                        summary: summary.clone(),
+                        summary: summary.take().expect("group summary"),
                         open,
                     },
                     true => Grouping::Member {
@@ -747,7 +758,9 @@ impl Transcript {
                     _ if grouped && tail_thinking && Some(index) == tail_block => Grouping::Tail {
                         turn: turn.clone(),
                         segment,
-                        summary: steps.is_empty().then(|| summary.clone()),
+                        summary: steps
+                            .is_empty()
+                            .then(|| summary.take().expect("group summary")),
                         open,
                     },
                     _ => Grouping::None,
@@ -1175,9 +1188,9 @@ mod tests {
             transcript.grouping(5),
             Grouping::Head {
                 open: false,
-                summary: GroupSummary { live: false, .. },
+                summary,
                 ..
-            }
+            } if !summary.live
         ));
         assert_eq!(
             transcript.grouping(7),
@@ -1266,6 +1279,62 @@ mod tests {
     }
 
     #[test]
+    fn a_working_fold_survives_an_older_run_and_head_being_prepended() {
+        let turn: TurnId = "00000000000000000001".parse().unwrap();
+        let tool = |id: &str| {
+            Block::Tool(Box::new(ToolCall::new(
+                ToolCallRef {
+                    turn_id: turn.clone(),
+                    tool_call_id: id.to_owned().into(),
+                },
+                "read",
+            )))
+        };
+        let mut transcript = Transcript::default();
+        transcript.push(tool("loaded tail"));
+        transcript.regroup(&turn);
+        transcript.toggle_group(0);
+
+        // Paging adds both another run and a previously missing head of this run.
+        let steer = Block::User {
+            text: "steer".into(),
+            kind: UserKind::Steering,
+            at: None,
+            expanded: None,
+        };
+        for block in [
+            tool("missing head"),
+            steer,
+            tool("earlier b"),
+            tool("earlier a"),
+        ] {
+            transcript.insert(0, block);
+        }
+        transcript.regroup(&turn);
+        assert!(matches!(
+            transcript.grouping(0),
+            Grouping::Head {
+                open: false,
+                segment: 0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            transcript.grouping(3),
+            Grouping::Head {
+                open: true,
+                segment: 1,
+                ..
+            }
+        ));
+        assert!(transcript.grouping(4).is_open());
+        transcript.toggle_group(4);
+        assert!(!transcript.grouping(3).is_open());
+        assert!(!transcript.grouping(4).is_open());
+        assert!(!transcript.grouping(0).is_open());
+    }
+
+    #[test]
     fn a_childs_delivered_result_does_not_start_a_new_run() {
         let turn: TurnId = "00000000000000000001".parse().unwrap();
         let tool = |id: &str| {
@@ -1299,13 +1368,9 @@ mod tests {
             transcript.grouping(1),
             Grouping::Head {
                 segment: 0,
-                summary: GroupSummary {
-                    tools: 2,
-                    live: true,
-                    ..
-                },
+                summary,
                 ..
-            }
+            } if summary.tools == 2 && summary.live
         ));
         assert!(matches!(
             transcript.grouping(3),

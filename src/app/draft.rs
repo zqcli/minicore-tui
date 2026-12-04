@@ -21,9 +21,8 @@ impl App {
             .map(|model| model.supported_reasoning.clone())
             .unwrap_or_default()
     }
-    pub(super) fn set_model(&mut self, model: ModelRef) {
-        let switching = self.model_id() != Some(model.as_str());
-        let target_reasoning = switching
+    pub(super) fn model_patch(&self, current: Option<&str>, model: ModelRef) -> SessionConfigPatch {
+        let reasoning = (current != Some(model.as_str()))
             .then(|| {
                 self.models
                     .iter()
@@ -31,15 +30,19 @@ impl App {
                     .map(minicore_host_core::ModelDescription::effective_default_reasoning)
             })
             .flatten();
+        SessionConfigPatch {
+            model: Some(model),
+            reasoning,
+            ..Default::default()
+        }
+    }
+    pub(super) fn set_model(&mut self, model: ModelRef) {
+        let patch = self.model_patch(self.model_id(), model);
         if self.resident.current().is_some() {
-            self.update_session(SessionConfigPatch {
-                model: Some(model),
-                reasoning: target_reasoning,
-                ..Default::default()
-            });
+            self.update_session(patch);
         } else {
-            self.launch.model = Some(model);
-            if let Some(reasoning) = target_reasoning {
+            self.launch.model = patch.model;
+            if let Some(reasoning) = patch.reasoning {
                 self.launch.reasoning = Some(reasoning);
             }
         }

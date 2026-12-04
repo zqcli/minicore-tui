@@ -102,7 +102,7 @@ async fn settle(h: &mut Harness) {
                 && parent.transcript.tool_calls().filter_map(|tool| tool.agent_card.as_ref()).all(|card| card.association.completion.is_some())
             { break; }
             tokio::select! {
-                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
                 Some(call) = h.native.calls.recv() => { call.text("Recorded child completion"); call.finish(); }
             }
         }
@@ -869,7 +869,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
                 break;
             }
             tokio::select! {
-                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
                 Some(call) = h.native.calls.recv() => {
                     call.text("Recorded child completion");
                     call.finish();
@@ -1179,7 +1179,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
 
     // A one-record viewport has not loaded either response yet. Counting
     // through the real Host cursor must fill in totals without adding rows.
-    let child_client = h.native.client.session(child);
+    let child_client = h.native.client.session(child.clone());
     let mut window = crate::history::HistoryWindow::tail(&child_client, 1)
         .await
         .unwrap();
@@ -1189,14 +1189,11 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     session.transcript.install_history_records(&records);
     let lower_bound = window.lower_bound;
     session.history = Some(window);
+    h.app.usage_cache.rollups.remove(&child);
     h.app.ensure_inspector_session();
-    h.until(|app| {
-        app.inspected_session()
-            .is_some_and(|s| s.usage_history == crate::app::UsageHistory::Complete)
-    })
-    .await;
+    h.until(|app| app.usage_complete(&child)).await;
     let session = h.app.inspected_session().unwrap();
-    assert_eq!(session.transcript.token_totals().counts(), counts);
+    assert_eq!(h.app.usage_cache.rollups[&child].tokens.counts(), counts);
     assert_eq!(session.history.as_ref().unwrap().lower_bound, lower_bound);
     h.finish().await;
 }
@@ -1411,7 +1408,7 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
                 break;
             }
             tokio::select! {
-                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
                 Some(call) = h.native.calls.recv() => {
                     call.text("Recorded completion");
                     call.finish();
@@ -1562,7 +1559,7 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
                 break;
             }
             tokio::select! {
-                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
                 Some(call) = h.native.calls.recv() => {
                     call.text("Acknowledged");
                     call.finish();
@@ -1575,7 +1572,7 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     h.app.open_panel(Panel::Delegations);
     h.until(|app| app.inspected_session().is_some()).await;
 
-    let child_client = h.native.client.session(child);
+    let child_client = h.native.client.session(child.clone());
     let mut window = crate::history::HistoryWindow::tail(&child_client, 1)
         .await
         .unwrap();
@@ -1664,7 +1661,7 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
                 break;
             }
             tokio::select! {
-                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
                 Some(call) = h.native.calls.recv() => {
                     call.text("Acknowledged");
                     call.finish();
@@ -1807,7 +1804,7 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
                 break;
             }
             tokio::select! {
-                Some(message) = h.messages.recv() => h.app.on_msg(message),
+                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
                 Some(call) = h.native.calls.recv() => {
                     call.text("Recorded completion");
                     call.finish();
@@ -1981,4 +1978,142 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
         closed_screen.contains("closed"),
         "expected `closed` status in Tasks list:\n{closed_screen}"
     );
+}
+
+#[tokio::test]
+async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
+    use crossterm::event::KeyCode;
+    use minicore_host_core::ModelDescription;
+    use minicore_host_protocol::ReasoningPreference;
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let child = h.another_session().await;
+    h.app.composer.set_text("Check the child configuration");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (parent, working) = launch(&mut h, root, &child, "child-settings", "Review parser").await;
+    working.text("Review complete");
+    working.finish();
+    parent.text("Recorded review");
+    parent.finish();
+    settle(&mut h).await;
+    h.app.open_delegation_for(child.session_id.as_str());
+    h.until(|app| app.resident.find(&child).is_some()).await;
+    h.press(KeyCode::Enter);
+
+    let root_model = h.app.model_id().unwrap().to_owned();
+    let describe = |model: &str, levels: Value, default: &str| -> ModelDescription {
+        serde_json::from_value(json!({
+            "model":model,"provider":"fixture","context_window":128000,
+            "supported_reasoning":levels,"default_reasoning":default,
+            "supports_tools":true,"supports_web_search":false
+        }))
+        .unwrap()
+    };
+    h.app.models = vec![
+        describe(&root_model, json!(["auto", "max"]), "max"),
+        describe("fixture/child", json!(["low", "medium"]), "medium"),
+        describe("fixture/disabled", json!(["disabled"]), "disabled"),
+    ];
+    h.app
+        .task_inspector
+        .composer
+        .set_text("/model fixture/child");
+    h.app.submit_inspector_composer(false);
+    h.until(|app| {
+        app.inspected_session().is_some_and(|session| {
+            session.info.config.model.as_str() == "fixture/child"
+                && session.info.config.reasoning == ReasoningPreference::Medium
+        })
+    })
+    .await;
+    assert_eq!(h.app.model_id(), Some(root_model.as_str()));
+
+    h.app.task_inspector.composer.set_text("/reasoning ");
+    let rows = h.app.task_palette_rows();
+    assert_eq!(
+        rows.iter()
+            .map(|(level, _)| level.as_str())
+            .collect::<Vec<_>>(),
+        ["low", "medium"]
+    );
+    assert!(rows[1].1.starts_with("✓ current"));
+
+    h.app.task_inspector.composer.set_text("/reasoning low");
+    h.app.submit_inspector_composer(false);
+    h.until(|app| {
+        app.inspected_session()
+            .is_some_and(|session| session.info.config.reasoning == ReasoningPreference::Low)
+    })
+    .await;
+    assert_eq!(
+        h.app
+            .model_patch(Some("fixture/child"), "fixture/child".parse().unwrap())
+            .reasoning,
+        None,
+        "reselecting the same child model must preserve its explicit reasoning"
+    );
+
+    h.app
+        .task_inspector
+        .composer
+        .set_text("/model fixture/disabled");
+    h.app.submit_inspector_composer(false);
+    h.until(|app| {
+        app.inspected_session()
+            .is_some_and(|session| session.info.config.reasoning == ReasoningPreference::Disabled)
+    })
+    .await;
+    h.app.task_inspector.composer.set_text("/reasoning ");
+    let rows = h.app.task_palette_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "disabled");
+    assert_eq!(h.app.model_id(), Some(root_model.as_str()));
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn tasks_window_keeps_global_selection_and_mouse_identity() {
+    use crate::app::{Overlay, overlay::TaskFocus};
+    let mut h = Harness::opened().await;
+    for index in 0..80 {
+        h.app.resident.current_mut().unwrap().transcript.push(Block::User {
+            kind: crate::transcript::UserKind::Delegated,
+            text: format!("[delegation result] member=member-{index:02} outcome=completed session={index:020}\n\nCompleted task {index}"),
+            at: None,
+            expanded: None,
+        });
+    }
+    h.app.overlay = Overlay::Delegations {
+        filter: String::new(),
+        selected: 63,
+        focus: TaskFocus::List,
+        detail_open: false,
+    };
+    let text = h.render_text(110, 24);
+    assert!(
+        text.contains("member-16"),
+        "selected row remains visible:\n{text}"
+    );
+    assert!(
+        !text.contains("member-79"),
+        "offscreen first row is not drawn"
+    );
+    let hit = &h.app.task_inspector.hit;
+    assert!(hit.list_first > 0);
+    assert_eq!(
+        hit.list_item_at(hit.list_area.x, hit.list_area.y + 2, 80),
+        Some(hit.list_first)
+    );
+    if let Overlay::Delegations {
+        filter, selected, ..
+    } = &mut h.app.overlay
+    {
+        *filter = "member-16".into();
+        *selected = 0;
+    }
+    let text = h.render_text(62, 24);
+    assert!(text.contains("member-16"));
+    assert_eq!(h.app.task_inspector.hit.list_first, 0);
+    h.finish().await;
 }

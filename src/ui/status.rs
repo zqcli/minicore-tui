@@ -19,6 +19,7 @@ use minicore_host_protocol::{
 };
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 
+#[derive(Default)]
 pub struct Dock {
     /// Rows above the editor slot; the last is always the blank spacer.
     pub above: Vec<Line<'static>>,
@@ -37,7 +38,15 @@ pub struct Dock {
 }
 
 /// The dock for a band `width` cells wide on a terminal `height` rows tall.
-pub fn dock(app: &App, styles: Styles, width: u16, height: u16) -> Dock {
+pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: bool) -> Dock {
+    let (footer, workspace_cols) = footer(app, styles, width);
+    if app.overlay.is_view() && !matches!(app.overlay, crate::app::Overlay::Delegations { .. }) {
+        return Dock {
+            footer,
+            workspace_cols,
+            ..Dock::default()
+        };
+    }
     // One blank row parts the transcript from the dock.
     let mut above = vec![Line::default()];
     let unresolved = app
@@ -151,6 +160,16 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16) -> Dock {
         // Status is not part of the draft: a blank row keeps it off the editor.
         above.push(Line::default());
     }
+    if !show_editor {
+        return Dock {
+            above,
+            user_queue_row,
+            inbox_badge_hit,
+            workspace_cols,
+            footer,
+            ..Dock::default()
+        };
+    }
     let editor_mode = match &app.overlay {
         crate::app::Overlay::Delegations { focus, .. } => {
             if !app.inspected_can_send() {
@@ -161,7 +180,6 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16) -> Dock {
                 Editor::TaskInactive
             }
         }
-        overlay if overlay.is_view() => Editor::View,
         _ if app.resident.current().is_some_and(|session| {
             session.state.data.lifecycle != minicore_host_protocol::SessionLifecycle::Open
         }) =>
@@ -186,7 +204,6 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16) -> Dock {
         editor_mode,
     );
     let editor_rows = editor.len() as u16;
-    let (footer, workspace_cols) = footer(app, styles, width);
     Dock {
         above,
         user_queue_row,
@@ -376,18 +393,15 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
     }
     let tasks = crate::app::overlay::async_tasks(app);
     if !tasks.is_empty() {
-        let needs_input = tasks.iter().filter(|item| item.needs_input(app)).count();
-        let running = tasks.iter().filter(|item| item.is_running(app)).count();
-        let paused = tasks.iter().filter(|item| item.is_paused(app)).count();
-        let failed = tasks
-            .iter()
-            .filter(|item| item.is_idle(app) && item.is_failed(app))
-            .count();
-        let idle = tasks
-            .iter()
-            .filter(|item| item.is_idle(app) && !item.is_failed(app))
-            .count();
-        let closed = tasks.iter().filter(|item| item.is_closed(app)).count();
+        let crate::app::overlay::TaskCounts {
+            needs_input,
+            running,
+            paused,
+            idle,
+            failed,
+            closed,
+        } = crate::app::overlay::task_counts(app, &tasks);
+        let idle = idle.saturating_sub(failed);
         let mut group = Vec::new();
         let push_part =
             |group: &mut Vec<Span<'static>>, text: std::borrow::Cow<'static, str>, style: Style| {
@@ -432,13 +446,6 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
                 &mut group,
                 format!("{closed} closed").into(),
                 styles.faint(),
-            );
-        }
-        if group.is_empty() {
-            push_part(
-                &mut group,
-                format!("{} tasks", tasks.len()).into(),
-                styles.dim(),
             );
         }
         push_part(&mut group, "ctrl+b".into(), faint);

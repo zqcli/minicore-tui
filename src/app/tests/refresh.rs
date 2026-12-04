@@ -1,0 +1,140 @@
+use minicore_host_core::{ActivityEvent, ObservationEvent};
+use minicore_host_protocol::{
+    ModelOutputIdentity, NullablePatch, OutputDelta, SessionIdentity, SessionUpdateChanges,
+    TurnIdentity,
+};
+use tokio::sync::mpsc;
+
+use crate::app::{App, LaunchSettings, Msg, SessionOp, tasks};
+use crate::testing::{NativeHost, real_bounded};
+
+#[tokio::test]
+async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() {
+    let native = real_bounded(NativeHost::new()).await;
+    let (tx, _messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
+    let opened = real_bounded(tasks::open(
+        native.client.clone(),
+        native.target.clone(),
+        LaunchSettings::default(),
+    ))
+    .await
+    .unwrap();
+    let context_revision = opened.context.data.controller_revision;
+    let epoch = app.install_opened(*opened, false);
+    let session = app.resident.get(epoch).unwrap();
+    assert_eq!(
+        session.context.as_ref().unwrap().data.controller_revision,
+        context_revision
+    );
+    assert!(
+        !session.context_loading,
+        "current open snapshot needs no second query"
+    );
+    drop(app);
+
+    // Info and context can straddle a committed configuration update.
+    let (tx, mut messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
+    let mut opened = real_bounded(tasks::open(
+        native.client.clone(),
+        native.target.clone(),
+        LaunchSettings::default(),
+    ))
+    .await
+    .unwrap();
+    let client = native.client.session(native.target.clone());
+    real_bounded(tasks::update(
+        &client,
+        opened.info.config_revision,
+        SessionUpdateChanges {
+            title: NullablePatch::Set("renamed while opening".into()),
+            config: Default::default(),
+        },
+    ))
+    .await
+    .unwrap();
+    opened.context = client.context(tasks::options()).await.unwrap();
+    let epoch = app.install_opened(*opened, false);
+    real_bounded(async {
+        while app.resident.get(epoch).unwrap().info.title.as_deref()
+            != Some("renamed while opening")
+        {
+            app.on_msg(messages.recv().await.unwrap());
+        }
+    })
+    .await;
+    drop(app);
+
+    // A global state update can arrive between the open read and installation.
+    let (tx, _messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
+    let opened = real_bounded(tasks::open(
+        native.client.clone(),
+        native.target.clone(),
+        LaunchSettings::default(),
+    ))
+    .await
+    .unwrap();
+    let mut newer = opened.state.clone();
+    newer.data.controller_revision += 1;
+    app.pending_states.insert(native.target.clone(), newer);
+    let epoch = app.install_opened(*opened, false);
+    assert!(
+        app.resident.get(epoch).unwrap().context_loading,
+        "newer state still triggers catch-up"
+    );
+    drop(app);
+    native.finish().await;
+}
+
+#[tokio::test]
+async fn unrelated_global_outputs_do_not_request_frames_but_session_events_still_do() {
+    let mut h = super::harness::Harness::opened().await;
+    let session = h.app.resident.current().unwrap();
+    let epoch = session.epoch;
+    let source = ModelOutputIdentity {
+        turn: TurnIdentity {
+            session: SessionIdentity {
+                host_id: session.state.host_id.clone(),
+                host_incarnation: session.state.host_incarnation.clone(),
+                agent_id: session.info.agent_id.clone(),
+                session_id: session.info.id.clone(),
+            },
+            turn_id: "00000000000000000001".parse().unwrap(),
+            load_id: session.state.data.load_id.clone(),
+        },
+        response_index: 0,
+    };
+    let event = ObservationEvent::Activity(ActivityEvent::ModelOutput {
+        source,
+        data: OutputDelta {
+            channel: "text".into(),
+            start: 0,
+            end: 1,
+            text: "x".into(),
+        },
+    });
+    let before = h.app.resident.current().unwrap().transcript.len();
+    h.app.terminal_bytes();
+    h.app.ring = true;
+    for _ in 0..10_000 {
+        assert!(!h.app.on_msg(Msg::HostObserved(Box::new(event.clone()))));
+    }
+    assert_eq!(h.app.resident.current().unwrap().transcript.len(), before);
+    // Deferring title/bell output until a frame (or quit) must not eat a bell.
+    assert!(h.app.ring);
+    h.app.quit = true;
+    assert_eq!(h.app.terminal_bytes(), "\x07");
+    assert_eq!(h.app.terminal_bytes(), "");
+    h.app.quit = false;
+    let generation = h.app.resident.current().unwrap().subscription_generation;
+    assert!(h.app.on_msg(Msg::Session(
+        epoch,
+        Box::new(SessionOp::Observed {
+            generation,
+            event: Box::new(event),
+        })
+    )));
+    h.finish().await;
+}

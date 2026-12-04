@@ -5,7 +5,7 @@ use minicore_host_protocol::*;
 use minicore_host_transport::{ClientSubscription, HostClient, SessionClient};
 use tokio::sync::mpsc;
 
-use super::{App, Msg, NoticeLevel, Ready, UsageHistory};
+use super::{App, Msg, NoticeLevel, Ready};
 use crate::history::HistoryWindow;
 
 pub type Tx = mpsc::Sender<Msg>;
@@ -67,10 +67,6 @@ pub enum SessionOp {
         result: Result<WorkspaceSnapshot<minicore_host_workspace::StatusResult>, String>,
     },
     History(Result<HistoryWindow, String>),
-    OlderUsage {
-        usage: Vec<(u64, minicore_host_runtime::model::Usage)>,
-        complete: bool,
-    },
     Older {
         window: HistoryWindow,
         result: Result<Vec<HistoryRecordData>, String>,
@@ -299,8 +295,8 @@ pub async fn open(
     launch: super::LaunchSettings,
 ) -> Result<Box<Opened>, String> {
     let session = client.session(target.clone());
-    let mut info = session.info(options()).await.map_err(|e| e.to_string())?;
     if launch.model.is_some() || launch.reasoning.is_some() {
+        let info = session.info(options()).await.map_err(|e| e.to_string())?;
         update(
             &session,
             info.config_revision,
@@ -314,7 +310,6 @@ pub async fn open(
             },
         )
         .await?;
-        info = session.info(options()).await.map_err(|e| e.to_string())?;
     }
     let subscription = subscribe_session(&client, target.clone()).await?;
     let state = subscription
@@ -333,14 +328,17 @@ pub async fn open(
             _ => None,
         })
         .ok_or_else(|| session_error(&target, "Session subscription has no initial state"))?;
-    let history = HistoryWindow::tail(&session, PAGE)
-        .await
-        .map_err(|e| e.to_string())?;
-    let inputs = session.inputs(options()).await.map_err(|e| e.to_string())?;
-    let context = session
-        .context(options())
-        .await
-        .map_err(|e| e.to_string())?;
+    // Subscribe first so the reducer can replay mutations that race these reads.
+    let (info, history, inputs, context) = tokio::try_join!(
+        async { session.info(options()).await.map_err(|e| e.to_string()) },
+        async {
+            HistoryWindow::tail(&session, PAGE)
+                .await
+                .map_err(|e| e.to_string())
+        },
+        async { session.inputs(options()).await.map_err(|e| e.to_string()) },
+        async { session.context(options()).await.map_err(|e| e.to_string()) },
+    )?;
     Ok(Box::new(Opened {
         info,
         state,
@@ -556,47 +554,6 @@ impl App {
             SessionOp::Inputs(client.inputs(options()).await.map_err(|e| e.to_string()))
         });
     }
-    pub(super) fn load_inspector_usage(&mut self, target: &SessionRef) {
-        let Some(session) = self.resident.find_mut(target) else {
-            return;
-        };
-        if session.usage_history != UsageHistory::Unread {
-            return;
-        }
-        let Some(mut window) = session
-            .history
-            .as_ref()
-            .filter(|window| window.has_more())
-            .cloned()
-        else {
-            return;
-        };
-        session.usage_history = UsageHistory::Reading;
-        let epoch = session.epoch;
-        let client = session.client.clone();
-        self.spawn_for(epoch, async move {
-            let mut usage = Vec::new();
-            while window.has_more() {
-                let Ok(page) = window.older(&client, PAGE).await else {
-                    return SessionOp::OlderUsage {
-                        usage,
-                        complete: false,
-                    };
-                };
-                usage.extend(page.into_iter().filter_map(|record| {
-                    let HistoryItemData::Assistant { response } = record.item else {
-                        return None;
-                    };
-                    Some((record.position, response.usage))
-                }));
-            }
-            SessionOp::OlderUsage {
-                usage,
-                complete: true,
-            }
-        });
-    }
-
     pub fn refresh_context(&mut self) {
         if let Some(epoch) = self.resident.current().map(|s| s.epoch) {
             self.refresh_context_for(epoch);

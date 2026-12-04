@@ -175,7 +175,7 @@ impl App {
     }
 }
 
-pub(super) fn edit_text(editor: &mut super::composer::Composer, key: KeyEvent) {
+pub(super) fn select_text(editor: &mut super::composer::Composer, key: KeyEvent) -> bool {
     let ctrl = is_ctrl(key);
     let alt = is_alt(key);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -198,8 +198,17 @@ pub(super) fn edit_text(editor: &mut super::composer::Composer, key: KeyEvent) {
         };
         if let Some(motion) = motion {
             editor.extend_selection(motion);
-            return;
+            return true;
         }
+    }
+    false
+}
+
+pub(super) fn edit_text(editor: &mut super::composer::Composer, key: KeyEvent) {
+    let ctrl = is_ctrl(key);
+    let alt = is_alt(key);
+    if select_text(editor, key) {
+        return;
     }
     match ascii_key(key.code) {
         KeyCode::Enter => editor.newline(),
