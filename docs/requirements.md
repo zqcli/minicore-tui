@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.15.8` · **Updated**: `2026-12-03`
+> - **Baseline**: `0.15.8` · **Updated**: `2026-12-05`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -23,6 +23,11 @@
   - **Plan**: Skip Sessions with non-empty drafts or unconfirmed sends during LRU eviction, or store them in an address-keyed side table restored seamlessly on reopen.
 
 ### P2 — Views, Markdown & Remote Control
+
+- [ ] **`T18` [P2] Review how Usage errors expose their details**
+  - **Location**: `src/app/usage.rs`, TUI notices.
+  - **Problem**: A failed Overall query shows a retry hint while the exact Host fault is shown in the standard app notice. When the notice is replaced or dismissed, the failure reason and error code are no longer visible.
+  - **Decision**: Keep existing Usage error presentation in 0.15.9. Revisit how to find the actual error code and reason after the notice is no longer visible; do not add permanent in-page error details without a design decision.
 
 - [ ] **`T17` [P2] Show failed single-Session usage reads without displaying false zeros**
   - **Location**: `src/app/usage.rs`
