@@ -4,8 +4,9 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::theme::Styles;
 use crate::usage::{
-    ContextUsage, MessageCounts, SessionFeatures, SessionStats, format_compact_tokens, format_cost,
-    format_pct, format_session_rpm, format_session_tpm, format_speed, format_ttft, segment_widths,
+    ContextUsage, MessageCounts, SessionFeatures, SessionStats, format_compact_tokens, format_pct,
+    format_session_rpm, format_session_tpm, format_speed, format_ttft, format_usage_total,
+    segment_widths, usage_notes,
 };
 
 use super::panes::{LeftPane, RightPane, push_bottom_columns};
@@ -22,7 +23,6 @@ pub fn build_session_lines(
         has_session,
         stats,
         "CONTEXT WINDOW (LAST REQ)",
-        None,
         width,
         compact_v,
         styles,
@@ -33,7 +33,6 @@ pub fn build_session_lines_scoped(
     has_session: bool,
     stats: &SessionStats,
     context_label: &str,
-    ephemeral_note: Option<&str>,
     width: usize,
     compact_v: bool,
     styles: Styles,
@@ -52,7 +51,10 @@ pub fn build_session_lines_scoped(
     let stacked_kpi = width < 64;
     let compact_kpi = !stacked_kpi && width < 76;
     let row1 = [
-        ("TOTAL TOK", format_compact_tokens(stats.tokens.total)),
+        (
+            "TOTAL TOK",
+            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
+        ),
         ("INPUT", format_compact_tokens(stats.tokens.input)),
         ("OUTPUT", format_compact_tokens(stats.tokens.output)),
         (
@@ -71,28 +73,31 @@ pub fn build_session_lines_scoped(
             },
             format_compact_tokens(stats.tokens.cache_write),
         ),
-        ("COST", format_cost(stats.tokens.cost)),
     ];
     let row2 = [
         ("RPM (A/P)", format_session_rpm(stats.rates)),
         ("TPM (A/P)", format_session_tpm(stats.rates)),
-        ("SUCCESS", format_pct(stats.rates.success_pct)),
         ("AVG TTFT", format_ttft(stats.rates.avg_ttft_ms)),
         ("SPEED", format_speed(stats.rates.speed_tok_s)),
-        ("CACHE HIT", format_pct(stats.tokens.cache_hit_pct())),
+        ("CACHE HIT", format_pct(stats.tokens.cache_hit_pct)),
     ];
 
     push_kpi_card(&mut lines, &row1, &row2, width, stacked_kpi, styles);
+    for note in usage_notes(
+        stats.tokens.total_coverage,
+        stats.partial_usage,
+        stats.compaction_usage,
+    ) {
+        lines.extend(
+            crate::wrap::wrap(&note, width)
+                .into_iter()
+                .map(|row| Line::styled(row, styles.dim())),
+        );
+    }
     lines.push(Line::default());
 
     // Section 2: CONTEXT WINDOW (LAST REQ) + MESSAGES
     push_context_section(&mut lines, context_label, stats.context, width, styles);
-    if let Some(note) = ephemeral_note {
-        lines.push(Line::from(Span::styled(
-            truncate_plain(note, width),
-            styles.dim(),
-        )));
-    }
     lines.push(Line::default());
     push_messages_section(&mut lines, stats.messages, width, styles);
     if !compact_v {

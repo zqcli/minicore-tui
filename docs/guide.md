@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.15.8` · **Updated**: `2026-12-04`
+> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -293,7 +293,15 @@ not trigger `c` or `s`.
   total for the selected filters. `All (+N)` likewise shows only the Host's
   aggregate for that Session tree. Pending or failed queries show loading or
   an error; they do not substitute locally opened Sessions, the main Session,
-  or stale totals. Press `r` to retry.
+  or stale totals. Main and individual subagent totals also use Host queries,
+  not transcript scans. `—` means unknown, `0` means confirmed zero, and `+`
+  marks a known subtotal. Output includes reasoning. Failed/interrupted and
+  compaction tokens appear separately when available. Context uses the last
+  full prompt count for the active model; after compaction or a model change,
+  it stays unknown until a matching response reports usage. The `m` heatmap
+  toggle offers tokens or Sessions; cost and request-success placeholders
+  are not displayed. Committed usage refreshes the open view automatically.
+  Errors use the existing notice and short retry text. Press `r` to retry.
 - **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
   filters; `e` removes a User message from Host and loads it into the bottom

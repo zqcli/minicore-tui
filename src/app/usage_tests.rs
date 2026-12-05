@@ -26,30 +26,21 @@ async fn complete_turn(native: &mut NativeHost) {
         .active_turn_id
         .unwrap();
     call.text("measured");
-    call.usage(Usage::new(100, 20, 0).with_cache_read_tokens(Some(40)));
+    call.usage(
+        Usage::new(100, 20, 0)
+            .with_cache_read_tokens(Some(40))
+            .with_provider_token_parts(Some(140), Some(20)),
+    );
     call.finish();
     real_bounded(client.wait_turn(turn, CallOptions::default()))
         .await
         .unwrap();
 }
 
-fn assert_same_usage(actual: &SessionRollup, expected: &SessionRollup) {
-    assert_eq!(actual.covered_through, expected.covered_through);
-    assert_eq!(actual.messages, expected.messages);
-    assert_eq!(actual.llm_ok, expected.llm_ok);
-    assert_eq!(actual.llm_failed, expected.llm_failed);
-    assert_eq!(actual.tools, expected.tools);
-    let mut actual = actual.requests.clone();
-    let mut expected = expected.requests.clone();
-    actual.sort_by_key(|request| request.position);
-    expected.sort_by_key(|request| request.position);
-    assert_eq!(actual, expected);
-}
-
 #[tokio::test]
-async fn shared_usage_reader_skips_covered_history_and_merges_a_sparse_live_tail() {
+async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
     let mut native = NativeHost::new().await;
-    for _ in 0..70 {
+    for _ in 0..3 {
         complete_turn(&mut native).await;
     }
     let target = native.target.clone();
@@ -59,66 +50,62 @@ async fn shared_usage_reader_skips_covered_history_and_merges_a_sparse_live_tail
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
     app.resident
-        .insert(crate::app::Session::new(info, state, 1, client.clone()));
+        .insert(crate::app::Session::new(info, state, 1, client));
     app.resident.select(Some(1));
-
-    let mut pages = 0;
-    app.load_usage_history(target.clone());
-    app.load_usage_history(target.clone()); // Tasks and /usage can ask for the same read.
+    app.load_session_usage(target.clone(), false);
+    let read = app.usage_cache.session_task.as_ref().unwrap().1;
+    app.load_session_usage(target.clone(), false);
+    assert_eq!(app.usage_cache.session_task.as_ref().unwrap().1, read);
     while app.usage_reading(&target) {
-        let msg = real_bounded(rx.recv()).await.unwrap();
-        pages += usize::from(matches!(msg, Msg::UsagePage(..)));
-        app.on_msg(msg);
+        app.on_msg(real_bounded(rx.recv()).await.unwrap());
     }
-    assert_eq!(pages, 2);
-    let completed = &app.usage_cache.rollups[&target];
-    assert_eq!(completed.requests.len(), 70);
-    let source = completed.source.clone().unwrap();
-    let end = completed.covered_through;
-    app.resident.current_mut().unwrap().history_upper_bound = end;
-    app.load_usage_history(target.clone());
-    assert!(!app.usage_reading(&target)); // No new page for unchanged history.
-
-    complete_turn(&mut native).await;
-    let tail = HistoryWindow::tail(&client, 1).await.unwrap();
-    let live = tail.items.last().unwrap().clone();
-    assert!(live.position > end);
-    app.resident.current_mut().unwrap().history_upper_bound = tail.upper_bound;
-    app.load_usage_history(target.clone());
-    let read = app.usage_cache.history_task.as_ref().unwrap().1;
-    let revision = app.usage_cache.revision;
-    let mut previous = source.clone();
-    previous.host_incarnation = minicore_host_protocol::HostIncarnation::new().unwrap();
-    app.on_usage_page(read + 1, source.clone(), std::slice::from_ref(&live));
-    app.on_usage_page(read, previous, std::slice::from_ref(&live));
-    assert_eq!(app.usage_cache.revision, revision);
-    app.ingest_usage_records(1, &[live]); // Live tail arrives before the missing records.
-    let mut pages = 0;
-    while app.usage_reading(&target) {
-        let msg = real_bounded(rx.recv()).await.unwrap();
-        pages += usize::from(matches!(msg, Msg::UsagePage(..)));
-        app.on_msg(msg);
-    }
-    assert_eq!(pages, 1);
-    let mut authoritative = SessionRollup::default();
-    read_usage_history(&client, None, |source, page| {
-        authoritative.bind_source(&source);
-        authoritative.ingest(&page, Some("fixture/gated"));
-        std::future::ready(())
-    })
-    .await
-    .unwrap();
-    assert_same_usage(&app.usage_cache.rollups[&target], &authoritative);
-    assert_eq!(
-        app.usage_cache.rollups[&target].tokens.counts(),
-        authoritative.tokens.counts()
+    assert_eq!(app.session_usage_result(&target).unwrap().requests_total, 3);
+    assert!(
+        app.resident
+            .current()
+            .unwrap()
+            .transcript
+            .blocks()
+            .is_empty()
     );
-    // An obsolete completion must not change the current incarnation or total.
-    app.resident.current_mut().unwrap().state.host_incarnation =
-        minicore_host_protocol::HostIncarnation::new().unwrap();
-    app.on_usage_page(read, source, &[]);
+    app.load_session_usage(target.clone(), false);
+    assert!(!app.usage_reading(&target));
+
+    // A burst coalesces into one follow-up; its older result cannot overwrite it.
+    app.load_session_usage(target.clone(), true);
+    let old = app.usage_cache.session_task.as_ref().unwrap().1;
+    for _ in 0..10 {
+        app.load_session_usage(target.clone(), true);
+    }
+    assert_eq!(app.usage_cache.session_task.as_ref().unwrap().1, old);
+    let mut replies = 0;
+    while app.usage_reading(&target) {
+        let message = real_bounded(rx.recv()).await.unwrap();
+        replies += usize::from(matches!(message, Msg::UsageSessionLoaded { .. }));
+        app.on_msg(message);
+    }
+    assert_eq!(replies, 2);
+    app.on_usage_session_loaded(old, target.clone(), Err("stale".to_owned()), None, None);
+    assert_eq!(app.session_usage_result(&target).unwrap().requests_total, 3);
+    app.load_session_usage(target.clone(), true);
+    let failing = app.usage_cache.session_task.as_ref().unwrap().1;
+    app.on_usage_session_loaded(
+        failing,
+        target.clone(),
+        Err("fixture failure".into()),
+        None,
+        None,
+    );
     assert!(!app.usage_complete(&target));
-    assert_same_usage(&app.usage_cache.rollups[&target], &authoritative);
+    assert!(matches!(
+        app.usage_cache.sessions[&target].state,
+        UsageQueryState::Failed
+    ));
+    app.load_session_usage(target.clone(), true);
+    while app.usage_reading(&target) {
+        app.on_msg(real_bounded(rx.recv()).await.unwrap());
+    }
+    assert_eq!(app.session_usage_result(&target).unwrap().requests_total, 3);
     drop(app);
     native.finish().await;
 }

@@ -76,11 +76,44 @@ pub fn format_compact_tokens(value: Option<u64>) -> String {
     }
 }
 
-pub fn format_cost(cost: Option<f64>) -> String {
-    match cost {
-        Some(c) => format!("${c:.2}"),
-        None => "—".to_owned(),
+/// Unknown totals stay unknown; partial aggregates visibly remain subtotals.
+pub fn format_usage_total(
+    value: Option<u64>,
+    coverage: Option<minicore_host_core::UsageTotalCoverage>,
+) -> String {
+    use minicore_host_core::UsageTotalCoverage;
+    match (value, coverage) {
+        (_, Some(UsageTotalCoverage::Unknown)) => "—".to_owned(),
+        (Some(value), Some(UsageTotalCoverage::Partial)) => {
+            format!("{}+", format_compact_tokens(Some(value)))
+        }
+        _ => format_compact_tokens(value),
     }
+}
+
+pub fn usage_notes(
+    coverage: Option<minicore_host_core::UsageTotalCoverage>,
+    partial: Option<minicore_host_core::UsageAmount>,
+    compaction: Option<minicore_host_core::UsageAmount>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if coverage.is_some() {
+        notes.push(
+            "— unknown · + known subtotal; some request totals were not reported.".to_owned(),
+        );
+    }
+    for (label, amount) in [
+        ("Failed / interrupted", partial),
+        ("Compaction", compaction),
+    ] {
+        if let Some(amount) = amount {
+            notes.push(format!(
+                "{label}: {} tokens (separate from ordinary responses).",
+                format_usage_total(amount.total, amount.total_coverage)
+            ));
+        }
+    }
+    notes
 }
 
 pub fn format_pct(value: Option<f64>) -> String {
@@ -142,22 +175,20 @@ pub fn format_session_summary_text(stats: &SessionStats) -> String {
     let mut lines = vec![
         "Usage (Session)".to_owned(),
         format!(
-            "Tokens: total {} | input {} | output {} | cache read {} | cache write {} | cost {}",
-            format_compact_tokens(stats.tokens.total),
+            "Tokens: total {} | input {} | output {} | cache read {} | cache write {}",
+            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
             format_compact_tokens(stats.tokens.input),
             format_compact_tokens(stats.tokens.output),
             format_compact_tokens(stats.tokens.cache_read),
             format_compact_tokens(stats.tokens.cache_write),
-            format_cost(stats.tokens.cost),
         ),
         format!(
-            "Rates: RPM (A/P) {} | TPM (A/P) {} | success {} | avg TTFT {} | speed {} | cache hit {}",
+            "Rates: RPM (A/P) {} | TPM (A/P) {} | avg TTFT {} | speed {} | cache hit {}",
             format_session_rpm(stats.rates),
             format_session_tpm(stats.rates),
-            format_pct(stats.rates.success_pct),
             format_ttft(stats.rates.avg_ttft_ms),
             format_speed(stats.rates.speed_tok_s),
-            format_pct(stats.tokens.cache_hit_pct()),
+            format_pct(stats.tokens.cache_hit_pct),
         ),
         format!(
             "Context Window (Last Req): {} / {} ({})",
@@ -174,14 +205,18 @@ pub fn format_session_summary_text(stats: &SessionStats) -> String {
             stats.messages.err,
         ),
     ];
+    lines.extend(usage_notes(
+        stats.tokens.total_coverage,
+        stats.partial_usage,
+        stats.compaction_usage,
+    ));
     if !stats.models.is_empty() {
         lines.push("By Model:".to_owned());
         for m in &stats.models {
             lines.push(format!(
-                "  {}  {}  {}",
+                "  {}  {}",
                 m.label,
-                format_compact_tokens(Some(m.tokens)),
-                format_cost(m.cost)
+                format_usage_total(Some(m.tokens), m.total_coverage)
             ));
         }
     }
@@ -232,40 +267,44 @@ pub fn format_overall_summary_text(
             metric.label()
         ),
         format!(
-            "Tokens: total {} | input {} | output {} | cache read {} | cache write {} | cost {}",
-            format_compact_tokens(stats.tokens.total),
+            "Tokens: total {} | input {} | output {} | cache read {} | cache write {}",
+            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
             format_compact_tokens(stats.tokens.input),
             format_compact_tokens(stats.tokens.output),
             format_compact_tokens(stats.tokens.cache_read),
             format_compact_tokens(stats.tokens.cache_write),
-            format_cost(stats.tokens.cost),
         ),
         format!(
-            "Rates: peak RPM {} | peak TPM {} | success {} | avg TTFT {} | speed {} | cache hit {}",
+            "Rates: peak RPM {} | peak TPM {} | avg TTFT {} | speed {} | cache hit {}",
             format_overall_peak_rpm(stats.rates.peak_rpm),
             format_overall_peak_tpm(stats.rates.peak_tpm),
-            format_pct(stats.rates.success_pct),
             format_ttft(stats.rates.avg_ttft_ms),
             format_speed(stats.rates.speed_tok_s),
-            format_pct(stats.tokens.cache_hit_pct()),
+            format_pct(stats.tokens.cache_hit_pct),
         ),
         format!(
-            "Activity: {} sessions · {}d streak · Today ({}): {} tok · {}",
+            "Activity: {} sessions · {}d streak · Today ({}): {} tok",
             stats.sessions_count,
             stats.streak_days,
             stats.active_hours.today_label,
-            format_compact_tokens(stats.active_hours.today_tokens),
-            format_cost(stats.active_hours.today_cost),
+            format_usage_total(
+                stats.active_hours.today_tokens,
+                stats.active_hours.today_total_coverage
+            ),
         ),
     ];
+    lines.extend(usage_notes(
+        stats.tokens.total_coverage,
+        stats.partial_usage,
+        stats.compaction_usage,
+    ));
     if !stats.models.is_empty() {
         lines.push("By Model:".to_owned());
         for m in &stats.models {
             lines.push(format!(
-                "  {}  {}  {}",
+                "  {}  {}",
                 m.label,
-                format_compact_tokens(Some(m.tokens)),
-                format_cost(m.cost)
+                format_usage_total(Some(m.tokens), m.total_coverage)
             ));
         }
     }
@@ -275,7 +314,7 @@ pub fn format_overall_summary_text(
             lines.push(format!(
                 "  {}  {}  ({} reqs, {} sessions)",
                 k.label,
-                format_compact_tokens(Some(k.tokens)),
+                format_usage_total(Some(k.tokens), k.total_coverage),
                 k.requests,
                 k.sessions
             ));

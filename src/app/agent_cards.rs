@@ -195,6 +195,7 @@ impl App {
     }
 
     pub(super) fn host_observed(&mut self, event: ObservationEvent) {
+        self.observe_usage_event(&event);
         self.observe_agent_event(&event);
         if let ObservationEvent::State(state) = event {
             self.on_host_state(state);

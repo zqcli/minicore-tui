@@ -433,6 +433,8 @@ fn the_footer_shows_current_request_usage_and_context_percent_and_folds_overflow
     session.context = Some(context(
         session,
         json!({"input_tokens":50500,"output_tokens":1800,"cache_read_tokens":33800}),
+        Some(84_300),
+        Some(1_800),
     ));
     let rendered = render(&mut app, 110, 12);
     let footer = rendered.lines().last().unwrap();
@@ -500,6 +502,8 @@ fn the_footer_uses_latest_request_not_cumulative_totals_and_handles_post_compact
     session.context = Some(context(
         session,
         json!({"input_tokens":1500,"output_tokens":55,"cache_read_tokens":16500}),
+        Some(18_000),
+        Some(55),
     ));
     let rendered = render(&mut app, 110, 12);
     let footer = rendered.lines().last().unwrap();
@@ -534,15 +538,107 @@ fn the_footer_uses_latest_request_not_cumulative_totals_and_handles_post_compact
 pub(super) fn context(
     session: &Session,
     usage: Value,
+    prompt_tokens: Option<u64>,
+    generated_tokens: Option<u64>,
 ) -> minicore_host_core::SessionContextSnapshot {
     serde_json::from_value(json!({
         "host_id":session.state.host_id,"host_incarnation":session.state.host_incarnation,"agent_id":session.info.agent_id,"session_id":session.info.id,
         "data":{"controller_revision":0,"residency":"loaded","load_id":native_id(1),"history_loaded":true,"config_revision":0,
         "model":"gpt-6-luna","compaction_settings":session.info.config.execution.compaction,"active_turn":null,
         "queued_inputs":{"next_step":0,"next_turn":0},"history":{"position":8,"raw_items":6,"effective_items":6,"projection":null,
-        "latest_response":{"raw_item_index":5,"model":"gpt-6-luna","covered_by_compaction":false,"usage":usage}},"compaction":null,
+        "latest_response":{"raw_item_index":5,"model":"gpt-6-luna","covered_by_compaction":false,"usage":usage,"prompt_tokens":prompt_tokens,"generated_tokens":generated_tokens}},"compaction":null,
         "history_save":{"pending":false,"running":false,"fault":null},"block_reason":null}
     })).unwrap()
+}
+
+#[test]
+fn context_usage_requires_matching_model_and_proven_prompt_count() {
+    use crate::usage::{ContextUsage, CurrentRequestUsage};
+    let fixture = app();
+    let session = fixture.resident.current().unwrap();
+    let mut snapshot = context(
+        session,
+        json!({"input_tokens":1500,"output_tokens":55,"cache_read_tokens":16500}),
+        None,
+        None,
+    );
+    assert_eq!(
+        ContextUsage::from_context(Some(&snapshot), Some(200_000)).used,
+        None
+    );
+    assert_eq!(
+        CurrentRequestUsage::from_context(Some(&snapshot), Some(200_000)).output,
+        None
+    );
+    let response = snapshot
+        .data
+        .history
+        .as_mut()
+        .unwrap()
+        .latest_response
+        .as_mut()
+        .unwrap();
+    response.prompt_tokens = Some(0);
+    response.generated_tokens = Some(0);
+    assert_eq!(
+        ContextUsage::from_context(Some(&snapshot), Some(200_000)).used,
+        Some(0)
+    );
+    let response = snapshot
+        .data
+        .history
+        .as_mut()
+        .unwrap()
+        .latest_response
+        .as_mut()
+        .unwrap();
+    response.prompt_tokens = Some(18_000);
+    response.generated_tokens = Some(55);
+    assert_eq!(
+        ContextUsage::from_context(Some(&snapshot), Some(200_000)).used,
+        Some(18_000)
+    );
+    snapshot.data.model = "another-model".parse().unwrap();
+    let mismatch = CurrentRequestUsage::from_context(Some(&snapshot), Some(200_000));
+    assert_eq!(
+        (mismatch.context.used, mismatch.output, mismatch.cache_read),
+        (None, None, None)
+    );
+    // An active turn uses its bound model, not a newly selected next-turn model.
+    snapshot.data.active_turn = Some(minicore_host_core::ContextTurnBinding {
+        turn_id: turn_id(1),
+        load_id: native_id(1).parse().unwrap(),
+        config_revision: 0,
+        model: minicore_host_core::ContextBoundModel {
+            model: "gpt-6-luna".into(),
+            context_window: 100_000,
+        },
+        reasoning: minicore_host_protocol::ReasoningPreference::Auto,
+        compaction_settings: session.info.config.execution.compaction.clone(),
+    });
+    let bound = CurrentRequestUsage::from_context(Some(&snapshot), Some(200_000));
+    assert_eq!(
+        (bound.context.used, bound.context.limit),
+        (Some(18_000), Some(100_000))
+    );
+    snapshot
+        .data
+        .history
+        .as_mut()
+        .unwrap()
+        .latest_response
+        .as_mut()
+        .unwrap()
+        .covered_by_compaction = true;
+    let compacted = CurrentRequestUsage::from_context(Some(&snapshot), Some(200_000));
+    assert_eq!(
+        (
+            compacted.context.used,
+            compacted.output,
+            compacted.cache_read
+        ),
+        (None, None, None)
+    );
 }
 
 /// The last transcript row never touches the stack below it, and the

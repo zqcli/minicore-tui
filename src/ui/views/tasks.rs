@@ -347,18 +347,28 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             )
         })
         .or_else(|| catalog.map(|session| (session.model.as_str(), session.reasoning)));
-    let usage = target
-        .and_then(|target| app.usage_cache.rollups.get(target))
-        .map_or_else(
-            || child.map_or(preview_usage, |s| s.transcript.token_totals()),
-            |rollup| rollup.tokens,
-        );
-    let usage_label = if target.is_some_and(|t| app.usage_complete(t)) {
-        "Tokens"
-    } else if target.is_some_and(|t| app.usage_reading(t)) {
-        "Counting history"
+    let (usage, usage_label) = if let Some(target) = target {
+        if let Some(result) = app.session_usage_result(target) {
+            (
+                [
+                    (result.tokens.input, false),
+                    (result.tokens.generated_output, false),
+                    (result.tokens.cache_read, false),
+                ],
+                "Tokens",
+            )
+        } else {
+            (
+                [(None, false); 3],
+                if app.usage_reading(target) {
+                    "Loading tokens"
+                } else {
+                    "Usage unavailable"
+                },
+            )
+        }
     } else {
-        "Observed tokens"
+        (preview_usage.counts(), "Observed tokens")
     };
     let state = child
         .map(|session| (session.state.data.mode, session.state.data.residency))
@@ -565,7 +575,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
 fn detail_facts(
     identity: (Option<&str>, Option<&str>, Option<&str>),
     config: Option<(&str, ReasoningPreference)>,
-    usage: (TokenTotals, &str),
+    usage: ([(Option<u64>, bool); 3], &str),
     mode: (Option<StorageMode>, Option<Residency>),
     width: u16,
     styles: Styles,
@@ -594,7 +604,7 @@ fn detail_facts(
     let model = wrap::sanitize(model);
     let model = wrap::truncate(&format!("Model {model}"), model_width);
     let (totals, usage_label) = usage;
-    let [input, output, cache] = totals.counts().map(|(count, missing)| {
+    let [input, output, cache] = totals.map(|(count, missing)| {
         count.map_or_else(
             || "—".to_owned(),
             |n| {

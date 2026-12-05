@@ -155,17 +155,6 @@ pub enum Msg {
     RemoteStarted(Result<Box<crate::host::RemoteServer>, String>),
     RemoteStatus(minicore_host_core::NetworkStatus),
     RemoteFailed(String),
-    UsagePage(
-        u64,
-        minicore_host_protocol::SessionIdentity,
-        Vec<minicore_host_core::HistoryRecordData>,
-        tokio::sync::oneshot::Sender<()>,
-    ),
-    UsageHistoryDone(
-        u64,
-        SessionRef,
-        Option<Box<minicore_host_core::UsageQueryResult>>,
-    ),
     UsageOverallLoaded {
         generation: u64,
         result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
@@ -175,8 +164,9 @@ pub enum Msg {
         root: SessionRef,
         result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
     },
-    UsageSubagentLoaded {
-        generation: u64,
+    UsageSessionLoaded {
+        read: u64,
+        result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
         target: SessionRef,
         info: Option<Box<minicore_host_core::SessionInfo>>,
         context: Option<Box<minicore_host_core::SessionContextSnapshot>>,
@@ -524,7 +514,7 @@ impl App {
                                 .evict_idle_except(self.task_inspector.target.as_ref(), 8);
                         }
                         if self.task_inspector.target.as_ref() == Some(&target) {
-                            self.load_usage_history(target.clone());
+                            self.load_session_usage(target.clone(), false);
                             self.task_inspector.layout.clear();
                         }
                     }
@@ -689,14 +679,6 @@ impl App {
                 }
             }
             Msg::RemoteFailed(error) => self.on_remote_failed(error),
-            Msg::UsagePage(read, source, records, consumed) => {
-                self.on_usage_page(read, source, &records);
-                drop(records);
-                let _ = consumed.send(());
-            }
-            Msg::UsageHistoryDone(read, target, fallback) => {
-                self.on_usage_history_done(read, target, fallback.map(|r| *r))
-            }
             Msg::UsageOverallLoaded { generation, result } => {
                 self.on_usage_overall_loaded(generation, result)
             }
@@ -705,14 +687,16 @@ impl App {
                 root,
                 result,
             } => self.on_usage_session_tree_loaded(generation, root, result),
-            Msg::UsageSubagentLoaded {
-                generation,
+            Msg::UsageSessionLoaded {
+                read,
+                result,
                 target,
                 info,
                 context,
-            } => self.on_usage_subagent_loaded(
-                generation,
+            } => self.on_usage_session_loaded(
+                read,
                 target,
+                result,
                 info.map(|v| *v),
                 context.map(|v| *v),
             ),
@@ -1093,7 +1077,7 @@ impl App {
             return;
         }
         if self.resident.find(&target).is_some() {
-            self.load_usage_history(target.clone());
+            self.load_session_usage(target.clone(), false);
             return;
         }
         if self.task_inspector.loading.as_ref() == Some(&target) {

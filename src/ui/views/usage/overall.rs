@@ -6,8 +6,8 @@ use ratatui::text::{Line, Span};
 use crate::ui::theme::Styles;
 use crate::usage::{
     HeatmapCell, OverallPane, OverallStats, UsageMetric, UsageRange, format_compact_tokens,
-    format_cost, format_overall_peak_rpm, format_overall_peak_tpm, format_pct, format_speed,
-    format_ttft,
+    format_overall_peak_rpm, format_overall_peak_tpm, format_pct, format_speed, format_ttft,
+    format_usage_total, usage_notes,
 };
 
 use super::panes::{LeftPane, RightPane, push_bottom_columns};
@@ -31,7 +31,10 @@ pub fn build_overall_lines(
     let stacked_kpi = width < 64;
     let compact_kpi = !stacked_kpi && width < 76;
     let row1 = [
-        ("TOTAL TOK", format_compact_tokens(stats.tokens.total)),
+        (
+            "TOTAL TOK",
+            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
+        ),
         ("INPUT", format_compact_tokens(stats.tokens.input)),
         ("OUTPUT", format_compact_tokens(stats.tokens.output)),
         (
@@ -50,18 +53,27 @@ pub fn build_overall_lines(
             },
             format_compact_tokens(stats.tokens.cache_write),
         ),
-        ("COST", format_cost(stats.tokens.cost)),
     ];
     let row2 = [
         ("PEAK RPM", format_overall_peak_rpm(stats.rates.peak_rpm)),
         ("PEAK TPM", format_overall_peak_tpm(stats.rates.peak_tpm)),
-        ("SUCCESS", format_pct(stats.rates.success_pct)),
         ("AVG TTFT", format_ttft(stats.rates.avg_ttft_ms)),
         ("SPEED", format_speed(stats.rates.speed_tok_s)),
-        ("CACHE HIT", format_pct(stats.tokens.cache_hit_pct())),
+        ("CACHE HIT", format_pct(stats.tokens.cache_hit_pct)),
     ];
 
     push_kpi_card(&mut lines, &row1, &row2, width, stacked_kpi, styles);
+    for note in usage_notes(
+        stats.tokens.total_coverage,
+        stats.partial_usage,
+        stats.compaction_usage,
+    ) {
+        lines.extend(
+            crate::wrap::wrap(&note, width)
+                .into_iter()
+                .map(|row| Line::styled(row, styles.dim())),
+        );
+    }
     lines.push(Line::default());
 
     // Section 2: ACTIVITY HEATMAP (solid square tiles, zero blank holes!)
@@ -81,14 +93,7 @@ pub fn build_overall_lines(
 
     // Section 3: BY MODEL / BY KEY · PROVIDER / TOP SESSIONS | ACTIVE HOURS
     let left_pane = match pane {
-        OverallPane::Models => {
-            let header = if width >= 76 {
-                "BY MODEL (TOKENS · COST)  [k]"
-            } else {
-                "BY MODEL  [k]"
-            };
-            LeftPane::Models(header, &stats.models)
-        }
+        OverallPane::Models => LeftPane::Models("BY MODEL  [k]", &stats.models),
         OverallPane::Keys => LeftPane::Keys("BY KEY · PROVIDER  [k]", &stats.keys),
         OverallPane::Sessions => {
             let header = if width >= 76 {
@@ -198,11 +203,7 @@ fn push_heatmap_section(
     }
 
     // Bottom legend line: Metric + Range on left, solid color-block scale on right.
-    let left_label = if metric == UsageMetric::Cost && !grid.has_data {
-        format!("Metric: Cost (—) · Range: {}", range.label())
-    } else {
-        format!("Metric: {} · Range: {}", metric.label(), range.label())
-    };
+    let left_label = format!("Metric: {} · Range: {}", metric.label(), range.label());
     let mut legend_spans: Vec<Span<'static>> = Vec::new();
     let show_future_key = width >= 74;
     if show_future_key {
@@ -267,6 +268,8 @@ fn heatmap_tile(
 ) -> (&'static str, Style) {
     if plain {
         return match (cell, square_tiles) {
+            (HeatmapCell::Unknown, true) => ("??", styles.dim()),
+            (HeatmapCell::Unknown, false) => ("?", styles.dim()),
             (HeatmapCell::Future, true) => ("··", styles.dim()),
             (HeatmapCell::Future, false) => ("·", styles.dim()),
             (HeatmapCell::Level(0), true) => ("░░", styles.dim()),
@@ -281,6 +284,7 @@ fn heatmap_tile(
     }
     let glyph = if square_tiles { "██" } else { "■" };
     match cell {
+        HeatmapCell::Unknown => (if square_tiles { "??" } else { "?" }, styles.dim()),
         HeatmapCell::Future => (glyph, styles.heatmap_future()),
         HeatmapCell::Level(lvl) => (glyph, styles.heatmap_level(lvl)),
     }

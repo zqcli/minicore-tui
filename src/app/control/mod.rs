@@ -508,7 +508,6 @@ impl App {
             self.set_scroll_for(epoch, Scroll::Anchor { block, offset });
         }
         self.install_delegation_records(epoch, records);
-        self.ingest_usage_records(epoch, records);
         changed
     }
 

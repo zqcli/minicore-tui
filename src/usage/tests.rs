@@ -1,268 +1,79 @@
-use super::compute::{aggregate_rates, aggregate_tokens};
 use super::*;
-use minicore_host_core::{ModelResponseData, ToolResultData, TurnTerminalData};
-use minicore_host_runtime::model::{ModelFinishReason, ModelTiming};
-use minicore_host_runtime::tools::ToolOutput;
-
-#[allow(clippy::too_many_arguments)]
-fn sample_req(
-    position: u64,
-    ts_ms: i64,
-    model: &str,
-    input: Option<u64>,
-    output: Option<u64>,
-    cache_read: Option<u64>,
-    cache_write: Option<u64>,
-    first_token_ms: Option<u64>,
-    duration_ms: Option<u64>,
-) -> RequestSample {
-    RequestSample {
-        position,
-        recorded_at_ms: ts_ms,
-        model: model.to_owned(),
-        input_tokens: input,
-        output_tokens: output,
-        cache_read_tokens: cache_read,
-        cache_write_tokens: cache_write,
-        first_token_ms,
-        duration_ms,
-    }
-}
+use minicore_host_core::{UsageQueryResult, UsageTotalCoverage};
 
 #[test]
-fn token_totals_and_cache_hit_handle_missing_fields_without_fabricating_zeros() {
-    let empty = aggregate_tokens(&[]);
-    assert_eq!(empty.total, None);
-    assert_eq!(empty.cache_hit_pct(), None);
-    assert_eq!(format_compact_tokens(empty.total), "—");
-    assert_eq!(format_cost(empty.cost), "—");
-
-    let reqs = vec![
-        sample_req(
-            1,
-            1_000,
-            "anthropic/sonnet-4-5",
-            Some(20_000),
-            Some(8_000),
-            Some(80_000),
-            Some(12_000),
-            Some(1_000),
-            Some(3_000),
-        ),
-        sample_req(
-            2,
-            2_000,
-            "anthropic/sonnet-4-5",
-            Some(4_800),
-            Some(400),
-            Some(68_600),
-            Some(400),
-            None,
-            None,
-        ),
-    ];
-    let summary = aggregate_tokens(&reqs);
-    assert_eq!(summary.input, Some(24_800));
-    assert_eq!(summary.output, Some(8_400));
-    assert_eq!(summary.cache_read, Some(148_600));
-    assert_eq!(summary.cache_write, Some(12_400));
-    assert_eq!(summary.total, Some(194_200));
-    let hit = summary.cache_hit_pct().unwrap();
-    assert!((hit - 85.6978).abs() < 0.01, "hit={hit}");
-}
-
-#[test]
-fn active_rpm_excludes_idle_minutes_and_peak_uses_sliding_60s_window() {
-    // Two bursts separated by 30 idle minutes; burst 2 spans a calendar-minute boundary
-    // (at 30:50, 30:55, 31:10, 31:20 -> 4 requests within 30s -> peak RPM = 4!).
-    let base = 1_700_000_040_000i64; // arbitrary aligned baseline
-    let m0 = base - (base % 60_000);
-    let reqs = vec![
-        sample_req(
-            1,
-            m0 + 5_000,
-            "m",
-            Some(1_000),
-            Some(500),
-            None,
-            None,
-            None,
-            None,
-        ),
-        sample_req(
-            2,
-            m0 + 30 * 60_000 + 50_000,
-            "m",
-            Some(2_000),
-            Some(500),
-            None,
-            None,
-            None,
-            None,
-        ),
-        sample_req(
-            3,
-            m0 + 30 * 60_000 + 55_000,
-            "m",
-            Some(2_000),
-            Some(500),
-            None,
-            None,
-            None,
-            None,
-        ),
-        sample_req(
-            4,
-            m0 + 31 * 60_000 + 10_000,
-            "m",
-            Some(2_000),
-            Some(500),
-            None,
-            None,
-            None,
-            None,
-        ),
-        sample_req(
-            5,
-            m0 + 31 * 60_000 + 20_000,
-            "m",
-            Some(2_000),
-            Some(500),
-            None,
-            None,
-            None,
-            None,
-        ),
-    ];
-    let rates = aggregate_rates(&reqs, 5, 0);
-    // Active minutes: m0, m0+30m, m0+31m => 3 active minutes, 5 requests => 5/3 = 1.6667 RPM.
-    assert!((rates.active_rpm.unwrap() - (5.0 / 3.0)).abs() < 1e-6);
-    assert_eq!(rates.peak_rpm, Some(4));
-    // Sliding window peak tokens = 4 * 2500 = 10_000.
-    assert_eq!(rates.peak_tpm, Some(10_000));
-}
-
-#[test]
-fn success_rate_excludes_user_aborted_and_counts_retries_and_failures() {
-    let ts = Timestamp::from_unix_milliseconds(1_700_000_000_000).unwrap();
-    let records = vec![
-        HistoryRecordData {
-            position: 0,
-            recorded_at: ts,
-            turn_id: None,
-            response_index: Some(0),
-            delegations: Vec::new(),
-            item: HistoryItemData::Assistant {
-                response: ModelResponseData {
-                    model: Some("p/sonnet-4-5".parse().unwrap()),
-                    content: Vec::new(),
-                    finish_reason: ModelFinishReason::Stop,
-                    usage: Usage::new(100, 50, 0),
-                    timing: Some(ModelTiming {
-                        first_token_ms: Some(500),
-                        duration_ms: Some(1_500),
-                    }),
-                },
-            },
-        },
-        // Turn succeeded after 1 retry (model_attempts = [2] => 1 failed attempt).
-        HistoryRecordData {
-            position: 1,
-            recorded_at: ts,
-            turn_id: None,
-            response_index: None,
-            delegations: Vec::new(),
-            item: HistoryItemData::TurnFinished {
-                terminal: TurnTerminalData {
-                    finished_at: ts,
-                    requests: 1,
-                    tool_rounds: 0,
-                    model_attempts: vec![2],
-                    outcome: TurnOutcome::Completed,
-                    reason: None,
-                },
-            },
-        },
-        // User-aborted turn: MUST NOT count as failure or inflate denominator.
-        HistoryRecordData {
-            position: 2,
-            recorded_at: ts,
-            turn_id: None,
-            response_index: None,
-            delegations: Vec::new(),
-            item: HistoryItemData::TurnFinished {
-                terminal: TurnTerminalData {
-                    finished_at: ts,
-                    requests: 0,
-                    tool_rounds: 0,
-                    model_attempts: vec![1],
-                    outcome: TurnOutcome::Cancelled,
-                    reason: None,
-                },
-            },
-        },
-        // Tool calls: 1 ok, 1 failed.
-        HistoryRecordData {
-            position: 3,
-            recorded_at: ts,
-            turn_id: None,
-            response_index: Some(0),
-            delegations: Vec::new(),
-            item: HistoryItemData::ToolResult {
-                tool_call_id: "c1".to_owned().into(),
-                name: "bash".into(),
-                result: ToolResultData {
-                    outcome: ToolResultOutcome::Success,
-                    output: ToolOutput::new("ok").unwrap(),
-                },
-            },
-        },
-        HistoryRecordData {
-            position: 4,
-            recorded_at: ts,
-            turn_id: None,
-            response_index: Some(0),
-            delegations: Vec::new(),
-            item: HistoryItemData::ToolResult {
-                tool_call_id: "c2".to_owned().into(),
-                name: "bash".into(),
-                result: ToolResultData {
-                    outcome: ToolResultOutcome::Failed,
-                    output: ToolOutput::new("err").unwrap(),
-                },
-            },
-        },
-    ];
-    let rollup = SessionRollup::from_records(&records, None);
-    let stats = compute_session_stats(&rollup, None, None);
-    // 1 ok, 1 retry failure => 50.0%
-    assert!((stats.rates.success_pct.unwrap() - 50.0).abs() < 1e-6);
-    assert_eq!(stats.rates.avg_ttft_ms, Some(500.0));
-    // 50 output tokens over 1.0s generation => 50.0 tok/s
-    assert!((stats.rates.speed_tok_s.unwrap() - 50.0).abs() < 1e-6);
-    assert_eq!(stats.tools.len(), 1);
-    assert_eq!(stats.tools[0].name, "bash");
-    assert_eq!(stats.tools[0].calls, 2);
-    assert_eq!(stats.tools[0].ok_pct, 50);
-}
-
-#[test]
-fn speed_excludes_short_outputs_under_10_tokens() {
-    let tiny = sample_req(
-        2,
-        2_000,
-        "m",
-        Some(10),
-        Some(9),
-        None,
-        None,
-        Some(200),
-        Some(1_200),
+fn host_usage_projection_preserves_unknown_zero_and_partial_totals() {
+    let mut result = UsageQueryResult::default();
+    let missing = session_stats_from_host(&result, None, None);
+    assert_eq!(
+        format_usage_total(missing.tokens.total, missing.tokens.total_coverage),
+        "—"
     );
-    let rates = aggregate_rates(&[tiny], 1, 0);
-    assert_eq!(rates.speed_tok_s, None);
-    // TTFT still averages valid timing samples.
-    assert_eq!(rates.avg_ttft_ms, Some(200.0));
+    assert_eq!(missing.tokens.output, None);
+    result.tokens.total = Some(0);
+    result.tokens.generated_output = Some(0);
+    let zero = session_stats_from_host(&result, None, None);
+    assert_eq!(
+        format_usage_total(zero.tokens.total, zero.tokens.total_coverage),
+        "0"
+    );
+    assert_eq!(zero.tokens.output, Some(0));
+    result.tokens.total = Some(4_200);
+    result.tokens.total_coverage = Some(UsageTotalCoverage::Partial);
+    result.tokens.output = Some(12);
+    result.tokens.reasoning = Some(5);
+    result.tokens.generated_output = None;
+    result.tokens.cache_hit_pct = Some(72.5);
+    let partial = session_stats_from_host(&result, None, None);
+    assert_eq!(
+        format_usage_total(partial.tokens.total, partial.tokens.total_coverage),
+        "4.2k+"
+    );
+    assert_eq!(
+        partial.tokens.output, None,
+        "do not infer complete generated count from incomplete parts"
+    );
+    assert_eq!(
+        partial.tokens.cache_hit_pct,
+        Some(72.5),
+        "Host owns denominator provenance"
+    );
+    result.tokens.total_coverage = Some(UsageTotalCoverage::Unknown);
+    assert_eq!(
+        format_usage_total(result.tokens.total, result.tokens.total_coverage),
+        "—"
+    );
+}
+
+#[test]
+fn usage_projection_keeps_partial_and_compaction_usage_separate() {
+    use minicore_host_core::UsageAmount;
+    let result = UsageQueryResult {
+        partial_usage: Some(UsageAmount {
+            total: Some(15),
+            total_coverage: None,
+        }),
+        compaction_usage: Some(UsageAmount {
+            total: Some(200),
+            total_coverage: Some(UsageTotalCoverage::Partial),
+        }),
+        ..UsageQueryResult::default()
+    };
+    let stats = session_stats_from_host(&result, None, None);
+    assert_eq!(stats.tokens.total, None);
+    let notes = usage_notes(
+        stats.tokens.total_coverage,
+        stats.partial_usage,
+        stats.compaction_usage,
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("Failed / interrupted: 15"))
+    );
+    assert!(notes.iter().any(|note| note.contains("Compaction: 200+")));
+    let copy = format_session_summary_text(&stats);
+    assert!(!copy.contains("cost") && !copy.contains("success"));
 }
 
 #[test]

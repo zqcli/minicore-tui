@@ -4,9 +4,7 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
 use crate::ui::theme::Styles;
-use crate::usage::{
-    ActiveHours, KeyRow, ModelRow, ToolRow, TopSessionRow, format_compact_tokens, format_cost,
-};
+use crate::usage::{ActiveHours, KeyRow, ModelRow, ToolRow, TopSessionRow, format_usage_total};
 
 use super::{line_display_width, pad_right_trunc};
 
@@ -102,7 +100,7 @@ fn render_keys_pane(
     }
     let total_tokens: u64 = keys.iter().map(|k| k.tokens).sum();
     for row in keys {
-        let tok = format_compact_tokens(Some(row.tokens));
+        let tok = format_usage_total(Some(row.tokens), row.total_coverage);
         let share_pct = (row.tokens.saturating_mul(100) + total_tokens / 2)
             .checked_div(total_tokens)
             .unwrap_or(0);
@@ -167,7 +165,7 @@ fn render_sessions_pane(
     for (idx, row) in sessions.iter().enumerate() {
         let is_sel = idx == selected;
         let prefix = if is_sel { "▸ " } else { "  " };
-        let tok = format_compact_tokens(Some(row.tokens));
+        let tok = format_usage_total(Some(row.tokens), row.total_coverage);
         let badge = if row.ephemeral {
             " [mem]"
         } else if row.is_delegated {
@@ -190,7 +188,7 @@ fn render_sessions_pane(
         };
 
         if show_bar && width >= 48 {
-            let fixed = 2 + 1 + 2 + 6 + 2 + 5;
+            let fixed = 2 + 1 + 2 + 6;
             let name_w = if width >= 66 { 26usize } else { 18usize }
                 .min(width.saturating_sub(fixed + 8).max(12));
             let bar_w = width.saturating_sub(name_w + fixed).clamp(6, 28);
@@ -256,22 +254,16 @@ fn render_models_pane(
     }
     let total_tokens: u64 = models.iter().map(|m| m.tokens).sum();
     for row in models {
-        let tok = format_compact_tokens(Some(row.tokens));
-        let cost = format_cost(row.cost);
-        let cost_style = if row.cost.is_some() {
-            styles.dim()
-        } else {
-            styles.faint()
-        };
+        let tok = format_usage_total(Some(row.tokens), row.total_coverage);
         let share_pct = (row.tokens.saturating_mul(100) + total_tokens / 2)
             .checked_div(total_tokens)
             .unwrap_or(0);
         if show_bar {
             let show_pct = width >= 46;
             let fixed_no_bar = if show_pct {
-                1 + 2 + 6 + 2 + 4 + 2 + 5
+                1 + 2 + 6 + 2 + 4
             } else {
-                1 + 2 + 6 + 2 + 5
+                1 + 2 + 6
             };
             let name_w = if width >= 64 { 18usize } else { 15usize }
                 .min(width.saturating_sub(fixed_no_bar + 10).max(10));
@@ -290,15 +282,13 @@ fn render_models_pane(
             if show_pct {
                 spans.push(Span::styled(format!("  {share_pct:>3}%"), styles.dim()));
             }
-            spans.push(Span::styled(format!("  {cost:>5}"), cost_style));
             out.push(Line::from(spans));
         } else {
-            let name_w = width.saturating_sub(14).max(6);
+            let name_w = width.saturating_sub(8).max(6);
             let name = pad_right_trunc(&row.label, name_w);
             out.push(Line::from(vec![
                 Span::styled(name, styles.text()),
                 Span::styled(format!(" {tok:>6} "), styles.text()),
-                Span::styled(format!("{cost:>6}"), cost_style),
             ]));
         }
     }
@@ -350,7 +340,7 @@ fn render_right_pane(pane: RightPane<'_>, width: usize, styles: Styles) -> Vec<L
                     spans.push(Span::styled(format!("{:>3}% ok", tool.ok_pct), ok_style));
                     out.push(Line::from(spans));
                 } else {
-                    let name_w = width.saturating_sub(14).max(6);
+                    let name_w = width.saturating_sub(8).max(6);
                     out.push(Line::from(vec![
                         Span::styled(pad_right_trunc(&tool.name, name_w), styles.text()),
                         Span::styled(format!(" {:>4}  ", tool.calls), styles.text()),
@@ -428,9 +418,8 @@ fn render_right_pane(pane: RightPane<'_>, width: usize, styles: Styles) -> Vec<L
 
             // Today summary.
             let today_line = format!(
-                "Today: {} tok · {}",
-                format_compact_tokens(hours.today_tokens),
-                format_cost(hours.today_cost)
+                "Today: {} tok",
+                format_usage_total(hours.today_tokens, hours.today_total_coverage)
             );
             out.push(Line::from(Span::styled(
                 pad_right_trunc(&today_line, width),

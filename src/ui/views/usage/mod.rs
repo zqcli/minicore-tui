@@ -39,7 +39,6 @@ pub struct UsageChrome<'a> {
     pub session_title: Option<&'a str>,
     pub session_targets: &'a [String],
     pub selected_target: usize,
-    pub loading_label: Option<&'a str>,
     pub feedback: Option<&'a ViewFeedback>,
     pub scroll: usize,
 }
@@ -190,7 +189,7 @@ pub fn render_lines(
     let chrome_w = usize::from(area.width);
 
     // Row 0: standard `← Usage · context` top bar + right-aligned `[Session]  Overall` tabs.
-    let base_subtitle = match chrome.tab {
+    let subtitle = match chrome.tab {
         UsageTab::Session => chrome.session_title.unwrap_or("Session").to_owned(),
         UsageTab::Overall => {
             if chrome.include_delegated {
@@ -199,10 +198,6 @@ pub fn render_lines(
                 format!("Overall · {} · Main only", chrome.range.label())
             }
         }
-    };
-    let subtitle = match chrome.loading_label {
-        Some(progress) => format!("{base_subtitle} · {progress}"),
-        None => base_subtitle,
     };
     let (back_btn, session_tab, overall_tab) =
         draw_top_bar(frame, area, chrome_w, &subtitle, chrome.tab, styles);
@@ -500,8 +495,8 @@ fn draw_top_bar(
 /// left `▎` rail, matching minicore-tui's card aesthetic.
 fn push_kpi_card(
     lines: &mut Vec<Line<'static>>,
-    row1: &[(&str, String); 6],
-    row2: &[(&str, String); 6],
+    row1: &[(&str, String); 5],
+    row2: &[(&str, String); 5],
     width: usize,
     stacked: bool,
     styles: Styles,
@@ -533,7 +528,7 @@ fn push_kpi_card(
 
     if stacked {
         let cols = distribute_cols(inner_w, &[1, 1, 1]);
-        for (idx, group) in [&row1[0..3], &row1[3..6], &row2[0..3], &row2[3..6]]
+        for (idx, group) in [&row1[0..3], &row1[3..5], &row2[0..3], &row2[3..5]]
             .into_iter()
             .enumerate()
         {
@@ -544,8 +539,8 @@ fn push_kpi_card(
             lines.push(wrap_row(kpi_value_spans(group, &cols, surface, styles)));
         }
     } else {
-        // Extra width for TPM (col 1) and SPEED (col 4) prevents crowding at 80 cols.
-        let cols = distribute_cols(inner_w, &[12, 14, 11, 12, 13, 10]);
+        // Extra width for TPM (col 1) and SPEED (col 3) prevents crowding at 80 cols.
+        let cols = distribute_cols(inner_w, &[12, 14, 12, 13, 12]);
         lines.push(wrap_row(kpi_label_spans(row1, &cols, surface, styles)));
         lines.push(wrap_row(kpi_value_spans(row1, &cols, surface, styles)));
         lines.push(pad_row());

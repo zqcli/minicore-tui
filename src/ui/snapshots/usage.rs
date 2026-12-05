@@ -1,6 +1,31 @@
 use super::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+fn host_usage(fields: Value) -> minicore_host_core::UsageQueryResult {
+    let mut value = serde_json::to_value(minicore_host_core::UsageQueryResult::default()).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    serde_json::from_value(value).unwrap()
+}
+
+fn install_session_usage(
+    app: &mut App,
+    target: minicore_host_protocol::SessionRef,
+    result: minicore_host_core::UsageQueryResult,
+) {
+    app.usage_cache.sessions.insert(
+        target,
+        crate::app::usage::SessionUsage {
+            source: None,
+            state: crate::app::usage::UsageQueryState::Ready(Box::new(result)),
+        },
+    );
+    app.usage_cache.revision += 1;
+    app.usage_cache.layout.clear();
+}
+
 fn usage_fixture() -> Fixture {
     use minicore_host_core::{
         ContextBoundModel, ContextHistory, ContextHistorySave, ContextQueuedInputs,
@@ -16,61 +41,21 @@ fn usage_fixture() -> Fixture {
     fixture.usage_cache.clock_override = Some((now, tz));
 
     let target = fixture.resident.current().unwrap().address();
-    let base_ts = "2026-11-28T09:00:00Z"
-        .parse::<jiff::Timestamp>()
-        .unwrap()
-        .as_millisecond();
-
-    let mut session_rollup = crate::usage::SessionRollup::default();
-    session_rollup.messages = crate::usage::MessageCounts {
-        user: 18,
-        assistant: 34,
-        tool: 86,
-        err: 4,
-    };
-    session_rollup.llm_ok = 27;
-    session_rollup.llm_failed = 1;
-    session_rollup.tools.insert(
-        "read_file".into(),
-        crate::usage::ToolStat { calls: 32, ok: 32 },
-    );
-    session_rollup
-        .tools
-        .insert("bash".into(), crate::usage::ToolStat { calls: 28, ok: 25 });
-    session_rollup.tools.insert(
-        "edit_file".into(),
-        crate::usage::ToolStat { calls: 18, ok: 18 },
-    );
-    session_rollup
-        .tools
-        .insert("grep".into(), crate::usage::ToolStat { calls: 8, ok: 8 });
-
-    // 10 requests across 3 active minutes (peak burst of 5 in one 60s window).
-    for i in 0..10u64 {
-        let ts_ms = if i < 5 {
-            base_ts + (i as i64) * 8_000
-        } else if i < 8 {
-            base_ts + 5 * 60_000 + ((i - 5) as i64) * 10_000
-        } else {
-            base_ts + 12 * 60_000 + ((i - 8) as i64) * 10_000
-        };
-        let (model, inp, out, cr, cw) = if i < 9 {
-            ("anthropic/sonnet-4-5", 2_500, 850, 15_400, 1_300)
-        } else {
-            ("anthropic/haiku-4-5", 2_300, 750, 10_000, 700)
-        };
-        session_rollup.requests.push(crate::usage::RequestSample {
-            position: i,
-            recorded_at_ms: ts_ms,
-            model: model.into(),
-            input_tokens: Some(inp),
-            output_tokens: Some(out),
-            cache_read_tokens: Some(cr),
-            cache_write_tokens: Some(cw),
-            first_token_ms: Some(1_120),
-            duration_ms: Some(13_500),
-        });
-    }
+    let session_usage = host_usage(json!({
+        "tokens": {"total":194200,"input":24800,"output":8400,"generated_output":8400,
+            "cache_read":148600,"cache_write":12400,"cache_hit_pct":80.0},
+        "requests_total":10,
+        "messages":{"user":18,"assistant":34,"tool":86,"err":4},
+        "rates":{"active_rpm":3.333,"peak_rpm":5,"active_tpm":64733.0,"peak_tpm":99750,
+            "avg_ttft_ms":1120.0,"speed_tok_s":67.9},
+        "by_model":[
+            {"model":"anthropic/sonnet-4-5","requests":9,"input":22500,"output":7650,
+             "reasoning":0,"cache_read":138600,"cache_write":11700,"total":180450,"sessions":1,"cache_hit_pct":80.2},
+            {"model":"anthropic/haiku-4-5","requests":1,"input":2300,"output":750,
+             "reasoning":0,"cache_read":10000,"cache_write":700,"total":13750,"sessions":1,"cache_hit_pct":76.9}],
+        "by_tool":[{"name":"read_file","calls":32,"ok":32},{"name":"bash","calls":28,"ok":25},
+                   {"name":"edit_file","calls":18,"ok":18},{"name":"grep","calls":8,"ok":8}]
+    }));
 
     // Populate context snapshot for CONTEXT WINDOW (LAST REQ): 68.4k / 200k (34.2%).
     let session = fixture.resident.current_mut().unwrap();
@@ -116,6 +101,8 @@ fn usage_fixture() -> Fixture {
                     raw_item_index: 39,
                     model: "anthropic/sonnet-4-5".parse().unwrap(),
                     covered_by_compaction: false,
+                    prompt_tokens: Some(68_400),
+                    generated_tokens: Some(800),
                     usage: Usage::new(10_400, 800, 0)
                         .with_cache_read_tokens(Some(50_000))
                         .with_cache_write_tokens(Some(8_000)),
@@ -162,7 +149,7 @@ fn usage_fixture() -> Fixture {
             active_network: minicore_host_core::DIRECT_NETWORK.into(),
             custom_header_count: 0,
         });
-    fixture.usage_cache.rollups.insert(target, session_rollup);
+    install_session_usage(&mut fixture, target, session_usage);
 
     fixture
 }
@@ -172,8 +159,10 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
     minicore_host_core::UsageQueryResult {
         tokens: minicore_host_core::UsageTokenTotals {
             total: Some(14_820_000),
+            total_coverage: None,
             input: Some(1_900_000),
             output: Some(412_000),
+            generated_output: Some(820_000),
             reasoning: Some(408_000),
             cache_read: Some(12_100_000),
             cache_write: Some(400_000),
@@ -205,6 +194,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 cache_read: 1_900_000,
                 cache_write: 80_000,
                 total: 2_400_000,
+                total_coverage: None,
                 requests: 42,
                 sessions: 5,
                 top_model: Some("cus-resp/gpt-6.1-sol".into()),
@@ -217,6 +207,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 cache_read: 3_300_000,
                 cache_write: 100_000,
                 total: 3_980_000,
+                total_coverage: None,
                 requests: 64,
                 sessions: 8,
                 top_model: Some("cus-resp/gpt-6.1-sol".into()),
@@ -229,6 +220,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 cache_read: 900_000,
                 cache_write: 20_000,
                 total: 1_200_000,
+                total_coverage: None,
                 requests: 28,
                 sessions: 4,
                 top_model: Some("anthropic/sonnet-4-5".into()),
@@ -242,6 +234,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
             0, 0, 0, 0, 0, 0, 0, 0, 0,
         ],
         today_tokens: Some(2_400_000),
+        today_total_coverage: None,
         by_model: vec![
             minicore_host_core::ModelUsageRow {
                 model: "cus-resp/gpt-6.1-sol".into(),
@@ -252,6 +245,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 cache_read: 7_100_000,
                 cache_write: 190_000,
                 total: 8_600_000,
+                total_coverage: None,
                 cache_hit_pct: Some(88.7),
                 sessions: 38,
             },
@@ -264,6 +258,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 cache_read: 3_600_000,
                 cache_write: 140_000,
                 total: 4_600_000,
+                total_coverage: None,
                 cache_hit_pct: Some(85.7),
                 sessions: 48,
             },
@@ -276,6 +271,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 cache_read: 1_400_000,
                 cache_write: 70_000,
                 total: 1_620_000,
+                total_coverage: None,
                 cache_hit_pct: Some(77.7),
                 sessions: 24,
             },
@@ -287,6 +283,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 api_key_env: Some("CUS_RESP_API_KEY".into()),
                 requests: 412,
                 total: 11_300_000,
+                total_coverage: None,
                 models: vec!["cus-resp/gpt-6.1-sol".into()],
                 sessions: 68,
                 last_used_ms: 1_795_852_800_000,
@@ -297,6 +294,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 api_key_env: Some("OPENAI_API_KEY".into()),
                 requests: 206,
                 total: 3_520_000,
+                total_coverage: None,
                 models: vec!["openai/gpt-5.4".into()],
                 sessions: 42,
                 last_used_ms: 1_795_840_000_000,
@@ -313,6 +311,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 delegated_tasks: 14,
                 requests: 64,
                 total: 3_980_000,
+                total_coverage: None,
                 cache_hit_pct: Some(92.4),
                 last_activity_ms: 1_795_852_800_000,
                 ephemeral: false,
@@ -330,6 +329,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 delegated_tasks: 0,
                 requests: 22,
                 total: 1_310_000,
+                total_coverage: None,
                 cache_hit_pct: Some(84.0),
                 last_activity_ms: 1_795_842_000_000,
                 ephemeral: true,
@@ -347,6 +347,7 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
                 delegated_tasks: 2,
                 requests: 18,
                 total: 890_000,
+                total_coverage: None,
                 cache_hit_pct: Some(80.1),
                 last_activity_ms: 1_795_830_000_000,
                 ephemeral: false,
@@ -359,6 +360,8 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
         available_keys: vec!["cus-resp · CUS_RESP_API_KEY".into()],
         messages: Default::default(),
         by_tool: Vec::new(),
+        partial_usage: None,
+        compaction_usage: None,
     }
 }
 
@@ -504,7 +507,7 @@ fn usage_view_narrow_no_color_and_interactions() {
     app.on_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     assert!(matches!(
         &app.overlay,
-        Overlay::Usage(u) if u.metric == crate::usage::UsageMetric::Cost
+        Overlay::Usage(u) if u.metric == crate::usage::UsageMetric::Sessions
     ));
     app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
     assert!(matches!(
@@ -895,38 +898,23 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     child_a_summary.delegation_root = Some(main_ref.clone());
     app.agents[0].sessions.push(child_a_summary);
 
-    let mut child_a_rollup = crate::usage::SessionRollup::default();
-    child_a_rollup.llm_ok = 2;
-    child_a_rollup.messages = crate::usage::MessageCounts {
-        user: 1,
-        assistant: 2,
-        tool: 3,
-        err: 0,
-    };
-    child_a_rollup
-        .tools
-        .insert("bash".into(), crate::usage::ToolStat { calls: 3, ok: 3 });
-    child_a_rollup.requests.push(crate::usage::RequestSample {
-        position: 1,
-        recorded_at_ms: 1_795_860_000_000,
-        model: "openai/gpt-5.4".into(),
-        input_tokens: Some(4_000),
-        output_tokens: Some(1_000),
-        cache_read_tokens: Some(10_000),
-        cache_write_tokens: Some(500),
-        first_token_ms: Some(400),
-        duration_ms: Some(2_400),
-    });
-    app.usage_cache
-        .rollups
-        .insert(child_a.clone(), child_a_rollup);
+    let child_a_usage = host_usage(json!({
+        "tokens":{"total":15500,"input":4000,"output":1000,"generated_output":1000,
+            "cache_read":10000,"cache_write":500,"cache_hit_pct":69.0},
+        "requests_total":1,"messages":{"user":1,"assistant":2,"tool":3,"err":0},
+        "by_model":[{"model":"openai/gpt-5.4","requests":1,"input":4000,"output":1000,
+             "reasoning":0,"cache_read":10000,"cache_write":500,"total":15500,"sessions":1}],
+        "by_tool":[{"name":"bash","calls":3,"ok":3}]
+    }));
 
     // Reclaimed Memory subagent (`reviewer`) comes purely from Host's scoped usage ledger.
     let reviewer_host = UsageQueryResult {
         tokens: UsageTokenTotals {
             total: Some(9_000),
+            total_coverage: None,
             input: Some(2_000),
             output: Some(1_000),
+            generated_output: Some(1_000),
             reasoning: None,
             cache_read: Some(6_000),
             cache_write: None,
@@ -948,6 +936,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
             cache_read: 6_000,
             cache_write: 0,
             total: 9_000,
+            total_coverage: None,
             cache_hit_pct: Some(75.0),
             sessions: 1,
         }],
@@ -964,19 +953,13 @@ fn usage_session_switches_between_main_subagents_and_combined() {
         }],
         ..UsageQueryResult::default()
     };
-    app.usage_cache.subagent_meta.insert(
-        child_b.clone(),
-        crate::app::usage::SubagentUsageMeta {
-            info: None,
-            context: None,
-            host_fallback: Some(reviewer_host),
-        },
-    );
     let tree = UsageQueryResult {
         tokens: UsageTokenTotals {
             total: Some(88_000),
+            total_coverage: None,
             input: Some(20_000),
             output: Some(8_000),
+            generated_output: Some(8_000),
             reasoning: None,
             cache_read: Some(60_000),
             cache_write: None,
@@ -996,6 +979,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
             delegated_tasks: 0,
             requests: 1,
             total: 9_000,
+            total_coverage: None,
             cache_hit_pct: Some(75.0),
             last_activity_ms: 1_795_860_010_000,
             ephemeral: true,
@@ -1023,6 +1007,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
 
     // Right arrow switches to first subagent (`edge_audit`) using the exact same Session layout.
     app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    install_session_usage(&mut app, child_a.clone(), child_a_usage);
     let child_a_screen = render(&mut app, 120, 36);
     assert!(child_a_screen.contains("[edge_audit]"), "{child_a_screen}");
     assert!(
@@ -1035,12 +1020,10 @@ fn usage_session_switches_between_main_subagents_and_combined() {
 
     // Next right arrow switches to reclaimed Memory subagent (`reviewer`).
     app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    install_session_usage(&mut app, child_b.clone(), reviewer_host);
     let child_b_screen = render(&mut app, 120, 36);
     assert!(child_b_screen.contains("[reviewer]"), "{child_b_screen}");
-    assert!(
-        child_b_screen.contains("memory released"),
-        "{child_b_screen}"
-    );
+    assert!(child_b_screen.contains("(memory)"), "{child_b_screen}");
     assert!(child_b_screen.contains("9k"), "{child_b_screen}");
     assert!(child_b_screen.contains("read"), "{child_b_screen}");
 
@@ -1053,10 +1036,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     });
     let loading = render(&mut app, 120, 36);
     assert!(loading.contains("[All (+2)]"), "{loading}");
-    assert!(
-        loading.contains("Loading combined usage from Host"),
-        "{loading}"
-    );
+    assert!(loading.contains("Loading usage from Host"), "{loading}");
     assert!(!loading.contains("88k"), "{loading}");
     assert!(!loading.contains("MAIN CONTEXT WINDOW"), "{loading}");
 
@@ -1071,6 +1051,16 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     assert!(failed.contains("[All (+2)]"), "{failed}");
     assert!(!failed.contains("88k"), "{failed}");
     assert!(!failed.contains("MAIN CONTEXT WINDOW"), "{failed}");
+    app.notices.clear();
+    let after_notice = render(&mut app, 120, 36);
+    assert!(
+        after_notice.contains("Usage unavailable · r retry"),
+        "{after_notice}"
+    );
+    assert!(
+        !after_notice.contains("ledger unavailable"),
+        "no extra persistent Usage error: {after_notice}"
+    );
 
     app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
     let generation = app.usage_cache.generation;

@@ -1,12 +1,13 @@
 //! `/usage` full-screen view state, native `HostClient::usage_query` loading,
-//! per-session telemetry rollup, and keyboard/mouse input handlers.
+//! scoped query caching, and keyboard/mouse input handlers.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_core::{
-    HistoryRecordData, SessionContextSnapshot, SessionInfo, UsageQueryRequest, UsageQueryResult,
+    ActivityEvent, ObservationEvent, SessionContextSnapshot, SessionInfo, UsageQueryRequest,
+    UsageQueryResult,
 };
 use minicore_host_protocol::{CallOptions, SessionIdentity, SessionRef};
 use ratatui::Frame;
@@ -14,19 +15,16 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 
 use super::{App, Msg, NoticeLevel, Overlay};
-use crate::history::HistoryWindow;
 use crate::ui::theme::Styles;
 use crate::ui::views::usage::{
     OverallRender, UsageChrome, UsageLayout, UsageLayoutKey, body_metrics, build_overall_lines,
     build_session_lines_scoped, heatmap_weeks_for_area, render_lines,
 };
 use crate::usage::{
-    ContextUsage, OverallPane, OverallStats, SessionFeatures, SessionRollup, SessionStats,
-    UsageMetric, UsageRange, UsageTab, compute_session_stats, format_overall_summary_text,
-    format_session_summary_text, overall_stats_from_host, session_stats_from_host,
+    ContextUsage, OverallPane, OverallStats, SessionFeatures, SessionStats, UsageMetric,
+    UsageRange, UsageTab, format_overall_summary_text, format_session_summary_text,
+    overall_stats_from_host, session_stats_from_host,
 };
-
-const SCAN_PAGE_SIZE: u64 = 200;
 
 /// Selectable target inside the `/usage` `Session` tab when delegated subagents exist.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -79,12 +77,11 @@ impl UsageTargetKey {
     }
 }
 
-/// Cached live/fallback metadata for one inspected subagent in `/usage`.
+/// Optional context/configuration for a nonresident usage target.
 #[derive(Default)]
 pub struct SubagentUsageMeta {
     pub info: Option<SessionInfo>,
     pub context: Option<SessionContextSnapshot>,
-    pub host_fallback: Option<UsageQueryResult>,
 }
 
 /// State owned by `Overlay::Usage`.
@@ -128,16 +125,21 @@ struct OverallScope {
     include_delegated: bool,
 }
 
-enum OverallUsage {
+pub(crate) enum UsageQueryState {
     Loading,
     Ready(Box<UsageQueryResult>),
     Failed,
 }
 
+pub(crate) struct SessionUsage {
+    pub(crate) source: Option<SessionIdentity>,
+    pub(crate) state: UsageQueryState,
+}
+
 enum SessionTreeState {
     Loading,
     Ready,
-    Failed(String),
+    Failed,
 }
 
 struct SessionTreeUsage {
@@ -148,18 +150,19 @@ struct SessionTreeUsage {
     snapshot: Option<Box<UsageQueryResult>>,
 }
 
-/// Cached per-session numeric rollups, Host `usage.query` snapshots,
+/// Scoped Host `usage.query` snapshots,
 /// laid-out `/usage` body cache, and cancellable background query handles.
 #[derive(Default)]
 pub struct UsageCache {
-    pub rollups: HashMap<SessionRef, SessionRollup>,
-    overall: Option<(OverallScope, OverallUsage)>,
+    pub(crate) sessions: HashMap<SessionRef, SessionUsage>,
+    overall: Option<(OverallScope, UsageQueryState)>,
     session_tree: Option<SessionTreeUsage>,
     pub subagent_meta: HashMap<SessionRef, SubagentUsageMeta>,
-    pub session_loading: bool,
     pub generation: u64,
     pub revision: u64,
-    history_task: Option<(SessionRef, u64, tokio::task::AbortHandle)>,
+    session_task: Option<(SessionRef, u64, tokio::task::AbortHandle)>,
+    session_dirty: bool,
+    scan_dirty: bool,
     /// Identity captured with the visible tab hit rectangles, not the latest task order.
     target_hits: Vec<UsageTargetKey>,
     pub layout: UsageLayout,
@@ -176,7 +179,7 @@ impl UsageCache {
 
 impl Drop for UsageCache {
     fn drop(&mut self) {
-        if let Some((_, _, task)) = self.history_task.take() {
+        if let Some((_, _, task)) = self.session_task.take() {
             task.abort();
         }
         if let Some(task) = self.scan_task.take() {
@@ -210,13 +213,14 @@ impl App {
     }
 
     pub(super) fn abort_usage_scan(&mut self) {
+        self.abort_session_usage();
         // An already queued completion cannot be cancelled by AbortHandle.
         self.usage_cache.generation = self.usage_cache.generation.wrapping_add(1);
         if let Some(task) = self.usage_cache.scan_task.take() {
             task.abort();
         }
         self.usage_cache.overall = None;
-        self.usage_cache.session_loading = false;
+        self.usage_cache.scan_dirty = false;
     }
 
     /// Returns the ordered selectable targets on `/usage` `Session` tab:
@@ -442,211 +446,224 @@ impl App {
 
     fn start_subagent_usage_scan(&mut self, target: SessionRef) {
         self.abort_usage_scan();
-        let generation = self.usage_cache.generation;
-        self.usage_cache.session_loading = true;
-        let client = self.client.session(target.clone());
-        let tx = self.tx.clone();
-        self.usage_cache.scan_task = Some(
-            tokio::spawn(async move {
-                let (info, context) = tokio::join!(
-                    client.info(CallOptions::default()),
-                    client.context(CallOptions::default()),
-                );
-                let _ = tx
-                    .send(Msg::UsageSubagentLoaded {
-                        generation,
-                        target,
-                        info: info.ok().map(Box::new),
-                        context: context.ok().map(Box::new),
-                    })
-                    .await;
-            })
-            .abort_handle(),
-        );
-    }
-
-    pub(super) fn ingest_usage_records(&mut self, epoch: u64, records: &[HistoryRecordData]) {
-        let Some(session) = self.resident.get(epoch) else {
-            return;
-        };
-        let rollup = self
-            .usage_cache
-            .rollups
-            .entry(session.address())
-            .or_default();
-        rollup.bind_source(&session.identity());
-        rollup.ingest(records, Some(session.info.config.model.as_str()));
-        self.usage_cache.bump();
+        self.load_session_usage(target, true);
     }
 
     fn start_session_usage_scan(&mut self) {
         self.abort_usage_scan();
-        if let Some(target) = self.resident.current().map(super::Session::address) {
+        if let Some(target) = self.resident.current().map(|s| s.address()) {
+            // The tree discovers retained task labels; exact totals use the same
+            // typed query as every other single-session view.
             self.spawn_session_tree_query(self.usage_cache.generation, target.clone());
-            self.load_usage_history(target);
+            self.load_session_usage(target, true);
         }
     }
 
-    fn usage_boundary(&self, target: &SessionRef) -> Option<(SessionIdentity, u64)> {
-        if let Some(session) = self.resident.find(target) {
-            let upper = session
-                .context
-                .as_ref()
-                .and_then(|ctx| ctx.data.history.as_ref())
-                .map_or(0, |h| h.position)
-                .max(session.history_upper_bound);
-            return Some((session.identity(), upper));
+    fn abort_session_usage(&mut self) {
+        if let Some((_, _, task)) = self.usage_cache.session_task.take() {
+            task.abort();
         }
-        let ctx = self
-            .usage_cache
-            .subagent_meta
-            .get(target)?
-            .context
-            .as_ref()?;
-        Some((ctx.source.clone(), ctx.data.history.as_ref()?.position))
+        self.usage_cache.session_dirty = false;
+    }
+
+    pub(crate) fn session_usage_result(&self, target: &SessionRef) -> Option<&UsageQueryResult> {
+        let cached = self.usage_cache.sessions.get(target)?;
+        if let (Some(source), Some(session)) = (&cached.source, self.resident.find(target))
+            && !session.identity_matches(source)
+        {
+            return None;
+        }
+        match &cached.state {
+            UsageQueryState::Ready(result) => Some(result),
+            _ => None,
+        }
     }
 
     pub(crate) fn usage_complete(&self, target: &SessionRef) -> bool {
-        self.usage_boundary(target).is_some_and(|(source, upper)| {
-            self.usage_cache
-                .rollups
-                .get(target)
-                .is_some_and(|r| r.source.as_ref() == Some(&source) && r.covered_through >= upper)
-        })
+        self.session_usage_result(target).is_some()
     }
 
     pub(crate) fn usage_reading(&self, target: &SessionRef) -> bool {
         self.usage_cache
-            .history_task
+            .session_task
             .as_ref()
-            .is_some_and(|(current, _, _)| current == target)
+            .is_some_and(|(pending, _, _)| pending == target)
     }
 
-    // Tasks and /usage share the same stream of validated pages and reducer.
-    pub(super) fn load_usage_history(&mut self, target: SessionRef) {
-        if self.usage_complete(&target) || self.usage_reading(&target) {
+    /// A visible Session/Tasks target has one query. Committed events during it
+    /// request one follow-up instead of launching concurrent scans.
+    pub(super) fn load_session_usage(&mut self, target: SessionRef, refresh: bool) {
+        if self.usage_reading(&target) {
+            self.usage_cache.session_dirty |= refresh;
             return;
         }
-        if let Some((_, _, task)) = self.usage_cache.history_task.take() {
-            task.abort()
+        if !refresh && self.usage_complete(&target) {
+            return;
         }
-        let prior = self
-            .usage_cache
-            .rollups
-            .get(&target)
-            .and_then(|r| Some((r.source.clone()?, r.covered_through)));
+        self.abort_session_usage();
+        let source = self
+            .resident
+            .find(&target)
+            .map(|session| session.identity());
+        self.usage_cache.sessions.insert(
+            target.clone(),
+            SessionUsage {
+                source,
+                state: UsageQueryState::Loading,
+            },
+        );
+        self.usage_cache.bump();
         let read = self.next_operation();
         let client = self.client.clone();
         let tx = self.tx.clone();
-        let (now, tz) = self.usage_clock();
-        let tz_offset_minutes = now.to_zoned(tz).offset().seconds() / 60;
-        let scan_target = target.clone();
+        let dest = target.clone();
+        let needs_metadata = self.resident.find(&target).is_none();
         let task = tokio::spawn(async move {
-            let target = scan_target;
-            let result =
-                read_usage_history(&client.session(target.clone()), prior, |source, records| {
-                    let tx = tx.clone();
-                    async move {
-                        // Keep at most one history page waiting for the UI reducer.
-                        let (consumed, wait) = tokio::sync::oneshot::channel();
-                        if tx
-                            .send(Msg::UsagePage(read, source, records, consumed))
-                            .await
-                            .is_ok()
-                        {
-                            let _ = wait.await;
-                        }
-                    }
+            let session = client.session(dest.clone());
+            let query = client.usage_query(
+                UsageQueryRequest {
+                    range: minicore_host_core::UsageRangeKind::AllTime,
+                    session: Some(dest.clone()),
+                    top_sessions_limit: Some(1),
+                    ..UsageQueryRequest::default()
+                },
+                CallOptions::default(),
+            );
+            let (result, (info, context)) = tokio::join!(query, async {
+                if needs_metadata {
+                    let (info, context) = tokio::join!(
+                        session.info(CallOptions::default()),
+                        session.context(CallOptions::default()),
+                    );
+                    (info.ok().map(Box::new), context.ok().map(Box::new))
+                } else {
+                    (None, None)
+                }
+            });
+            let _ = tx
+                .send(Msg::UsageSessionLoaded {
+                    read,
+                    target: dest,
+                    result: result.map(Box::new).map_err(|error| error.to_string()),
+                    info,
+                    context,
                 })
                 .await;
-            let fallback = if result.is_err() {
-                client
-                    .usage_query(
-                        UsageQueryRequest {
-                            range: minicore_host_core::UsageRangeKind::AllTime,
-                            model: None,
-                            key_profile: None,
-                            include_delegated: true,
-                            tz_offset_minutes,
-                            date: None,
-                            top_sessions_limit: Some(1),
-                            root_session: None,
-                            session: Some(target.clone()),
-                        },
-                        CallOptions::default(),
-                    )
-                    .await
-                    .ok()
-                    .map(Box::new)
-            } else {
-                None
-            };
-            let _ = tx.send(Msg::UsageHistoryDone(read, target, fallback)).await;
         })
         .abort_handle();
-        self.usage_cache.history_task = Some((target, read, task));
+        self.usage_cache.session_task = Some((target, read, task));
     }
 
-    pub(super) fn on_usage_page(
-        &mut self,
-        read: u64,
-        source: SessionIdentity,
-        records: &[HistoryRecordData],
-    ) {
-        let Some((target, active, _)) = self.usage_cache.history_task.as_ref() else {
-            return;
-        };
-        if read != *active
-            || self
-                .resident
-                .find(target)
-                .is_some_and(|s| !s.identity_matches(&source))
-        {
-            return;
-        }
-        let model = self
-            .resident
-            .find(target)
-            .map(|s| s.info.config.model.as_str())
-            .or_else(|| {
-                self.usage_cache
-                    .subagent_meta
-                    .get(target)?
-                    .info
-                    .as_ref()
-                    .map(|i| i.config.model.as_str())
-            })
-            .or_else(|| self.session_summary(target).map(|s| s.model.as_str()))
-            .map(str::to_owned);
-        let rollup = self.usage_cache.rollups.entry(target.clone()).or_default();
-        rollup.bind_source(&source);
-        rollup.ingest(records, model.as_deref());
-        self.usage_cache.bump();
-    }
-
-    pub(super) fn on_usage_history_done(
+    pub(super) fn on_usage_session_loaded(
         &mut self,
         read: u64,
         target: SessionRef,
-        fallback: Option<UsageQueryResult>,
+        result: Result<Box<UsageQueryResult>, String>,
+        info: Option<SessionInfo>,
+        context: Option<SessionContextSnapshot>,
     ) {
-        if self
+        if !self
             .usage_cache
-            .history_task
+            .session_task
             .as_ref()
-            .is_some_and(|(_, active, _)| *active == read)
+            .is_some_and(|(pending, active, _)| pending == &target && *active == read)
         {
-            self.usage_cache.history_task = None;
+            return;
+        }
+        self.usage_cache.session_task = None;
+        let stale = self
+            .usage_cache
+            .sessions
+            .get(&target)
+            .and_then(|cached| cached.source.as_ref())
+            .zip(self.resident.find(&target))
+            .is_some_and(|(source, session)| !session.identity_matches(source));
+        if stale || std::mem::take(&mut self.usage_cache.session_dirty) {
+            self.load_session_usage(target, true);
+            return;
+        }
+        let state = match result {
+            Ok(result) => UsageQueryState::Ready(result),
+            Err(error) => {
+                self.notice(NoticeLevel::Error, format!("Usage query failed: {error}"));
+                UsageQueryState::Failed
+            }
+        };
+        if let Some(cached) = self.usage_cache.sessions.get_mut(&target) {
+            cached.state = state;
+        }
+        if self.resident.find(&target).is_none() {
             self.usage_cache
                 .subagent_meta
-                .entry(target)
-                .or_default()
-                .host_fallback = fallback;
-            self.usage_cache.bump();
+                .insert(target, SubagentUsageMeta { info, context });
+        }
+        self.usage_cache.bump();
+    }
+
+    /// Refresh only at committed usage boundaries, not for streaming tokens.
+    pub(super) fn observe_usage_event(&mut self, event: &ObservationEvent) {
+        if !matches!(
+            event,
+            ObservationEvent::Activity(
+                ActivityEvent::ModelFinished { .. } | ActivityEvent::TurnFinished { .. }
+            )
+        ) {
+            return;
+        }
+        let Some(source) = super::control::event_session(event) else {
+            return;
+        };
+        let initial = self.client.initial_info();
+        if source.host_id != initial.host_id || source.host_incarnation != initial.host_incarnation
+        {
+            return;
+        }
+        self.refresh_usage_for(&SessionRef {
+            agent_id: source.agent_id.clone(),
+            session_id: source.session_id.clone(),
+        });
+    }
+
+    pub(super) fn refresh_usage_for(&mut self, target: &SessionRef) {
+        let visible = matches!(self.overlay, Overlay::Delegations { .. })
+            && self.task_inspector.target.as_ref() == Some(target)
+            || matches!(&self.overlay, Overlay::Usage(u) if u.tab == UsageTab::Session && match &u.selected_target {
+                UsageTargetKey::Main => self.resident.current().is_some_and(|s| s.address() == *target),
+                UsageTargetKey::Session(selected) => selected == target,
+                UsageTargetKey::Combined => false,
+            });
+        if visible {
+            self.load_session_usage(target.clone(), true);
+        } else {
+            self.usage_cache.sessions.remove(target);
+        }
+        if matches!(self.overlay, Overlay::Usage(_)) {
+            if self.usage_cache.scan_task.is_some() {
+                self.usage_cache.scan_dirty = true;
+            } else {
+                self.refresh_usage_scope();
+            }
         }
     }
 
-    fn overall_usage_state(&self) -> Option<&OverallUsage> {
+    fn refresh_usage_scope(&mut self) {
+        match &self.overlay {
+            Overlay::Usage(u) if u.tab == UsageTab::Overall => self.start_overall_usage_scan(),
+            Overlay::Usage(u)
+                if matches!(
+                    u.selected_target,
+                    UsageTargetKey::Main | UsageTargetKey::Combined
+                ) =>
+            {
+                if let Some(root) = self.resident.current().map(|s| s.address()) {
+                    self.spawn_session_tree_query(self.usage_cache.generation, root);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn overall_usage_state(&self) -> Option<&UsageQueryState> {
         let Overlay::Usage(state) = &self.overlay else {
             return None;
         };
@@ -656,7 +673,7 @@ impl App {
 
     pub(super) fn overall_usage_result(&self) -> Option<&UsageQueryResult> {
         match self.overall_usage_state()? {
-            OverallUsage::Ready(snapshot) => Some(snapshot),
+            UsageQueryState::Ready(snapshot) => Some(snapshot),
             _ => None,
         }
     }
@@ -682,7 +699,7 @@ impl App {
         };
 
         let generation = self.usage_cache.generation;
-        self.usage_cache.overall = Some((scope, OverallUsage::Loading));
+        self.usage_cache.overall = Some((scope, UsageQueryState::Loading));
         self.usage_cache.layout.clear();
         let client = self.client.clone();
         let tx = self.tx.clone();
@@ -706,21 +723,25 @@ impl App {
         result: Result<Box<UsageQueryResult>, String>,
     ) {
         if generation != self.usage_cache.generation
-            || !matches!(self.overall_usage_state(), Some(OverallUsage::Loading))
+            || !matches!(self.overall_usage_state(), Some(UsageQueryState::Loading))
         {
             return;
         }
+        self.usage_cache.scan_task = None;
+        if std::mem::take(&mut self.usage_cache.scan_dirty) {
+            self.refresh_usage_scope();
+            return;
+        }
         let state = match result {
-            Ok(snapshot) => OverallUsage::Ready(snapshot),
+            Ok(snapshot) => UsageQueryState::Ready(snapshot),
             Err(error) => {
                 self.notice(NoticeLevel::Error, format!("Usage query failed: {error}"));
-                OverallUsage::Failed
+                UsageQueryState::Failed
             }
         };
         if let Some((_, pending)) = &mut self.usage_cache.overall {
             *pending = state;
         }
-        self.usage_cache.scan_task = None;
         self.usage_cache.layout.clear();
     }
 
@@ -738,6 +759,10 @@ impl App {
             return;
         }
         self.usage_cache.scan_task = None;
+        if std::mem::take(&mut self.usage_cache.scan_dirty) {
+            self.refresh_usage_scope();
+            return;
+        }
         let query = self
             .usage_cache
             .session_tree
@@ -749,7 +774,7 @@ impl App {
                 query.state = SessionTreeState::Ready;
             }
             Err(error) => {
-                query.state = SessionTreeState::Failed(error.clone());
+                query.state = SessionTreeState::Failed;
                 self.notice(
                     NoticeLevel::Error,
                     format!("Combined usage query failed: {error}"),
@@ -757,33 +782,6 @@ impl App {
             }
         }
         self.usage_cache.bump();
-    }
-
-    pub(super) fn on_usage_subagent_loaded(
-        &mut self,
-        generation: u64,
-        target: SessionRef,
-        info: Option<SessionInfo>,
-        context: Option<SessionContextSnapshot>,
-    ) {
-        if generation != self.usage_cache.generation {
-            return;
-        }
-        let meta = self
-            .usage_cache
-            .subagent_meta
-            .entry(target.clone())
-            .or_default();
-        if info.is_some() {
-            meta.info = info;
-        }
-        if context.is_some() {
-            meta.context = context;
-        }
-        self.usage_cache.scan_task = None;
-        self.usage_cache.session_loading = false;
-        self.usage_cache.bump();
-        self.load_usage_history(target);
     }
 
     pub(super) fn on_usage_key(&mut self, key: KeyEvent) {
@@ -991,13 +989,6 @@ impl App {
         let Some(row) = host.top_sessions.get(selected) else {
             return;
         };
-        if row.ephemeral {
-            self.notice(
-                NoticeLevel::Info,
-                "Memory task already released; only usage metrics were retained.",
-            );
-            return;
-        }
         let target = SessionRef {
             agent_id: row.agent_id.clone(),
             session_id: row.session_id.clone(),
@@ -1137,23 +1128,11 @@ impl App {
         let session_title = match &active_target {
             UsageSessionTarget::Main => main_title,
             UsageSessionTarget::Subagent {
-                target,
-                label,
-                ephemeral,
-            } => {
-                let released = *ephemeral
-                    && self.resident.find(target).is_none()
-                    && self
-                        .usage_cache
-                        .subagent_meta
-                        .get(target)
-                        .is_none_or(|m| m.info.is_none());
-                Some(if released {
-                    format!("{label} · subagent (memory released)")
-                } else {
-                    format!("{label} · subagent")
-                })
-            }
+                label, ephemeral, ..
+            } => Some(format!(
+                "{label} · subagent{}",
+                if *ephemeral { " (memory)" } else { "" }
+            )),
             UsageSessionTarget::Combined { subagents } => {
                 let base = main_title.unwrap_or_else(|| "Session".to_owned());
                 Some(format!(
@@ -1167,22 +1146,6 @@ impl App {
             }
         };
 
-        let loading_label = match tab {
-            UsageTab::Session
-                if self.usage_cache.session_loading
-                    || match &active_target {
-                        UsageSessionTarget::Main => self
-                            .resident
-                            .current()
-                            .is_some_and(|s| self.usage_reading(&s.address())),
-                        UsageSessionTarget::Subagent { target, .. } => self.usage_reading(target),
-                        _ => false,
-                    } =>
-            {
-                Some("Loading…")
-            }
-            _ => None,
-        };
         let fb = crate::ui::views::feedback(self, styles);
         let chrome = UsageChrome {
             tab,
@@ -1192,7 +1155,6 @@ impl App {
             session_title: session_title.as_deref(),
             session_targets: if has_target_bar { &target_labels } else { &[] },
             selected_target,
-            loading_label,
             feedback: fb.as_ref(),
             scroll,
         };
@@ -1242,30 +1204,11 @@ impl App {
                             UsageSessionTarget::Combined { .. } => "MAIN CONTEXT WINDOW (LAST REQ)",
                             _ => "CONTEXT WINDOW (LAST REQ)",
                         };
-                        let ephemeral_note = match &active_target {
-                            UsageSessionTarget::Subagent {
-                                target,
-                                ephemeral: true,
-                                ..
-                            } if self.resident.find(target).is_none()
-                                && self
-                                    .usage_cache
-                                    .subagent_meta
-                                    .get(target)
-                                    .is_none_or(|m| m.info.is_none()) =>
-                            {
-                                Some(
-                                    "Memory subagent already released; retained usage metrics shown from Host ledger.",
-                                )
-                            }
-                            _ => None,
-                        };
                         (
                             build_session_lines_scoped(
                                 has_session,
                                 &stats,
                                 context_label,
-                                ephemeral_note,
                                 content_w,
                                 compact_v,
                                 styles,
@@ -1274,7 +1217,7 @@ impl App {
                         )
                     } else {
                         (
-                            self.session_tree_message(content_w, styles),
+                            self.session_usage_message(&active_target, content_w, styles),
                             selected_session,
                         )
                     }
@@ -1300,7 +1243,8 @@ impl App {
                         (lines, clamped_selected)
                     } else {
                         let line =
-                            if matches!(self.overall_usage_state(), Some(OverallUsage::Loading)) {
+                            if matches!(self.overall_usage_state(), Some(UsageQueryState::Loading))
+                            {
                                 Line::styled("Loading usage from Host…", styles.dim())
                             } else {
                                 Line::styled("Usage unavailable · r retry", styles.failure())
@@ -1349,10 +1293,6 @@ impl App {
                         let ctx = ContextUsage::from_context(meta.context.as_ref(), None);
                         ctx.used.hash(&mut h);
                         ctx.limit.hash(&mut h);
-                        meta.host_fallback
-                            .as_ref()
-                            .map(|f| (f.tokens.total, f.requests_total, f.by_tool.len()))
-                            .hash(&mut h);
                     }
                 }
             }
@@ -1423,109 +1363,80 @@ impl App {
         }
     }
 
-    fn session_tree_message(&self, width: usize, styles: Styles) -> Vec<Line<'static>> {
-        let (text, style) = match self.session_tree_usage().map(|query| &query.state) {
-            Some(SessionTreeState::Loading) => {
-                ("Loading combined usage from Host…".to_owned(), styles.dim())
-            }
-            Some(SessionTreeState::Failed(error)) => (
-                format!(
-                    "Combined usage unavailable · r retry: {}",
-                    crate::wrap::sanitize(error)
-                ),
-                styles.failure(),
-            ),
-            _ => (
-                "Combined usage unavailable · r retry".to_owned(),
-                styles.failure(),
-            ),
+    fn session_usage_message(
+        &self,
+        target: &UsageSessionTarget,
+        width: usize,
+        styles: Styles,
+    ) -> Vec<Line<'static>> {
+        let loading = match target {
+            UsageSessionTarget::Main => self
+                .resident
+                .current()
+                .is_some_and(|s| self.usage_reading(&s.address())),
+            UsageSessionTarget::Subagent { target, .. } => self.usage_reading(target),
+            UsageSessionTarget::Combined { .. } => self
+                .session_tree_usage()
+                .is_some_and(|query| matches!(query.state, SessionTreeState::Loading)),
         };
-        crate::wrap::wrap(&text, width)
+        let (text, style) = if loading {
+            ("Loading usage from Host…", styles.dim())
+        } else {
+            ("Usage unavailable · r retry", styles.failure())
+        };
+        crate::wrap::wrap(text, width)
             .into_iter()
             .map(|row| Line::styled(row, style))
             .collect()
     }
 
     fn compute_session_target_stats(&self, target: &UsageSessionTarget) -> Option<SessionStats> {
-        Some(match target {
-            UsageSessionTarget::Main => self.compute_current_session_stats(),
+        let (result, info, context, is_main) = match target {
+            UsageSessionTarget::Main => {
+                let session = self.resident.current()?;
+                (
+                    self.session_usage_result(&session.address())?,
+                    Some(&session.info),
+                    session.context.as_ref(),
+                    true,
+                )
+            }
             UsageSessionTarget::Subagent { target, .. } => {
-                if let Some(session) = self.resident.find(target) {
-                    let declared_window = self
-                        .models
-                        .iter()
-                        .find(|m| m.model == session.info.config.model)
-                        .map(|m| m.context_window);
-                    let empty = SessionRollup::default();
-                    let rollup = self.usage_cache.rollups.get(target).unwrap_or(&empty);
-                    let ctx = session.context.as_ref().or_else(|| {
-                        self.usage_cache
-                            .subagent_meta
-                            .get(target)
-                            .and_then(|m| m.context.as_ref())
-                    });
-                    let mut stats = compute_session_stats(rollup, ctx, declared_window);
-                    stats.features = Some(self.session_features_for(&session.info, false));
-                    return Some(stats);
-                }
-                let meta = self.usage_cache.subagent_meta.get(target);
-                let info = meta.and_then(|m| m.info.as_ref());
-                let ctx = meta.and_then(|m| m.context.as_ref());
-                let declared_window = info.and_then(|i| {
-                    self.models
-                        .iter()
-                        .find(|m| m.model == i.config.model)
-                        .map(|m| m.context_window)
-                });
-                // If history is gone, the retained Host ledger outranks a partial resident seed.
-                let mut stats =
-                    if let Some(host_result) = meta.and_then(|m| m.host_fallback.as_ref()) {
-                        session_stats_from_host(host_result, ctx, declared_window)
-                    } else if let Some(rollup) = self.usage_cache.rollups.get(target) {
-                        compute_session_stats(rollup, ctx, declared_window)
-                    } else {
-                        SessionStats::default()
-                    };
-                if let Some(info) = info {
-                    stats.features = Some(self.session_features_for(info, false));
-                }
-                stats
+                let result = self.session_usage_result(target)?;
+                let (info, context) = if let Some(session) = self.resident.find(target) {
+                    (Some(&session.info), session.context.as_ref())
+                } else {
+                    let metadata = self.usage_cache.subagent_meta.get(target);
+                    (
+                        metadata.and_then(|m| m.info.as_ref()),
+                        metadata.and_then(|m| m.context.as_ref()),
+                    )
+                };
+                (result, info, context, false)
             }
             UsageSessionTarget::Combined { .. } => {
-                let main = self.resident.current()?;
+                let session = self.resident.current()?;
                 let query = self.session_tree_usage()?;
                 if !matches!(query.state, SessionTreeState::Ready) {
                     return None;
                 }
-                let tree = query.snapshot.as_deref().expect("ready Usage snapshot");
-                let declared_window = self
-                    .models
-                    .iter()
-                    .find(|m| m.model == main.info.config.model)
-                    .map(|m| m.context_window);
-                let mut stats =
-                    session_stats_from_host(tree, main.context.as_ref(), declared_window);
-                stats.features = Some(self.session_features_for(&main.info, true));
-                stats
+                (
+                    query.snapshot.as_deref()?,
+                    Some(&session.info),
+                    session.context.as_ref(),
+                    true,
+                )
             }
-        })
-    }
-
-    fn compute_current_session_stats(&self) -> SessionStats {
-        let Some(session) = self.resident.current() else {
-            return SessionStats::default();
         };
-        let target = session.address();
-        let declared_window = self
-            .models
-            .iter()
-            .find(|m| m.model == session.info.config.model)
-            .map(|m| m.context_window);
-        let empty = SessionRollup::default();
-        let rollup = self.usage_cache.rollups.get(&target).unwrap_or(&empty);
-        let mut stats = compute_session_stats(rollup, session.context.as_ref(), declared_window);
-        stats.features = Some(self.session_features_for(&session.info, true));
-        stats
+        let declared_window = info.and_then(|info| {
+            self.models
+                .iter()
+                .find(|model| model.model == info.config.model)
+                .map(|model| model.context_window)
+        });
+        let mut stats = session_stats_from_host(result, context, declared_window);
+        stats.features = info.map(|info| self.session_features_for(info, is_main));
+        Some(stats)
     }
 
     fn session_features_for(&self, info: &SessionInfo, is_main: bool) -> SessionFeatures {
@@ -1653,27 +1564,6 @@ impl App {
         }
         (jiff::Timestamp::now(), jiff::tz::TimeZone::system())
     }
-}
-
-async fn read_usage_history<F: std::future::Future<Output = ()> + Send>(
-    client: &minicore_host_transport::SessionClient,
-    prior: Option<(SessionIdentity, u64)>,
-    mut send: impl FnMut(SessionIdentity, Vec<HistoryRecordData>) -> F + Send,
-) -> Result<(), crate::history::HistoryError> {
-    let mut window = if prior.as_ref().is_some_and(|(_, end)| *end != 0) {
-        HistoryWindow::tail(client, SCAN_PAGE_SIZE).await?
-    } else {
-        HistoryWindow::forward(client, SCAN_PAGE_SIZE).await?
-    };
-    let covered = prior
-        .filter(|(source, _)| source == &window.source)
-        .map_or(0, |(_, end)| end);
-    send(window.source.clone(), std::mem::take(&mut window.items)).await;
-    while window.has_more() && (covered == 0 || window.lower_bound > covered) {
-        let page = window.next_page(client, SCAN_PAGE_SIZE).await?;
-        send(window.source.clone(), page).await;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

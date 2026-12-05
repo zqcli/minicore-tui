@@ -960,7 +960,8 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             ..
         }
     ));
-    h.until(|app| app.resident.find(&child).is_some()).await;
+    h.until(|app| app.resident.find(&child).is_some() && app.usage_complete(&child))
+        .await;
     assert_eq!(
         h.app.resident.current().unwrap().address(),
         parent_target,
@@ -1220,7 +1221,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     );
 
     // A one-record viewport has not loaded either response yet. Counting
-    // through the real Host cursor must fill in totals without adding rows.
+    // through native usage.query must fill in totals without adding history rows.
     let child_client = h.native.client.session(child.clone());
     let mut window = crate::history::HistoryWindow::tail(&child_client, 1)
         .await
@@ -1231,11 +1232,17 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     session.transcript.install_history_records(&records);
     let lower_bound = window.lower_bound;
     session.history = Some(window);
-    h.app.usage_cache.rollups.remove(&child);
+    h.app.usage_cache.sessions.remove(&child);
     h.app.ensure_inspector_session();
     h.until(|app| app.usage_complete(&child)).await;
     let session = h.app.inspected_session().unwrap();
-    assert_eq!(h.app.usage_cache.rollups[&child].tokens.counts(), counts);
+    let usage = h.app.session_usage_result(&child).unwrap();
+    assert_eq!(usage.tokens.input, Some(13_000));
+    assert_eq!(usage.tokens.cache_read, Some(700));
+    assert_eq!(
+        usage.tokens.generated_output, None,
+        "second response did not report complete output"
+    );
     assert_eq!(session.history.as_ref().unwrap().lower_bound, lower_bound);
     h.finish().await;
 }

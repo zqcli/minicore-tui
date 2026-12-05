@@ -302,6 +302,8 @@ fn busy_session() -> Bench {
     session.context = Some(snapshots::context(
         session,
         serde_json::json!({"input_tokens":1234567,"output_tokens":45678,"cache_read_tokens":987654}),
+        Some(2_222_221),
+        Some(45_678),
     ));
     bench.draw();
     bench

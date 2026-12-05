@@ -163,6 +163,15 @@ impl App {
             self.refresh_context_for(epoch);
         }
         if compaction_changed {
+            if snapshot
+                .data
+                .compaction
+                .as_ref()
+                .is_some_and(|activity| matches!(activity.state, CompactionState::Finished { .. }))
+            {
+                let target = self.session_mut(epoch).address();
+                self.refresh_usage_for(&target);
+            }
             self.refresh_history(epoch);
             if let Some(activity) = &snapshot.data.compaction
                 && let CompactionState::Finished {

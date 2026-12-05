@@ -996,10 +996,9 @@ fn session_usage_spans(
 ) -> Vec<Span<'static>> {
     use crate::usage::{CurrentRequestUsage, format_compact_tokens};
 
-    let current = CurrentRequestUsage::from_context_and_fallback(
+    let current = CurrentRequestUsage::from_context(
         session.context.as_ref(),
         app.declared_context_window(session),
-        session.transcript.latest_usage(),
     );
     if !current.has_displayable_data() {
         return Vec::new();

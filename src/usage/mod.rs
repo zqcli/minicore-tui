@@ -1,30 +1,22 @@
-//! Pure `/usage` telemetry aggregation, rolling-window rates, heatmaps and plain-text export.
+//! Presentation of authoritative Host usage, context facts, heatmaps and text export.
 //!
-//! No filesystem I/O or Host calls live here: callers feed native `HistoryRecordData`
-//! slices and `SessionContextSnapshot` facts collected via `HostClient`.
+//! No filesystem I/O or Host calls live here: callers feed typed `usage.query`
+//! snapshots and `SessionContextSnapshot` facts collected via `HostClient`.
 
 mod compute;
 mod format;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use jiff::Timestamp as JiffTimestamp;
-use minicore_host_core::{
-    HistoryItemData, HistoryRecordData, SessionContextSnapshot, UsageRangeKind,
-};
-use minicore_host_protocol::{AgentId, SessionId, SessionIdentity, Timestamp, TurnOutcome};
-use minicore_host_runtime::model::Usage;
-use minicore_host_runtime::tools::ToolResultOutcome;
+use minicore_host_core::{SessionContextSnapshot, UsageAmount, UsageRangeKind, UsageTotalCoverage};
+use minicore_host_protocol::{AgentId, SessionId, Timestamp};
 
-pub use compute::{
-    compute_session_stats, overall_stats_from_host, quantile_thresholds, session_stats_from_host,
-};
+pub use compute::{overall_stats_from_host, quantile_thresholds, session_stats_from_host};
 pub use format::{
-    format_compact_tokens, format_cost, format_overall_peak_rpm, format_overall_peak_tpm,
+    format_compact_tokens, format_overall_peak_rpm, format_overall_peak_tpm,
     format_overall_summary_text, format_pct, format_session_rpm, format_session_summary_text,
-    format_session_tpm, format_speed, format_ttft, segment_widths,
+    format_session_tpm, format_speed, format_ttft, format_usage_total, segment_widths, usage_notes,
 };
 
 /// Active tab inside the `/usage` modal.
@@ -49,15 +41,13 @@ impl UsageTab {
 pub enum UsageMetric {
     #[default]
     Tokens,
-    Cost,
     Sessions,
 }
 
 impl UsageMetric {
     pub fn next(self) -> Self {
         match self {
-            Self::Tokens => Self::Cost,
-            Self::Cost => Self::Sessions,
+            Self::Tokens => Self::Sessions,
             Self::Sessions => Self::Tokens,
         }
     }
@@ -65,7 +55,6 @@ impl UsageMetric {
     pub fn label(self) -> &'static str {
         match self {
             Self::Tokens => "Tokens",
-            Self::Cost => "Cost",
             Self::Sessions => "Sessions",
         }
     }
@@ -141,47 +130,6 @@ impl OverallPane {
     }
 }
 
-/// One completed model response reduced to numeric telemetry only (no text bodies).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RequestSample {
-    pub position: u64,
-    pub recorded_at_ms: i64,
-    pub model: String,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub cache_read_tokens: Option<u64>,
-    pub cache_write_tokens: Option<u64>,
-    pub first_token_ms: Option<u64>,
-    pub duration_ms: Option<u64>,
-}
-
-impl RequestSample {
-    pub fn total_tokens(&self) -> Option<u64> {
-        sum_optional([
-            self.input_tokens,
-            self.output_tokens,
-            self.cache_read_tokens,
-            self.cache_write_tokens,
-        ])
-    }
-}
-
-/// Tool call totals for a single tool name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ToolStat {
-    pub calls: u64,
-    pub ok: u64,
-}
-
-impl ToolStat {
-    pub fn ok_pct(self) -> u64 {
-        if self.calls == 0 {
-            return 0;
-        }
-        ((self.ok.saturating_mul(100)) + (self.calls / 2)) / self.calls
-    }
-}
-
 /// Four-category message breakdown for the `dsh`-style segmented bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MessageCounts {
@@ -204,118 +152,7 @@ impl MessageCounts {
     }
 }
 
-/// Compact per-session rollup cached by `App` for instant tab/range/metric switching.
-#[derive(Clone, Debug, Default)]
-pub struct SessionRollup {
-    pub requests: Vec<RequestSample>,
-    pub llm_ok: u64,
-    pub llm_failed: u64,
-    pub messages: MessageCounts,
-    pub tools: BTreeMap<String, ToolStat>,
-    /// Exclusive end of contiguous history already counted from position zero.
-    pub(crate) covered_through: u64,
-    pub(crate) source: Option<SessionIdentity>,
-    pub(crate) tokens: crate::transcript::TokenTotals,
-    /// Only out-of-order positions above the frontier, not the whole history.
-    seen_positions: BTreeSet<u64>,
-}
-
-impl SessionRollup {
-    pub(crate) fn bind_source(&mut self, source: &SessionIdentity) {
-        if self
-            .source
-            .as_ref()
-            .is_some_and(|previous| previous != source)
-        {
-            *self = Self::default();
-        }
-        self.source = Some(source.clone());
-    }
-
-    #[cfg(test)]
-    pub fn from_records(records: &[HistoryRecordData], fallback_model: Option<&str>) -> Self {
-        let mut rollup = Self::default();
-        rollup.ingest(records, fallback_model);
-        rollup
-    }
-
-    /// Ingests native records deduplicated by Session-local `position`.
-    pub fn ingest(&mut self, records: &[HistoryRecordData], fallback_model: Option<&str>) {
-        let fallback = fallback_model.unwrap_or("unknown");
-        for record in records {
-            if record.position == self.covered_through {
-                self.covered_through += 1;
-                while self.seen_positions.remove(&self.covered_through) {
-                    self.covered_through += 1;
-                }
-            } else if record.position < self.covered_through
-                || !self.seen_positions.insert(record.position)
-            {
-                continue;
-            }
-            match &record.item {
-                HistoryItemData::User { .. } => {
-                    self.messages.user += 1;
-                }
-                HistoryItemData::Assistant { response } => {
-                    self.tokens.add(response.usage);
-                    self.messages.assistant += 1;
-                    self.llm_ok += 1;
-                    let model = response
-                        .model
-                        .as_ref()
-                        .map(|m| m.as_str().to_owned())
-                        .unwrap_or_else(|| fallback.to_owned());
-                    let output_tokens = generated_output_tokens(response.usage);
-                    self.requests.push(RequestSample {
-                        position: record.position,
-                        recorded_at_ms: crate::ui::blocks::timestamp(record.recorded_at)
-                            .as_millisecond(),
-                        model,
-                        input_tokens: response.usage.input_tokens(),
-                        output_tokens,
-                        cache_read_tokens: response.usage.cache_read_tokens(),
-                        cache_write_tokens: response.usage.cache_write_tokens(),
-                        first_token_ms: response.timing.and_then(|t| t.first_token_ms),
-                        duration_ms: response.timing.and_then(|t| t.duration_ms),
-                    });
-                }
-                HistoryItemData::Partial { .. } => {
-                    self.messages.err += 1;
-                }
-                HistoryItemData::ToolResult { name, result, .. } => {
-                    let stat = self.tools.entry(name.clone()).or_default();
-                    stat.calls += 1;
-                    if result.outcome == ToolResultOutcome::Success {
-                        stat.ok += 1;
-                        self.messages.tool += 1;
-                    } else if result.outcome == ToolResultOutcome::Failed {
-                        self.messages.err += 1;
-                    } else {
-                        self.messages.tool += 1;
-                    }
-                }
-                HistoryItemData::TurnFinished { terminal } => {
-                    // Retry attempts beyond 1 represent failed LLM calls; user cancellations
-                    // are excluded from both failures and the success-rate denominator.
-                    let retries: u64 = terminal
-                        .model_attempts
-                        .iter()
-                        .map(|attempts| u64::from(attempts.saturating_sub(1)))
-                        .sum();
-                    self.llm_failed += retries;
-                    if terminal.outcome == TurnOutcome::Failed {
-                        self.llm_failed += 1;
-                        self.messages.err += 1;
-                    }
-                }
-                HistoryItemData::Summary { .. } | HistoryItemData::Compaction { .. } => {}
-            }
-        }
-    }
-}
-
-/// Core token & cost KPIs.
+/// Host token counters and completeness. Missing differs from reported zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TokenSummary {
     pub total: Option<u64>,
@@ -323,19 +160,8 @@ pub struct TokenSummary {
     pub output: Option<u64>,
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
-    pub cost: Option<f64>,
-}
-
-impl TokenSummary {
-    pub fn cache_hit_pct(self) -> Option<f64> {
-        let cache_read = self.cache_read?;
-        let input = self.input.unwrap_or(0);
-        let denom = input.saturating_add(cache_read);
-        if denom == 0 {
-            return None;
-        }
-        Some((cache_read as f64 / denom as f64) * 100.0)
-    }
+    pub total_coverage: Option<UsageTotalCoverage>,
+    pub cache_hit_pct: Option<f64>,
 }
 
 /// Throughput, latency and reliability KPIs.
@@ -345,7 +171,6 @@ pub struct RateSummary {
     pub peak_rpm: Option<u64>,
     pub active_tpm: Option<f64>,
     pub peak_tpm: Option<u64>,
-    pub success_pct: Option<f64>,
     pub avg_ttft_ms: Option<f64>,
     pub speed_tok_s: Option<f64>,
 }
@@ -372,17 +197,7 @@ impl ContextUsage {
             })
             .or(declared_window)
             .filter(|&w| w > 0);
-        let used = context
-            .and_then(|ctx| ctx.data.history.as_ref())
-            .and_then(|hist| hist.latest_response.as_ref())
-            .filter(|resp| !resp.covered_by_compaction)
-            .and_then(|resp| {
-                sum_optional([
-                    resp.usage.input_tokens(),
-                    resp.usage.cache_read_tokens(),
-                    resp.usage.cache_write_tokens(),
-                ])
-            });
+        let used = current_response(context).and_then(|response| response.prompt_tokens);
         let pct = match (used, limit) {
             (Some(u), Some(l)) if l > 0 => Some((u as f64 / l as f64) * 100.0),
             _ => None,
@@ -420,44 +235,19 @@ pub struct CurrentRequestUsage {
 }
 
 impl CurrentRequestUsage {
-    pub fn from_context_and_fallback(
+    pub fn from_context(
         context: Option<&SessionContextSnapshot>,
         declared_window: Option<u64>,
-        fallback_usage: Option<minicore_host_runtime::model::Usage>,
     ) -> Self {
-        let mut ctx = ContextUsage::from_context(context, declared_window);
-        let latest = context
-            .and_then(|c| c.data.history.as_ref())
-            .and_then(|h| h.latest_response.as_ref());
-        let covered_by_compaction = latest.is_some_and(|resp| resp.covered_by_compaction);
-        let usage = match latest {
-            Some(resp) if !resp.covered_by_compaction => Some(resp.usage),
-            Some(_) => None,
-            None => fallback_usage,
-        };
-        if ctx.used.is_none()
-            && latest.is_none()
-            && let Some(u) = usage
-        {
-            ctx.used = sum_optional([
-                u.input_tokens(),
-                u.cache_read_tokens(),
-                u.cache_write_tokens(),
-            ]);
-            ctx.pct = match (ctx.used, ctx.limit) {
-                (Some(used), Some(limit)) if limit > 0 => {
-                    Some((used as f64 / limit as f64) * 100.0)
-                }
-                _ => None,
-            };
-        }
-        let output = usage.and_then(generated_output_tokens);
-        let cache_read = usage.and_then(|u| u.cache_read_tokens());
+        let latest = current_response(context);
         Self {
-            context: ctx,
-            output,
-            cache_read,
-            covered_by_compaction,
+            context: ContextUsage::from_context(context, declared_window),
+            output: latest.and_then(|response| response.generated_tokens),
+            cache_read: latest.and_then(|response| response.usage.cache_read_tokens()),
+            covered_by_compaction: context
+                .and_then(|ctx| ctx.data.history.as_ref())
+                .and_then(|history| history.latest_response.as_ref())
+                .is_some_and(|response| response.covered_by_compaction),
         }
     }
 
@@ -475,7 +265,7 @@ pub struct ModelRow {
     pub label: String,
     pub tokens: u64,
     pub share: f64,
-    pub cost: Option<f64>,
+    pub total_coverage: Option<UsageTotalCoverage>,
 }
 
 /// One row in `TOP TOOLS`.
@@ -514,6 +304,8 @@ pub struct SessionStats {
     pub models: Vec<ModelRow>,
     pub tools: Vec<ToolRow>,
     pub features: Option<SessionFeatures>,
+    pub partial_usage: Option<UsageAmount>,
+    pub compaction_usage: Option<UsageAmount>,
 }
 
 /// One cell of the GitHub-style activity heatmap.
@@ -521,6 +313,8 @@ pub struct SessionStats {
 pub enum HeatmapCell {
     /// Date after `today` (blank).
     Future,
+    /// A request was recorded but its total is unknown.
+    Unknown,
     /// Quantile intensity 0..=4 (`· ░ ▒ ▓ █`).
     Level(u8),
 }
@@ -543,7 +337,7 @@ pub struct ActiveHours {
     pub now_hour: u8,
     pub hourly_tokens: [u64; 24],
     pub today_tokens: Option<u64>,
-    pub today_cost: Option<f64>,
+    pub today_total_coverage: Option<UsageTotalCoverage>,
 }
 
 impl ActiveHours {
@@ -575,6 +369,7 @@ impl ActiveHours {
 pub struct KeyRow {
     pub label: String,
     pub tokens: u64,
+    pub total_coverage: Option<UsageTotalCoverage>,
     pub share: f64,
     pub requests: u64,
     pub sessions: u64,
@@ -588,6 +383,7 @@ pub struct TopSessionRow {
     pub label: String,
     pub model: String,
     pub tokens: u64,
+    pub total_coverage: Option<UsageTotalCoverage>,
     pub share: f64,
     pub requests: u64,
     pub is_delegated: bool,
@@ -610,24 +406,22 @@ pub struct OverallStats {
     pub keys: Vec<KeyRow>,
     pub top_sessions: Vec<TopSessionRow>,
     pub active_hours: ActiveHours,
+    pub partial_usage: Option<UsageAmount>,
+    pub compaction_usage: Option<UsageAmount>,
 }
 
-fn generated_output_tokens(usage: Usage) -> Option<u64> {
-    let output = usage.output_tokens();
-    let reasoning = usage.reasoning_tokens();
-    output
-        .or(reasoning)
-        .map(|_| output.unwrap_or(0).saturating_add(reasoning.unwrap_or(0)))
-}
-
-fn sum_optional<const N: usize>(values: [Option<u64>; N]) -> Option<u64> {
-    let mut any = false;
-    let mut acc = 0u64;
-    for value in values.into_iter().flatten() {
-        any = true;
-        acc = acc.saturating_add(value);
-    }
-    any.then_some(acc)
+fn current_response(
+    context: Option<&SessionContextSnapshot>,
+) -> Option<&minicore_host_core::ContextResponseUsage> {
+    let context = context?;
+    let response = context.data.history.as_ref()?.latest_response.as_ref()?;
+    let model = context
+        .data
+        .active_turn
+        .as_ref()
+        .map(|turn| turn.model.model.as_str())
+        .unwrap_or(context.data.model.as_str());
+    (!response.covered_by_compaction && response.model.as_str() == model).then_some(response)
 }
 
 /// Converts a Host `Timestamp` to a `jiff::Timestamp`.

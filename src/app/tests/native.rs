@@ -985,11 +985,13 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     let call = h.next_call().await;
     tokio::time::advance(Duration::from_millis(450)).await;
     call.text("measured reply");
+    h.until(|app| app.resident.current().is_some_and(|session| session.transcript.blocks().iter().any(|block| matches!(block, Block::Assistant { text, .. } if text.contains("measured reply"))))).await;
     tokio::time::advance(Duration::from_millis(1_000)).await;
     call.usage(
         Usage::new(1_200, 100, 0)
             .with_cache_read_tokens(Some(3_600))
-            .with_cache_write_tokens(Some(200)),
+            .with_cache_write_tokens(Some(200))
+            .with_provider_token_parts(Some(5_000), Some(100)),
     );
     call.finish();
     h.until(|app| terminal_count(app, &target) == 1 && !app.is_busy())
@@ -997,33 +999,15 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
 
     h.app
         .on_action(Action::OpenUsage(crate::usage::UsageTab::Session));
-    h.until(|app| {
-        !app.usage_cache.session_loading
-            && app
-                .usage_cache
-                .rollups
-                .get(&target)
-                .is_some_and(|r| r.requests.len() == 1)
-    })
-    .await;
-
-    let rollup = h.app.usage_cache.rollups.get(&target).unwrap();
-    let req = &rollup.requests[0];
-    assert_eq!(req.model, "fixture/gated");
-    assert_eq!(req.input_tokens, Some(1_200));
-    assert_eq!(req.output_tokens, Some(100));
-    assert_eq!(req.cache_read_tokens, Some(3_600));
-    assert_eq!(req.cache_write_tokens, Some(200));
-    assert!(
-        req.first_token_ms.is_some_and(|ms| ms >= 450),
-        "expected TTFT >= 450ms, got {:?}",
-        req.first_token_ms
-    );
-    assert!(
-        req.duration_ms.is_some_and(|ms| ms >= 1_450),
-        "expected duration >= 1450ms, got {:?}",
-        req.duration_ms
-    );
+    h.until(|app| app.usage_complete(&target)).await;
+    let result = h.app.session_usage_result(&target).unwrap();
+    assert_eq!(result.requests_total, 1);
+    assert_eq!(result.tokens.input, Some(1_200));
+    assert_eq!(result.tokens.generated_output, Some(100));
+    assert_eq!(result.tokens.cache_read, Some(3_600));
+    assert_eq!(result.tokens.cache_write, Some(200));
+    assert!(result.rates.avg_ttft_ms.is_some_and(|ms| ms >= 450.0));
+    assert!(result.rates.speed_tok_s.is_some_and(|speed| speed > 0.0));
 
     h.app.close_usage();
     assert!(h.app.overlay.is_none());
@@ -1070,6 +1054,20 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
         "scrolling /usage must reuse cached body lines without rebuilding",
     );
 
+    // A committed response refreshes an open Usage view without manual polling.
+    h.app.close_usage();
+    submit(&mut h, "next measured turn", false);
+    let next = h.next_call().await;
+    h.app.open_usage(crate::usage::UsageTab::Session);
+    h.until(|app| app.usage_complete(&target)).await;
+    next.text("next measured reply");
+    next.usage(Usage::new(100, 20, 0).with_provider_token_parts(Some(100), Some(20)));
+    next.finish();
+    h.until(|app| {
+        app.session_usage_result(&target)
+            .is_some_and(|usage| usage.requests_total == 2)
+    })
+    .await;
     h.app.close_usage();
     assert!(h.app.overlay.is_none());
     let client = h.native.client.clone();

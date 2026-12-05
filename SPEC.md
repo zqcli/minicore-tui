@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.15.8` · **Updated**: `2026-12-04`
+> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -83,8 +83,9 @@ this specification defines how things look and behave, and why.
   with retry instead of presenting an older or partial result as current.
   Do not treat unknown values as zero. For example, `/usage → Overall` reads
   the Host ledger for the selected time range and delegation filter; it never
-  sums the TUI's open Sessions as a fallback. Session and Tasks may still
-  present their own explicitly scoped usage.
+  sums the TUI's open Sessions as a fallback. Main, subagent and All totals
+  use the same typed Host query, never transcript-history scans. Tasks can
+  show explicitly labeled observed tokens while their target is unavailable.
 
 ## Grid
 
@@ -152,7 +153,16 @@ On the `/usage` `Session` tab, the main session is shown by default; whenever
 delegated subagents exist (live, persistent, or reclaimed memory tasks), a
 pinned `Agent` switcher strip (`chrome::render_tabs`) lets the user switch
 between `Main`, each individual subagent, and `All (+N)` (`←`/`→`, `[`/`]`,
-`0`–`9`, `a`, or click) using the exact same `Session` layout.
+`0`–`9`, `a`, or click) using the exact same `Session` layout. Cumulative
+metrics come only from scoped Host `usage.query`. `—` is unknown, `0` is a
+confirmed zero and `+` marks a known subtotal. Output includes reasoning;
+cache hit is the Host-proven ratio. Failed/interrupted and compaction usage
+are shown separately when provided. There is no cost placeholder or inferred
+request-success KPI. Context occupancy uses a full prompt count from the last
+response for the current execution model, never a response already compacted.
+Usage refreshes at committed response/turn/compaction events, coalescing
+in-flight requests without polling. Failure keeps the existing notice and
+short retry message, not a permanent detailed error section.
 
 ### Welcome card
 
