@@ -1,8 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.8` · **Updated**: `2026-12-04`
+> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.9 — 2026-12-05
+
+- Pin MiniCore Host 0.15.9 for retained usage, confirmed indexing and actual model attribution.
+- Read all cumulative Usage totals from Host and stop rescanning conversation history; distinguish unknown values and known subtotals.
+- Use the matching model's latest full prompt for Context and remove unsupported cost and success display.
+- Keep the existing Usage error notice and retry presentation.
 
 ## 0.15.8 — 2026-12-04
 

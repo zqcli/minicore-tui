@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.15.8` · **Updated**: `2026-12-05`
+> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -29,10 +29,10 @@
   - **Problem**: A failed Overall query shows a retry hint while the exact Host fault is shown in the standard app notice. When the notice is replaced or dismissed, the failure reason and error code are no longer visible.
   - **Decision**: Keep existing Usage error presentation in 0.15.9. Revisit how to find the actual error code and reason after the notice is no longer visible; do not add permanent in-page error details without a design decision.
 
-- [ ] **`T17` [P2] Show failed single-Session usage reads without displaying false zeros**
+- [x] **`T17` [P2] Show failed single-Session usage reads without displaying false zeros**
   - **Location**: `src/app/usage.rs`
   - **Problem**: If history loading fails and the Host usage fallback also errors, the view can discard the error and present an empty rollup as zero or display a partial rollup without a warning.
-  - **Plan**: Render the actual Host error or unknown state, distinguish incomplete results from confirmed zero, and offer the existing refresh action without recomputing Overall in TUI.
+  - **Plan**: Use the scoped Host query for all cumulative Usage data. Retain the existing notice and retry affordance, and present unknown or incomplete usage without substituting zero.
 
 - [ ] **`T4` [P2] In-place `/diff` refresh retains stale file selection and content when changed files disappear**
   - **Location**: `src/app/diff.rs`, `src/ui/views/diff.rs`
