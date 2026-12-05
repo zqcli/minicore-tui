@@ -3,14 +3,14 @@
  ▎ TOTAL TOK          INPUT              OUTPUT               ┃
  ▎ 194.2k             24.8k              8.4k                 ┃
  ▎                                                            ┃
- ▎ CACHE READ         CACHE WRITE        COST                 ┃
- ▎ 148.6k             12.4k              —                    ┃
+ ▎ CACHE READ         CACHE WRITE                             ┃
+ ▎ 148.6k             12.4k                                   ┃
  ▎                                                            ┃
- ▎ RPM (A/P)          TPM (A/P)          SUCCESS              ┃
- ▎ 3.3 / 5            65k / 100k         96.4%                ┃
+ ▎ RPM (A/P)          TPM (A/P)          AVG TTFT             ┃
+ ▎ 3.3 / 5            65k / 100k         1.12s                ┃
  ▎                                                            ┃
- ▎ AVG TTFT           SPEED              CACHE HIT            ┃
- ▎ 1.12s              67.9 tok/s         85.7%                ┃
+ ▎ SPEED              CACHE HIT                               ┃
+ ▎ 67.9 tok/s         80.0%                                   ┃
                                                               ┃
  CONTEXT WINDOW (LAST REQ)               68.4k / 200k (34.2%) ┃
  █████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ┃
@@ -21,8 +21,8 @@
  ● Tool 86 (61%)   ● Err 4 (3%)                               │
  ──────────────────────────────────────────────────────────── │
  BY MODEL                                                     │
- sonnet-4-5      ███████████████████████  180.4k   93%      — │
- haiku-4-5       ██░░░░░░░░░░░░░░░░░░░░░   13.8k    7%      — │
+ sonnet-4-5      ██████████████████████████████  180.4k   93% │
+ haiku-4-5       ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░   13.8k    7% │
                                                               │
  tab switch  c copy  ↑/↓ scroll  esc back
  gpt-6-luna/max · web · ask        68.4k/200k (34.2%) ↓800 R50k

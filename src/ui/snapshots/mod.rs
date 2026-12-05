@@ -610,7 +610,7 @@ fn context_usage_requires_matching_model_and_proven_prompt_count() {
         load_id: native_id(1).parse().unwrap(),
         config_revision: 0,
         model: minicore_host_core::ContextBoundModel {
-            model: "gpt-6-luna".into(),
+            model: "gpt-6-luna".parse().unwrap(),
             context_window: 100_000,
         },
         reasoning: minicore_host_protocol::ReasoningPreference::Auto,

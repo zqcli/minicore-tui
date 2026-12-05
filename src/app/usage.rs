@@ -637,7 +637,28 @@ impl App {
         } else {
             self.usage_cache.sessions.remove(target);
         }
-        if matches!(self.overlay, Overlay::Usage(_)) {
+        let refresh_scope = match &self.overlay {
+            Overlay::Usage(u) if u.tab == UsageTab::Overall => true,
+            Overlay::Usage(u)
+                if matches!(
+                    u.selected_target,
+                    UsageTargetKey::Main | UsageTargetKey::Combined
+                ) =>
+            {
+                self.session_usage_targets()
+                    .iter()
+                    .any(|candidate| match candidate {
+                        UsageSessionTarget::Main => self
+                            .resident
+                            .current()
+                            .is_some_and(|s| s.address() == *target),
+                        UsageSessionTarget::Subagent { target: child, .. } => child == target,
+                        UsageSessionTarget::Combined { .. } => false,
+                    })
+            }
+            _ => false,
+        };
+        if refresh_scope {
             if self.usage_cache.scan_task.is_some() {
                 self.usage_cache.scan_dirty = true;
             } else {

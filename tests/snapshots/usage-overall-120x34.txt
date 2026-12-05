@@ -1,10 +1,10 @@
  ← Usage · Overall · All-Time                                                                         Session [Overall]
  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ▎ TOTAL TOK          INPUT                 OUTPUT           CACHE READ         CACHE WRITE         COST
- ▎ 14.82M             1.90M                 820k             12.10M             400k                —
+ ▎ TOTAL TOK            INPUT                    OUTPUT               CACHE READ             CACHE WRITE
+ ▎ 14.82M               1.90M                    820k                 12.10M                 400k
  ▎
- ▎ PEAK RPM           PEAK TPM              SUCCESS          AVG TTFT           SPEED               CACHE HIT
- ▎ 14 / min           612k / m              99.2%            1.12s              64.5 tok/s          86.4%
+ ▎ PEAK RPM             PEAK TPM                 AVG TTFT             SPEED                  CACHE HIT
+ ▎ 14 / min             612k / m                 1.12s                64.5 tok/s             84.6%
 
  ACTIVITY HEATMAP (38 WEEKS)                                               110 sessions (42 main, 68 tasks) · 7d streak
       Mar         Apr         May         Jun            Jul         Aug            Sep         Oct         Nov
@@ -19,11 +19,11 @@
 
  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
- BY MODEL (TOKENS · COST)  [k]                               │  ACTIVE HOURS (TODAY · NOV 28)
- gpt-6.1-sol     █████████████████████   8.60M   58%      —  │  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▂▅▅██▄▄▂▂▂▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
- sonnet-4-5      ███████████░░░░░░░░░░   4.60M   31%      —  │  00          06          12          18        23
- gpt-5.4         ████░░░░░░░░░░░░░░░░░   1.62M   11%      —  │                              ▲ 14:00 (now)
-                                                             │  Today: 2.40M tok · —
+ BY MODEL  [k]                                               │  ACTIVE HOURS (TODAY · NOV 28)
+ gpt-6.1-sol     ████████████████████████████   8.60M   58%  │  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▂▂▅▅██▄▄▂▂▂▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
+ sonnet-4-5      ███████████████░░░░░░░░░░░░░   4.60M   31%  │  00          06          12          18        23
+ gpt-5.4         █████░░░░░░░░░░░░░░░░░░░░░░░   1.62M   11%  │                              ▲ 14:00 (now)
+                                                             │  Today: 2.40M tok
 
 
 

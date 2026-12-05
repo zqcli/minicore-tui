@@ -70,6 +70,16 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
     );
     app.load_session_usage(target.clone(), false);
     assert!(!app.usage_reading(&target));
+    app.overlay = Overlay::Usage(UsageOverlay::new(UsageTab::Session));
+    app.refresh_usage_for(&SessionRef {
+        agent_id: target.agent_id.clone(),
+        session_id: "00000000000000000099".parse().unwrap(),
+    });
+    assert!(
+        app.usage_cache.scan_task.is_none(),
+        "unrelated Session cannot invalidate the visible tree"
+    );
+    app.overlay = Overlay::None;
 
     // A burst coalesces into one follow-up; its older result cannot overwrite it.
     app.load_session_usage(target.clone(), true);

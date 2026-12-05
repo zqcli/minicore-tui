@@ -97,7 +97,12 @@ pub fn usage_notes(
     compaction: Option<minicore_host_core::UsageAmount>,
 ) -> Vec<String> {
     let mut notes = Vec::new();
-    if coverage.is_some() {
+    if coverage.is_some()
+        || [partial, compaction]
+            .into_iter()
+            .flatten()
+            .any(|amount| amount.total_coverage.is_some())
+    {
         notes.push(
             "— unknown · + known subtotal; some request totals were not reported.".to_owned(),
         );

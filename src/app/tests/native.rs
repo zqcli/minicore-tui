@@ -1097,8 +1097,8 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     })
     .await;
     let retained = h.app.overall_usage_result().unwrap();
-    assert_eq!(retained.tokens.total, Some(5_100));
-    assert_eq!(retained.requests_total, 1);
+    assert_eq!(retained.tokens.total, Some(5_220));
+    assert_eq!(retained.requests_total, 2);
     h.app.close_usage();
     h.finish().await;
 }

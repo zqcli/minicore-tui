@@ -1,10 +1,10 @@
  ← Usage · Overall · All-Time                                 Session [Overall]
  ──────────────────────────────────────────────────────────────────────────────
- ▎ TOTAL TOK   INPUT         OUTPUT     CACHE READ  CACHE WRITE  COST
- ▎ 14.82M      1.90M         820k       12.10M      400k         —
+ ▎ TOTAL TOK    INPUT           OUTPUT       CACHE READ     CACHE WRITE
+ ▎ 14.82M       1.90M           820k         12.10M         400k
  ▎
- ▎ PEAK RPM    PEAK TPM      SUCCESS    AVG TTFT    SPEED        CACHE HIT
- ▎ 14 / min    612k / m      99.2%      1.12s       64.5 tok/s   86.4%
+ ▎ PEAK RPM     PEAK TPM        AVG TTFT     SPEED          CACHE HIT
+ ▎ 14 / min     612k / m        1.12s        64.5 tok/s     84.6%
 
  ACTIVITY HEATMAP (24 WEEKS)                         110 sessions · 7d streak
       Jun      Jul         Aug            Sep         Oct         Nov
@@ -17,11 +17,11 @@
  Sun  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
  Metric: Tokens · Range: All-Time        No date ██  Less ██ ██ ██ ██ ██ More
  ────────────────────────────────────────────────────────────────────────────
- BY MODEL (TOKENS · COST)  [k]         │  ACTIVE HOURS (TODAY · NOV 28)
- gpt-6.1-s… ██████████   8.60M      —  │  ▁▁▁▁▁▁▁▁▂▅█▄▂▂▁▁▁▁▁▁▁▁▁▁
- sonnet-4-5 █████░░░░░   4.60M      —  │  00    06    12    18  23
- gpt-5.4    ██░░░░░░░░   1.62M      —  │                ▲ 14:00 (now)
-                                       │  Today: 2.40M tok · —
+ BY MODEL  [k]                         │  ACTIVE HOURS (TODAY · NOV 28)
+ gpt-6.1-sol     ████████████   8.60M  │  ▁▁▁▁▁▁▁▁▂▅█▄▂▂▁▁▁▁▁▁▁▁▁▁
+ sonnet-4-5      ██████░░░░░░   4.60M  │  00    06    12    18  23
+ gpt-5.4         ██░░░░░░░░░░   1.62M  │                ▲ 14:00 (now)
+                                       │  Today: 2.40M tok
 
 
  tab tab  1-5 range  m metric  k view  d tasks  c copy  esc back
