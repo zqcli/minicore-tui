@@ -1,89 +1,22 @@
 # Development, Testing & Release Guide
 
-> - **Purpose**: Team engineering standards, verification commands, real-Host test rules, snapshots & Visual QA workflow, Windows rules, CI, and paired Host-TUI release process.
-> - **Baseline**: `0.15.8` · **Updated**: `2026-12-04`
-> - **Update when**: Team workflow standards, quality gates, snapshot/Visual QA procedures, CI pipelines, or release/packaging rules change.
+> - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
+> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
+> - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
 
-- [Team engineering & handover standards](#team-engineering--handover-standards)
-- [Simplification and performance rules](#simplification-and-performance-rules)
-- [Verification commands & testing rules](#verification-commands--testing-rules)
+- [Verification commands & test notes](#verification-commands--test-notes)
 - [Snapshots, Visual QA & performance checks](#snapshots-visual-qa--performance-checks)
-- [Cross-platform & Windows rules](#cross-platform--windows-rules)
+- [Cross-platform & Windows notes](#cross-platform--windows-notes)
 - [CI, distribution packages & paired Host releases](#ci-distribution-packages--paired-host-releases)
 
 ---
 
-## Team engineering & handover standards
+> [!IMPORTANT]
+> All engineering, benchmarking, UI unification, [simplification & performance](rules.md#simplification-and-performance-rules), testing, Git, and documentation rules are consolidated in **[docs/rules.md](rules.md)**. This guide covers commands, Visual QA workflow, CI, and release procedures only.
 
-All contributors and coding agents follow these working standards so handovers
-stay predictable across sessions and repositories:
-
-1. **Design first for non-trivial changes**: Before altering UI architecture,
-   interaction models, config schemas or Host integration contracts, present a
-   clear design proposal with trade-offs and wait for explicit approval.
-2. **Strict repository ownership (fix root causes, never work around)**:
-   Backend defects belong in `../minicore-host`. Never fabricate Host state,
-   invent fallback defaults or add compatibility shims in TUI. Keep unrelated
-   sibling repos (e.g. `../minicore-web`) untouched unless explicitly in scope.
-3. **Preserve established ergonomics & reuse UI primitives**: Do not alter
-   established muscle-memory dimensions or interaction habits (e.g. 4-row
-   minimum Composer height, tool card top/bottom/left/right padding, 2-column
-   grid alignment, `Esc`/`Ctrl+O` semantics) unless explicitly requested. For
-   any new UI capability, reuse existing primitives (`ui::panel`, `ui::chrome`,
-   `ui::views::{page,split}`, `ui::theme`) so peer windows stay visually
-   identical; never hand-roll duplicate borders, rules, scrollbars, tabs or
-   selection highlights in a feature view — promote shared patterns into
-   `ui::chrome` / `ui::panel` instead.
-4. **Hard verification, Visual QA & clean builders**: Every code change must
-   pass formatting, strict Clippy, full `--locked` tests and strict rustdoc, and
-   clean temporary remote `target/` artifacts after verification. Every visible
-   UI change must also pass snapshot diff review and true-color dark & light
-   Visual QA (screenshots + text) across standard and narrow terminal sizes.
-5. **Controlled Git, paired releases & green CI**: Keep finished work in the
-   local working tree (and optionally refresh the local binary for live testing)
-   until explicitly asked to commit, push or tag. Before pushing, run `git fetch`
-   to confirm upstream has no newer commits. Commit subjects use
-   `type(scope): summary` (English, lowercase, imperative, no trailing period,
-   no co-author trailers); stage explicit paths and never commit build outputs,
-   temporary scripts, `.DS_Store` or credentials. For cross-repo changes, land
-   and push `minicore-host` first, pin its exact commit SHA in `Cargo.toml`, and
-   confirm all CI jobs pass across both repositories.
-6. **Progressive-disclosure docs kept in sync**: Keep `AGENTS.md` concise as
-   the navigation map, give every doc a `Purpose` / `Baseline` / `Updated` /
-   `Update when` header, omit version numbers from filenames, remove obsolete
-   docs, and keep [SPEC.md](../SPEC.md), [docs/guide.md](guide.md), `F1` help
-   (`src/ui/views/help.rs`), [README.md](../README.md),
-   [CHANGELOG.md](../CHANGELOG.md), [docs/requirements.md](requirements.md) and
-   [docs/architecture.md](architecture.md) in sync.
-
-## Simplification and performance rules
-
-1. **Skip work before speeding it up.** Do not build hidden UI, redraw for
-   unrelated events, or scan state a change cannot affect.
-2. **Use one path for one job.** Reuse the existing source of truth and remove
-   superseded code, messages, state and redundant tests when replacing a path.
-   Keep paths separate when their user-visible semantics differ.
-3. **Process changes and visible rows first.** Reuse valid results. Add a cache
-   only after a workload shows it is useful, with clear ownership and
-   invalidation. Do not introduce a general framework for one view.
-4. **Remove redundant guards, not correctness.** Show why a path is duplicate
-   or unreachable before deleting it. Preserve protections for real races,
-   stale replies, identity changes, incomplete data and supported UX.
-5. **Do not hide failures by changing the answer.** Keep loading, success and
-   failure distinct. Do not turn a failed lookup into “not configured”, unknown
-   into zero, or a partial, stale or differently scoped result into a current
-   one. Show the actual error at the affected surface and offer a retry when
-   useful. Retain a fallback only when it preserves the requested meaning or
-   is presented as an explicit alternative. See [Host authority in SPEC](../SPEC.md#host-authority-and-tui-projections).
-6. **Prove the result.** Pin a before/after baseline and run the same normal
-   and stress scenarios. Report scenario timings and production, test and
-   benchmark line counts separately. Slimming should net-reduce production
-   code; explain any exception. Keep one-off A/B fixtures in verification
-   artifacts, not in shipped source.
-
-## Verification commands & testing rules
+## Verification commands & test notes
 
 The repository selects stable Rust in `rust-toolchain.toml`. Run
 `rustup update stable` to pick up a new stable release. Always use `--locked`:
@@ -96,23 +29,18 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
 cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 ```
 
-### Testing rules
+### Test notes
 
-- **Real Host for execution tests**: Reducer and integration tests instantiate
-  real in-process `Host` and native SDK objects (`src/testing.rs`,
-  `src/app/tests/`, `tests/built_in_host.rs`). Only resource or model
-  boundaries may use explicitly named controllable doubles. No test requires
-  live provider access.
-- **Deterministic synchronization**: Use gates, barriers and actual events —
-  never correctness `sleep`s. `real_bounded` is an outer watchdog only.
-- **Renderer fixtures prove rendering only**: Keep CJK/multiline paste,
-  keyboard, selection, scroll and performance regression coverage.
-- **Portable test code**: Never subtract durations from `Instant::now()` in
-  tests (fresh Windows runners can underflow). Use portable paths and LF
-  endings.
-- **Locked dependency graph**: Do not silently upgrade or replace locked
-  dependencies (even if a pinned Host dependency version was later yanked).
-  Dependency changes are intentional and followed by full checks.
+- **macOS open-file limit**: Raise `ulimit -n 8192` before running the full test
+  suite on macOS to avoid `EMFILE` (`Too many open files`).
+- **Test fixtures**: Reducer and integration tests live in `src/testing.rs`,
+  `src/app/tests/`, and `tests/built_in_host.rs` using real in-process `Host`
+  instances; renderer fixtures cover CJK/multiline paste, keyboard, selection,
+  scroll, and performance regressions.
+- **Local cross-repo verification**: When testing against uncommitted local
+  `../minicore-host`, pass a temporary external `--config <patch.toml>` mapping
+  `[patch."https://github.com/zqcli/minicore-host"]` and restore `Cargo.lock`
+  when finished (see [docs/rules.md](rules.md)).
 
 ## Snapshots, Visual QA & performance checks
 
@@ -135,7 +63,7 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
   Apply presentation limits before allocating discarded output; measure native
   event/history installation as well as draw-only fixtures.
 
-## Cross-platform & Windows rules
+## Cross-platform & Windows notes
 
 - Keep Windows-only code behind `cfg(windows)` at its call site while compiling
   and testing pure logic everywhere.

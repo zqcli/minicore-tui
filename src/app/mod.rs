@@ -172,6 +172,17 @@ pub enum Msg {
         context: Option<Box<minicore_host_core::SessionContextSnapshot>>,
     },
     InboxInputs(SessionRef, Result<InputList, String>),
+    InboxEditSent {
+        target: SessionRef,
+        follow: bool,
+        result: Result<
+            (
+                Option<minicore_host_protocol::Fault>,
+                Result<InputList, String>,
+            ),
+            String,
+        >,
+    },
     InboxRemoved {
         target: SessionRef,
         message_id: MessageId,
@@ -438,7 +449,9 @@ impl App {
             && matches!(
                 event.as_ref(),
                 ObservationEvent::Activity(
-                    ActivityEvent::ModelOutput { .. } | ActivityEvent::ToolOutput { .. }
+                    ActivityEvent::ModelOutput { .. }
+                        | ActivityEvent::WebSearch { .. }
+                        | ActivityEvent::ToolOutput { .. },
                 )
             )
             && control::event_turn(event).is_some_and(|source| self.agent_key(source).is_none())
@@ -454,7 +467,10 @@ impl App {
                     self.templates = templates::load(self.config_directory.as_ref());
                     self.start_host_observation();
                 }
-                Err(reason) => self.fatal = Some(Fatal { reason }),
+                Err(reason) => {
+                    crate::host::diagnostics::fatal("bootstrap", None);
+                    self.fatal = Some(Fatal { reason });
+                }
             },
             Msg::Catalogs(result) => {
                 self.catalog_loading = false;
@@ -665,6 +681,11 @@ impl App {
             Msg::DraftEdited(draft) => self.composer.restore_text(&draft),
             Msg::Flash(text) => self.flash_text(text),
             Msg::InboxInputs(target, result) => self.on_inbox_inputs(target, result),
+            Msg::InboxEditSent {
+                target,
+                follow,
+                result,
+            } => self.on_inbox_edit_sent(target, follow, result),
             Msg::InboxRemoved {
                 target,
                 message_id,
@@ -826,12 +847,23 @@ impl App {
         op(self);
         self.notice_target = previous;
     }
+    pub(super) fn set_last_error(&mut self, text: String) {
+        self.last_error = Some(text.clone());
+        if let Overlay::Error {
+            text: open, scroll, ..
+        } = &mut self.overlay
+        {
+            *open = text;
+            *scroll = 0;
+        }
+    }
     pub(super) fn push_notice(&mut self, level: NoticeLevel, text: String) {
         if level == NoticeLevel::Error {
-            self.last_error = Some(match &self.notice_target {
+            let full = match &self.notice_target {
                 Some(target) => tasks::session_error(target, &text),
                 None => text.clone(),
-            });
+            };
+            self.set_last_error(full);
         }
         self.notices.push_back(Notice {
             level,
@@ -856,6 +888,12 @@ impl App {
     pub(super) fn require_control(&mut self) -> bool {
         if self.can_operate() {
             true
+        } else if self.remote.is_some() {
+            self.notice(
+                NoticeLevel::Error,
+                "Remote access is active; run /remote off to restore terminal control",
+            );
+            false
         } else {
             self.notice(NoticeLevel::Error, "This Host connection is read-only");
             false

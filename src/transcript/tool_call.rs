@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use minicore_host_core::{
     DelegationAssociation, ToolCallState, ToolCallStateData, ToolInvocationData, ToolResultData,
 };
-use minicore_host_local_tools::{CommandResult, OutputData};
+use minicore_host_local_tools::{CommandResult, CommandStatus, OutputData};
 use minicore_host_protocol::{Timestamp, ToolCallId, ToolCallRef, TurnId};
 use minicore_host_runtime::tools::ToolResultOutcome;
 use serde_json::Value;
@@ -59,6 +59,9 @@ pub struct ToolCall {
     pub started_at: Option<Instant>,
     pub duration: Option<Duration>,
     pub exit_code: Option<i64>,
+    pub command_status: Option<CommandStatus>,
+    pub signal: Option<i32>,
+    pub cleanup_errors: Vec<String>,
     pub output: Vec<String>,
     pub output_dropped: usize,
     pub output_lines: Option<usize>,
@@ -122,6 +125,9 @@ impl ToolCall {
             started_at: None,
             duration: None,
             exit_code: None,
+            command_status: None,
+            signal: None,
+            cleanup_errors: Vec::new(),
             output: Vec::new(),
             output_dropped: 0,
             output_lines: None,
@@ -303,6 +309,11 @@ impl ToolCall {
             .flatten();
         if let Some(command) = &command {
             self.exit_code = command.exit_code.map(i64::from).or(self.exit_code);
+            self.command_status = Some(command.status);
+            self.signal = command.signal.or(self.signal);
+            if !command.cleanup_errors.is_empty() {
+                self.cleanup_errors = command.cleanup_errors.clone();
+            }
         }
         let parsed = command
             .is_none()
@@ -333,11 +344,18 @@ impl ToolCall {
                     Some((capacity["used"].as_u64()?, capacity["limit"].as_u64()?))
                 });
         }
-        if self.name == "agent" && result.outcome == ToolResultOutcome::Failed {
+        if result.outcome == ToolResultOutcome::Failed && self.result_error.is_none() {
             self.result_error = parsed
                 .as_ref()
                 .and_then(|value| value["error"]["message"].as_str())
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| {
+                    if command.is_some() {
+                        return None;
+                    }
+                    let trimmed = content.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.chars().take(512).collect())
+                });
         }
         if self.output.is_empty() {
             match command
@@ -821,10 +839,10 @@ fn agent_subject(arguments: &Value) -> String {
                 _ => "steer",
             };
             match target_label() {
-                Some(label) if !line.is_empty() => format!("send → {label} [{mode}] · {line}"),
-                Some(label) => format!("send → {label} [{mode}]"),
-                None if !line.is_empty() => format!("send [{mode}] · {line}"),
-                None => format!("send [{mode}]"),
+                Some(label) if !line.is_empty() => format!("→ To {label} [{mode}] · {line}"),
+                Some(label) => format!("→ To {label} [{mode}]"),
+                None if !line.is_empty() => format!("→ To target [{mode}] · {line}"),
+                None => format!("→ To target [{mode}]"),
             }
         }
         "inspect" => match target_label() {

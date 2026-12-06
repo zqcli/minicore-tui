@@ -13,7 +13,7 @@ use super::{
 };
 use crate::history::{HistoryError, HistoryWindow};
 use crate::transcript::agent_card::{self, AgentCard, DelegationKey, PREVIEW_BYTES};
-use crate::transcript::{Block, RequestKey, ToolCall};
+use crate::transcript::{Block, RequestKey, ToolCall, WebSearchKey};
 
 const PENDING_CARDS: usize = 32;
 const OUTPUT_PAGE_BYTES: u64 = 16 * 1024;
@@ -633,6 +633,21 @@ impl App {
                     let call = ensure_tool(card, &tool_ref(source), &data.name);
                     call.set_preview_arguments(&data.arguments);
                     call.set_state(crate::transcript::ToolState::Running);
+                }
+                ObservationEvent::Activity(ActivityEvent::WebSearch { source, data }) => {
+                    let key = WebSearchKey {
+                        request: RequestKey::response(
+                            source.turn.turn_id.clone(),
+                            source.response_index,
+                        ),
+                        id: data.id.clone(),
+                    };
+                    card.transcript.upsert_web_search(
+                        key,
+                        data.phase,
+                        data.action.clone(),
+                        data.recorded_at,
+                    );
                 }
                 ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) => {
                     advance_model_floor(

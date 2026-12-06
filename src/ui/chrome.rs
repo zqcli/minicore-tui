@@ -29,6 +29,23 @@ pub fn section_header(title: &str, styles: Styles) -> Line<'static> {
     ))
 }
 
+/// Unified transient confirmation badge (`✓ <message>`) rendered at the right
+/// edge of the global bottom footer across every view (conversation, bottom
+/// sheets, `Ctrl+B` Tasks, and read-only full-screen panels).
+pub fn flash_badge(text: &str, max_width: usize, styles: Styles) -> Vec<Span<'static>> {
+    let clean = wrap::sanitize(&text.replace('\n', " ")).into_owned();
+    let full = format!("✓ {clean}");
+    let fitted = if wrap::width(&full) > max_width {
+        wrap::truncate(&full, max_width)
+    } else {
+        full
+    };
+    vec![Span::styled(
+        fitted,
+        styles.success().add_modifier(Modifier::BOLD),
+    )]
+}
+
 /// Key hints: scannable bold-dim key, quiet faint verb, two spaces between pairs.
 pub fn key_hints(hints: &[(&str, &str)], styles: Styles) -> Vec<Span<'static>> {
     let key_style = styles.dim().add_modifier(Modifier::BOLD);

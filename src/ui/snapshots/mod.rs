@@ -171,6 +171,7 @@ pub(super) fn live(index: u64) -> LiveTurn {
         state,
         started: tokio::time::Instant::now(),
         running_tool: None,
+        running_search: None,
         interrupting: false,
     }
 }
@@ -218,6 +219,8 @@ fn conversation(app: &mut App) {
         turn_id: turn_id(1),
         outcome: TurnOutcome::Completed,
         reason: None,
+        fault_code: None,
+        persistence_fault: None,
         duration: Some(std::time::Duration::from_secs(12)),
         requests: 2,
         tool_rounds: 1,
@@ -532,6 +535,82 @@ fn the_footer_uses_latest_request_not_cumulative_totals_and_handles_post_compact
     assert!(
         post_footer.ends_with("—/372k"),
         "post-compaction footer must match /usage (—/372k): {post_footer}"
+    );
+}
+
+#[test]
+fn the_footer_shows_latest_decode_speed_and_folds_before_output() {
+    let mut app = app();
+    app.models.push(
+        serde_json::from_value(json!({
+            "model": "gpt-6-luna",
+            "provider": "openai",
+            "context_window": 200_000,
+            "supported_reasoning": ["auto", "max"],
+            "supports_tools": true,
+            "supports_web_search": true
+        }))
+        .unwrap(),
+    );
+    let session = app.resident.current_mut().unwrap();
+    session.branch = Some("main".into());
+    session.context = Some(context(
+        session,
+        json!({"input_tokens":50500,"output_tokens":1800,"reasoning_tokens":0,"cache_read_tokens":33800}),
+        Some(84_300),
+        Some(1_800),
+    ));
+    let response = minicore_host_core::ModelResponseData {
+        model: Some("gpt-6-luna".parse().unwrap()),
+        content: Vec::new(),
+        finish_reason: minicore_host_runtime::model::ModelFinishReason::Stop,
+        usage: minicore_host_runtime::model::Usage::new(50_500, 1_800, 0)
+            .with_cache_read_tokens(Some(33_800)),
+        timing: Some(minicore_host_runtime::model::ModelTiming {
+            first_token_ms: Some(500),
+            duration_ms: Some(26_815),
+        }),
+    };
+    // 1800 / (26.815 - 0.500) = 68.402... -> 68.4t/s
+    session.transcript.record_response_metrics(5, &response);
+
+    let wide = render(&mut app, 118, 12);
+    let wide_footer = wide.lines().last().unwrap();
+    assert!(
+        wide_footer.ends_with("84.3k/200k (42.1%) ↓1.8k R33.8k 68.4t/s"),
+        "wide footer shows latest authoritative decode speed: {wide_footer}"
+    );
+
+    // Tightening drops R33.8k first while keeping speed, then drops speed before ↓1.8k.
+    let no_cache = render(&mut app, 56, 12);
+    let no_cache_footer = no_cache.lines().last().unwrap();
+    assert!(
+        no_cache_footer.ends_with("84.3k/200k (42.1%) ↓1.8k 68.4t/s"),
+        "cache folds before speed: {no_cache_footer}"
+    );
+
+    let no_speed = render(&mut app, 48, 12);
+    let no_speed_footer = no_speed.lines().last().unwrap();
+    assert!(
+        no_speed_footer.ends_with("84.3k/200k (42.1%) ↓1.8k"),
+        "speed folds before output: {no_speed_footer}"
+    );
+
+    // Newer response without timing honestly clears speed rather than repeating the old one.
+    let no_timing = minicore_host_core::ModelResponseData {
+        timing: None,
+        ..response
+    };
+    app.resident
+        .current_mut()
+        .unwrap()
+        .transcript
+        .record_response_metrics(6, &no_timing);
+    let cleared = render(&mut app, 118, 12);
+    assert!(
+        !cleared.lines().last().unwrap().contains("t/s"),
+        "response without timing must not retain prior response speed: {}",
+        cleared.lines().last().unwrap()
     );
 }
 
@@ -1312,6 +1391,8 @@ fn failed_turn(app: &mut App, reason: &str) {
         turn_id: turn_id(1),
         outcome: TurnOutcome::Failed,
         reason: Some(reason.into()),
+        fault_code: None,
+        persistence_fault: None,
         duration: Some(std::time::Duration::from_secs(47)),
         requests: 1,
         tool_rounds: 2,
@@ -1652,6 +1733,7 @@ fn worked_group_row_omits_failed_count() {
         thinking: false,
         duration: Some(Duration::from_secs(75)),
         tools: 4,
+        searches: 0,
         failed: 2,
         changes: None,
         latest: None,
@@ -1702,18 +1784,55 @@ fn transcript_pulse_is_distinct_from_editor_spinner() {
 fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
     let mut fixture = app();
     let app = &mut fixture.app;
+
+    // Conversation (idle & busy), Tasks, and full-screen panels must all render
+    // transient flash feedback at the exact same bottom-right footer position,
+    // appearing exactly once per frame.
+    let assert_footer_flash = |app: &mut App, label: &str| {
+        app.flash = Some((label.to_owned(), tokio::time::Instant::now()));
+        let screen = render(app, 90, 18);
+        let badge = format!("✓ {label}");
+        assert_eq!(
+            screen.matches(&badge).count(),
+            1,
+            "flash must appear once:\n{screen}"
+        );
+        let last_row = screen.lines().last().expect("footer row");
+        assert!(
+            last_row.trim_end().ends_with(&badge),
+            "flash must be right-aligned on the global footer row:\n{screen}"
+        );
+    };
+
+    app.overlay = Overlay::None;
+    assert_footer_flash(app, "Copied!");
+
+    running_bash(app);
+    assert_footer_flash(app, "Copied!");
+
+    app.overlay = Overlay::Delegations {
+        filter: String::new(),
+        selected: 0,
+        focus: crate::app::TaskFocus::List,
+        detail_open: false,
+    };
+    assert_footer_flash(app, "Copied!");
+
     app.overlay = Overlay::SessionInfo { scroll: 0 };
-    app.flash = Some(("Session ID copied".into(), tokio::time::Instant::now()));
-    let screen = render(app, 90, 18);
-    assert!(screen.contains("✓ Session ID copied"), "{screen}");
+    assert_footer_flash(app, "Session ID copied");
 
     app.overlay = Overlay::Remote {
         show_key: true,
         scroll: 0,
     };
-    app.flash = Some(("Access key copied".into(), tokio::time::Instant::now()));
-    let screen = render(app, 90, 18);
-    assert!(screen.contains("✓ Access key copied"), "{screen}");
+    assert_footer_flash(app, "Access key copied");
+
+    app.overlay = Overlay::Error {
+        text: "sample error".into(),
+        scroll: 0,
+        visible_rows: 0,
+    };
+    assert_footer_flash(app, "Copied!");
 
     app.overlay = Overlay::Context { scroll: 0 };
     app.flash = None;
@@ -1847,6 +1966,8 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
             turn_id: turn.clone(),
             outcome: TurnOutcome::Completed,
             reason: None,
+            fault_code: None,
+            persistence_fault: None,
             duration: Some(Duration::from_secs(12)),
             requests: 2,
             tool_rounds: 2,
@@ -1857,28 +1978,51 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
         t.regroup(&turn);
     }
 
-    // Closed Worked group counts the delegated final result as a tool step.
+    // Subagent final feedback folds inside `Worked` alongside the Turn's tools
+    // so the main timeline stays clean; expanding `Worked` reveals the inline
+    // `✓ ← From reviewer [final]` row, which toggles its mirror card on click.
     let closed = render(app, 96, 22);
-    assert!(closed.contains("Worked"), "{closed}");
-    assert!(closed.contains("2 tools"), "{closed}");
+    assert!(closed.contains("▸ Worked 12s · 1 tool"), "{closed}");
     assert!(closed.contains("All checks passed."), "{closed}");
-
-    // Open the Worked group: subagent final feedback renders as a folded tool step.
-    let worked_row = row_of(&closed, " ▸ Worked");
-    click(app, 4, worked_row);
-    let opened = render(app, 96, 24);
-    assert!(opened.contains("✓ agent"), "{opened}");
-    assert!(opened.contains("from ← reviewer [final]"), "{opened}");
-    assert!(opened.contains("Auth boundary verified."), "{opened}");
     assert!(
-        !opened.contains("From reviewer (#js4v6g)"),
-        "folded by default:\n{opened}"
+        !closed.contains("✓ ← From reviewer [final]"),
+        "folded inside Worked by default:\n{closed}"
+    );
+
+    // Click the `▸ Worked` header to open the group.
+    let worked_row = closed
+        .lines()
+        .position(|line| line.contains("▸ Worked 12s"))
+        .expect("Worked header row") as u16;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.on_mouse(MouseEvent {
+            kind,
+            column: 10,
+            row: worked_row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    let group_open = render(app, 96, 26);
+    assert!(
+        group_open.contains("✓ ← From reviewer [final]"),
+        "{group_open}"
+    );
+    assert!(
+        group_open.contains("Auth boundary verified."),
+        "{group_open}"
+    );
+    assert!(
+        !group_open.contains("← From reviewer (#js4v6g)"),
+        "delegated row starts folded inside open Worked:\n{group_open}"
     );
 
     // Clicking the delegated final row toggles its mirror card inline (no jump to Ctrl+B).
-    let final_row = opened
+    let final_row = group_open
         .lines()
-        .position(|line| line.contains("from ← reviewer [final]"))
+        .position(|line| line.contains("← From reviewer [final]"))
         .expect("delegated final row") as u16;
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
@@ -1897,10 +2041,265 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
     );
     let expanded = render(app, 96, 30);
     assert!(
-        expanded.contains("From reviewer (#js4v6g) · final · completed"),
+        expanded.contains("← From reviewer (#js4v6g) · final · completed"),
         "{expanded}"
     );
     assert!(expanded.contains("No regressions found."), "{expanded}");
+}
+
+#[test]
+fn bidirectional_agent_messages_use_distinct_colors_directions_inside_work_groups() {
+    let mut fixture = app();
+    let _runtime = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    let turn = turn_id(2);
+    let palette = Palette::dark();
+
+    let mut send_call = ToolCall::new(
+        ToolCallRef {
+            turn_id: turn.clone(),
+            tool_call_id: "send-out".to_owned().into(),
+        },
+        "agent",
+    );
+    send_call.set_arguments(&json!({
+        "action": "send",
+        "target": {"kind": "member", "member": "worker"},
+        "mode": "steer",
+        "text": "Apply LRU cap and add tests"
+    }));
+    send_call.set_state(ToolState::Succeeded);
+
+    let child_source = minicore_host_protocol::MessageSource::agent_with(
+        SessionRef {
+            agent_id: native_id(1).parse().unwrap(),
+            session_id: native_id(99).parse().unwrap(),
+        },
+        minicore_host_protocol::AgentSenderContext {
+            member: Some("worker".into()),
+            agent_name: Some("Coder".into()),
+            role: None,
+            relation: Some(minicore_host_protocol::AgentMessageRelation::Child),
+            message_kind: Some(minicore_host_protocol::AgentMessageKind::Message),
+        },
+    );
+
+    {
+        let session = app.resident.current_mut().unwrap();
+        let t = &mut session.transcript;
+        t.push(Block::User {
+            text: "Coordinate cache fix".into(),
+            kind: UserKind::Prompt,
+            at: None,
+            expanded: None,
+        });
+        let incoming = t.push(Block::AgentMessage {
+            text: "Found leak at cache.rs:142, add LRU cap?".into(),
+            source: child_source,
+            mode: Some(MessageMode::Steer),
+            at: None,
+            expanded: None,
+        });
+        t.identify_user(incoming, Some(turn.clone()), None);
+        t.push(Block::Tool(Box::new(send_call)));
+        let final_msg = t.push(Block::User {
+            text: "[delegation result] member=worker outcome=completed session=js4v6g27e0es9cmaksxk\n\nLRU cap added and 42 tests pass.".into(),
+            kind: UserKind::Delegated,
+            at: None,
+            expanded: None,
+        });
+        t.identify_user(final_msg, Some(turn.clone()), None);
+        t.regroup(&turn);
+    }
+
+    // Closed live group collapses all three under `Working`.
+    let closed_live = render(app, 100, 20);
+    assert!(closed_live.contains("▸ Working"), "{closed_live}");
+    assert!(
+        !closed_live.contains("→ To worker [steer]"),
+        "inter-agent steps fold inside Working by default:\n{closed_live}"
+    );
+
+    // Expanded group shows all three with distinct direction & color cues.
+    app.groups_expanded = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, app);
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let row_text = |y: u16| -> String { (0..100).map(|x| buf[(x, y)].symbol()).collect() };
+    let find_row = |needle: &str| -> u16 {
+        (0..20)
+            .find(|&y| row_text(y).contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in screen"))
+    };
+
+    let in_y = find_row("← From worker [steer]");
+    let out_y = find_row("→ To worker [steer]");
+    let final_y = find_row("✓ ← From worker [final]");
+
+    // Incoming ordinary message uses warm amber on both rail `│` and `← From worker`.
+    let in_arrow_x = (0..100).find(|&x| buf[(x, in_y)].symbol() == "←").unwrap();
+    assert_eq!(buf[(in_arrow_x, in_y)].fg, palette.amber);
+    // Outgoing send uses cool `hunk` color on `→ To worker`.
+    let out_arrow_x = (0..100).find(|&x| buf[(x, out_y)].symbol() == "→").unwrap();
+    assert_eq!(buf[(out_arrow_x, out_y)].fg, palette.hunk);
+    // Settled final result uses success green on `← From worker`.
+    let final_arrow_x = (0..100)
+        .find(|&x| buf[(x, final_y)].symbol() == "←")
+        .unwrap();
+    assert_eq!(buf[(final_arrow_x, final_y)].fg, palette.success);
+    assert_ne!(palette.amber, palette.hunk);
+    assert_ne!(palette.hunk, palette.success);
+}
+
+#[test]
+fn live_web_search_in_working_expands_on_click_and_updates_in_place() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use minicore_host_core::{ActivityEvent, ObservationEvent, WebSearchEventData};
+    use minicore_host_protocol::{ModelOutputIdentity, Timestamp, TurnIdentity};
+    use minicore_host_runtime::model::{WebSearchAction, WebSearchPhase, WebSearchSource};
+
+    let mut fixture = app();
+    let app = &mut fixture.app;
+    let turn: TurnId = native_id(1).parse().unwrap();
+    let (epoch, generation, session_identity) = {
+        let s = app.resident.current().unwrap();
+        (
+            s.epoch,
+            s.subscription_generation,
+            minicore_host_protocol::SessionIdentity {
+                host_id: s.state.host_id.clone(),
+                host_incarnation: s.state.host_incarnation.clone(),
+                agent_id: s.info.agent_id.clone(),
+                session_id: s.info.id.clone(),
+            },
+        )
+    };
+    let model_source = ModelOutputIdentity {
+        turn: TurnIdentity {
+            session: session_identity,
+            turn_id: turn.clone(),
+            load_id: None,
+        },
+        response_index: 0,
+    };
+    {
+        let s = app.resident.current_mut().unwrap();
+        set_running(s, live(1));
+        s.transcript.push(Block::User {
+            text: "Check Rust 2024 release notes".into(),
+            kind: UserKind::Prompt,
+            at: None,
+            expanded: None,
+        });
+    }
+
+    let push_search = |app: &mut App, phase: WebSearchPhase, action: Option<WebSearchAction>| {
+        app.on_msg(crate::app::Msg::Session(
+            epoch,
+            Box::new(crate::app::tasks::SessionOp::Observed {
+                generation,
+                event: Box::new(ObservationEvent::Activity(ActivityEvent::WebSearch {
+                    source: model_source.clone(),
+                    data: WebSearchEventData {
+                        id: "ws_1".into(),
+                        phase,
+                        action,
+                        recorded_at: Timestamp::now(),
+                    },
+                })),
+            }),
+        ));
+    };
+
+    // 1. Live in_progress -> searching updates Working preview and Activity Line.
+    push_search(app, WebSearchPhase::InProgress, None);
+    push_search(app, WebSearchPhase::Searching, None);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, app);
+        })
+        .unwrap();
+    let render_screen = |terminal: &Terminal<TestBackend>| -> Vec<String> {
+        let buf = terminal.backend().buffer();
+        (0..24)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect()
+    };
+    let rows = render_screen(&terminal);
+    let screen = rows.join("\n");
+    assert!(screen.contains("Working · 1 search"), "{screen}");
+    assert!(screen.contains("search searching web…"), "{screen}");
+    assert!(screen.contains("searching web"), "activity line: {screen}");
+
+    // 2. Clicking the live `search searching web…` preview row opens Working
+    //    AND expands the live search card in one click.
+    let preview_y = rows
+        .iter()
+        .position(|row| row.contains("search searching web…"))
+        .expect("preview row") as u16;
+    let click = |y: u16| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 8,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    };
+    let release = |y: u16| MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 8,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(app.on_mouse(click(preview_y)));
+    assert!(app.on_mouse(release(preview_y)));
+
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, app);
+        })
+        .unwrap();
+    let expanded_live = render_screen(&terminal).join("\n");
+    assert!(expanded_live.contains("Status"), "{expanded_live}");
+    assert!(expanded_live.contains("searching"), "{expanded_live}");
+    assert!(expanded_live.contains("Progress"), "{expanded_live}");
+    assert!(
+        expanded_live.contains("Waiting for provider search results…"),
+        "{expanded_live}"
+    );
+
+    // 3. Completion + enriched sources update the SAME open card in place!
+    push_search(
+        app,
+        WebSearchPhase::Completed,
+        Some(WebSearchAction::Search {
+            query: Some("rust 2024 edition".into()),
+            queries: Vec::new(),
+            sources: vec![WebSearchSource::Url {
+                url: "https://doc.rust-lang.org/edition-guide/rust-2024/".into(),
+            }],
+        }),
+    );
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, app);
+        })
+        .unwrap();
+    let expanded_done = render_screen(&terminal).join("\n");
+    assert!(
+        expanded_done.contains("rust 2024 edition"),
+        "{expanded_done}"
+    );
+    assert!(expanded_done.contains("Sources (1)"), "{expanded_done}");
+    assert!(
+        expanded_done.contains("https://doc.rust-lang.org/edition-guide/rust-2024/"),
+        "{expanded_done}"
+    );
+    assert!(expanded_done.contains("completed"), "{expanded_done}");
 }
 
 mod overlays;

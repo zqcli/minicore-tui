@@ -54,7 +54,8 @@ pub struct OverallRender<'a> {
 
 /// Cache key for laid-out `/usage` body lines.
 ///
-/// Scroll offset, loading badge, and transient `✓ Copied` feedback are
+/// Scroll offset and loading badge are kept in view chrome; transient
+/// `✓ Copied` confirmations render on the shared bottom footer right edge.
 /// excluded so scroll frames and copy-badge decay reuse cached lines in O(1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageLayoutKey {
@@ -214,7 +215,7 @@ pub fn render_lines(
         );
     }
 
-    // Bottom row: standard key hints + transient `✓ Copied` confirmation on right.
+    // Bottom row: standard key hints + latest non-flash view notice on right.
     let compact_hints = chrome_w < 92;
     let has_target_bar = chrome.tab == UsageTab::Session && chrome.session_targets.len() > 1;
     let hints: &[(&str, &str)] = match chrome.tab {

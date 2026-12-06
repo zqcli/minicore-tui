@@ -246,6 +246,7 @@ async fn run() -> i32 {
     let mut guard = match terminal::Guard::enter() {
         Ok(guard) => guard,
         Err(error) => {
+            minicore_tui::host::diagnostics::terminal_error("setup", error.kind());
             eprintln!("terminal setup failed: {error}");
             if let Err(error) = finish_host(&mut hosted).await {
                 eprintln!("minicore-tui: {error}");
@@ -297,6 +298,7 @@ async fn run() -> i32 {
         tokio::select! {
             signal = signals.recv() => {
                 if let Err(error) = signal {
+                    minicore_tui::host::diagnostics::terminal_error("signal", error.kind());
                     failed = Some(format!("shutdown signal failed: {error}"));
                 }
                 app.quit = true;
@@ -394,6 +396,7 @@ async fn run() -> i32 {
             if guard.is_active()
                 && let Err(error) = guard.draw(|frame| minicore_tui::ui::draw(frame, &mut app))
             {
+                minicore_tui::host::diagnostics::terminal_error("draw", error.kind());
                 failed = Some(format!("draw failed: {error}"));
                 break;
             }
@@ -413,6 +416,7 @@ async fn run() -> i32 {
     let _ = terminal_events.await;
     let _ = boot.await;
     if let Err(error) = guard.restore() {
+        minicore_tui::host::diagnostics::terminal_error("restore", error.kind());
         failed = Some(format!("terminal restoration failed: {error}"));
     }
     msg_rx.close();
@@ -485,28 +489,48 @@ impl ExitSignals {
 
 async fn finish_host(hosted: &mut Hosted) -> Result<(), String> {
     eprintln!("Waiting for accepted Host work and saves; Ctrl+C requests force shutdown.");
-    hosted.request_shutdown(HostShutdownStrategy::Graceful)?;
+    if let Err(error) = hosted.request_shutdown(HostShutdownStrategy::Graceful) {
+        minicore_tui::host::diagnostics::host_shutdown_error("request_graceful");
+        return Err(error);
+    }
     let control = hosted.process_control();
-    let mut current = hosted.snapshot()?;
+    let mut current = match hosted.snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            minicore_tui::host::diagnostics::host_shutdown_error("snapshot");
+            return Err(error);
+        }
+    };
     while current.lifecycle != HostLifecycle::Stopped {
         if let Some(fault) = &current.shutdown_fault {
             eprintln!(
                 "Host shutdown is blocked: {}; cleanup is incomplete and the Host remains open.",
-                minicore_tui::wrap::sanitize(&fault.to_string())
+                minicore_tui::wrap::sanitize(&minicore_tui::fault::summary(fault))
             );
         }
         tokio::select! {
             changed = control.changed(&current) => {
-                current = changed.map_err(|fault| fault.message().to_owned())?;
+                current = changed.map_err(|fault| {
+                    minicore_tui::host::diagnostics::fatal("shutdown_watch", Some(&fault));
+                    minicore_tui::fault::details(&fault)
+                })?;
             }
             signal = tokio::signal::ctrl_c() => {
-                signal.map_err(|_| "cannot listen for an explicit shutdown signal".to_owned())?;
+                signal.map_err(|error| {
+                    minicore_tui::host::diagnostics::terminal_error("shutdown_ctrl_c", error.kind());
+                    "cannot listen for an explicit shutdown signal".to_owned()
+                })?;
                 eprintln!("Force shutdown requested; waiting for Host cancellation, saves and cleanup.");
                 control.shutdown(HostShutdownRequest {
                     operation_id: OperationId::new().map_err(|error| error.to_string())?,
                     strategy: HostShutdownStrategy::Force,
-                }).map_err(|fault| fault.message().to_owned())?;
-                current = hosted.snapshot()?;
+                }).map_err(|fault| {
+                    minicore_tui::host::diagnostics::fatal("request_force_shutdown", Some(&fault));
+                    minicore_tui::fault::details(&fault)
+                })?;
+                current = hosted.snapshot().inspect_err(|_| {
+                    minicore_tui::host::diagnostics::host_shutdown_error("force_snapshot");
+                })?;
             }
         }
     }

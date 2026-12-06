@@ -7,7 +7,7 @@ use minicore_host_protocol::{
 };
 use minicore_host_runtime::model::Usage;
 
-use super::ToolCall;
+use super::{ToolCall, WebSearchStep};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UserKind {
@@ -44,10 +44,13 @@ pub enum Block {
         expanded: Option<bool>,
     },
     Tool(Box<ToolCall>),
+    WebSearch(Box<WebSearchStep>),
     TurnEnd {
         turn_id: TurnId,
         outcome: TurnOutcome,
         reason: Option<String>,
+        fault_code: Option<u16>,
+        persistence_fault: Option<String>,
         duration: Option<Duration>,
         requests: u64,
         tool_rounds: u64,
@@ -105,6 +108,7 @@ impl Block {
         match self {
             Self::Assistant { key, .. } => key.turn_id(),
             Self::Tool(call) => call.key.turn_id(),
+            Self::WebSearch(step) => step.key.request.turn_id(),
             Self::TurnEnd { turn_id, .. } => Some(turn_id),
             Self::Compaction { turn_id, .. } => turn_id.as_ref(),
             _ => None,

@@ -87,3 +87,77 @@ fn dsh_segmented_bar_preserves_exact_width_and_minimum_one_cell_for_nonzero() {
     assert_eq!(with_zero.iter().sum::<usize>(), 72);
     assert_eq!(with_zero[3], 0);
 }
+
+#[test]
+fn compact_speed_formats_with_one_decimal_under_100_and_integers_above() {
+    assert_eq!(format_compact_speed(68.4), "68.4t/s");
+    assert_eq!(format_compact_speed(68.0), "68t/s");
+    assert_eq!(format_compact_speed(99.94), "99.9t/s");
+    assert_eq!(format_compact_speed(99.96), "100t/s");
+    assert_eq!(format_compact_speed(124.7), "125t/s");
+}
+
+#[test]
+fn latest_response_speed_matches_host_formula_and_guards() {
+    use crate::transcript::LatestResponseMetrics;
+    use minicore_host_runtime::model::{ModelTiming, Usage};
+
+    let timing = Some(ModelTiming {
+        first_token_ms: Some(500),
+        duration_ms: Some(2_500),
+    });
+    // 100 output + 36 reasoning = 136 tokens over 2.0s = 68.0 tok/s
+    let metrics = LatestResponseMetrics {
+        position: 4,
+        model: Some("gpt-6-luna".into()),
+        usage: Usage::new(1_000, 100, 36),
+        timing,
+    };
+    let speed = latest_response_speed_tok_s(&metrics, Some("gpt-6-luna"), None).unwrap();
+    assert!((speed - 68.0).abs() < 1e-6, "{speed}");
+
+    // Mismatched active model hides stale speed.
+    assert_eq!(
+        latest_response_speed_tok_s(&metrics, Some("claude-sonnet"), None),
+        None
+    );
+
+    // Fewer than 10 generated tokens stays hidden (matching Host usage.rs).
+    let short = LatestResponseMetrics {
+        usage: Usage::new(500, 9, 0),
+        ..metrics.clone()
+    };
+    assert_eq!(
+        latest_response_speed_tok_s(&short, Some("gpt-6-luna"), None),
+        None
+    );
+
+    // Non-positive generation window or missing timing stays hidden.
+    let zero_gen = LatestResponseMetrics {
+        timing: Some(ModelTiming {
+            first_token_ms: Some(500),
+            duration_ms: Some(500),
+        }),
+        ..metrics.clone()
+    };
+    assert_eq!(
+        latest_response_speed_tok_s(&zero_gen, Some("gpt-6-luna"), None),
+        None
+    );
+    let no_timing = LatestResponseMetrics {
+        timing: None,
+        ..metrics.clone()
+    };
+    assert_eq!(
+        latest_response_speed_tok_s(&no_timing, Some("gpt-6-luna"), None),
+        None
+    );
+
+    // Over WSS where provider_output_tokens is stripped, fallback_generated supplies the exact count.
+    let wss = LatestResponseMetrics {
+        usage: Usage::from_optional(None, None, None),
+        ..metrics
+    };
+    let wss_speed = latest_response_speed_tok_s(&wss, Some("gpt-6-luna"), Some(200)).unwrap();
+    assert!((wss_speed - 100.0).abs() < 1e-6, "{wss_speed}");
+}

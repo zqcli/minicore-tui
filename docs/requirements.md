@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
+> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -23,6 +23,16 @@
   - **Plan**: Skip Sessions with non-empty drafts or unconfirmed sends during LRU eviction, or store them in an address-keyed side table restored seamlessly on reopen.
 
 ### P2 — Views, Markdown & Remote Control
+
+- [ ] **`T20` [P2] Secondary TUI error presentation & diagnostic hygiene (`F8`, `/diff`, `/context`, `/session`, `Ctrl+B`, clipboard, startup/panic)**
+  - **Location**: `src/app/{unconfirmed,workspace,tasks,commands,live,tree,mod,templates,local_files}.rs`, `src/ui/{sheets,agent_cards,delegated}.rs`, `src/ui/views/{diff,context,tree,tasks,mod}.rs`, `src/host/{diagnostics,remote}.rs`, `src/{host,main,clipboard,editor}.rs`, `src/transcript/history.rs`
+  - **Problem**: Secondary views and local operations still drop or clip diagnostic context: `F8` unconfirmed/rejected inputs do not retain per-item failure reasons; `/diff`, `/context`, `/tree`, and `Files`/`Agents`/`Workspace` bottom sheets clip unwrapped errors; `/session` omits `block_reason`/`metadata_fault`/`observation_error`; `Ctrl+B` preview transcripts for failed children can omit `card.fault()` while `agent_cards::detail_lines` duplicates `observation_error` and `delegated.rs` merges `persistence_fault` into `fault` or clips at 8 lines without a hint; `workspace_roots()` RPC errors are masked by `unwrap_or_default()`; `host/diagnostics.rs` and `main.rs` panic hook drop paths/causes; clipboard OSC 52 fallback flashes `"Copied!"` identically to native copy; and minor command usage wording, `Usage` notice expiry, and Markdown export `{:?}` enum labels remain inconsistent.
+  - **Plan**: Record per-item error reasons on `LocalInput`, wrap/sanitize errors across views and sheets, surface session/child fault state cleanly without duplication, preserve underlying errors in startup/workspace/diagnostics/panic paths, distinguish OSC 52 clipboard feedback, and clean up minor command wording and Markdown export labels.
+
+- [ ] **`T19` [P2] On-demand shutdown wait output with draining blocker reasons & clean `Resume:` exit hygiene**
+  - **Location**: `src/main.rs` (`finish_host` and terminal teardown; depends on `../minicore-host/docs/requirements.md` `H16`)
+  - **Problem**: `finish_host` unconditionally prints `Waiting for accepted Host work and saves; Ctrl+C requests force shutdown.` before checking whether Host has already stopped, gives no visibility into what is keeping Host in `Draining` (e.g. running child Session, paused Session with queued input, or `WaitingForInput` approval that can no longer be answered after exiting TUI), and restores cooked terminal echo before `local_files.finish()` and `print!("{}", app.exit_output())` so stray exit keystrokes (e.g. `^[[A`) can appear glued in front of `Resume:`.
+  - **Plan**: Issue `HostShutdownStrategy::Graceful` and wait briefly (~150ms) before printing any wait banner (exiting silently when already `Stopped`); when still `Draining`/`Stopping`, print the concrete Host blocker summary (explicitly flagging `WaitingForInput` / paused-with-input cases so the user knows `Ctrl+C` forces shutdown); and ensure `Resume:` starts on a clean line without stray cooked-mode echo prefixing it.
 
 - [ ] **`T18` [P2] Review how Usage errors expose their details**
   - **Location**: `src/app/usage.rs`, TUI notices.
@@ -53,6 +63,10 @@
 ### P3 — Polish, Shortcuts & Selection Details
 
 - [ ] **`T10` [P3] Nested Markdown list selection copy flattens indentation** (`src/ui/rails.rs`)
+- [ ] **`T21` [P3] Context-overflow `/compact` affordance & `src/fault.rs` metadata deduplication cleanup**
+  - **Location**: `src/fault.rs`, `src/ui/status.rs` (paired with `../minicore-host/docs/requirements.md` `H18` & `H19`)
+  - **Problem**: If Host splits `ContextOverflow` into a dedicated `42xx` fault code (`H18`), TUI can offer a direct `/compact` hint without parsing `Fault.message`. Separately, `src/fault.rs` currently uses `contains(...)` deduplication heuristics because `host-provider` embeds `provider_type`/`provider_code`/`request_id` text lines inside `Fault.message` while also populating `FaultDetails::Upstream` (`H19`).
+  - **Plan**: Revisit alongside Host `H18`/`H19` — keep `src/fault.rs` strictly code-driven (`FaultKind`) and simplify deduplication if durable `TurnFinished` ever carries structured fault metadata.
 - [ ] **`T13` [P2] Three-step `Ctrl+O` detail fold cycle (Collapsed → Working steps → All expanded)**
   - **Location**: `src/app/keys/composer.rs`, `src/transcript/layout.rs`, `src/ui/blocks/mod.rs`
   - **Plan**: Replace the two-state `tools_expanded` boolean with a 3-state cycle (`Collapsed` resetting per-block overrides → `Working` opening work groups with compact step rows → `All` expanding tool bodies, thinking, summaries and long messages).

@@ -4,6 +4,7 @@
 //! child's final answer instead of message and Turn identifiers.
 
 use minicore_host_protocol::Timestamp;
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use serde::Deserialize;
 
@@ -242,25 +243,29 @@ pub fn preview_line(summary: &Summary) -> String {
         .join(" ")
 }
 
-/// Compact tool-call step label mirroring `agent send → <member> [steer] · …`:
-/// `from ← <member> [final] · <preview>`.
+/// Compact communication label mirroring `→ To <member> [steer] · …`:
+/// `← From <member> [final] · <preview>`.
 pub fn step_subject(summary: &Summary) -> String {
-    let short: String = summary.session_id.chars().take(6).collect();
-    let sender = match summary.member.as_deref() {
-        Some(member) if !member.trim().is_empty() => wrap::sanitize(member.trim()).into_owned(),
-        _ => format!("#{short}"),
-    };
+    let sender = sender_handle(summary);
     let preview = preview_line(summary);
     if preview.is_empty() {
-        format!("from ← {sender} [final]")
+        format!("← From {sender} [final]")
     } else {
-        format!("from ← {sender} [final] · {preview}")
+        format!("← From {sender} [final] · {preview}")
     }
 }
 
-/// Renders a child Session's final feedback as a tool-call step inside the
-/// parent's `Working` / `Worked` tool list, mirroring `agent send` (`To … ·
-/// steer · accepted` → `From … · final · completed`).
+fn sender_handle(summary: &Summary) -> String {
+    let short: String = summary.session_id.chars().take(6).collect();
+    match summary.member.as_deref() {
+        Some(member) if !member.trim().is_empty() => wrap::sanitize(member.trim()).into_owned(),
+        _ => format!("#{short}"),
+    }
+}
+
+/// Renders a child Session's final feedback as a top-level incoming
+/// communication row (`✓ ← From <member> [final] · <preview>`) mirroring
+/// outgoing `→ To <member>` sends and expanding in place to a symmetric card.
 pub fn render(
     text: &str,
     at: Option<Timestamp>,
@@ -297,7 +302,8 @@ pub fn render(
         )
     };
 
-    let subject = step_subject(&parsed);
+    let sender = sender_handle(&parsed);
+    let preview = preview_line(&parsed);
     let mut right: Vec<Span<'static>> = Vec::new();
     if failed {
         right.push(Span::styled("failed", styles.failure()));
@@ -309,12 +315,25 @@ pub fn render(
             right.push(Span::styled(plural(count as u64, "line"), styles.meta()));
         }
     }
-    let left = vec![
+    if let Some(at) = at {
+        if !right.is_empty() {
+            right.push(Span::styled(" · ", styles.meta()));
+        }
+        right.push(Span::styled(clock_label(at, local_zone()), styles.meta()));
+    }
+    let mut left = vec![
         chrome_span(Span::styled(format!("{glyph} "), glyph_style)),
-        Span::styled(format!("{:<6}", "agent"), styles.tool_title()),
+        Span::styled(
+            format!("← From {sender}"),
+            status_style.add_modifier(Modifier::BOLD),
+        ),
         Span::raw(" "),
-        Span::styled(subject, styles.tool_output()),
+        Span::styled("[final]", status_style),
     ];
+    if !preview.is_empty() {
+        left.push(Span::styled(" · ", styles.meta()));
+        left.push(Span::styled(preview, styles.tool_output()));
+    }
     let header_row = Line::from(row_spans(left, right, width));
     if !expanded {
         return Some(vec![header_row]);
@@ -344,13 +363,15 @@ pub fn render(
         _ => format!("#{short}"),
     };
     let mut header_spans = vec![
-        Span::styled("From ", styles.meta()),
         Span::styled(
-            wrap::truncate(&from_text, inner.saturating_sub(24)),
-            styles.text(),
+            format!(
+                "← From {}",
+                wrap::truncate(&from_text, inner.saturating_sub(28))
+            ),
+            status_style.add_modifier(Modifier::BOLD),
         ),
         Span::styled(" · ", styles.meta()),
-        Span::styled("final", styles.accent()),
+        Span::styled("final", status_style),
     ];
     if let Some(at) = at {
         header_spans.push(Span::styled(" · ", styles.meta()));
@@ -486,8 +507,7 @@ mod tests {
             1,
             "folded tool row is one compact line: {rows:?}"
         );
-        assert!(rows[0].contains("✓ agent"));
-        assert!(rows[0].contains("from ← #js4v6g [final]"));
+        assert!(rows[0].contains("✓ ← From #js4v6g [final]"), "{rows:?}");
         assert!(rows[0].contains("已新增 docs/API.md。"));
         assert!(!rows[0].contains("task_message_id"));
 
@@ -499,7 +519,8 @@ mod tests {
         assert!(
             expanded
                 .iter()
-                .any(|row| row.contains("From #js4v6g · final · completed"))
+                .any(|row| row.contains("← From #js4v6g · final · completed")),
+            "{expanded:?}"
         );
         assert!(
             expanded
@@ -556,8 +577,7 @@ mod tests {
         let styles = Styles::of(super::super::theme::Palette::dark());
         let rows = text(&render(tagged, None, styles, 80, false).unwrap());
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].contains("agent"), "{:?}", rows);
-        assert!(rows[0].contains("from ← auth-api [final]"), "{:?}", rows);
+        assert!(rows[0].contains("✓ ← From auth-api [final]"), "{:?}", rows);
         assert!(rows[0].contains("ok"), "{:?}", rows);
     }
 
@@ -577,8 +597,7 @@ mod tests {
         let styles = Styles::of(super::super::theme::Palette::dark());
         let rows = text(&render(completed, None, styles, 80, false).unwrap());
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].contains("agent"), "{:?}", rows);
-        assert!(rows[0].contains("from ← auth-api [final]"), "{:?}", rows);
+        assert!(rows[0].contains("✓ ← From auth-api [final]"), "{:?}", rows);
         assert!(rows[0].contains("已新增 docs/API.md。"), "{:?}", rows);
 
         let failed = "[delegation result] outcome=failed session=s123456\nfault: upstream timeout\n\npartial info";

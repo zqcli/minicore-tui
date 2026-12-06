@@ -1,8 +1,118 @@
 use std::{io::IsTerminal, path::Path, time::Duration};
 
 use minicore_host_core::{LogLevel, LogOutput, LogSettings};
-use minicore_host_diagnostics::{Guard, Health, Options, Output};
+use minicore_host_diagnostics::{EventData, EventSpec, Guard, Health, Options, Output, Scope};
+use minicore_host_protocol::{CallError, Fault};
 use tracing::Level;
+
+const CLIENT_FATAL: EventSpec = EventSpec {
+    level: Level::ERROR,
+    scope: Scope::Client,
+    component: "tui.client",
+    event: "client.fatal_error",
+    message: "TUI entered a fatal error state",
+    attributes: &["stage", "fault_code", "wait_timeout_ms", "rpc_code"],
+};
+
+const CLIENT_TERMINAL_ERROR: EventSpec = EventSpec {
+    level: Level::ERROR,
+    scope: Scope::Client,
+    component: "tui.client",
+    event: "client.terminal_error",
+    message: "TUI terminal or signal operation failed",
+    attributes: &["stage", "io_error_kind"],
+};
+
+const CLIENT_SHUTDOWN_ERROR: EventSpec = EventSpec {
+    level: Level::ERROR,
+    scope: Scope::Client,
+    component: "tui.client",
+    event: "client.host_shutdown_error",
+    message: "TUI failed while waiting for embedded Host shutdown",
+    attributes: &["stage"],
+};
+
+const CLIENT_OBSERVATION_ERROR: EventSpec = EventSpec {
+    level: Level::WARN,
+    scope: Scope::Client,
+    component: "tui.client",
+    event: "client.observation_error",
+    message: "TUI observation stream interrupted or requested resync",
+    attributes: &[
+        "scope_kind",
+        "resync",
+        "fault_code",
+        "wait_timeout_ms",
+        "rpc_code",
+    ],
+};
+
+/// Emit a secret-safe `Scope::Client` fatal diagnostic record. Never logs raw
+/// user text, paths, credentials, or error message bodies.
+pub fn fatal(stage: &'static str, fault: Option<&Fault>) {
+    CLIENT_FATAL.emit(|| {
+        let mut data = EventData::default().attribute("stage", stage);
+        if let Some(fault) = fault {
+            data = data.fault(fault);
+        }
+        data
+    });
+}
+
+/// Emit a secret-safe `Scope::Client` fatal record for a failed Host [`CallError`].
+pub fn fatal_call_error(stage: &'static str, error: &CallError) {
+    CLIENT_FATAL.emit(|| attach_call_error(EventData::default().attribute("stage", stage), error));
+}
+
+/// Emit a secret-safe `Scope::Client` terminal/signal I/O failure record.
+pub fn terminal_error(stage: &'static str, kind: std::io::ErrorKind) {
+    CLIENT_TERMINAL_ERROR.emit(|| {
+        EventData::default()
+            .attribute("stage", stage)
+            .attribute("io_error_kind", format!("{kind:?}"))
+    });
+}
+
+/// Emit a secret-safe `Scope::Client` Host shutdown failure record.
+pub fn host_shutdown_error(stage: &'static str) {
+    CLIENT_SHUTDOWN_ERROR.emit(|| EventData::default().attribute("stage", stage));
+}
+
+/// Emit a secret-safe `Scope::Client` observation interruption/resync record.
+pub fn observation_error(
+    scope_kind: &'static str,
+    resync: bool,
+    fault: Option<&Fault>,
+    call_error: Option<&CallError>,
+) {
+    CLIENT_OBSERVATION_ERROR.emit(|| {
+        let mut data = EventData::default()
+            .attribute("scope_kind", scope_kind)
+            .attribute("resync", resync);
+        if let Some(fault) = fault {
+            data = data.fault(fault);
+        } else if let Some(error) = call_error {
+            data = attach_call_error(data, error);
+        }
+        data
+    });
+}
+
+fn attach_call_error(mut data: EventData, error: &CallError) -> EventData {
+    match error {
+        CallError::Business(fault) => data.fault(fault),
+        CallError::WaitTimeout { wait_timeout_ms } => data
+            .attribute("fault_code", u64::from(error.code()))
+            .attribute("wait_timeout_ms", *wait_timeout_ms),
+        CallError::Connection { .. } | CallError::Protocol { .. } => {
+            data = data.attribute("fault_code", u64::from(error.code()));
+            data
+        }
+        CallError::RpcProtocol { rpc_code, .. } => data
+            .attribute("fault_code", u64::from(error.code()))
+            .attribute("rpc_code", *rpc_code),
+    }
+}
 
 pub(super) struct Diagnostics {
     guard: Guard,
@@ -112,5 +222,45 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn client_scope_diagnostics_emit_metadata_without_message_body() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("client-diag.jsonl");
+        let (dispatch, guard) = minicore_host_diagnostics::prepare(Options {
+            service: "minicore-tui",
+            service_version: Some("test"),
+            level: Level::WARN,
+            output: Output::File(file.clone()),
+        })
+        .unwrap();
+        let fault = Fault::new(
+            minicore_host_protocol::FaultKind::HostObservationResyncRequired,
+            "PRIVATE-BODY-MUST-NOT-LEAK",
+        )
+        .with_diagnostic_id("d_client01");
+        tracing::dispatcher::with_default(&dispatch, || {
+            fatal_call_error("host_observation_start", &CallError::Business(fault));
+            terminal_error("draw", std::io::ErrorKind::BrokenPipe);
+        });
+        let _ = guard.shutdown(Duration::from_secs(1));
+
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(!raw.contains("PRIVATE-BODY-MUST-NOT-LEAK"));
+        let rows: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["scope"], "CLIENT");
+        assert_eq!(rows[0]["event"], "client.fatal_error");
+        assert_eq!(rows[0]["fault_code"], 1503);
+        assert_eq!(rows[0]["diagnostic_id"], "d_client01");
+        assert_eq!(rows[0]["attributes"]["stage"], "host_observation_start");
+        assert_eq!(rows[1]["scope"], "CLIENT");
+        assert_eq!(rows[1]["event"], "client.terminal_error");
+        assert_eq!(rows[1]["attributes"]["stage"], "draw");
+        assert_eq!(rows[1]["attributes"]["io_error_kind"], "BrokenPipe");
     }
 }

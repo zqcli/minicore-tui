@@ -103,6 +103,8 @@ fn turn_end(index: usize) -> Block {
         turn_id: turn_id(index as u64),
         outcome: TurnOutcome::Completed,
         reason: None,
+        fault_code: None,
+        persistence_fault: None,
         duration: Some(Duration::from_secs(9)),
         requests: 2,
         tool_rounds: 2,

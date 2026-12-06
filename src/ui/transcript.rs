@@ -515,6 +515,33 @@ fn animate_live_steps(
             }
             continue;
         }
+        let is_live_search = matches!(
+            transcript.blocks().get(block),
+            Some(Block::WebSearch(step)) if step.is_live()
+        );
+        if is_live_search {
+            let Some(Block::WebSearch(step)) = transcript.blocks().get(block) else {
+                unreachable!()
+            };
+            let has_dot = row.spans.iter().any(|span| span.content == "● ");
+            let has_elapsed = row
+                .spans
+                .iter()
+                .any(|span| span.content == blocks::search::LIVE_ELAPSED_SLOT);
+            if has_dot || has_elapsed {
+                let spans = &mut row.to_mut().spans;
+                for span in spans.iter_mut() {
+                    if span.content == "● " {
+                        span.content = glyph.clone().into();
+                    } else if span.content == blocks::search::LIVE_ELAPSED_SLOT {
+                        let formatted =
+                            format!(" · {:<7}", blocks::format_duration(step.live_elapsed()));
+                        span.content = formatted.into();
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(at) = row.spans.iter().position(|span| span.content == "● ") {
             let running = match (transcript.grouping(block), transcript.blocks().get(block)) {
                 (Grouping::Head { summary, open, .. }, _) if !(*open ^ fold.groups_expanded) => {

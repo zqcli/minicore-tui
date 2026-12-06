@@ -186,15 +186,15 @@ async fn agent_send_stays_visible_with_structured_card_and_receiver_uses_neutral
     h.app.groups_expanded = true;
     let expanded_sender = h.render_text(100, 30);
     assert!(
-        expanded_sender.contains("send →"),
-        "expected send summary in sender transcript:\n{expanded_sender}"
+        expanded_sender.contains("→ To #"),
+        "expected outgoing communication summary in sender transcript:\n{expanded_sender}"
     );
     assert!(
         expanded_sender.contains("Please also check TLS ALPN"),
         "expected send body in structured card:\n{expanded_sender}"
     );
     assert!(
-        expanded_sender.contains("To #") && expanded_sender.contains("accepted"),
+        expanded_sender.contains("accepted"),
         "expected structured send card instead of raw JSON:\n{expanded_sender}"
     );
 
@@ -310,13 +310,22 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
     // Editor top 1-line bar shows ONLY the latest User message + (+1 more · click),
     // while the activity bar right side shows the Agent inbox badge `2⇥ 1↳ · /inbox`.
     let screen = h.render_text(100, 24);
+    let user_rect = h.app.user_queue_hit;
     assert!(
-        screen.contains("User follow-up second (+1 more · click)"),
+        !user_rect.is_empty(),
+        "user_queue_hit rect must be recorded"
+    );
+    let user_bar_row = screen
+        .lines()
+        .nth(usize::from(user_rect.y))
+        .unwrap_or_default();
+    assert!(
+        user_bar_row.contains("User follow-up second (+1 more · click)"),
         "expected 1-line latest user queue bar:\n{screen}"
     );
     assert!(
-        !screen.contains("Agent steer one"),
-        "agent inbox messages must NOT leak into the editor user bar:\n{screen}"
+        !user_bar_row.contains("Agent steer"),
+        "agent inbox messages must NOT leak into the editor user bar:\n{user_bar_row}"
     );
     assert!(
         screen.contains("2⇥ 1↳ · /inbox"),
@@ -325,11 +334,6 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
     assert!(screen.contains("1 running · ctrl+b"), "{screen}");
 
     // Clicking the editor top 1-line bar opens Inbox on `User` tab.
-    let user_rect = h.app.user_queue_hit;
-    assert!(
-        !user_rect.is_empty(),
-        "user_queue_hit rect must be recorded"
-    );
     h.app.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: user_rect.x + 2,

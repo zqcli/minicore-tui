@@ -1,7 +1,7 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
@@ -29,7 +29,7 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | Module / Path | Responsibility |
 |---|---|
 | `src/main.rs`, `src/lib.rs`, `src/cli.rs` | Binary startup, session selection, terminal event loop, frame scheduling, CLI flags, graceful shutdown |
-| `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`) | Embedded directory Host startup, production resources, diagnostics lifetime, `/remote` WSS exposure |
+| `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError` formatting (codes in [`../minicore-host/docs/error-codes.md`](../minicore-host/docs/error-codes.md)), `/remote` WSS exposure |
 | `src/config/` (`directory.rs`, `settings.rs`, `scaffold.rs`) | Shared config directory resolution, `tui.json` preferences and initial config scaffolding |
 | `src/editor.rs`, `src/prompt_history.rs`, `src/wrap.rs`, `src/title.rs` | Multiline editor buffer, accepted-input history, Unicode wrapping cache and terminal title |
 | `src/app/mod.rs`, `actions.rs`, `ops.rs`, `tasks.rs` | Terminal reducer, captured user intents, async Host reads/mutations and bounded subscription pumps |

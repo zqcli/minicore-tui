@@ -522,6 +522,18 @@ impl Sheet {
         self.filter_bar.is_some() || !self.tabs.is_empty()
     }
 
+    fn has_hints(&self) -> bool {
+        !self.footer.is_empty()
+    }
+
+    fn has_content(&self) -> bool {
+        self.len() > 0 || !self.body.is_empty() || self.effective_notes_len() > 0
+    }
+
+    fn wants_header_divider(&self) -> bool {
+        (self.has_toolbar() || self.has_hints()) && self.has_content()
+    }
+
     fn visible_rows(&self) -> usize {
         self.len().min(self.max_rows)
     }
@@ -549,17 +561,21 @@ impl Sheet {
                     .is_some_and(|line| !line.spans.is_empty()))
     }
 
-    /// Rows other than the selectable list itself.
-    fn chrome(&self) -> usize {
+    /// Non-list chrome rows (borders, toolbar, header hints, optional dividers, body, notes).
+    fn base_chrome(&self, include_header_divider: bool) -> usize {
         let toolbar = usize::from(self.has_toolbar());
+        let hints = usize::from(self.has_hints());
+        let header_div = usize::from(include_header_divider);
         let notes_div = usize::from(self.needs_notes_divider());
-        2 + toolbar + self.body.len() + notes_div + self.effective_notes_len()
+        2 + toolbar + hints + header_div + self.body.len() + notes_div + self.effective_notes_len()
     }
 
-    /// Rows the sheet occupies at full size. Scrollable sheets use a right-edge
+    /// Rows the sheet occupies at full size (including vertical breathing padding
+    /// around main content when present). Scrollable sheets use a right-edge
     /// scrollbar + top-bar progress (`k/n`) instead of spending an extra row.
     pub fn height(&self) -> u16 {
-        (self.chrome() + self.visible_rows()) as u16
+        let breathing = if self.has_content() { 2 } else { 0 };
+        (self.base_chrome(self.wants_header_divider()) + breathing + self.visible_rows()) as u16
     }
 
     /// The sheet as `width` x `height` rows, the list shrunk to fit.
@@ -586,9 +602,26 @@ impl Sheet {
     fn build_layout(&self, styles: Styles, width: u16, height: u16) -> BuiltLayout {
         let cells = usize::from(width);
         let height = usize::from(height);
-        let list = self
-            .visible_rows()
-            .min(height.saturating_sub(self.chrome()));
+        let visible = self.visible_rows();
+        let has_content = self.has_content();
+        let wants_divider = self.wants_header_divider();
+        let base_with_div = self.base_chrome(wants_divider);
+        let show_header_divider =
+            wants_divider && (!has_content || height >= base_with_div + usize::from(visible > 0));
+        let base_chrome = self.base_chrome(show_header_divider);
+        let avail = height.saturating_sub(base_chrome);
+        let (top_pad, bottom_pad, list) = if !has_content {
+            (false, false, 0)
+        } else if visible == 0 {
+            (avail >= 1, avail >= 2, 0)
+        } else if avail >= visible + 2 {
+            (true, true, visible)
+        } else if avail >= 5 {
+            (true, true, (avail - 2).min(visible))
+        } else {
+            (false, false, avail.min(visible))
+        };
+
         let window = picker::window(self.selected.unwrap_or(0), self.len(), list);
         let first = window.start;
         let thumb = (list > 0)
@@ -610,6 +643,15 @@ impl Sheet {
         } else {
             None
         };
+        if self.has_hints() {
+            lines.push(hint_line_items(&self.footer, styles, cells));
+        }
+        if show_header_divider {
+            lines.push(hairline_divider(cells, styles));
+        }
+        if top_pad {
+            lines.push(Line::default());
+        }
         lines.extend(self.body.iter().cloned());
 
         let list_offset = lines.len();
@@ -634,7 +676,11 @@ impl Sheet {
             ));
         }
 
-        if self.needs_notes_divider() {
+        let needs_notes_div = self.needs_notes_divider();
+        if needs_notes_div {
+            if bottom_pad {
+                lines.push(Line::default());
+            }
             lines.push(hairline_divider(cells, styles));
         }
         let target_notes = self.effective_notes_len();
@@ -644,18 +690,34 @@ impl Sheet {
         for _ in self.notes.len()..target_notes {
             lines.push(Line::default());
         }
-        lines.truncate(height.saturating_sub(1));
-        let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
-        lines.push(hint_border_items(&self.footer, styles, cells));
-
-        BuiltLayout {
-            lines,
-            toolbar_offset,
-            list_offset,
-            first,
-            rendered_rows,
-            row_cells,
-            thumb,
+        if !needs_notes_div && bottom_pad {
+            lines.push(Line::default());
+        }
+        if height > 1 {
+            lines.truncate(height - 1);
+            let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
+            lines.push(closing_border(styles, cells));
+            BuiltLayout {
+                lines,
+                toolbar_offset,
+                list_offset,
+                first,
+                rendered_rows,
+                row_cells,
+                thumb,
+            }
+        } else {
+            lines.truncate(height);
+            let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
+            BuiltLayout {
+                lines,
+                toolbar_offset,
+                list_offset,
+                first,
+                rendered_rows,
+                row_cells,
+                thumb,
+            }
         }
     }
 
@@ -1301,16 +1363,17 @@ fn footer_item_width(item: &FooterItem) -> usize {
     }
 }
 
-/// Shared bottom border with semantic prompts + right-pinned closing key (`esc`),
-/// dropping middle keys cleanly on narrow screens instead of clipping mid-word.
-pub(crate) fn hint_border_items(
-    items: &[FooterItem],
-    styles: Styles,
-    cells: usize,
-) -> Line<'static> {
-    let border = styles.border();
+/// Quiet bottom closing rule separating the sheet cleanly from the footer.
+fn closing_border(styles: Styles, cells: usize) -> Line<'static> {
+    Line::from(Span::styled("─".repeat(cells), styles.border()))
+}
+
+/// Shared header key-hint row with semantic prompts + right-pinned closing key
+/// (`esc`), inset symmetrically by 2 cells and dropping middle keys cleanly on
+/// narrow screens instead of clipping mid-word.
+pub(crate) fn hint_line_items(items: &[FooterItem], styles: Styles, cells: usize) -> Line<'static> {
     if items.is_empty() || cells < 4 {
-        return Line::from(Span::styled("─".repeat(cells), border));
+        return Line::default();
     }
 
     // Separate a trailing `esc` / `n/esc` key so it pins cleanly to the right edge.
@@ -1323,15 +1386,14 @@ pub(crate) fn hint_border_items(
         _ => (items, None),
     };
 
+    let interior = cells.saturating_sub(4); // 2-cell inset on both left and right
     let right_w = right_item.map_or(0, footer_item_width);
-    let right_reserve = if right_item.is_some() {
-        right_w + 4 // " ── " + right + " ─"
+    let left_budget = if right_item.is_some() {
+        interior.saturating_sub(right_w + 2)
     } else {
-        2
+        interior
     };
-    let left_budget = cells.saturating_sub(2 + right_reserve);
 
-    // Keep as many left items as fit within `left_budget`.
     let mut kept_left: Vec<&FooterItem> = Vec::with_capacity(left_all.len());
     let mut left_w = 0usize;
     for item in left_all {
@@ -1341,28 +1403,23 @@ pub(crate) fn hint_border_items(
             left_w += sep + iw;
             kept_left.push(item);
         } else if kept_left.is_empty() {
-            // Even the first item is wider than budget: truncate gracefully if Prompt.
             if let FooterItem::Prompt { text, tone } = item {
-                let clipped = truncate(text, left_budget.max(4));
-                let mut spans = vec![Span::styled("─ ", border)];
+                let clipped = truncate(text, left_budget.max(4).min(interior));
+                let mut spans = vec![Span::raw("  ")];
+                let clipped_w = width(&clipped);
                 spans.extend(footer_item_spans(
                     &FooterItem::Prompt {
-                        text: clipped.clone(),
+                        text: clipped,
                         tone: *tone,
                     },
                     styles,
                 ));
-                let used = 2 + width(&clipped);
                 if let Some(r) = right_item
-                    && cells > used + right_w + 4
+                    && interior >= clipped_w + right_w + 2
                 {
-                    let fill = cells.saturating_sub(used + right_w + 4);
-                    spans.push(Span::styled(format!(" {} ", "─".repeat(fill)), border));
+                    let pad = interior - clipped_w - right_w;
+                    spans.push(Span::raw(" ".repeat(pad)));
                     spans.extend(footer_item_spans(r, styles));
-                    spans.push(Span::styled(" ─", border));
-                } else {
-                    let fill = cells.saturating_sub(used + 1);
-                    spans.push(Span::styled(format!(" {}", "─".repeat(fill)), border));
                 }
                 return Line::from(spans);
             }
@@ -1372,9 +1429,9 @@ pub(crate) fn hint_border_items(
         }
     }
 
-    let mut spans = Vec::with_capacity(kept_left.len() * 3 + 6);
-    spans.push(Span::styled("─ ", border));
-    let mut used = 2usize;
+    let mut spans = Vec::with_capacity(kept_left.len() * 3 + 4);
+    spans.push(Span::raw("  "));
+    let mut used = 0usize;
     for (idx, item) in kept_left.iter().enumerate() {
         if idx > 0 {
             spans.push(Span::raw("  "));
@@ -1388,17 +1445,15 @@ pub(crate) fn hint_border_items(
     if let Some(r) = right_item {
         let r_spans = footer_item_spans(r, styles);
         let rw: usize = r_spans.iter().map(|s| width(&s.content)).sum();
-        if cells >= used + rw + 4 {
-            let fill = cells.saturating_sub(used + rw + 4).max(1);
-            spans.push(Span::styled(format!(" {} ", "─".repeat(fill)), border));
+        if interior >= used + rw + usize::from(used > 0) * 2 {
+            let pad = interior - used - rw;
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
             spans.extend(r_spans);
-            spans.push(Span::styled(" ─", border));
-            return Line::from(spans);
         }
     }
 
-    let fill = cells.saturating_sub(used + 1);
-    spans.push(Span::styled(format!(" {}", "─".repeat(fill)), border));
     Line::from(spans)
 }
 
@@ -1416,16 +1471,12 @@ pub fn render_hit(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) 
     let layout = sheet.build_layout(styles, area.width, area.height);
     let buf = frame.buffer_mut();
 
-    // 1. Paint subtle unified surface background across the sheet container.
-    if !styles.is_plain() {
-        buf.set_style(area, styles.sheet());
-    }
-
     let list_y = area.y.saturating_add(layout.list_offset as u16);
     let list_end = list_y.saturating_add(layout.rendered_rows as u16);
 
-    // 2. Render every row; for the selected list row, paint the highlight band
-    //    across `row_cells` only (leaving the scrollbar gutter on `sheet_bg`).
+    // 1. Render every row on the terminal's native background so sheets match
+    //    the transcript seamlessly; for the selected list row, paint the
+    //    highlight band across `row_cells` only (leaving the scrollbar gutter clear).
     for (idx, line) in layout.lines.iter().enumerate() {
         let y = area.y.saturating_add(idx as u16);
         if y >= area.bottom() {
@@ -1650,7 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_carries_the_title_above_and_the_hint_below() {
+    fn the_frame_carries_the_title_and_hints_above_with_breathing_room() {
         let sheet = Sheet::new("Title")
             .footer(vec![
                 FooterItem::key("enter", "open"),
@@ -1659,21 +1710,39 @@ mod tests {
             .status("3 sessions")
             .rows(rows(2))
             .selected(Some(0));
-        assert_eq!(sheet.height(), 4);
+        // Top border (1) + hints (1) + divider (1) + top pad (1) + rows (2) + bottom pad (1) + bottom rule (1).
+        assert_eq!(sheet.height(), 8);
         let lines = capture(&sheet, 40);
         assert_eq!(lines[0], format!("─ Title {} 3 sessions ─", "─".repeat(19)));
-        assert_eq!(lines[1], "▎ row 00 00");
-        assert_eq!(lines[2], "  row 01 01");
-        assert!(lines[3].starts_with("─ enter open "), "{:?}", lines[3]);
-        assert!(lines[3].ends_with(" esc close ─"), "{:?}", lines[3]);
+        assert!(lines[1].starts_with("  enter open "), "{:?}", lines[1]);
+        assert!(lines[1].ends_with("esc close"), "{:?}", lines[1]);
+        assert!(lines[2].starts_with("  ─"), "{:?}", lines[2]);
+        assert_eq!(lines[3], "");
+        assert_eq!(lines[4], "▎ row 00 00");
+        assert_eq!(lines[5], "  row 01 01");
+        assert_eq!(lines[6], "");
+        assert_eq!(lines[7], "─".repeat(40));
     }
 
     #[test]
-    fn a_search_sheet_puts_the_unified_slash_prompt_under_the_title() {
-        let sheet = Sheet::new("Model").search("gpt").rows(rows(1));
-        let lines = capture(&sheet, 30);
+    fn a_search_sheet_puts_the_toolbar_above_hints_and_divider() {
+        let sheet = Sheet::new("Model")
+            .search("gpt")
+            .footer(vec![
+                FooterItem::key("enter", "select"),
+                FooterItem::key("esc", "close"),
+            ])
+            .rows(rows(1));
+        let lines = capture(&sheet, 40);
         assert_eq!(lines[1], "  / gpt▌");
-        assert!(lines[2].contains("row 00"), "{lines:?}");
+        assert!(
+            lines[2].contains("enter select") && lines[2].contains("esc close"),
+            "{lines:?}"
+        );
+        assert!(lines[3].starts_with("  ─"), "{lines:?}");
+        assert_eq!(lines[4], "");
+        assert!(lines[5].contains("row 00"), "{lines:?}");
+        assert_eq!(lines[6], "");
     }
 
     #[test]
@@ -1684,8 +1753,8 @@ mod tests {
             .status("25 models")
             .rows(rows(25))
             .selected(Some(12));
-        // Top border + MAX_ROWS + bottom border (no dedicated `(13/25)` line).
-        assert_eq!(sheet.height(), 1 + MAX_ROWS as u16 + 1);
+        // Top border + top pad + MAX_ROWS + bottom pad + bottom border (no dedicated `(13/25)` line).
+        assert_eq!(sheet.height(), 1 + 1 + MAX_ROWS as u16 + 1 + 1);
         let mut terminal = Terminal::new(TestBackend::new(40, sheet.height())).unwrap();
         let mut hit = SheetHitArea::default();
         terminal
@@ -1698,7 +1767,7 @@ mod tests {
         assert!(top.contains("13/25 · 25 models"), "{top:?}");
         assert!(hit.scrollbar.is_some());
         let sb_x = 39;
-        let track: String = (1..=MAX_ROWS as u16)
+        let track: String = (hit.list_y..hit.list_y + MAX_ROWS as u16)
             .map(|y| buffer[(sb_x, y)].symbol())
             .collect();
         assert!(track.contains('┃') && track.contains('│'), "{track:?}");
@@ -1727,8 +1796,9 @@ mod tests {
             .selected(Some(20));
         let lines: Vec<String> = sheet.lines(styles, 30, 8).iter().map(text).collect();
         assert_eq!(lines.len(), 8);
+        assert!(lines[1].contains("esc close"), "{:?}", lines[1]);
         assert!(lines.iter().any(|line| line.starts_with("▎ row 20")));
-        assert!(lines[7].starts_with("─ esc close ─"), "{:?}", lines[7]);
+        assert_eq!(lines[7], "─".repeat(30));
     }
 
     #[test]
@@ -1806,20 +1876,23 @@ mod tests {
                 ])
                 .selected(Some(0));
             let mut terminal = Terminal::new(TestBackend::new(60, sheet.height())).unwrap();
+            let mut hit = SheetHitArea::default();
             terminal
-                .draw(|frame| render(frame, frame.area(), styles, &sheet))
+                .draw(|frame| hit = render_hit(frame, frame.area(), styles, &sheet))
                 .unwrap();
             let buf = terminal.backend().buffer();
-            // Sheet surface background painted on unselected rows.
-            assert_eq!(buf[(5, 2)].bg, palette.sheet_bg);
+            let row0 = hit.list_y;
+            let row1 = hit.list_y + 1;
+            // Unselected rows inherit the terminal's native background (`Color::Reset`), matching the transcript.
+            assert_eq!(buf[(5, row1)].bg, ratatui::style::Color::Reset);
             // Selected row gets selection_bg + high-contrast selection_fg + BOLD.
-            let sel_label = &buf[(4, 1)];
+            let sel_label = &buf[(4, row0)];
             assert_eq!(sel_label.bg, palette.selection_bg);
             assert_eq!(sel_label.fg, palette.selection_fg);
             assert!(sel_label.modifier.contains(Modifier::BOLD));
             // Both rows align their status dot at the exact same x column.
-            let dot0 = (0..60).find(|&x| buf[(x, 1)].symbol() == "●");
-            let dot1 = (0..60).find(|&x| buf[(x, 2)].symbol() == "○");
+            let dot0 = (0..60).find(|&x| buf[(x, row0)].symbol() == "●");
+            let dot1 = (0..60).find(|&x| buf[(x, row1)].symbol() == "○");
             assert_eq!(dot0, dot1);
             assert!(dot0.is_some());
         }
@@ -1845,8 +1918,8 @@ mod tests {
             .unwrap();
         assert_eq!(hit.tabs.len(), 3);
         assert!(hit.filter.is_some());
-        // Toolbar sits on row 1; rows begin immediately at row 2.
-        assert_eq!(hit.list_y, 2);
+        // Row 0: title, row 1: toolbar, row 2: section divider, row 3: top breathing pad, row 4: list.
+        assert_eq!(hit.list_y, 4);
         let tab1 = hit.tabs[1].0;
         assert_eq!(hit.tab_at(tab1.x + 1, tab1.y), Some(1));
     }
@@ -1855,7 +1928,7 @@ mod tests {
     fn structured_footer_renders_prompts_without_bolding_first_word_as_key() {
         let palette = Palette::dark();
         let styles = Styles::of(palette);
-        let line = hint_border_items(
+        let line = hint_line_items(
             &[
                 FooterItem::prompt("Remove queued message?", Tone::Failure),
                 FooterItem::key("y", "remove"),
@@ -1866,7 +1939,7 @@ mod tests {
         );
         let rendered = text(&line);
         assert!(rendered.contains("Remove queued message?"), "{rendered:?}");
-        assert!(rendered.ends_with(" n/esc cancel ─"), "{rendered:?}");
+        assert!(rendered.ends_with("n/esc cancel"), "{rendered:?}");
         // Entire prompt span uses failure color (not split on first space).
         assert!(
             line.spans
@@ -1959,5 +2032,43 @@ mod tests {
         for line in &lines {
             assert!(width(&text(line)) <= 20);
         }
+    }
+
+    #[test]
+    fn input_only_and_confirm_sheets_adapt_header_divider_and_breathing_room() {
+        // Input-only sheet (Find / Rename): no dangling divider below hints.
+        let find = Sheet::new("Find")
+            .status("1 of 4")
+            .filter_bar(FilterBar::filter("needle", true))
+            .footer(vec![
+                FooterItem::key("enter", "next"),
+                FooterItem::key("esc", "close"),
+            ]);
+        assert_eq!(find.height(), 4);
+        let find_lines = capture(&find, 44);
+        assert_eq!(find_lines[1], "  / needle▌");
+        assert!(
+            find_lines[2].contains("enter next") && find_lines[2].ends_with("esc close"),
+            "{find_lines:?}"
+        );
+        assert_eq!(find_lines[3], "─".repeat(44));
+
+        // Notes-only sheet (Confirm): header hints + divider + breathing pads around notes.
+        let confirm = Sheet::new("Close Session")
+            .notes(vec![Line::raw("  Close current session?")])
+            .footer(vec![
+                FooterItem::key("y", "confirm"),
+                FooterItem::key("n/esc", "cancel"),
+            ]);
+        assert_eq!(confirm.height(), 7);
+        let confirm_lines = capture(&confirm, 44);
+        assert!(
+            confirm_lines[1].contains("y confirm") && confirm_lines[1].ends_with("n/esc cancel")
+        );
+        assert!(confirm_lines[2].starts_with("  ─"));
+        assert_eq!(confirm_lines[3], "");
+        assert_eq!(confirm_lines[4], "  Close current session?");
+        assert_eq!(confirm_lines[5], "");
+        assert_eq!(confirm_lines[6], "─".repeat(44));
     }
 }

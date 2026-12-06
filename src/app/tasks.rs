@@ -139,7 +139,10 @@ pub async fn catalogs(
     include_models: bool,
 ) -> Result<Ready, String> {
     let (models, providers, networks, host_resources) = if include_models {
-        let models = client.models(options()).await.map_err(|e| e.to_string())?;
+        let models = client
+            .models(options())
+            .await
+            .map_err(|e| crate::fault::call_error_details(&e))?;
         let providers = client.providers(options()).await.ok();
         let networks = client.networks(options()).await.ok();
         let host_resources = client.info(options()).await.ok().map(|info| info.resources);
@@ -147,7 +150,10 @@ pub async fn catalogs(
     } else {
         (None, None, None, None)
     };
-    let agents = client.agents(options()).await.map_err(|e| e.to_string())?;
+    let agents = client
+        .agents(options())
+        .await
+        .map_err(|e| crate::fault::call_error_details(&e))?;
     let selected_agent = selected.or_else(|| agents.first().map(|agent| agent.id.clone()));
     Ok(Ready {
         models,
@@ -172,7 +178,7 @@ pub async fn select_network(client: HostClient, tx: Tx, request: NetworkSelectRe
                 host_resources,
             }))
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(crate::fault::call_error_details(&error)),
     };
     let _ = tx.send(Msg::NetworkSelected(msg)).await;
 }
@@ -213,14 +219,15 @@ pub async fn create_agent(
             options(),
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::fault::call_error_details(&e))?;
     if let CreateStep::Failed { error } = &receipt.result.steps.agent {
-        return Err(error.to_string());
+        return Err(crate::fault::details(error));
     }
     if let CreateStep::Failed { error } = &receipt.result.steps.session {
         return Err(format!(
-            "Agent {} was created, but its default Session failed: {error}",
-            receipt.agent_id.as_ref().map_or("unknown", AgentId::as_str)
+            "Agent {} was created, but its default Session failed:\n{}",
+            receipt.agent_id.as_ref().map_or("unknown", AgentId::as_str),
+            crate::fault::details(error)
         ));
     }
     Ok(SessionRef {
@@ -253,9 +260,9 @@ pub async fn create_session(
             options(),
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::fault::call_error_details(&e))?;
     if let CreateStep::Failed { error } = &receipt.result.steps.session {
-        return Err(error.to_string());
+        return Err(crate::fault::details(error));
     }
     let session_id = receipt
         .session_id
@@ -272,7 +279,7 @@ pub async fn subscribe_session(
 ) -> Result<ClientSubscription, String> {
     native_session_subscription(client, target)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| crate::fault::call_error_details(&error))
 }
 
 pub(super) async fn native_session_subscription(
@@ -307,7 +314,10 @@ pub async fn open(
 ) -> Result<Box<Opened>, String> {
     let session = client.session(target.clone());
     if launch.model.is_some() || launch.reasoning.is_some() {
-        let info = session.info(options()).await.map_err(|e| e.to_string())?;
+        let info = session
+            .info(options())
+            .await
+            .map_err(|e| crate::fault::call_error_details(&e))?;
         update(
             &session,
             info.config_revision,
@@ -341,14 +351,29 @@ pub async fn open(
         .ok_or_else(|| session_error(&target, "Session subscription has no initial state"))?;
     // Subscribe first so the reducer can replay mutations that race these reads.
     let (info, history, inputs, context) = tokio::try_join!(
-        async { session.info(options()).await.map_err(|e| e.to_string()) },
+        async {
+            session
+                .info(options())
+                .await
+                .map_err(|e| crate::fault::call_error_details(&e))
+        },
         async {
             HistoryWindow::tail(&session, PAGE)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::fault::history_error_details(&e))
         },
-        async { session.inputs(options()).await.map_err(|e| e.to_string()) },
-        async { session.context(options()).await.map_err(|e| e.to_string()) },
+        async {
+            session
+                .inputs(options())
+                .await
+                .map_err(|e| crate::fault::call_error_details(&e))
+        },
+        async {
+            session
+                .context(options())
+                .await
+                .map_err(|e| crate::fault::call_error_details(&e))
+        },
     )?;
     Ok(Box::new(Opened {
         info,
@@ -423,9 +448,19 @@ impl App {
                     Ok(value) => value,
                     Err(error) => {
                         let message = if established {
-                            Msg::HostObservationError(error.to_string())
+                            crate::host::diagnostics::observation_error(
+                                "host",
+                                false,
+                                None,
+                                Some(&error),
+                            );
+                            Msg::HostObservationError(crate::fault::call_error_details(&error))
                         } else {
-                            Msg::Failed(error.to_string())
+                            crate::host::diagnostics::fatal_call_error(
+                                "host_observation_start",
+                                &error,
+                            );
+                            Msg::Failed(crate::fault::call_error_details(&error))
                         };
                         let _ = tx.send(message).await;
                         return;
@@ -451,19 +486,38 @@ impl App {
                             }
                         }
                         Ok(Some(ObservationNotification::ResyncRequired(required))) => {
+                            crate::host::diagnostics::observation_error(
+                                "host",
+                                true,
+                                Some(&required.fault),
+                                None,
+                            );
                             let _ = tx
-                                .send(Msg::HostObservationError(required.fault.to_string()))
+                                .send(Msg::HostObservationError(crate::fault::details(
+                                    &required.fault,
+                                )))
                                 .await;
                             break;
                         }
                         Ok(None) => {
+                            crate::host::diagnostics::observation_error("host", false, None, None);
                             let _ = tx
                                 .send(Msg::HostObservationError("Host observation ended".into()))
                                 .await;
                             return;
                         }
                         Err(error) => {
-                            let _ = tx.send(Msg::HostObservationError(error.to_string())).await;
+                            crate::host::diagnostics::observation_error(
+                                "host",
+                                false,
+                                None,
+                                Some(&error),
+                            );
+                            let _ = tx
+                                .send(Msg::HostObservationError(crate::fault::call_error_details(
+                                    &error,
+                                )))
+                                .await;
                             return;
                         }
                     }
@@ -495,12 +549,18 @@ impl App {
                         event: Box::new(push.event),
                     },
                     Ok(Some(ObservationNotification::ResyncRequired(required))) => {
+                        crate::host::diagnostics::observation_error(
+                            "session",
+                            true,
+                            Some(&required.fault),
+                            None,
+                        );
                         let _ = tx
                             .send(Msg::Session(
                                 epoch,
                                 Box::new(SessionOp::ObservationEnded {
                                     generation,
-                                    error: Some(required.fault.to_string()),
+                                    error: Some(crate::fault::details(&required.fault)),
                                     resync: true,
                                 }),
                             ))
@@ -512,11 +572,19 @@ impl App {
                         error: None,
                         resync: false,
                     },
-                    Err(error) => SessionOp::ObservationEnded {
-                        generation,
-                        error: Some(error.to_string()),
-                        resync: false,
-                    },
+                    Err(error) => {
+                        crate::host::diagnostics::observation_error(
+                            "session",
+                            false,
+                            None,
+                            Some(&error),
+                        );
+                        SessionOp::ObservationEnded {
+                            generation,
+                            error: Some(crate::fault::call_error_details(&error)),
+                            resync: false,
+                        }
+                    }
                 };
                 let ended = matches!(op, SessionOp::ObservationEnded { .. });
                 if tx.send(Msg::Session(epoch, Box::new(op))).await.is_err() || ended {
@@ -547,7 +615,12 @@ impl App {
             .client
             .clone();
         self.spawn_for(epoch, async move {
-            SessionOp::State(client.state(options()).await.map_err(|e| e.to_string()))
+            SessionOp::State(
+                client
+                    .state(options())
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e)),
+            )
         });
     }
     pub(super) fn refresh_inputs(&mut self, epoch: u64) {
@@ -559,7 +632,12 @@ impl App {
         session.inputs_loading = true;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Inputs(client.inputs(options()).await.map_err(|e| e.to_string()))
+            SessionOp::Inputs(
+                client
+                    .inputs(options())
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e)),
+            )
         });
     }
     pub fn refresh_context(&mut self) {
@@ -576,7 +654,12 @@ impl App {
         session.context_loading = true;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Context(client.context(options()).await.map_err(|e| e.to_string()))
+            SessionOp::Context(
+                client
+                    .context(options())
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e)),
+            )
         });
     }
     pub(super) fn refresh_session_details_for(&mut self, epoch: u64) {
@@ -586,7 +669,12 @@ impl App {
     pub(super) fn refresh_session_info_for(&mut self, epoch: u64) {
         let client = self.session_mut(epoch).client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Info(client.info(options()).await.map_err(|e| e.to_string()))
+            SessionOp::Info(
+                client
+                    .info(options())
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e)),
+            )
         });
     }
     pub(super) fn refresh_workspace_for(&mut self, epoch: u64) {
@@ -610,7 +698,7 @@ impl App {
                 result: client
                     .workspace_status(options())
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(|e| crate::fault::call_error_details(&e)),
             }
         });
     }
@@ -637,7 +725,7 @@ impl App {
             let result = client
                 .turn_result(turn_id.clone(), options())
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| crate::fault::call_error_details(&e));
             SessionOp::Turn(turn_id, result)
         });
     }
@@ -651,7 +739,7 @@ impl App {
             let result = client
                 .toolcall(tool.clone(), options())
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| crate::fault::call_error_details(&e));
             SessionOp::Tool(tool, result)
         });
     }
@@ -701,7 +789,7 @@ pub(super) async fn output(
             .await
             .map(OutputRead::Tool),
     }
-    .map_err(|error| error.to_string())
+    .map_err(|error| crate::fault::call_error_details(&error))
 }
 
 pub async fn export(client: SessionClient, path: Option<String>) -> Msg {
@@ -721,7 +809,7 @@ pub async fn export(client: SessionClient, path: Option<String>) -> Msg {
         let mut output = std::io::BufWriter::new(output);
         runtime
             .block_on(crate::history::export_markdown(&client, &mut output, 100))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::fault::history_error_details(&e))?;
         output.flush().map_err(|e| e.to_string())
     })
     .await
@@ -748,14 +836,17 @@ pub async fn update(
             options(),
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::fault::call_error_details(&e))?;
     if matches!(receipt.result, MetadataUpdateResult::Committed { .. }) {
         return Ok(());
     }
     loop {
-        let state = client.state(options()).await.map_err(|e| e.to_string())?;
+        let state = client
+            .state(options())
+            .await
+            .map_err(|e| crate::fault::call_error_details(&e))?;
         if let Some(fault) = state.data.metadata_fault {
-            return Err(fault.to_string());
+            return Err(crate::fault::details(&fault));
         }
         if !state.data.metadata_saving {
             return Ok(());
@@ -770,14 +861,14 @@ async fn catch_up_history(
 ) -> Result<HistoryWindow, String> {
     let mut window = HistoryWindow::tail(client, PAGE)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::fault::history_error_details(&e))?;
     let mut records = std::mem::take(&mut window.items);
     while window.lower_bound > previous_upper && window.next_cursor.is_some() {
         records.extend(
             window
                 .older(client, PAGE)
                 .await
-                .map_err(|e| e.to_string())?,
+                .map_err(|e| crate::fault::history_error_details(&e))?,
         );
     }
     records.retain(|record| record.position >= previous_upper);
@@ -816,7 +907,7 @@ async fn wait_agent(client: &HostClient, target: &AgentRef, wait: AgentWait) -> 
             {
                 return Ok(());
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(crate::fault::call_error_details(&error)),
         };
         let pending = match wait {
             AgentWait::Lifecycle => matches!(
@@ -825,20 +916,24 @@ async fn wait_agent(client: &HostClient, target: &AgentRef, wait: AgentWait) -> 
             ),
             AgentWait::Metadata => {
                 if let Some(error) = info.metadata_fault {
-                    return Err(error.to_string());
+                    return Err(crate::fault::details(&error));
                 }
                 info.metadata_saving
             }
             AgentWait::Deletion => {
                 if let Some(deletion) = info.deletion {
                     if let DataDeletion::Failed { error } = deletion.data {
-                        return Err(format!("deletion failed: {error}"));
+                        return Err(format!(
+                            "deletion failed:\n{}",
+                            crate::fault::details(&error)
+                        ));
                     }
                     for session in deletion.sessions {
                         if let DataDeletion::Failed { error } = session.result.data {
                             return Err(format!(
-                                "Session {} deletion failed: {error}",
-                                session.session_id
+                                "Session {} deletion failed:\n{}",
+                                session.session_id,
+                                crate::fault::details(&error)
                             ));
                         }
                     }

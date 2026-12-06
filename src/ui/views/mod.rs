@@ -27,8 +27,10 @@ use super::theme::Styles;
 
 pub use ui_chrome::{key_hints, styled};
 
-/// Right-aligned transient flash or latest notice shown on a full-screen view's
-/// bottom bar, shared by every view so shortcut feedback is never swallowed.
+/// Right-aligned latest notice shown on a full-screen view's bottom bar when
+/// the conversation activity line is hidden. Transient `app.flash` badges
+/// (such as `✓ Copied!`) live uniformly on the global footer right edge via
+/// [`super::chrome::flash_badge`].
 #[derive(Clone, Debug)]
 pub struct ViewFeedback {
     pub text: String,
@@ -36,16 +38,8 @@ pub struct ViewFeedback {
     pub prefix: &'static str,
 }
 
-/// Extracts the highest-priority transient feedback (flash first, else latest
-/// notice) for a full-screen view bottom bar.
+/// Extracts the latest non-flash notice for a full-screen view bottom bar.
 pub fn feedback(app: &App, styles: Styles) -> Option<ViewFeedback> {
-    if let Some((text, _)) = &app.flash {
-        return Some(ViewFeedback {
-            text: text.clone(),
-            style: styles.success().add_modifier(Modifier::BOLD),
-            prefix: "✓ ",
-        });
-    }
     let notice = app.notices.back()?;
     let (style, prefix) = match notice.level {
         NoticeLevel::Error => (styles.failure().add_modifier(Modifier::BOLD), "✗ "),

@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.14.7` · **Updated**: `2026-12-02`
+> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -52,11 +52,13 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
 
 | Document | Purpose |
 |---|---|
+| [docs/rules.md](docs/rules.md) | Authoritative engineering, UI unification, simplification, verification & Git rules |
 | [docs/guide.md](docs/guide.md) | CLI flags, `tui.json` & `host.json` config, shortcuts, commands & macOS terminal setup |
 | [SPEC.md](SPEC.md) | Normative UI/UX visual, layout, color, glyph & interaction specification |
 | [docs/architecture.md](docs/architecture.md) | Module boundaries, state projection, history, recovery & behavior contracts |
-| [docs/development.md](docs/development.md) | Engineering standards, testing, snapshots, Visual QA, CI & paired release workflow |
+| [docs/development.md](docs/development.md) | Verification commands, snapshots, Visual QA, CI & paired release workflow |
 | [docs/requirements.md](docs/requirements.md) | Active TUI feature roadmap & bug tracker |
+| [`../minicore-host/docs/error-codes.md`](../minicore-host/docs/error-codes.md) | Canonical `1xxx–4xxx` Host error code registry, `CallError` & `diagnostic_id` reference |
 | [CHANGELOG.md](CHANGELOG.md) | Versioned release history |
 
 ## Local checks

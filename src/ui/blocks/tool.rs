@@ -1,5 +1,6 @@
 //! Tool-call row and expanded card rendering.
 
+use minicore_host_local_tools::CommandStatus;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -15,11 +16,15 @@ pub(in crate::ui) fn tool(
     width: usize,
     expanded: bool,
 ) -> Vec<Line<'static>> {
+    if call.agent_action() == Some("send") {
+        return if expanded {
+            agent_send_card(call, styles, width)
+        } else {
+            vec![agent_send_header_row(call, styles, width)]
+        };
+    }
     if !expanded {
         return tool_row(call, styles, width);
-    }
-    if call.agent_action() == Some("send") {
-        return agent_send_card(call, styles, width);
     }
     let mut lines = vec![tool_header_row(call, styles, width)];
     let card_width = width.saturating_sub(INSET);
@@ -129,29 +134,50 @@ pub(in crate::ui) fn tool(
     }
 
     let failed = (call.state == ToolState::Failed || call.result_error.is_some()) && !bash;
-    let mut body_rows: Vec<Line<'static>> = body
-        .lines
-        .iter()
-        .map(|line| {
-            let style = if body.patch && is_patch_header(line) {
-                styles.dim()
-            } else if body.patch {
-                styles.patch(line)
-            } else if failed {
-                styles.failure()
-            } else {
-                styles.tool_output()
-            };
-            let text = wrap::truncate(&wrap::sanitize(line), inner);
-            row(padded(vec![Span::styled(text, style)]))
-        })
-        .collect();
+    const ERROR_ROWS: usize = 8;
+    let mut body_rows: Vec<Line<'static>> = if failed && !body.patch {
+        let mut out = Vec::new();
+        let mut clipped = false;
+        for line in &body.lines {
+            for wrapped in wrap::wrapped(&wrap::sanitize(line), inner, styles.failure()) {
+                if out.len() >= ERROR_ROWS {
+                    clipped = true;
+                    break;
+                }
+                out.push(row(padded(wrapped.spans)));
+            }
+            if clipped {
+                break;
+            }
+        }
+        if clipped {
+            out.push(chrome(row(padded(vec![Span::styled(
+                wrap::truncate("… /export for full error", inner),
+                styles.meta(),
+            )]))));
+        }
+        out
+    } else {
+        body.lines
+            .iter()
+            .map(|line| {
+                let style = if body.patch && is_patch_header(line) {
+                    styles.dim()
+                } else if body.patch {
+                    styles.patch(line)
+                } else {
+                    styles.tool_output()
+                };
+                let text = wrap::truncate(&wrap::sanitize(line), inner);
+                row(padded(vec![Span::styled(text, style)]))
+            })
+            .collect()
+    };
     // A file result can fail without saying so in its output; wrap long errors
     // so the failure message stays readable without truncating at one line.
     if let Some(error) = call.result_error.as_deref()
         && !body.lines.iter().any(|line| line.contains(error))
     {
-        const ERROR_ROWS: usize = 8;
         let mut wrapped = wrap::wrapped(&wrap::sanitize(error), inner, styles.failure());
         let clipped = wrapped.len() > ERROR_ROWS;
         wrapped.truncate(ERROR_ROWS);
@@ -213,15 +239,33 @@ pub(in crate::ui) fn tool(
                 styles.meta(),
             ));
         }
-        if let Some(code) = call.exit_code.filter(|code| *code != 0) {
+        let mut push_footer = |label: String, style: Style| {
             if !footer.is_empty() {
                 footer.push(Span::styled(" · ", styles.meta()));
             }
-            footer.push(Span::styled(format!("exit {code}"), styles.failure()));
+            footer.push(Span::styled(label, style));
+        };
+        if call.command_status == Some(CommandStatus::TimedOut) {
+            push_footer("timed out".into(), styles.failure());
+        } else if let Some(sig) = call.signal {
+            push_footer(format!("signal {sig}"), styles.failure());
+        } else if let Some(code) = call.exit_code.filter(|code| *code != 0) {
+            push_footer(format!("exit {code}"), styles.failure());
+        } else if call.command_status == Some(CommandStatus::Failed) {
+            push_footer("failed".into(), styles.failure());
         }
         if !footer.is_empty() {
             lines.push(spacer());
             lines.push(chrome(row(padded(footer))));
+        }
+        for cleanup in call.cleanup_errors.iter().take(3) {
+            for wrapped in wrap::wrapped(
+                &wrap::sanitize(&format!("cleanup: {cleanup}")),
+                inner,
+                styles.failure(),
+            ) {
+                lines.push(row(padded(wrapped.spans)));
+            }
         }
     }
     lines.push(spacer());
@@ -284,10 +328,17 @@ fn tool_row(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'static>>
 
 /// `●` running, `✓` done, `✗` failed, `⊘` denied or cancelled.
 pub(in crate::ui) fn tool_glyph(call: &ToolCall, styles: Styles) -> (&'static str, Style) {
+    let command_failed = call.signal.is_some()
+        || matches!(
+            call.command_status,
+            Some(CommandStatus::TimedOut | CommandStatus::Failed)
+        );
     match call.state {
         ToolState::Pending | ToolState::Running => ("●", styles.accent()),
         ToolState::Succeeded
-            if call.result_error.is_none() && call.exit_code.is_none_or(|code| code == 0) =>
+            if call.result_error.is_none()
+                && !command_failed
+                && call.exit_code.is_none_or(|code| code == 0) =>
         {
             ("✓", styles.success())
         }
@@ -369,15 +420,25 @@ fn meta(call: &ToolCall, styles: Styles) -> Vec<Span<'static>> {
     if let Some(duration) = call.duration.filter(|d| d.as_millis() >= 50) {
         items.push(vec![Span::styled(format_duration(duration), styles.meta())]);
     }
+    let has_specific_command_end = call.command_status == Some(CommandStatus::TimedOut)
+        || call.signal.is_some()
+        || call.exit_code.is_some_and(|code| code != 0);
     match call.state {
         ToolState::Denied => items.push(vec![Span::styled("denied", styles.meta())]),
         ToolState::Cancelled => items.push(vec![Span::styled("cancelled", styles.meta())]),
-        ToolState::Failed if call.exit_code.is_none() => {
+        ToolState::Failed if !has_specific_command_end => {
             items.push(vec![Span::styled("failed", styles.failure())]);
         }
         _ => {}
     }
-    if let Some(code) = call.exit_code.filter(|code| *code != 0) {
+    if call.command_status == Some(CommandStatus::TimedOut) {
+        items.push(vec![Span::styled("timed out", styles.failure())]);
+    } else if let Some(sig) = call.signal {
+        items.push(vec![Span::styled(
+            format!("signal {sig}"),
+            styles.failure(),
+        )]);
+    } else if let Some(code) = call.exit_code.filter(|code| *code != 0) {
         items.push(vec![Span::styled(format!("exit {code}"), styles.failure())]);
     }
     // A change that did not apply is not counted as one.
@@ -405,7 +466,7 @@ fn meta(call: &ToolCall, styles: Styles) -> Vec<Span<'static>> {
 }
 
 /// One row of `text`: control characters gone and whitespace runs collapsed.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     wrap::sanitize(text)
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -475,28 +536,9 @@ fn is_noise(line: &str) -> bool {
     matches!(line.trim_end(), "*** Begin Patch" | "*** End Patch" | "@@")
 }
 
-/// Structured expanded card for `agent send`: displays recipient, delivery
-/// mode, timestamp, delivery status and full wrapped message text instead of
-/// raw JSON arguments.
-fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'static>> {
-    let mut lines = vec![tool_header_row(call, styles, width)];
-    let card_width = width.saturating_sub(INSET);
-    if card_width < MIN_WIDTH {
-        return lines;
-    }
-    let (rail, surface) = match (call.state, call.result_error.is_some()) {
-        (_, true) | (ToolState::Failed, false) => {
-            (styles.card_failure_rail(), styles.card_failure())
-        }
-        (ToolState::Succeeded, false) => (styles.card_success_rail(), styles.card_success()),
-        _ => (styles.card_rail(), styles.card()),
-    };
-    let row =
-        |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
-    let spacer = || chrome(row(Vec::new()));
-    let inner = text_width(card_width);
-    lines.push(spacer());
-
+/// Extracts recipient label, optional short child ID, delivery mode, and
+/// message body from an `agent send` call.
+fn agent_send_parts(call: &ToolCall) -> (String, Option<String>, &'static str, Option<&str>) {
     let args = call.arguments.as_ref();
     let target = args
         .and_then(|v| v.get("target"))
@@ -524,10 +566,6 @@ fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'s
                 .and_then(serde_json::Value::as_str)
                 .map(|id| crate::app::overlay::short_session_id(id).to_owned())
         });
-    let to_text = match child_id {
-        Some(short) if !target.contains(&short) => format!("{target} (#{short})"),
-        _ => target,
-    };
     let mode = match args
         .and_then(|v| v.get("mode"))
         .and_then(serde_json::Value::as_str)
@@ -535,16 +573,92 @@ fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'s
         Some("follow_up") => "follow-up",
         _ => "steer",
     };
+    let text = args
+        .and_then(|v| v.get("text"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty());
+    (target, child_id, mode, text)
+}
+
+/// Compact 1-row outgoing communication line (`✓ → To worker [steer] · preview`)
+/// using cool `hunk` color so outgoing sends read distinctly from incoming `← From`.
+fn agent_send_header_row(call: &ToolCall, styles: Styles, width: usize) -> Line<'static> {
+    let (glyph, glyph_style) = tool_glyph(call, styles);
+    let (target, _, mode, text) = agent_send_parts(call);
+    let mode_style = if mode == "steer" {
+        styles.warning()
+    } else {
+        styles.meta()
+    };
+    let preview = text
+        .and_then(|body| body.lines().map(str::trim).find(|line| !line.is_empty()))
+        .map(one_line)
+        .unwrap_or_default();
+    let mut left = vec![
+        chrome_span(Span::styled(format!("{glyph} "), glyph_style)),
+        Span::styled(
+            format!("→ To {}", wrap::sanitize(&target)),
+            styles.hunk().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(format!("[{mode}]"), mode_style),
+    ];
+    if !preview.is_empty() {
+        left.push(Span::styled(" · ", styles.meta()));
+        left.push(Span::styled(preview, styles.tool_output()));
+    }
+    let mut right = meta(call, styles);
+    if call.is_running() && !right.iter().any(|s| s.content == "sending") {
+        if !right.is_empty() {
+            right.push(Span::styled(" · ", styles.meta()));
+        }
+        right.push(Span::styled("sending", styles.meta()));
+    }
+    if right.is_empty() && glyph == "✗" {
+        right.push(Span::styled("failed", styles.failure()));
+    }
+    Line::from(row_spans(left, right, width))
+}
+
+/// Structured expanded card for `agent send`: displays recipient, delivery
+/// mode, timestamp, delivery status and full wrapped message text instead of
+/// raw JSON arguments.
+fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![agent_send_header_row(call, styles, width)];
+    let card_width = width.saturating_sub(INSET);
+    if card_width < MIN_WIDTH {
+        return lines;
+    }
+    let (rail, surface) = match (call.state, call.result_error.is_some()) {
+        (_, true) | (ToolState::Failed, false) => {
+            (styles.card_failure_rail(), styles.card_failure())
+        }
+        (ToolState::Succeeded, false) => (styles.card_success_rail(), styles.card_success()),
+        _ => (styles.card_rail(), styles.card()),
+    };
+    let row =
+        |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
+    let spacer = || chrome(row(Vec::new()));
+    let inner = text_width(card_width);
+    lines.push(spacer());
+
+    let (target, child_id, mode, text) = agent_send_parts(call);
+    let to_text = match child_id {
+        Some(short) if !target.contains(&short) => format!("{target} (#{short})"),
+        _ => target,
+    };
     let mode_style = if mode == "steer" {
         styles.warning()
     } else {
         styles.meta()
     };
     let mut header_spans = vec![
-        Span::styled("To ", styles.meta()),
         Span::styled(
-            wrap::truncate(&wrap::sanitize(&to_text), inner.saturating_sub(24)),
-            styles.text(),
+            format!(
+                "→ To {}",
+                wrap::truncate(&wrap::sanitize(&to_text), inner.saturating_sub(28))
+            ),
+            styles.hunk().add_modifier(Modifier::BOLD),
         ),
         Span::styled(" · ", styles.meta()),
         Span::styled(mode, mode_style),
@@ -569,21 +683,32 @@ fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'s
     }
     lines.push(row(padded(header_spans)));
 
-    if let Some(error) = call.result_error.as_deref() {
+    let fallback_error;
+    let error_text = match call.result_error.as_deref() {
+        Some(error) => Some(error),
+        None if call.state == ToolState::Failed && !call.output.is_empty() => {
+            fallback_error = call.output.join("\n");
+            let trimmed = fallback_error.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        None => None,
+    };
+    if let Some(error) = error_text {
         lines.push(spacer());
-        for line in wrap::wrapped(&wrap::sanitize(error), inner, styles.failure())
-            .into_iter()
-            .take(8)
-        {
+        let wrapped = wrap::wrapped(&wrap::sanitize(error), inner, styles.failure());
+        let clipped = wrapped.len().saturating_sub(8);
+        for line in wrapped.into_iter().take(8) {
             lines.push(row(padded(line.spans)));
+        }
+        if clipped > 0 {
+            lines.push(chrome(row(padded(vec![Span::styled(
+                format!("… {clipped} more lines · /export for full error"),
+                styles.meta(),
+            )]))));
         }
     }
 
-    if let Some(text) = args
-        .and_then(|v| v.get("text"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(text) = text {
         lines.push(spacer());
         let wrapped = wrap::wrapped(&wrap::sanitize(text), inner, styles.tool_output());
         let clipped = wrapped.len().saturating_sub(EXPANDED_ROWS);

@@ -634,6 +634,8 @@ fn a_turn_end_line_is_quiet_and_names_the_change_size() {
         turn_id: turn_id(),
         outcome: TurnOutcome::Completed,
         reason: None,
+        fault_code: None,
+        persistence_fault: None,
         duration: Some(Duration::from_secs(187)),
         requests: 12,
         tool_rounds: 11,
@@ -658,6 +660,8 @@ fn ended(outcome: TurnOutcome, files: usize) -> Block {
         turn_id: turn_id(),
         outcome,
         reason: None,
+        fault_code: None,
+        persistence_fault: None,
         duration: Some(Duration::from_secs(31)),
         requests: 3,
         tool_rounds: 6,
@@ -1149,4 +1153,68 @@ fn compaction_metrics_fit_on_one_line_at_45_columns() {
         );
         assert!(!row.contains("ctrl+o"), "{row}");
     }
+}
+
+#[test]
+fn failed_tool_cards_wrap_errors_and_flag_signal_or_timeout_bash_runs() {
+    use minicore_host_local_tools::CommandStatus;
+
+    let mut killed = ToolCall::new(
+        minicore_host_protocol::ToolCallRef {
+            turn_id: turn_id(),
+            tool_call_id: "call_killed".to_owned().into(),
+        },
+        "bash",
+    );
+    killed.state = ToolState::Succeeded;
+    killed.command_status = Some(CommandStatus::Exited);
+    killed.signal = Some(9);
+    let killed_rows = text(&render(
+        &Block::Tool(Box::new(killed)),
+        styles(),
+        80,
+        fold(),
+    ));
+    assert!(killed_rows[0].contains("✗"), "{killed_rows:?}");
+    assert!(killed_rows[0].contains("signal 9"), "{killed_rows:?}");
+
+    let mut timed = ToolCall::new(
+        minicore_host_protocol::ToolCallRef {
+            turn_id: turn_id(),
+            tool_call_id: "call_timed".to_owned().into(),
+        },
+        "bash",
+    );
+    timed.state = ToolState::Failed;
+    timed.command_status = Some(CommandStatus::TimedOut);
+    let timed_rows = text(&render(&Block::Tool(Box::new(timed)), styles(), 80, fold()));
+    assert!(timed_rows[0].contains("✗"), "{timed_rows:?}");
+    assert!(timed_rows[0].contains("timed out"), "{timed_rows:?}");
+
+    let mut long_err = ToolCall::new(
+        minicore_host_protocol::ToolCallRef {
+            turn_id: turn_id(),
+            tool_call_id: "call_err".to_owned().into(),
+        },
+        "edit",
+    );
+    long_err.state = ToolState::Failed;
+    let tail_token = "END_OF_LONG_TOOL_ERROR_MARKER";
+    long_err.result_error = Some(format!(
+        "Target text did not match the file after checking the requested range; {tail_token}"
+    ));
+    long_err.output = vec![format!(
+        "Target text did not match the file after checking the requested range; {tail_token} (not_found)"
+    )];
+    let expanded = text(&render(
+        &Block::Tool(Box::new(long_err)),
+        styles(),
+        52,
+        Fold {
+            expanded: true,
+            ..fold()
+        },
+    ));
+    let joined = expanded.join("\n");
+    assert!(joined.contains(tail_token), "{joined}");
 }

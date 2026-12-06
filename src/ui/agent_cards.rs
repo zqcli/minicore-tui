@@ -137,7 +137,17 @@ fn dispatch_card_rows(
             }
         }
     }
-    if let Some(error) = &call.result_error {
+    let fallback_error;
+    let error_text = match call.result_error.as_deref() {
+        Some(error) => Some(error),
+        None if call.state == ToolState::Failed && !call.output.is_empty() => {
+            fallback_error = call.output.join("\n");
+            let trimmed = fallback_error.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        None => None,
+    };
+    if let Some(error) = error_text {
         lines.push(blank());
         for line in wrap::wrapped(&wrap::sanitize(error), inner, styles.failure()) {
             lines.push(row(line.spans));
@@ -544,8 +554,8 @@ pub(crate) fn status_with_state(
         return "preparing".into();
     }
     if let Some((_, turn)) = &card.turn {
-        if turn.model_retry.is_some() {
-            return "model retry".into();
+        if let Some(retry) = &turn.model_retry {
+            return crate::fault::retry_label(retry);
         }
         if turn.state == TurnState::Cancelling {
             return "cancelling".into();

@@ -203,12 +203,16 @@ impl App {
                     );
                 }
                 if let Some(error) = receipt.result.start_error {
+                    let summary = crate::fault::summary(&error);
+                    let detail =
+                        super::tasks::session_error(&target.session, crate::fault::details(&error));
                     self.with_notice_for(&target.session, |app| {
                         app.notice(
                             NoticeLevel::Error,
-                            format!("Input tui-{id} was accepted; {}", error.message()),
+                            format!("Input tui-{id} was accepted; {summary}"),
                         )
                     });
+                    self.set_last_error(detail);
                 }
                 if self
                     .resident
@@ -240,15 +244,20 @@ impl App {
                     let input = self.local_inputs.remove(index).unwrap();
                     self.composer.restore_submission(input.entry);
                 }
+                let summary = crate::fault::summary(&error);
+                let detail =
+                    super::tasks::session_error(&target.session, crate::fault::details(&error));
                 self.with_notice_for(&target.session, |app| {
-                    app.notice(NoticeLevel::Error, error.message())
+                    app.notice(NoticeLevel::Error, summary)
                 });
+                self.set_last_error(detail);
             }
             Err(error) => {
                 let input = &mut self.local_inputs[index];
                 input.status = Status::Unconfirmed;
                 input.entry.discard_rollback();
-                self.with_notice_for(&target.session, |app| app.notice(NoticeLevel::Error,format!("Input tui-{id} for {} is unconfirmed and may already be accepted; F8 to review: {}",target.session.session_id,error)));
+                let formatted = crate::fault::call_error(&error);
+                self.with_notice_for(&target.session, |app| app.notice(NoticeLevel::Error,format!("Input tui-{id} for {} is unconfirmed and may already be accepted; F8 to review: {}",target.session.session_id,formatted)));
             }
         }
     }

@@ -9,9 +9,22 @@ use minicore_host_core::{
 use minicore_host_protocol::{
     MessageMode, MessageSource, ModelOutputIdentity, ToolCallId, ToolCallRef, TurnId,
 };
-use minicore_host_runtime::model::{AssistantPart, Usage};
+use minicore_host_runtime::model::{AssistantPart, ModelTiming, Usage, WebSearchAction};
 
-use super::{Block, HistorySource, RequestKey, ToolCall, ToolKey, Transcript, UserKind};
+use super::{
+    Block, HistorySource, RequestKey, ToolCall, ToolKey, Transcript, UserKind, WebSearchKey,
+    WebSearchStep,
+};
+
+/// Authoritative usage and timing of the latest complete assistant response
+/// observed in this transcript, used for footer decode speed parity with `/usage`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LatestResponseMetrics {
+    pub position: u64,
+    pub model: Option<String>,
+    pub usage: Usage,
+    pub timing: Option<ModelTiming>,
+}
 
 /// Provider-reported counts. Missing fields are not zero, even within a
 /// Session that switches providers.
@@ -110,12 +123,42 @@ impl Transcript {
         self.tokens
     }
 
+    /// Latest complete assistant response not superseded by a later compaction marker.
+    pub fn latest_response(&self) -> Option<&LatestResponseMetrics> {
+        self.latest_response.as_ref().filter(|latest| {
+            self.latest_compaction_position
+                .is_none_or(|c| latest.position > c)
+        })
+    }
+
     /// Keep observed preview counters without double-counting history replay.
     /// Full scoped totals and Context come from dedicated Host queries.
     pub(crate) fn record_usage(&mut self, position: u64, usage: Usage) {
         if self.usage_positions.insert(position) {
             self.tokens.add(usage);
         }
+    }
+
+    pub(crate) fn record_response_metrics(&mut self, position: u64, response: &ModelResponseData) {
+        if self
+            .latest_response
+            .as_ref()
+            .is_none_or(|prev| position >= prev.position)
+        {
+            self.latest_response = Some(LatestResponseMetrics {
+                position,
+                model: response.model.as_ref().map(|m| m.as_str().to_owned()),
+                usage: response.usage,
+                timing: response.timing,
+            });
+        }
+    }
+
+    pub(crate) fn record_compaction_position(&mut self, position: u64) {
+        self.latest_compaction_position = Some(
+            self.latest_compaction_position
+                .map_or(position, |prev| prev.max(position)),
+        );
     }
 
     fn install_records(
@@ -210,6 +253,7 @@ struct HistoryIndex {
     positions: HashMap<u64, Vec<usize>>,
     last_position: u64,
     responses: HashMap<RequestKey, usize>,
+    web_searches: HashMap<WebSearchKey, usize>,
     tools: HashMap<ToolKey, usize>,
     seed_tools: HashMap<ToolCallId, usize>,
     turns: HashMap<TurnId, usize>,
@@ -233,6 +277,9 @@ impl HistoryIndex {
             match block {
                 Block::Assistant { key, .. } => {
                     index.responses.insert(key.clone(), at);
+                }
+                Block::WebSearch(step) => {
+                    index.web_searches.insert(step.key.clone(), at);
                 }
                 Block::Tool(call) => index.tool(call.key.clone(), at),
                 Block::TurnEnd { turn_id, .. } => {
@@ -464,6 +511,9 @@ fn append_record(
             covered_items,
             context_tokens,
         } => {
+            if !preview {
+                transcript.record_compaction_position(record.position);
+            }
             let at = transcript.push(Block::Compaction {
                 turn_id: record.turn_id.clone(),
                 source_position: *source_position,
@@ -482,6 +532,8 @@ fn append_record(
                 turn_id: turn_id.clone(),
                 outcome: terminal.outcome,
                 reason: terminal.reason.clone(),
+                fault_code: None,
+                persistence_fault: None,
                 duration: index
                     .started
                     .get(turn_id)
@@ -497,12 +549,16 @@ fn append_record(
                     let mut block = block;
                     if let (
                         Block::TurnEnd {
+                            fault_code,
+                            persistence_fault,
                             duration,
                             changes,
                             saving,
                             ..
                         },
                         Block::TurnEnd {
+                            fault_code: old_fault_code,
+                            persistence_fault: old_persistence_fault,
                             duration: old_duration,
                             changes: old_changes,
                             saving: old_saving,
@@ -510,6 +566,8 @@ fn append_record(
                         },
                     ) = (&mut block, &transcript.blocks[at])
                     {
+                        *fault_code = *old_fault_code;
+                        *persistence_fault = old_persistence_fault.clone();
                         *duration = old_duration.or(*duration);
                         *changes = old_changes.or(*changes);
                         *saving = *old_saving;
@@ -539,6 +597,7 @@ fn append_response(
     if let HistoryItemData::Assistant { response } = &record.item {
         if !preview {
             transcript.record_usage(record.position, response.usage);
+            transcript.record_response_metrics(record.position, response);
         } else if transcript
             .last_preview_usage
             .is_none_or(|position| record.position > position)
@@ -569,9 +628,41 @@ fn append_response(
                         reasoning.push_str(chunk);
                     }
                 }
-                AssistantPart::ToolCall(_) => {}
+                AssistantPart::ToolCall(_) | AssistantPart::WebSearch(_) => {}
             }
         }
+    }
+    let search_count = content
+        .iter()
+        .filter(|part| matches!(part, AssistantPart::WebSearch(_)))
+        .count();
+    let mut search_ord = 0usize;
+    for part in content {
+        let AssistantPart::WebSearch(call) = part else {
+            continue;
+        };
+        let search_key = WebSearchKey {
+            request: key.clone(),
+            id: call.id().to_owned(),
+        };
+        let ws_at =
+            match index.web_searches.get(&search_key).copied() {
+                Some(at) => {
+                    if let Block::WebSearch(step) = &mut transcript.blocks[at] {
+                        step.reconcile_history(call, record.recorded_at);
+                    }
+                    at
+                }
+                None => {
+                    let at = transcript.push(Block::WebSearch(Box::new(
+                        WebSearchStep::from_history(search_key.clone(), call, record.recorded_at),
+                    )));
+                    index.web_searches.insert(search_key, at);
+                    at
+                }
+            };
+        index.source(transcript, ws_at, source(record, search_ord));
+        search_ord += 1;
     }
     let at = match index.responses.get(&key).copied() {
         Some(at) => {
@@ -603,7 +694,7 @@ fn append_response(
             at
         }
     };
-    index.source(transcript, at, source(record, 0));
+    index.source(transcript, at, source(record, search_count));
     if partial {
         return;
     }
@@ -640,7 +731,11 @@ fn append_response(
                 card.set_arguments(call.arguments());
             }
         }
-        index.source(transcript, at, source(record, part_index + 1));
+        index.source(
+            transcript,
+            at,
+            source(record, search_count + 1 + part_index),
+        );
         backfill_tool_duration(transcript, at);
     }
 }
@@ -819,6 +914,57 @@ fn write_parts(writer: &mut impl Write, parts: &[AssistantPart], partial: bool) 
                     &serde_json::to_string_pretty(call.arguments()).expect("JSON serializes"),
                     "json",
                 )?;
+            }
+            AssistantPart::WebSearch(call) => {
+                writeln!(
+                    writer,
+                    "**Web search** (`{}`, {})\n",
+                    call.id(),
+                    call.phase().as_str()
+                )?;
+                match call.action() {
+                    Some(WebSearchAction::Search {
+                        query,
+                        queries,
+                        sources,
+                    }) => {
+                        let mut seen = Vec::new();
+                        for q in queries {
+                            let q = q.trim();
+                            if !q.is_empty() && !seen.contains(&q) {
+                                seen.push(q);
+                            }
+                        }
+                        if let Some(q) = query.as_deref().map(str::trim)
+                            && !q.is_empty()
+                            && !seen.contains(&q)
+                        {
+                            seen.push(q);
+                        }
+                        if !seen.is_empty() {
+                            writeln!(writer, "Queries:")?;
+                            for q in seen {
+                                writeln!(writer, "- {q}")?;
+                            }
+                            writeln!(writer)?;
+                        }
+                        if !sources.is_empty() {
+                            writeln!(writer, "Sources:")?;
+                            for src in sources {
+                                writeln!(writer, "- {}", src.url())?;
+                            }
+                            writeln!(writer)?;
+                        }
+                    }
+                    Some(WebSearchAction::OpenPage { url: Some(url) }) => {
+                        writeln!(writer, "- Open page: {url}\n")?;
+                    }
+                    Some(WebSearchAction::OpenPage { url: None }) | None => {}
+                    Some(WebSearchAction::FindInPage { pattern, url }) => match url {
+                        Some(url) => writeln!(writer, "- Find `{pattern}` in {url}\n")?,
+                        None => writeln!(writer, "- Find `{pattern}`\n")?,
+                    },
+                }
             }
         }
     }
@@ -1475,5 +1621,124 @@ mod tests {
         let card = call.agent_card.as_deref().unwrap();
         assert_eq!(card.task, "Check Tokyo weather");
         assert_eq!(card.agent_name.as_deref(), Some("tokyo-agent"));
+    }
+
+    #[test]
+    fn web_search_history_and_export_order_before_final_reply_and_keep_expanded_state() {
+        use minicore_host_runtime::model::{WebSearchAction, WebSearchPhase, WebSearchSource};
+
+        let turn: TurnId = "00000000000000000001".parse().unwrap();
+        let req = RequestKey::response(turn.clone(), 0);
+        let ws_key = WebSearchKey {
+            request: req.clone(),
+            id: "ws_live".into(),
+        };
+        let mut transcript = Transcript::default();
+        transcript.push(Block::User {
+            text: "latest ratatui docs".into(),
+            kind: UserKind::Prompt,
+            at: None,
+            expanded: None,
+        });
+        assert!(transcript.upsert_web_search(
+            ws_key.clone(),
+            WebSearchPhase::Searching,
+            None,
+            serde_json::from_value(json!("2026-11-13T10:00:01Z")).unwrap(),
+        ));
+        // User expanded the search card while live.
+        let ws_idx = transcript
+            .blocks()
+            .iter()
+            .position(|b| matches!(b, Block::WebSearch(_)))
+            .unwrap();
+        if let Some(Block::WebSearch(step)) = transcript.block_mut(ws_idx) {
+            step.expanded = Some(true);
+        }
+
+        let assistant_record = record(
+            1,
+            json!({
+                "kind": "assistant",
+                "response": {
+                    "content": [
+                        {
+                            "type": "web_search",
+                            "data": {
+                                "id": "ws_live",
+                                "phase": "completed",
+                                "action": {
+                                    "type": "search",
+                                    "queries": ["ratatui layout", "ratatui widget"],
+                                    "sources": [
+                                        {"type": "url", "url": "https://ratatui.rs/concepts/layout/"},
+                                        {"type": "url", "url": "https://docs.rs/ratatui"}
+                                    ]
+                                }
+                            }
+                        },
+                        {"type": "text", "data": "Ratatui uses Constraint-based Layout."}
+                    ],
+                    "finish_reason": "stop",
+                    "usage": {}
+                }
+            }),
+        );
+        let turn_end = record(
+            2,
+            json!({
+                "kind": "turn_finished",
+                "finished_at": "2026-11-13T10:00:05Z",
+                "requests": 1,
+                "tool_rounds": 0,
+                "model_attempts": [1],
+                "outcome": "completed",
+                "reason": null
+            }),
+        );
+        transcript.install_history_records(&[assistant_record.clone(), turn_end]);
+
+        // Reconciled in place before Assistant, keeping user expand state, and
+        // leaving the final assistant answer outside Worked!
+        let ws_pos = transcript
+            .blocks()
+            .iter()
+            .position(|b| matches!(b, Block::WebSearch(_)))
+            .unwrap();
+        let reply_pos = transcript
+            .blocks()
+            .iter()
+            .position(|b| matches!(b, Block::Assistant { .. }))
+            .unwrap();
+        assert!(ws_pos < reply_pos);
+        let Block::WebSearch(step) = &transcript.blocks()[ws_pos] else {
+            unreachable!()
+        };
+        assert_eq!(step.expanded, Some(true));
+        assert_eq!(step.phase, WebSearchPhase::Completed);
+        assert_eq!(
+            step.action,
+            Some(WebSearchAction::Search {
+                query: None,
+                queries: vec!["ratatui layout".into(), "ratatui widget".into()],
+                sources: vec![
+                    WebSearchSource::Url {
+                        url: "https://ratatui.rs/concepts/layout/".into(),
+                    },
+                    WebSearchSource::Url {
+                        url: "https://docs.rs/ratatui".into(),
+                    },
+                ],
+            })
+        );
+        assert_eq!(
+            transcript.grouping(reply_pos),
+            &crate::transcript::Grouping::None
+        );
+
+        let md = to_markdown(&[assistant_record]);
+        assert!(md.contains("**Web search** (`ws_live`, completed)"));
+        assert!(md.contains("- ratatui layout"));
+        assert!(md.contains("- https://ratatui.rs/concepts/layout/"));
     }
 }

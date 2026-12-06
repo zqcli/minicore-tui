@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::composer::Editor;
@@ -14,8 +14,7 @@ use crate::app::{App, Notice, NoticeLevel, Session};
 use crate::wrap;
 use minicore_host_core::InteractionRequestData;
 use minicore_host_protocol::{
-    CompactionState, InputQueue, MessageSource, ModelRetryPhase, QueuedInputRecord, TurnPhase,
-    TurnState,
+    CompactionState, InputQueue, MessageSource, QueuedInputRecord, TurnPhase, TurnState,
 };
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 
@@ -130,6 +129,19 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
         if let Some(error) = &session.observation_error {
             above.push(padded(error, width, styles.failure()));
         }
+    }
+    if !matches!(app.overlay, crate::app::Overlay::Delegations { .. })
+        && working_line(app, styles).is_some()
+        && let Some(err_notice) = app
+            .notices
+            .back()
+            .filter(|notice| notice.level == NoticeLevel::Error)
+    {
+        above.push(Line::from(notice_spans_fit(
+            err_notice,
+            styles,
+            usize::from(width),
+        )));
     }
     // The activity row appears only with something to say, so an idle screen
     // has one blank row above the editor like every other gap. The editor is
@@ -457,49 +469,41 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
 /// Columns the activity text keeps before key hints are dropped.
 const LEFT_ROOM: usize = 28;
 
-/// The one row above the editor: what is running, else a fresh flash or the
-/// latest notice, with [`right_keys`] at the right edge. Returns the rendered
-/// line plus the column span of the clickable Agent inbox badge if visible.
+/// The one row above the editor: what is running, else the latest notice, with
+/// [`right_keys`] at the right edge. Transient flashes (`app.flash`) are
+/// rendered uniformly on the global footer right edge via [`super::chrome::flash_badge`].
+/// Returns the rendered line plus the column span of the clickable Agent inbox
+/// badge if visible.
 fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usize, usize)>) {
-    let flash_text = app.flash.as_ref().map(|(text, _)| text.as_str());
-    let flash_left = flash_text.map(|text| {
-        vec![
-            Span::raw("  "),
-            Span::styled(
-                format!("✓ {text}"),
-                styles.success().add_modifier(Modifier::BOLD),
-            ),
-        ]
-    });
-    let mut right_flash: Option<Vec<Span<'static>>> = None;
+    let mut left_error_notice: Option<&Notice> = None;
     let left = if matches!(app.overlay, crate::app::Overlay::Delegations { .. }) {
         let error_notice = app
             .notices
             .back()
-            .filter(|notice| notice.level == NoticeLevel::Error)
-            .map(|notice| notice_spans(notice, styles));
-        error_notice
-            .or_else(|| inspector_activity_left(app, styles))
-            .or(flash_left)
-            .or_else(|| {
+            .filter(|notice| notice.level == NoticeLevel::Error);
+        if let Some(notice) = error_notice {
+            left_error_notice = Some(notice);
+            Some(notice_spans(notice, styles))
+        } else {
+            inspector_activity_left(app, styles).or_else(|| {
                 app.notices
                     .back()
                     .map(|notice| notice_spans(notice, styles))
             })
-    } else if let Some(working) = working_line(app, styles) {
-        if let Some(text) = flash_text {
-            right_flash = Some(vec![Span::styled(
-                format!("✓ {text}"),
-                styles.success().add_modifier(Modifier::BOLD),
-            )]);
         }
+    } else if let Some(working) = working_line(app, styles) {
         Some(working)
+    } else if let Some(notice) = app
+        .notices
+        .back()
+        .filter(|notice| notice.level == NoticeLevel::Error)
+    {
+        left_error_notice = Some(notice);
+        Some(notice_spans(notice, styles))
     } else {
-        flash_left.or_else(|| {
-            app.notices
-                .back()
-                .map(|notice| notice_spans(notice, styles))
-        })
+        app.notices
+            .back()
+            .map(|notice| notice_spans(notice, styles))
     }
     .unwrap_or_default();
     let width = usize::from(width);
@@ -507,9 +511,6 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
     // the earliest (the mode hint) before the counts.
     let wanted = spans_width(&left).min(LEFT_ROOM);
     let mut keys = right_keys(app, styles);
-    if let Some(badge) = right_flash {
-        keys.push((RightKeyKind::Plain, badge));
-    }
     let keys_width = |keys: &[(RightKeyKind, Vec<Span<'static>>)]| {
         keys.iter()
             .map(|(_, group)| spans_width(group) + 2)
@@ -534,10 +535,11 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
         right.extend(group);
     }
     let right_width = spans_width(&right);
-    let left = fit(
-        left,
-        width.saturating_sub(if right_width > 0 { right_width + 2 } else { 0 }),
-    );
+    let left_room = width.saturating_sub(if right_width > 0 { right_width + 2 } else { 0 });
+    let left = match left_error_notice {
+        Some(notice) => notice_spans_fit(notice, styles, left_room),
+        None => fit(left, left_room),
+    };
     let used = spans_width(&left);
     let mut spans = left;
     let mut badge_cols = None;
@@ -568,6 +570,8 @@ fn inspector_activity_left(app: &App, styles: Styles) -> Option<Vec<Span<'static
         if let Some(live) = &child.live {
             if let Some(tool) = &live.running_tool {
                 text.push_str(&format!(" · running {tool}"));
+            } else if let Some(search) = &live.running_search {
+                text.push_str(&format!(" · {search}"));
             } else if let Some(phase) = live.state.phase {
                 let label = match phase {
                     TurnPhase::Model => "Model request",
@@ -670,7 +674,9 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
         match live.running_tool.as_ref().filter(|_| !quiet) {
             Some(tool) => extras.push(format!("running {tool}")),
             None if !quiet => {
-                if let Some(phase) = live.state.phase {
+                if let Some(search) = &live.running_search {
+                    extras.push(search.clone());
+                } else if let Some(phase) = live.state.phase {
                     extras.push(
                         match phase {
                             TurnPhase::Model => "Model request",
@@ -685,15 +691,7 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
             None => {}
         }
         if let Some(retry) = &live.state.model_retry {
-            extras.push(format!(
-                "retry {}/{} {}",
-                retry.attempt,
-                retry.max_attempts,
-                match retry.phase {
-                    ModelRetryPhase::Waiting { .. } => "waiting",
-                    ModelRetryPhase::Requesting => "requesting",
-                }
-            ));
+            extras.push(crate::fault::retry_label(retry));
         }
         if live.state.requests > 1 {
             extras.push(format!("request {}", live.state.requests));
@@ -730,12 +728,45 @@ fn notice_spans(notice: &Notice, styles: Styles) -> Vec<Span<'static>> {
         NoticeLevel::Usage => styles.warning(),
         NoticeLevel::Info => styles.dim(),
     };
-    let text = wrap::sanitize(&notice.text.replace('\n', " ")).into_owned();
+    let raw = if notice.level == NoticeLevel::Error {
+        crate::fault::strip_target_header(&notice.text)
+    } else {
+        notice.text.as_str()
+    };
+    let text = wrap::sanitize(&raw.replace('\n', " ")).into_owned();
     let mut spans = vec![Span::raw("  "), Span::styled(text, style)];
     if notice.level == NoticeLevel::Error {
         spans.push(Span::styled(" · /error", styles.faint()));
     }
     spans
+}
+
+/// Fits a notice into `room` cells while reserving the trailing `" · /error"`
+/// hint so long error messages truncate their body rather than hiding `/error`.
+fn notice_spans_fit(notice: &Notice, styles: Styles, room: usize) -> Vec<Span<'static>> {
+    if notice.level != NoticeLevel::Error {
+        return fit(notice_spans(notice, styles), room);
+    }
+    let suffix = " · /error";
+    let prefix = "  ";
+    let raw = crate::fault::strip_target_header(&notice.text);
+    let text = wrap::sanitize(&raw.replace('\n', " ")).into_owned();
+    let prefix_w = wrap::width(prefix);
+    let suffix_w = wrap::width(suffix);
+    if room <= prefix_w + suffix_w + 4 {
+        return fit(notice_spans(notice, styles), room);
+    }
+    let body_room = room - prefix_w - suffix_w;
+    let body = if wrap::width(&text) > body_room {
+        wrap::truncate(&text, body_room)
+    } else {
+        text
+    };
+    vec![
+        Span::raw(prefix),
+        Span::styled(body, styles.failure()),
+        Span::styled(suffix, styles.faint()),
+    ]
 }
 
 /// Left-to-right footer: `◆ dir@branch · model/reasoning · web · auto/ask ·
@@ -858,9 +889,9 @@ fn footer(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usiz
         join(&groups, styles)
     };
 
-    // Right side: latest-request usage + context window percentage (reusing `/usage`).
-    // Progressively drop `Rcache` and `↓out` on narrow terminals so `model/reasoning`
-    // and `used/limit (pct%)` both remain readable.
+    // Right side: latest-request usage, decode speed & context window percentage
+    // (reusing `/usage`). Progressively drop `Rcache`, `t/s`, then `↓out` on narrow
+    // terminals so `model/reasoning` and `used/limit (pct%)` both remain readable.
     let mandatory_badges: Vec<_> = badges
         .iter()
         .filter(|(foldable, _)| !*foldable)
@@ -875,17 +906,28 @@ fn footer(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usiz
         &[],
         &[],
     ));
-    let right = session.map_or_else(Vec::new, |session| {
-        let full = session_usage_spans(app, session, styles, true, true);
-        if full.is_empty() || min_left_width + spans_width(&full) + 2 <= width {
-            return full;
-        }
-        let medium = session_usage_spans(app, session, styles, true, false);
-        if min_left_width + spans_width(&medium) + 2 <= width {
-            return medium;
-        }
-        session_usage_spans(app, session, styles, false, false)
-    });
+    // Transient confirmation flashes (e.g. `✓ Copied!`) take the right edge
+    // of the global footer uniformly across every screen (conversation, bottom
+    // sheets, Tasks, and read-only full-screen panels).
+    let right = if let Some((text, _)) = &app.flash {
+        super::chrome::flash_badge(text, width, styles)
+    } else {
+        session.map_or_else(Vec::new, |session| {
+            let full = session_usage_spans(app, session, styles, true, true, true);
+            if full.is_empty() || min_left_width + spans_width(&full) + 2 <= width {
+                return full;
+            }
+            let no_cache = session_usage_spans(app, session, styles, true, true, false);
+            if min_left_width + spans_width(&no_cache) + 2 <= width {
+                return no_cache;
+            }
+            let no_speed = session_usage_spans(app, session, styles, true, false, false);
+            if min_left_width + spans_width(&no_speed) + 2 <= width {
+                return no_speed;
+            }
+            session_usage_spans(app, session, styles, false, false, false)
+        })
+    };
     let right_width = spans_width(&right);
     if right_width > 0 && right_width + 2 >= width {
         return (Line::from(fit(right, width)), None);
@@ -984,27 +1026,56 @@ fn footer(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usiz
     (Line::from(spans), workspace_cols)
 }
 
-/// Latest-request usage and context window occupancy (`used/limit (pct%) ↓out Rcache`)
-/// for the footer right edge, reusing `usage::CurrentRequestUsage` and `styles.ctx_bar`
-/// so footer numbers stay identical to `/usage`.
+/// Latest-request usage, decode speed and context window occupancy
+/// (`used/limit (pct%) ↓out Rcache 68.4t/s`) for the footer right edge,
+/// reusing `usage::CurrentRequestUsage`, `usage::latest_response_speed_tok_s`
+/// and `styles.ctx_bar` so footer numbers stay identical to `/usage`.
 fn session_usage_spans(
     app: &App,
     session: &Session,
     styles: Styles,
     include_output: bool,
+    include_speed: bool,
     include_cache: bool,
 ) -> Vec<Span<'static>> {
-    use crate::usage::{CurrentRequestUsage, format_compact_tokens};
+    use crate::usage::{
+        CurrentRequestUsage, format_compact_speed, format_compact_tokens,
+        latest_response_speed_tok_s,
+    };
 
     let current = CurrentRequestUsage::from_context(
         session.context.as_ref(),
         app.declared_context_window(session),
     );
-    if !current.has_displayable_data() {
+    let active_model = session
+        .context
+        .as_ref()
+        .map(|ctx| {
+            ctx.data
+                .active_turn
+                .as_ref()
+                .map(|turn| turn.model.model.as_str())
+                .unwrap_or(ctx.data.model.as_str())
+        })
+        .or_else(|| app.model_id());
+    let speed = if current.covered_by_compaction {
+        None
+    } else {
+        session.transcript.latest_response().and_then(|metrics| {
+            let context_covers_metrics = session
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.data.history.as_ref())
+                .is_some_and(|history| history.position > metrics.position);
+            let fallback_generated = context_covers_metrics.then_some(current.output).flatten();
+            latest_response_speed_tok_s(metrics, active_model, fallback_generated)
+        })
+    };
+    if !current.has_displayable_data() && speed.is_none() {
         return Vec::new();
     }
 
-    let mut spans = Vec::with_capacity(3);
+    let mut spans = Vec::with_capacity(4);
     if let Some(ratio) = current.context.format_ratio(false) {
         let style = current
             .context
@@ -1029,6 +1100,13 @@ fn session_usage_spans(
         spans.push(Span::styled(
             format!("{prefix}{}", format_compact_tokens(Some(cached))),
             styles.dim(),
+        ));
+    }
+    if include_speed && let Some(tok_s) = speed {
+        let prefix = if spans.is_empty() { "" } else { " " };
+        spans.push(Span::styled(
+            format!("{prefix}{}", format_compact_speed(tok_s)),
+            styles.meta(),
         ));
     }
     spans
@@ -1195,5 +1273,23 @@ mod tests {
         assert_eq!(text(fit(spans.clone(), 6)), "abcdef");
         assert_eq!(text(fit(spans.clone(), 5)), "abcd…");
         assert_eq!(text(fit(spans, 3)), "ab…");
+    }
+
+    #[test]
+    fn error_notice_fit_keeps_error_command_hint_and_strips_target_header() {
+        let notice = Notice {
+            level: NoticeLevel::Error,
+            text: "Agent: k68znvv4tg1mfq6b0zhz\nSession: jqvw722rfskcnpvhe1pf\n\n[4211] model stream timed out after 120s (provider request_timeout_ms)".into(),
+            at: tokio::time::Instant::now(),
+        };
+        let styles = Styles::of(crate::ui::theme::Palette::dark());
+        let rendered: String = notice_spans_fit(&notice, styles, 42)
+            .into_iter()
+            .map(|span| span.content.into_owned())
+            .collect();
+        assert!(rendered.ends_with(" · /error"), "{rendered}");
+        assert!(rendered.contains("[4211]"), "{rendered}");
+        assert!(!rendered.contains("Agent:"), "{rendered}");
+        assert!(wrap::width(&rendered) <= 42, "{rendered}");
     }
 }

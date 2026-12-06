@@ -14,7 +14,7 @@ use minicore_host_protocol::{AgentId, SessionId, Timestamp};
 
 pub use compute::{overall_stats_from_host, quantile_thresholds, session_stats_from_host};
 pub use format::{
-    format_compact_tokens, format_overall_peak_rpm, format_overall_peak_tpm,
+    format_compact_speed, format_compact_tokens, format_overall_peak_rpm, format_overall_peak_tpm,
     format_overall_summary_text, format_pct, format_session_rpm, format_session_summary_text,
     format_session_tpm, format_speed, format_ttft, format_usage_total, segment_widths, usage_notes,
 };
@@ -422,6 +422,38 @@ fn current_response(
         .map(|turn| turn.model.model.as_str())
         .unwrap_or(context.data.model.as_str());
     (!response.covered_by_compaction && response.model.as_str() == model).then_some(response)
+}
+
+/// Authoritative decode speed (`tok/s`) for the latest complete assistant
+/// response, matching Host `usage.query`'s `speed_tok_s` formula (`generated >= 10`
+/// and `duration_ms > first_token_ms`). Returns `None` if the model no longer
+/// matches, timing is absent, or generation was too short to measure reliably.
+pub fn latest_response_speed_tok_s(
+    metrics: &crate::transcript::LatestResponseMetrics,
+    active_model: Option<&str>,
+    fallback_generated: Option<u64>,
+) -> Option<f64> {
+    if let (Some(resp_model), Some(active)) = (metrics.model.as_deref(), active_model)
+        && resp_model != active
+    {
+        return None;
+    }
+    let generated = metrics
+        .usage
+        .provider_output_tokens()
+        .or_else(|| {
+            metrics
+                .usage
+                .output_tokens()?
+                .checked_add(metrics.usage.reasoning_tokens()?)
+        })
+        .or(fallback_generated)?;
+    if generated < 10 {
+        return None;
+    }
+    let timing = metrics.timing?;
+    let gen_ms = timing.duration_ms?.checked_sub(timing.first_token_ms?)?;
+    (gen_ms > 0).then(|| generated as f64 / (gen_ms as f64 / 1_000.0))
 }
 
 /// Converts a Host `Timestamp` to a `jiff::Timestamp`.

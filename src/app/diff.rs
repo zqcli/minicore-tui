@@ -581,7 +581,7 @@ impl App {
         let list = match result {
             Ok(list) => list,
             Err(error) => {
-                diff.status = error.to_string();
+                diff.status = crate::fault::call_error(&error);
                 return;
             }
         };
@@ -744,7 +744,7 @@ impl App {
                 file.failed = true;
                 if shown {
                     diff.set_rows(Vec::new());
-                    diff.status = error.to_string();
+                    diff.status = crate::fault::call_error(&error);
                 }
             }
         }

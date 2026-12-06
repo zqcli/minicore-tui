@@ -482,16 +482,23 @@ impl App {
         target: SessionRef,
         result: Result<InputList, String>,
     ) {
-        if let Ok(list) = result {
-            if let Some(session) = self.resident.find_mut(&target)
-                && session
-                    .queue
-                    .as_ref()
-                    .is_none_or(|old| list.controller_revision >= old.controller_revision)
-            {
-                session.queue = Some(list.clone());
+        match result {
+            Ok(list) => {
+                if let Some(session) = self.resident.find_mut(&target)
+                    && session
+                        .queue
+                        .as_ref()
+                        .is_none_or(|old| list.controller_revision >= old.controller_revision)
+                {
+                    session.queue = Some(list.clone());
+                }
+                self.inbox_queues.insert(target, list);
             }
-            self.inbox_queues.insert(target, list);
+            Err(error) => {
+                self.with_notice_for(&target, |app| {
+                    app.notice(NoticeLevel::Error, format!("Refresh inbox: {error}"))
+                });
+            }
         }
     }
 
@@ -624,6 +631,11 @@ impl App {
         };
         if let Some(epoch) = self.resident.find(&edit.target).map(|s| s.epoch) {
             self.push_local_input(epoch, text, mode, None);
+            self.flash_text(if follow {
+                "Re-queued as follow-up"
+            } else {
+                "Re-queued as steer"
+            });
         } else {
             // Send directly to non-resident child session via HostClient.
             let target = edit.target.clone();
@@ -632,7 +644,13 @@ impl App {
             self.spawn_msg(async move {
                 let message_id = match MessageId::new() {
                     Ok(id) => id,
-                    Err(error) => return Msg::Failed(error.to_string()),
+                    Err(error) => {
+                        return Msg::InboxEditSent {
+                            target,
+                            follow,
+                            result: Err(error.to_string()),
+                        };
+                    }
                 };
                 match client
                     .send(
@@ -646,23 +664,68 @@ impl App {
                     )
                     .await
                 {
-                    Ok(_) => {
+                    Ok(receipt) => {
                         let list = client
                             .inputs(tasks::options())
                             .await
-                            .map_err(|e| e.to_string());
-                        Msg::InboxInputs(target, list)
+                            .map_err(|e| crate::fault::call_error(&e));
+                        Msg::InboxEditSent {
+                            target,
+                            follow,
+                            result: Ok((receipt.result.start_error, list)),
+                        }
                     }
-                    Err(error) => Msg::Failed(format!("Send edited message: {error}")),
+                    Err(error) => Msg::InboxEditSent {
+                        target,
+                        follow,
+                        result: Err(format!(
+                            "Send edited message: {}",
+                            crate::fault::call_error(&error)
+                        )),
+                    },
                 }
             });
         }
-        self.flash_text(if follow {
-            "Re-queued as follow-up"
-        } else {
-            "Re-queued as steer"
-        });
         true
+    }
+
+    pub(super) fn on_inbox_edit_sent(
+        &mut self,
+        target: SessionRef,
+        follow: bool,
+        result: Result<
+            (
+                Option<minicore_host_protocol::Fault>,
+                Result<InputList, String>,
+            ),
+            String,
+        >,
+    ) {
+        match result {
+            Ok((start_error, list)) => {
+                self.on_inbox_inputs(target.clone(), list);
+                if let Some(fault) = start_error {
+                    let summary = crate::fault::summary(&fault);
+                    let detail = tasks::session_error(&target, crate::fault::details(&fault));
+                    self.with_notice_for(&target, |app| {
+                        app.notice(
+                            NoticeLevel::Error,
+                            format!("Edited message was accepted; {summary}"),
+                        );
+                    });
+                    self.set_last_error(detail);
+                } else {
+                    self.flash_text(if follow {
+                        "Re-queued as follow-up"
+                    } else {
+                        "Re-queued as steer"
+                    });
+                }
+            }
+            Err(error) => {
+                self.with_notice_for(&target, |app| app.notice(NoticeLevel::Error, error));
+            }
+        }
     }
 
     /// Cancels `inbox_edit` mode on `Esc`: never silently re-sends; keeps text

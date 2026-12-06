@@ -1434,8 +1434,10 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
     .await;
     l1_after_l2.text("helper finished");
     l1_after_l2.finish();
+    // L2's queued completion notification runs in L1's next Turn rather than
+    // hijacking L1's completed Stop answer.
     let l1_followup = h.next_call().await;
-    assert_eq!(l1_followup.context.loop_id, l1_loop);
+    assert_ne!(l1_followup.context.loop_id, l1_loop);
     l1_followup.text("summarized helper output");
     l1_followup.finish();
     root_after_l1.text("all delegated");

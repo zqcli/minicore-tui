@@ -143,6 +143,15 @@ pub fn format_speed(tok_s: Option<f64>) -> String {
     }
 }
 
+/// Compact decode speed for the bottom footer (`68.4t/s`, `68t/s`, `124t/s`).
+pub fn format_compact_speed(tok_s: f64) -> String {
+    if tok_s >= 99.95 {
+        format!("{}t/s", tok_s.round() as u64)
+    } else {
+        trim_decimal(format!("{tok_s:.1}"), "t/s")
+    }
+}
+
 pub fn format_session_rpm(rates: RateSummary) -> String {
     match (rates.active_rpm, rates.peak_rpm) {
         (Some(active), Some(peak)) => format!("{active:.1} / {peak}"),

@@ -19,8 +19,17 @@ impl App {
                 if host_id != initial.host_id || host_incarnation != initial.host_incarnation {
                     return;
                 }
-                if let Some(fault) = &data.shutdown_fault {
-                    self.error(fault);
+                let previous_fault = self
+                    .host_state
+                    .as_ref()
+                    .and_then(|state| state.shutdown_fault.as_ref());
+                if let Some(fault) = &data.shutdown_fault
+                    && previous_fault != Some(fault)
+                {
+                    let summary = crate::fault::summary(fault);
+                    let detail = crate::fault::details(fault);
+                    self.notice(NoticeLevel::Error, summary);
+                    self.set_last_error(detail);
                 }
                 self.host_state = Some(data);
             }

@@ -1,20 +1,20 @@
 
- ╭─ minicore-tui 0.15.9 ────────────────────────────────────────────────────╮
+ ╭─ minicore-tui 0.15.12 ───────────────────────────────────────────────────╮
  │ /work/minicore-tui                                                       │
- │ f1 keys and commands · / commands · @ files                              │
- ╰──────────────────────────────────────────────────────────────────────────╯
-
-
 
  ─ Sessions ────────────────────────────────────────────────────────────────────────── 5 sessions ─
    / type to filter…                                                         [All (5)] Running (2)
+   enter open  ctrl+n rename  ctrl+d delete  tab scope                                  esc close
+   ──────────────────────────────────────────────────────────────────────────────────────────────
+
  ▎ ✓ Cache the parser                                       ○ idle            Coder     000000  now
      Port the lexer                                         ● running 0m      Coder     000000  now
      Clean the build                                        ● needs approval  Coder     000000  now
      Write the docs                                         ● new             Coder     000000  now
      Review the parser                                      ○ unloaded        Reviewer  000000  now
+
    ──────────────────────────────────────────────────────────────────────────────────────────────
    /work/minicore-tui · gpt-6-luna/max · id 000000
    No messages yet
- ─ enter open  ctrl+n rename  ctrl+d delete  tab scope ──────────────────────────────── esc close ─
+ ──────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ minicore-tui · gpt-6-luna/max · ask · Cache the parser · 1 running · 1 needs input

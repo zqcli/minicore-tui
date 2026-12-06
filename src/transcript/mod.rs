@@ -5,16 +5,19 @@ pub mod block;
 mod history;
 pub mod layout;
 mod tool_call;
+pub mod web_search;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use minicore_host_protocol::{MessageId, Timestamp, ToolCallRef, TurnId};
+use minicore_host_runtime::model::{WebSearchAction, WebSearchPhase};
 
 pub use agent_card::ParentActions;
 pub use block::{Block, ChangeSummary, RequestKey, UserKind};
-pub use history::{TokenTotals, to_markdown, write_markdown};
+pub use history::{LatestResponseMetrics, TokenTotals, to_markdown, write_markdown};
 pub use tool_call::{EXPANDED_ROWS, ToolCall, ToolKey, ToolState};
+pub use web_search::{WebSearchKey, WebSearchPhaseEntry, WebSearchStep};
 
 /// Wall time between two Host timestamps; none if the clock went backwards.
 pub fn elapsed(start: Timestamp, end: Timestamp) -> Option<std::time::Duration> {
@@ -70,6 +73,8 @@ pub struct Transcript {
     tokens: TokenTotals,
     usage_positions: std::collections::HashSet<u64>,
     last_preview_usage: Option<u64>,
+    latest_response: Option<LatestResponseMetrics>,
+    latest_compaction_position: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +161,7 @@ pub struct GroupSummary {
     pub thinking: bool,
     pub duration: Option<std::time::Duration>,
     pub tools: usize,
+    pub searches: usize,
     pub failed: usize,
     pub changes: Option<ChangeSummary>,
     pub latest: Option<(StepKind, String)>,
@@ -222,6 +228,26 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
                 kind,
                 format!("{} {subject}", call.name).trim_end().to_owned(),
             ))
+        }
+        Block::WebSearch(step) => {
+            let kind = match step.phase {
+                WebSearchPhase::InProgress | WebSearchPhase::Searching => StepKind::Running,
+                WebSearchPhase::Completed => StepKind::Done,
+                WebSearchPhase::Failed => StepKind::Failed,
+                WebSearchPhase::Incomplete => StepKind::Stopped,
+            };
+            let subject = first(&step.header_subject());
+            Some((kind, format!("search {subject}").trim_end().to_owned()))
+        }
+        Block::AgentMessage { source, text, .. } => {
+            let sender = crate::ui::blocks::agent_sender_label(source);
+            let preview = first(text);
+            let line = if preview.is_empty() {
+                format!("agent {sender}")
+            } else {
+                format!("agent {sender} · {preview}")
+            };
+            Some((StepKind::Note, line))
         }
         Block::User {
             kind: UserKind::Delegated,
@@ -620,11 +646,27 @@ impl Transcript {
             })
     }
 
-    // A consumed steer starts a new run; a child's delivered result is a step.
+    // Human inputs (prompts, steering, follow-ups) and a child Session's
+    // initial delegated task start a new work run. Inter-agent exchanges
+    // (outgoing `agent send`, incoming `AgentMessage`, and settled `[final]`
+    // results) stay inside the Turn's unified `Working`/`Worked` group so
+    // mid-Turn child messages never chop `Working`/`Worked`.
     fn starts_run(&self, index: usize) -> bool {
-        !self.metadata[index].absorbed
-            && (matches!(&self.blocks[index], Block::User { kind, .. } if *kind != UserKind::Delegated)
-                || matches!(&self.blocks[index], Block::AgentMessage { .. }))
+        if self.metadata[index].absorbed {
+            return false;
+        }
+        match &self.blocks[index] {
+            Block::User { kind, .. } => *kind != UserKind::Delegated,
+            Block::AgentMessage {
+                source:
+                    minicore_host_protocol::MessageSource::Agent {
+                        message_kind: Some(minicore_host_protocol::AgentMessageKind::Task),
+                        ..
+                    },
+                ..
+            } => true,
+            _ => false,
+        }
     }
 
     fn regroup_range(&mut self, turn: &TurnId, first: usize, last: usize) {
@@ -641,12 +683,16 @@ impl Transcript {
                 _ => None,
             });
         let mut segments: Vec<Vec<usize>> = vec![Vec::new()];
-        for (index, meta) in self.metadata.iter().enumerate().take(last + 1).skip(first) {
+        for index in first..=last {
             if self.starts_run(index) {
+                if self.metadata[index].grouping != Grouping::None {
+                    self.metadata[index].grouping = Grouping::None;
+                    self.bump(index);
+                }
                 if !segments.last().is_some_and(Vec::is_empty) {
                     segments.push(Vec::new());
                 }
-            } else if self.turn_of(index) == Some(turn) && !meta.absorbed {
+            } else if self.turn_of(index) == Some(turn) && !self.metadata[index].absorbed {
                 segments.last_mut().expect("one segment").push(index);
             }
         }
@@ -654,24 +700,29 @@ impl Transcript {
         for (segment, blocks) in segments.into_iter().enumerate() {
             let final_run = segment + 1 == count;
             let live = end.is_none() && final_run;
-            // While a run goes on everything in it folds, Agent cards and text
-            // included. Once it is done, only the final assistant answer stays
-            // outside; all earlier steps, notes and thinking (including any
-            // thinking on that final response) fold into Worked.
-            let is_tool_step = |block: &Block| {
+            // While a run goes on everything in it folds, Agent dispatch cards
+            // and notes included. Once it is done, only the final assistant
+            // answer stays outside; all earlier steps, notes and thinking
+            // (including any thinking on that final response) fold into Worked.
+            let is_tool_step = |block: &Block| matches!(block, Block::Tool(_));
+            let is_search_step = |block: &Block| matches!(block, Block::WebSearch(_));
+            let is_agent_step = |block: &Block| {
                 matches!(
                     block,
-                    Block::Tool(_)
+                    Block::AgentMessage { .. }
                         | Block::User {
                             kind: UserKind::Delegated,
                             ..
                         }
                 )
             };
+            let is_work_step = |block: &Block| {
+                is_tool_step(block) || is_search_step(block) || is_agent_step(block)
+            };
             let tail_block = (!live)
                 .then(|| {
-                    // The last answer is only final for this run if no later tool or
-                    // compaction step followed it.
+                    // The last answer is only final for this run if no later tool,
+                    // web search, or compaction step followed it.
                     blocks
                         .iter()
                         .copied()
@@ -679,7 +730,7 @@ impl Transcript {
                         .find(|&index| match &self.blocks[index] {
                             Block::Assistant { text, .. } => !text.trim().is_empty(),
                             block => {
-                                is_tool_step(block) || matches!(block, Block::Compaction { .. })
+                                is_work_step(block) || matches!(block, Block::Compaction { .. })
                             }
                         })
                         .filter(|&index| matches!(self.blocks[index], Block::Assistant { .. }))
@@ -695,24 +746,32 @@ impl Transcript {
                         Some(index) != tail_block
                             && (!text.trim().is_empty() || !reasoning.trim().is_empty())
                     }
-                    block => is_tool_step(block) || matches!(block, Block::Compaction { .. }),
+                    block => is_work_step(block) || matches!(block, Block::Compaction { .. }),
                 })
                 .collect();
             let tools = steps
                 .iter()
                 .filter(|&&index| is_tool_step(&self.blocks[index]))
                 .count();
-            // Live, the run folds from its very first step (thinking, text or
-            // tool) so Working tracks progress immediately. Done, a run folds
-            // when it has multiple tool/agent steps or any thinking on the
-            // final answer.
+            let searches = steps
+                .iter()
+                .filter(|&&index| is_search_step(&self.blocks[index]))
+                .count();
+            let agent_steps = steps
+                .iter()
+                .filter(|&&index| is_agent_step(&self.blocks[index]))
+                .count();
+            // Live, the run folds from its very first step (thinking, text,
+            // search, tool or inter-agent exchange) so Working tracks progress
+            // immediately. Done, a run folds when it has multiple work steps
+            // or any thinking on the final answer.
             let has_reasoning = |index: usize| matches!(&self.blocks[index], Block::Assistant { reasoning, .. } if !reasoning.trim().is_empty());
             let tail_thinking = tail_block.is_some_and(has_reasoning);
             let has_thinking = tail_thinking || steps.iter().copied().any(has_reasoning);
             let grouped = if live {
                 !steps.is_empty()
             } else {
-                (steps.len() >= 2 && tools > 0)
+                (steps.len() >= 2 && (tools > 0 || searches > 0 || agent_steps > 0))
                     || has_thinking
                     || steps
                         .iter()
@@ -766,10 +825,12 @@ impl Transcript {
                     }),
                     duration,
                     tools,
+                    searches,
                     failed: steps
                         .iter()
                         .filter(|&&index| match &self.blocks[index] {
                             Block::Tool(call) => failed(call),
+                            Block::WebSearch(step) => step.phase == WebSearchPhase::Failed,
                             Block::User {
                                 kind: UserKind::Delegated,
                                 text,
@@ -1027,6 +1088,87 @@ impl Transcript {
         &mut self.blocks[at]
     }
 
+    /// Upserts a live provider-hosted web search step in chronological order
+    /// before its response's final assistant reply, preserving user fold state.
+    pub(crate) fn upsert_web_search(
+        &mut self,
+        key: WebSearchKey,
+        phase: WebSearchPhase,
+        action: Option<WebSearchAction>,
+        recorded_at: Timestamp,
+    ) -> bool {
+        if let Some(at) = self
+            .blocks
+            .iter()
+            .rposition(|block| matches!(block, Block::WebSearch(step) if step.key == key))
+        {
+            let Block::WebSearch(step) = &mut self.blocks[at] else {
+                unreachable!()
+            };
+            let changed = step.apply_live_update(phase, action, recorded_at);
+            if changed {
+                self.bump(at);
+            }
+            return changed;
+        }
+        let step = Box::new(WebSearchStep::new_live(
+            key.clone(),
+            phase,
+            action,
+            recorded_at,
+        ));
+        // Insert before any streaming Assistant block of the same response so
+        // search steps sit above the synthesized reply during live streaming
+        // just as they do after history reconciliation.
+        let insert_at = self.blocks.iter().rposition(
+            |block| matches!(block, Block::Assistant { key: req, .. } if req == &key.request),
+        );
+        match insert_at {
+            Some(at) => {
+                self.blocks.insert(at, Block::WebSearch(step));
+                self.metadata.insert(at, BlockMeta::default());
+            }
+            None => {
+                self.push(Block::WebSearch(step));
+            }
+        }
+        true
+    }
+
+    /// Active activity-line label when a hosted web search is still running in `turn`.
+    pub(crate) fn active_search_label(&self, turn: &TurnId) -> Option<&'static str> {
+        self.blocks.iter().rev().find_map(|block| match block {
+            Block::WebSearch(step)
+                if step.is_live() && step.key.request.turn_id() == Some(turn) =>
+            {
+                Some(step.activity_label())
+            }
+            _ => None,
+        })
+    }
+
+    /// If the latest step in the group owned by `index` is a live `WebSearch`,
+    /// expands it in place so clicking a closed `Working` preview opens directly
+    /// into live search status.
+    pub(crate) fn expand_group_latest_web_search(&mut self, index: usize) {
+        let Some((turn, segment)) = self
+            .grouping(index)
+            .key()
+            .map(|(turn, segment)| (turn.clone(), segment))
+        else {
+            return;
+        };
+        let target = (0..self.blocks.len()).rev().find(|&at| {
+            self.metadata[at].grouping.key() == Some((&turn, segment))
+                && matches!(self.blocks[at], Block::WebSearch(_))
+        });
+        if let Some(at) = target
+            && let Some(Block::WebSearch(step)) = self.block_mut(at)
+        {
+            step.expanded = Some(true);
+        }
+    }
+
     pub fn has_canonical_response(&self, key: &RequestKey) -> bool {
         self.blocks
             .iter()
@@ -1228,6 +1370,8 @@ mod tests {
             turn_id: turn.clone(),
             outcome: minicore_host_protocol::TurnOutcome::Completed,
             reason: None,
+            fault_code: None,
+            persistence_fault: None,
             duration: None,
             requests: 2,
             tool_rounds: 3,
@@ -1306,6 +1450,8 @@ mod tests {
             turn_id: turn.clone(),
             outcome: minicore_host_protocol::TurnOutcome::Completed,
             reason: None,
+            fault_code: None,
+            persistence_fault: None,
             duration: Some(std::time::Duration::from_secs(4)),
             requests: 1,
             tool_rounds: 0,
@@ -1388,7 +1534,12 @@ mod tests {
     }
 
     #[test]
-    fn a_childs_delivered_result_does_not_start_a_new_run() {
+    fn inter_agent_messages_fold_inside_work_groups_while_human_steer_and_child_task_split() {
+        use minicore_host_protocol::{
+            AgentId, AgentMessageKind, AgentMessageRelation, AgentSenderContext, MessageMode,
+            MessageSource, SessionId, SessionRef,
+        };
+
         let turn: TurnId = "00000000000000000001".parse().unwrap();
         let tool = |id: &str| {
             let mut call = ToolCall::new(
@@ -1401,6 +1552,36 @@ mod tests {
             call.set_state(ToolState::Succeeded);
             Block::Tool(Box::new(call))
         };
+        let mut send = ToolCall::new(
+            ToolCallRef {
+                turn_id: turn.clone(),
+                tool_call_id: "send-1".to_owned().into(),
+            },
+            "agent",
+        );
+        send.set_arguments(&serde_json::json!({
+            "action": "send",
+            "target": {"kind": "member", "member": "worker"},
+            "mode": "steer",
+            "text": "check cache"
+        }));
+        send.set_state(ToolState::Succeeded);
+
+        let child_ref = SessionRef {
+            agent_id: "00000000000000000002".parse::<AgentId>().unwrap(),
+            session_id: "00000000000000000003".parse::<SessionId>().unwrap(),
+        };
+        let child_msg_source = MessageSource::agent_with(
+            child_ref.clone(),
+            AgentSenderContext {
+                member: Some("worker".into()),
+                agent_name: Some("Coder".into()),
+                role: None,
+                relation: Some(AgentMessageRelation::Child),
+                message_kind: Some(AgentMessageKind::Message),
+            },
+        );
+
         let mut transcript = Transcript::default();
         transcript.push(Block::User {
             text: "go".into(),
@@ -1408,26 +1589,99 @@ mod tests {
             at: None,
             expanded: None,
         });
-        transcript.push(tool("a"));
-        transcript.push(Block::User {
-            text: "{}".into(),
+        transcript.push(tool("a1"));
+        transcript.push(tool("a2"));
+        transcript.push(Block::Tool(Box::new(send)));
+        let incoming = transcript.push(Block::AgentMessage {
+            text: "partial progress".into(),
+            source: child_msg_source,
+            mode: Some(MessageMode::Steer),
+            at: None,
+            expanded: None,
+        });
+        transcript.identify_user(incoming, Some(turn.clone()), None);
+        let delegated = transcript.push(Block::User {
+            text: "[delegation result] member=worker outcome=completed session=00000000000000000003\n\ndone"
+                .into(),
             kind: UserKind::Delegated,
             at: None,
             expanded: None,
         });
+        transcript.identify_user(delegated, Some(turn.clone()), None);
         transcript.push(tool("b"));
+        // A human steer still splits a new run.
+        let human_steer = transcript.push(Block::User {
+            text: "also run tests".into(),
+            kind: UserKind::Steering,
+            at: None,
+            expanded: None,
+        });
+        transcript.identify_user(human_steer, Some(turn.clone()), None);
+        transcript.push(tool("c"));
         transcript.regroup(&turn);
+
+        // Segment 0 folds a1, a2, send, incoming AgentMessage, delegated result, and b together.
         assert!(matches!(
             transcript.grouping(1),
             Grouping::Head {
                 segment: 0,
                 summary,
                 ..
-            } if summary.tools == 2 && summary.live
+            } if summary.tools == 4 && !summary.live
         ));
         assert!(matches!(
             transcript.grouping(3),
             Grouping::Member { segment: 0, .. }
+        ));
+        assert!(matches!(
+            transcript.grouping(4),
+            Grouping::Member { segment: 0, .. }
+        ));
+        assert!(matches!(
+            transcript.grouping(5),
+            Grouping::Member { segment: 0, .. }
+        ));
+        assert!(matches!(
+            transcript.grouping(6),
+            Grouping::Member { segment: 0, .. }
+        ));
+        // Human steering stays outside and opens segment 1.
+        assert_eq!(transcript.grouping(7), &Grouping::None);
+        assert!(matches!(
+            transcript.grouping(8),
+            Grouping::Head {
+                segment: 1,
+                summary,
+                ..
+            } if summary.tools == 1 && summary.live
+        ));
+
+        // A child Session's initial delegated Task prompt stays outside Working/Worked.
+        let child_task_source = MessageSource::agent_with(
+            child_ref,
+            AgentSenderContext {
+                member: None,
+                agent_name: Some("Main".into()),
+                role: None,
+                relation: Some(AgentMessageRelation::Parent),
+                message_kind: Some(AgentMessageKind::Task),
+            },
+        );
+        let mut child_transcript = Transcript::default();
+        let task_idx = child_transcript.push(Block::AgentMessage {
+            text: "audit cache".into(),
+            source: child_task_source,
+            mode: None,
+            at: None,
+            expanded: None,
+        });
+        child_transcript.identify_user(task_idx, Some(turn.clone()), None);
+        child_transcript.push(tool("child-1"));
+        child_transcript.regroup(&turn);
+        assert_eq!(child_transcript.grouping(0), &Grouping::None);
+        assert!(matches!(
+            child_transcript.grouping(1),
+            Grouping::Head { segment: 0, .. }
         ));
     }
 
@@ -1519,7 +1773,7 @@ mod tests {
         ));
         transcript.push(make_call(
             "w1",
-            json!({"action":"wait","members":["auth-api"],"mode":"all"}),
+            json!({"action":"wait","members":["auth-api"]}),
         ));
         transcript.push(make_call(
             "k1",

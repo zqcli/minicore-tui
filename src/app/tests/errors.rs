@@ -54,6 +54,12 @@ async fn provider_error_reaches_live_display_reopened_history_and_export() {
         provider.request().await;
         let reason = failure(&h.app).unwrap().to_owned();
         assert!(reason.contains(message), "{reason}");
+        // Failed Turns are recorded in `/error` with Turn identity and Fault code.
+        h.app.open_panel(Panel::Error);
+        let error_view = h.app.view_text();
+        assert!(error_view.contains("Turn:"), "{error_view}");
+        assert!(error_view.contains(message), "{error_view}");
+        h.press(KeyCode::Esc);
         let folded = screen(&mut h.app, 80, 18);
         assert!(folded.contains("full message"), "{folded}");
         assert!(!folded.contains("E0123_END"), "{folded}");

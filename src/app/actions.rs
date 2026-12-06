@@ -140,7 +140,7 @@ impl App {
                             let config = client
                                 .agent(source, tasks::options())
                                 .await
-                                .map_err(|error| error.to_string())?
+                                .map_err(|error| crate::fault::call_error_details(&error))?
                                 .info
                                 .config;
                             tasks::create_agent(&client, name, config, overrides).await
@@ -174,7 +174,7 @@ impl App {
                             )
                             .await
                             .map(drop)
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| crate::fault::call_error_details(&e))
                     }
                     .await
                     .map_err(|error| tasks::session_error(&target, error));
@@ -296,7 +296,7 @@ impl App {
                             tasks::options(),
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::fault::call_error_details(&e))?;
                 } else {
                     client
                         .stop_agent(
@@ -305,7 +305,7 @@ impl App {
                             tasks::options(),
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::fault::call_error_details(&e))?;
                 }
                 Ok(target)
             }
@@ -348,7 +348,7 @@ impl App {
                         tasks::options(),
                     )
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
                 Ok(target)
             }
             .await;
@@ -385,7 +385,7 @@ impl App {
                         tasks::options(),
                     )
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
                 Ok(agent)
             }
             .await;
@@ -612,7 +612,7 @@ impl App {
                 _ => unreachable!("terminal control action"),
             }
             .map(drop)
-            .map_err(|e| e.to_string())
+            .map_err(|e| crate::fault::call_error_details(&e))
         });
     }
     fn close_session(&mut self) {
@@ -639,7 +639,7 @@ impl App {
                 )
                 .await
                 .map(drop)
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::fault::call_error_details(&e))
         });
     }
     pub(super) fn interrupt_session(&mut self, epoch: u64) {
@@ -673,7 +673,7 @@ impl App {
                     )
                     .await
                     .map(drop)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| crate::fault::call_error_details(&e))
             }
             .await;
             SessionOp::Cancelled { turn_id, result }
@@ -721,7 +721,7 @@ impl App {
                     )
                     .await
                     .map(drop)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| crate::fault::call_error_details(&e))
             });
         } else if !self.composer.is_empty() {
             self.composer.clear();
@@ -760,7 +760,7 @@ impl App {
                 )
                 .await
                 .map(drop)
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::fault::call_error_details(&e))
         });
     }
     pub(super) fn rename_target(&mut self, target: SessionRef, title: String) {
@@ -774,7 +774,7 @@ impl App {
                 let info = session
                     .info(tasks::options())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
                 tasks::update(
                     &session,
                     info.config_revision,
@@ -942,7 +942,7 @@ impl App {
                     .await
                     .map(drop),
             }
-            .map_err(|e| e.to_string());
+            .map_err(|e| crate::fault::call_error_details(&e));
             SessionOp::Answered {
                 turn_id,
                 load_id,
@@ -980,7 +980,10 @@ impl App {
         session.transcript.bump_first();
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            let result = window.older(&client, 60).await.map_err(|e| e.to_string());
+            let result = window
+                .older(&client, 60)
+                .await
+                .map_err(|e| crate::fault::history_error_details(&e));
             SessionOp::Older { window, result }
         });
     }
@@ -1006,7 +1009,7 @@ impl App {
                 let inputs = client
                     .inputs(tasks::options())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
                 for input in inputs
                     .next_step
                     .into_iter()
@@ -1023,7 +1026,7 @@ impl App {
                             tasks::options(),
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::fault::call_error_details(&e))?;
                     removed.push(input);
                 }
                 Ok::<_, String>(())
@@ -1141,7 +1144,7 @@ impl App {
             Ok(server) => {
                 if let Err(error) = self.client.release_operator() {
                     server.stop();
-                    self.notice(NoticeLevel::Error, error.to_string());
+                    self.notice(NoticeLevel::Error, crate::fault::call_error_details(&error));
                     return;
                 }
                 self.remote = Some(*server);
@@ -1157,15 +1160,20 @@ impl App {
         if let Some(remote) = self.remote.take() {
             remote.stop();
         }
-        let _ = self.client.reclaim_operator();
+        let reclaim_err = self.client.reclaim_operator().err();
         if matches!(self.overlay, super::Overlay::Remote { .. }) {
             self.overlay = super::Overlay::None;
         }
         self.refresh_after_remote();
-        self.notice(
-            NoticeLevel::Error,
-            format!("Remote server stopped: {error}"),
-        );
+        let message = match reclaim_err {
+            Some(reclaim) => {
+                format!(
+                    "Remote server stopped: {error} (cannot reclaim terminal control: {reclaim})"
+                )
+            }
+            None => format!("Remote server stopped: {error}"),
+        };
+        self.notice(NoticeLevel::Error, message);
     }
     fn stop_remote(&mut self) {
         if self.remote_start != RemoteStartup::Idle {
@@ -1178,20 +1186,21 @@ impl App {
             return;
         };
         remote.stop();
-        if let Err(error) = self.client.reclaim_operator() {
-            self.notice(
-                NoticeLevel::Error,
-                format!("Cannot reclaim terminal control: {error}"),
-            );
-        }
+        let reclaim = self.client.reclaim_operator();
         if matches!(self.overlay, super::Overlay::Remote { .. }) {
             self.overlay = super::Overlay::None;
         }
         self.refresh_after_remote();
-        self.notice(
-            NoticeLevel::Info,
-            "Remote access stopped · terminal control restored",
-        );
+        match reclaim {
+            Ok(()) => self.notice(
+                NoticeLevel::Info,
+                "Remote access stopped · terminal control restored",
+            ),
+            Err(error) => self.notice(
+                NoticeLevel::Error,
+                format!("Remote access stopped, but cannot reclaim terminal control: {error}"),
+            ),
+        }
     }
     fn rotate_remote_key(&mut self) {
         let Some(remote) = &mut self.remote else {
@@ -1229,7 +1238,7 @@ impl App {
                 let current = client
                     .config(tasks::options())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
                 let operation_id = tasks::operation_id()?;
                 let mut receipt = client
                     .reload(
@@ -1240,7 +1249,12 @@ impl App {
                         tasks::options(),
                     )
                     .await
-                    .map_err(|e| format!("Host reload {operation_id}: {e}"))?;
+                    .map_err(|e| {
+                        format!(
+                            "Host reload {operation_id}: {}",
+                            crate::fault::call_error_details(&e)
+                        )
+                    })?;
                 let mut displayed = None;
                 loop {
                     match &receipt.result {
@@ -1248,7 +1262,10 @@ impl App {
                         | HostReloadResult::PartiallyApplied { .. }
                         | HostReloadResult::RestartRequired { .. } => break,
                         HostReloadResult::Failed { error, .. } => {
-                            return Err(format!("Host reload {operation_id}: {error}"));
+                            return Err(format!(
+                                "Host reload {operation_id}: {}",
+                                crate::fault::details(error)
+                            ));
                         }
                         HostReloadResult::Preparing { .. } | HostReloadResult::Applying { .. } => {
                             if displayed.as_ref() != Some(&receipt.result) {
@@ -1274,7 +1291,10 @@ impl App {
                         .receipt(operation_id.clone(), tasks::options())
                         .await
                         .map_err(|e| {
-                            format!("Host reload {operation_id} outcome is unconfirmed: {e}")
+                            format!(
+                                "Host reload {operation_id} outcome is unconfirmed: {}",
+                                crate::fault::call_error_details(&e)
+                            )
                         })? {
                         Receipt::HostReload(receipt) => receipt,
                         _ => {

@@ -1,8 +1,18 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
+> - **Baseline**: `0.15.12` · **Updated**: `2026-12-06`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.15.12 — 2026-12-06
+
+- Pin MiniCore Host 0.15.12 with hosted `web_search`, OpenAI SDK / `pi`-aligned SSE & WSS streaming, protected `Stop` final answers, simplified `agent(wait)` (`timeout_ms?`, `members?`), and clean `usage.query` totals unaffected by usage-less interrupted partials.
+- Unify bottom sheets and inline completion popups on the terminal's native background (matching the transcript), move shortcut hints to the header below the search/tab toolbar with a section divider and vertical breathing room around main content, and close with a quiet bottom rule.
+- Show the latest completed response's authoritative decode speed (`<rate>t/s`, matching Host `usage.query`) in the bottom footer with progressive narrow-screen folding (`Rcache` → `t/s` → `↓out`).
+- Unify copy / flash confirmation badges onto a single `chrome::flash_badge` rendered in `status::footer()` across both the conversation view and full-screen panels.
+- Fold inter-agent exchanges (`agent send`, incoming mid-Turn `AgentMessage`, and settled `[final]` child feedback) inside each Turn's unified `Working`/`Worked` group with live previews and distinct outgoing/incoming colors when expanded, while keeping human inputs and a child's initial `[task]` prompt on the main timeline.
+- Add live observation and expandable tool-style cards for provider-hosted `web_search` calls (`model.web_search` & `AssistantPart::WebSearch`): clicking a live `searching` step inside `Working` expands it in place to show live status, ticking elapsed time, phase transitions, queries/URL/pattern, and enriched sources, plus full Markdown `/export` output.
+- Consolidate engineering rules in `docs/rules.md` and route all Host `Fault`/`CallError`/`HistoryError` formatting through `src/fault.rs`.
 
 ## 0.15.9 — 2026-12-05
 

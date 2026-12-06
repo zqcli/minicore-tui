@@ -939,13 +939,22 @@ impl App {
                     text,
                     ..
                 } => crate::ui::delegated::summary(text).map(|summary| summary.session_id),
+                Block::AgentMessage {
+                    source:
+                        minicore_host_protocol::MessageSource::Agent {
+                            source,
+                            relation: Some(minicore_host_protocol::AgentMessageRelation::Child),
+                            ..
+                        },
+                    ..
+                } => Some(source.session_id.to_string()),
                 _ => None,
             }
         });
         // Clicking a delegated dispatch row (folded or on its footer) or an
-        // expanded delegated-result footer opens the Ctrl+B Async Tasks
-        // Inspector focused on that child Session. Clicking a delegated-result
-        // header/body toggles its inline card, just like `agent send`.
+        // expanded delegated-result / child-message footer opens the Ctrl+B Async
+        // Tasks Inspector focused on that child Session. Clicking a header/body
+        // toggles its inline card, just like `agent send`.
         let open_inspector = async_target.filter(|_| {
             let is_group_head = self.resident.current().is_some_and(|session| {
                 matches!(
@@ -961,6 +970,9 @@ impl App {
                             expanded,
                             ..
                         }) => expanded.unwrap_or(all_expanded) && line + 2 == height,
+                        Some(Block::AgentMessage { expanded, .. }) => {
+                            expanded.unwrap_or(all_expanded) && line + 2 == height
+                        }
                         Some(Block::Tool(call)) if call.agent_card.is_some() => {
                             !call.is_expanded(all_expanded) || line + 2 == height
                         }
@@ -1004,13 +1016,24 @@ impl App {
             Some(Block::TurnEnd {
                 turn_id,
                 reason: Some(reason),
+                fault_code,
+                persistence_fault,
                 ..
             }) if !reason.is_empty() => {
+                let mut text = format!(
+                    "Agent: {}\nSession: {}\nTurn: {turn_id}\n\n{}{reason}",
+                    session.info.agent_id,
+                    session.info.id,
+                    fault_code
+                        .map(|code| format!("[{code}] "))
+                        .unwrap_or_default()
+                );
+                if let Some(save) = persistence_fault {
+                    text.push_str("\n\nPersistence fault:\n");
+                    text.push_str(save);
+                }
                 self.overlay = Overlay::Error {
-                    text: format!(
-                        "Agent: {}\nSession: {}\nTurn: {turn_id}\n\n{reason}",
-                        session.info.agent_id, session.info.id
-                    ),
+                    text,
                     scroll: 0,
                     visible_rows: 0,
                 };
@@ -1365,8 +1388,18 @@ fn toggle_fold(
         Grouping::Head { summary, open, .. }
             if header || (!(*open ^ groups_expanded) && summary.live) =>
         {
-            let keep_follow = following && summary.live && !(*open ^ groups_expanded);
+            let closed_live = !(*open ^ groups_expanded) && summary.live;
+            let keep_follow = following && closed_live;
+            let expand_search = closed_live
+                && !header
+                && summary
+                    .latest
+                    .as_ref()
+                    .is_some_and(|(_, preview)| preview.starts_with("search "));
             transcript.toggle_group(index);
+            if expand_search {
+                transcript.expand_group_latest_web_search(index);
+            }
             return Some(keep_follow);
         }
         Grouping::Tail {
@@ -1381,6 +1414,12 @@ fn toggle_fold(
         Some(Block::Tool(call)) if call.is_expanded(all_expanded) || !text.is_empty() => {
             if let Some(Block::Tool(call)) = transcript.block_mut(index) {
                 call.toggle_expanded(all_expanded);
+                return Some(false);
+            }
+        }
+        Some(Block::WebSearch(step)) if step.is_expanded(all_expanded) || !text.is_empty() => {
+            if let Some(Block::WebSearch(step)) = transcript.block_mut(index) {
+                step.toggle_expanded(all_expanded);
                 return Some(false);
             }
         }

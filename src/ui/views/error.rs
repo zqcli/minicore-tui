@@ -33,7 +33,7 @@ pub fn render(
             hints: &[
                 ("↑↓/pgup/pgdn", "scroll"),
                 ("c", "copy full message"),
-                ("r", "refresh view"),
+                ("r", "retry recovery"),
                 ("esc", "back"),
             ],
             filter: None,

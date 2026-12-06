@@ -171,6 +171,13 @@ pub(super) fn group_row(
         Some(duration) => format!("Worked {}", format_duration(duration)),
         None => "Worked".to_owned(),
     }];
+    if summary.searches > 0 {
+        parts.push(if summary.searches == 1 {
+            "1 search".to_owned()
+        } else {
+            format!("{} searches", summary.searches)
+        });
+    }
     if summary.tools > 0 {
         parts.push(plural(summary.tools as u64, "tool"));
     }
@@ -309,9 +316,14 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             super::agent_cards::render(call, styles, width, call.is_expanded(fold.expanded))
         }
         Block::Tool(call) => tool(call, styles, width, call.is_expanded(fold.expanded)),
+        Block::WebSearch(step) => {
+            search::web_search(step, styles, width, step.is_expanded(fold.expanded))
+        }
         Block::TurnEnd {
             outcome,
             reason,
+            fault_code,
+            persistence_fault,
             duration,
             requests,
             tool_rounds,
@@ -323,14 +335,18 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             // The diff view is the next step after a turn that changed files.
             let next = " · /diff";
             let has_changes = changes.as_ref().is_some_and(|changes| !changes.is_empty());
-            let mut text = turn_end_line(
-                outcome,
-                *duration,
-                *requests,
-                *tool_rounds,
-                changes.as_ref(),
-                *saving,
-            );
+            let format_line = |reqs, rounds| {
+                let mut base =
+                    turn_end_line(outcome, *duration, reqs, rounds, changes.as_ref(), *saving);
+                if *outcome == TurnOutcome::Failed
+                    && let Some(code) = fault_code
+                    && let Some(rest) = base.strip_prefix("failed")
+                {
+                    base = format!("failed [{code}]{rest}");
+                }
+                base
+            };
+            let mut text = format_line(*requests, *tool_rounds);
             let target_room = if has_changes {
                 room.saturating_sub(wrap::width(next))
             } else {
@@ -339,17 +355,10 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             // On narrow widths, drop secondary request/round counts first so
             // diff line stats and `· /diff` stay intact.
             if wrap::width(&text) > target_room && *requests > 0 {
-                text = turn_end_line(
-                    outcome,
-                    *duration,
-                    0,
-                    *tool_rounds,
-                    changes.as_ref(),
-                    *saving,
-                );
+                text = format_line(0, *tool_rounds);
             }
             if wrap::width(&text) > target_room && *tool_rounds > 0 {
-                text = turn_end_line(outcome, *duration, 0, 0, changes.as_ref(), *saving);
+                text = format_line(0, 0);
             }
             let style = match outcome {
                 TurnOutcome::Completed => styles.meta(),
@@ -363,6 +372,14 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             let mut lines = vec![chrome(indent(Line::from(spans), INSET))];
             if let Some(reason) = reason.as_deref().filter(|reason| !reason.is_empty()) {
                 lines.extend(quote(reason, styles, width, fold.expanded));
+            }
+            if let Some(save_fault) = persistence_fault.as_deref().filter(|s| !s.is_empty()) {
+                lines.extend(quote(
+                    &format!("Save failed: {save_fault}"),
+                    styles,
+                    width,
+                    fold.expanded,
+                ));
             }
             lines
         }
@@ -401,6 +418,7 @@ pub fn plain_text(block: &Block) -> String {
         | Block::AgentMessage { text, .. }
         | Block::Assistant { text, .. } => text.clone(),
         Block::Tool(call) => format!("{} {}", call.name, call.header_detail()),
+        Block::WebSearch(step) => format!("search {}", step.header_subject()),
         Block::Summary { text } => text.clone(),
         Block::Compaction { summary, .. } => summary.clone(),
         _ => String::new(),
@@ -487,9 +505,6 @@ fn user(
     lines
 }
 
-/// Rows of a folded agent-origin message before `… N more lines · ctrl+o`.
-const AGENT_MSG_ROWS: usize = 6;
-
 /// Human-readable sender identity for an Agent-originated message, combining
 /// relation (`parent`/`peer`/`child`), member handle, agent name and role.
 pub fn agent_sender_label(source: &MessageSource) -> String {
@@ -551,9 +566,55 @@ pub fn agent_sender_label(source: &MessageSource) -> String {
     }
 }
 
-/// An incoming Agent message: neutral thin rail `│`, mode glyph (`⇥` amber steer,
-/// `↳` meta follow-up, `◆` accent initial task), sender identity + timestamp,
-/// and wrapped body (never uses the blue human `user_rail` or `composer_bg`).
+/// Compact sender display `(handle, relation_tag, short_session_id)` for the
+/// symmetric incoming `│ ← From <handle>` communication row and expanded card.
+fn agent_from_display(source: &MessageSource) -> (String, Option<&'static str>, Option<String>) {
+    match source {
+        MessageSource::User => ("you".to_owned(), None, None),
+        MessageSource::Agent {
+            source,
+            member,
+            agent_name,
+            relation,
+            ..
+        } => {
+            let short =
+                crate::app::overlay::short_session_id(source.session_id.as_str()).to_owned();
+            let primary = member
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    agent_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            match relation {
+                Some(AgentMessageRelation::Parent) => ("parent".to_owned(), None, Some(short)),
+                Some(AgentMessageRelation::Child) => (
+                    primary.map_or_else(|| format!("#{short}"), ToOwned::to_owned),
+                    Some("child"),
+                    Some(short),
+                ),
+                Some(AgentMessageRelation::Peer) => (
+                    primary.map_or_else(|| format!("#{short}"), ToOwned::to_owned),
+                    Some("peer"),
+                    Some(short),
+                ),
+                Some(AgentMessageRelation::External) | None => (
+                    primary.map_or_else(|| format!("#{short}"), ToOwned::to_owned),
+                    None,
+                    Some(short),
+                ),
+            }
+        }
+    }
+}
+
+/// An incoming Agent message (parent/child/peer/external): warm amber `│ ← From <sender>`
+/// communication row contrasting with cool outgoing `→ To <target>` sends; folds to 1 compact
+/// row by default and expands in place to a symmetric indented card.
 fn agent_message(
     text: &str,
     source: &MessageSource,
@@ -570,52 +631,128 @@ fn agent_message(
             ..
         }
     );
-    let (glyph, glyph_style, mode_label) = if is_task {
-        ("◆ ", styles.accent(), "task")
+    let is_child = matches!(
+        source,
+        MessageSource::Agent {
+            relation: Some(AgentMessageRelation::Child),
+            ..
+        }
+    );
+    let (mode_label, mode_style) = if is_task {
+        ("task", styles.accent())
     } else if mode == Some(MessageMode::Steer) {
-        ("⇥ ", styles.warning(), "steer")
+        ("steer", styles.warning())
     } else {
-        ("↳ ", styles.meta(), "follow-up")
+        ("follow-up", styles.meta())
     };
-    let sender = agent_sender_label(source);
-    let stamp = at.map(|at| clock_label(at, local_zone()));
-    let inner = width.saturating_sub(3); // `│ ` + right scrollbar cell
-    let mut header_left = vec![
-        chrome_span(Span::styled("│ ", styles.meta())),
-        chrome_span(Span::styled(glyph, glyph_style)),
-        Span::styled(mode_label, glyph_style),
-        Span::styled(" · ", styles.meta()),
-        Span::styled(wrap::sanitize(&sender).into_owned(), styles.dim()),
-    ];
-    let header_right = stamp
-        .map(|s| vec![Span::styled(s, styles.faint())])
+    let (handle, relation_tag, short_id) = agent_from_display(source);
+    let clean_handle = wrap::sanitize(&handle).into_owned();
+    let preview = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| {
+            wrap::sanitize(line)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .unwrap_or_default();
-    let header = Line::from(row_spans(
-        std::mem::take(&mut header_left),
-        header_right,
-        width,
-    ));
+    let line_count = text.lines().count();
 
-    let mut body = wrap::wrapped(&wrap::sanitize(text), inner.max(1), styles.text());
-    let hidden = body.len().saturating_sub(AGENT_MSG_ROWS);
-    if !expanded && hidden > 0 {
-        body.truncate(AGENT_MSG_ROWS - 1);
+    let mut left = vec![
+        chrome_span(Span::styled("│ ", styles.amber())),
+        Span::styled(
+            format!("← From {clean_handle}"),
+            styles.amber().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(format!("[{mode_label}]"), mode_style),
+    ];
+    if !preview.is_empty() {
+        left.push(Span::styled(" · ", styles.meta()));
+        left.push(Span::styled(preview, styles.text()));
     }
-    let mut lines = vec![header];
-    for line in body {
-        let mut spans = vec![chrome_span(Span::styled("│ ", styles.meta()))];
-        spans.extend(line.spans);
-        lines.push(Line::from(spans));
+    let mut right = Vec::new();
+    if line_count > 1 {
+        right.push(Span::styled(
+            plural(line_count as u64, "line"),
+            styles.meta(),
+        ));
     }
-    if !expanded && hidden > 0 {
-        lines.push(chrome(Line::from(vec![
-            chrome_span(Span::styled("│ ", styles.meta())),
-            Span::styled(
-                format!("… {} more lines · ctrl+o", hidden + 1),
-                styles.dim(),
-            ),
-        ])));
+    if let Some(at) = at {
+        if !right.is_empty() {
+            right.push(Span::styled(" · ", styles.meta()));
+        }
+        right.push(Span::styled(clock_label(at, local_zone()), styles.meta()));
     }
+    let header_row = Line::from(row_spans(left, right, width));
+    if !expanded {
+        return vec![header_row];
+    }
+
+    let mut lines = vec![header_row];
+    let card_width = width.saturating_sub(INSET);
+    if card_width < MIN_WIDTH {
+        return lines;
+    }
+    let row = |spans: Vec<Span<'static>>| {
+        indent(
+            surface_row(styles.card_rail(), styles.card(), spans, card_width),
+            INSET,
+        )
+    };
+    let spacer = || chrome(row(Vec::new()));
+    let inner = text_width(card_width);
+    lines.push(spacer());
+
+    let from_text = match short_id {
+        Some(short) if !clean_handle.contains(&short) => format!("{clean_handle} (#{short})"),
+        _ => clean_handle,
+    };
+    let mut card_header = vec![Span::styled(
+        format!(
+            "← From {}",
+            wrap::truncate(&from_text, inner.saturating_sub(28))
+        ),
+        styles.amber().add_modifier(Modifier::BOLD),
+    )];
+    if let Some(rel) = relation_tag {
+        card_header.push(Span::styled(" · ", styles.meta()));
+        card_header.push(Span::styled(rel, styles.dim()));
+    }
+    card_header.push(Span::styled(" · ", styles.meta()));
+    card_header.push(Span::styled(mode_label, mode_style));
+    if let Some(at) = at {
+        card_header.push(Span::styled(" · ", styles.meta()));
+        card_header.push(Span::styled(clock_label(at, local_zone()), styles.meta()));
+    }
+    lines.push(row(padded(card_header)));
+
+    if !text.trim().is_empty() {
+        lines.push(spacer());
+        let wrapped = wrap::wrapped(&wrap::sanitize(text), inner.max(1), styles.text());
+        let clipped = wrapped
+            .len()
+            .saturating_sub(crate::transcript::EXPANDED_ROWS);
+        for line in wrapped.into_iter().take(crate::transcript::EXPANDED_ROWS) {
+            lines.push(row(padded(line.spans)));
+        }
+        if clipped > 0 {
+            lines.push(chrome(row(padded(vec![Span::styled(
+                format!("… {} more lines · /export for full message", clipped),
+                styles.meta(),
+            )]))));
+        }
+    }
+    if is_child {
+        lines.push(spacer());
+        lines.push(chrome(row(padded(vec![Span::styled(
+            wrap::truncate("Inspect full child session · click or ctrl+b", inner),
+            styles.accent(),
+        )]))));
+    }
+    lines.push(spacer());
     lines
 }
 
@@ -944,6 +1081,7 @@ fn summary(
     lines
 }
 
+pub(super) mod search;
 mod tool;
 pub(super) use tool::{row_spans, tool, tool_glyph};
 

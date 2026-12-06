@@ -170,13 +170,13 @@ fn report_width(
     }
     if let Some(fault) = &data.history_save.fault {
         status_lines.push(styled(
-            &format!("History save: {}", fault.message()),
+            &format!("History save: {}", crate::fault::summary(fault)),
             styles.failure(),
         ));
     }
     if let Some(fault) = &data.block_reason {
         status_lines.push(styled(
-            &format!("Blocked: {}", fault.message()),
+            &format!("Blocked: {}", crate::fault::summary(fault)),
             styles.failure(),
         ));
     }
@@ -227,7 +227,7 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
             change = Some(value);
             if let Some(fault) = fault {
                 lines.push(styled(
-                    &format!("Compaction save: {}", fault.message()),
+                    &format!("Compaction save: {}", crate::fault::summary(fault)),
                     styles.failure(),
                 ));
             }
@@ -253,7 +253,7 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
             CompactionOutcome::Cancelled => "cancelled",
             CompactionOutcome::Failed { fault } => {
                 lines.push(styled(
-                    &format!("Compaction failed: {}", fault.message()),
+                    &format!("Compaction failed: {}", crate::fault::summary(fault)),
                     styles.failure(),
                 ));
                 "failed"

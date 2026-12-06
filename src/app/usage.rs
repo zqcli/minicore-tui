@@ -431,7 +431,7 @@ impl App {
                 .usage_query(request, CallOptions::default())
                 .await
                 .map(Box::new)
-                .map_err(|error| error.to_string());
+                .map_err(|error| crate::fault::call_error_details(&error));
             let _ = tx
                 .send(Msg::UsageSessionTreeLoaded {
                     generation,
@@ -544,7 +544,9 @@ impl App {
                 .send(Msg::UsageSessionLoaded {
                     read,
                     target: dest,
-                    result: result.map(Box::new).map_err(|error| error.to_string()),
+                    result: result
+                        .map(Box::new)
+                        .map_err(|error| crate::fault::call_error_details(&error)),
                     info,
                     context,
                 })
@@ -729,7 +731,7 @@ impl App {
                 .usage_query(request, CallOptions::default())
                 .await
                 .map(Box::new)
-                .map_err(|error| error.to_string());
+                .map_err(|error| crate::fault::call_error_details(&error));
             let _ = tx
                 .send(Msg::UsageOverallLoaded { generation, result })
                 .await;

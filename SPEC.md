@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
+> - **Baseline**: `0.15.11` · **Updated**: `2026-12-06`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -208,10 +208,9 @@ One row directly above the editor, present only with content.
   `Working 3m · running bash · request 4`, or
   `Waiting for approval`, `Interrupting…`, a compaction phase. Tool counts live
   on the transcript's `Working`/`Worked` group row rather than repeating tool
-  rounds here. Otherwise the newest flash (`✓ <message>` in success colour),
-  otherwise the latest notice (errors add ` · /error`), in the content column.
+  rounds here. Otherwise the latest notice (errors add ` · /error`), in the
+  content column.
 - **Right, keys that work now**, separated by two spaces, in this order:
-  active flash (`✓ <message>` while busy so shortcut confirmations stay visible);
   `↰ esc back`; one of `paused · /continue resumes`,
   `enter steer · alt+enter follow-up`, `ctrl+b · stop in Tasks` (when a child is busy) or
   `esc interrupt`; clickable Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
@@ -234,7 +233,7 @@ spinner; there is no per-second timer and no timer when idle.
 ### Footer
 
 ```
- ◆ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   68.4k/200k (34.2%) ↓800 R50k
+ ◆ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   68.4k/200k (34.2%) ↓800 R50k 68.4t/s
 ```
 
 - Left (left-to-right): clickable workspace folder (`@branch` when known; clicking
@@ -243,14 +242,24 @@ spinner; there is no per-second timer and no timer when idle.
   live/cached, `auto`/`ask` always shown with `auto` in `warning`, `remote` when
   active, `paused` when paused), the Session title, then background work
   (`N running`, `N needs input`).
-- Right: latest-request prompt occupancy against the model's declared context
+- Right: when a transient confirmation flash is active (`app.flash`, e.g.
+  `✓ Copied!`, `✓ Access key copied`), renders uniformly via
+  `ui::chrome::flash_badge` in bold success colour at the exact bottom-right
+  edge across **every** surface (main conversation idle/busy, bottom sheets,
+  `Ctrl+B` Tasks, and all full-screen panels) for `FLASH_TTL` (2s). Otherwise
+  shows latest-request prompt occupancy against the model's declared context
   window (`used/limit (pct%)` colored with `styles.ctx_bar(pct)` and matching
   `/usage`'s `ContextUsage`, or `—/limit` after compaction) followed by latest
-  `↓<out>` and `R<cache_read>`. Cumulative totals and full telemetry live in
-  `/usage` (`Session` tab) and `/context`. No elapsed time.
-- On a narrow terminal `R<cache_read>` and `↓<out>` fold first, then the Session
-  title is cut, then `dir@branch` shrinks, then secondary single-word badges fold
-  into `+N`; the model and `used/limit (pct%)` stay visible.
+  `↓<out>`, `R<cache_read>`, and authoritative decode speed (`<rate>t/s`,
+  computed with the same formula as Host `usage.query`: `generated_tokens /
+  (duration_ms - first_token_ms)` when `generated_tokens >= 10` and matching the
+  current model; omitted when unavailable or superseded by compaction). Cumulative
+  totals and full telemetry live in `/usage` (`Session` tab) and `/context`. No
+  elapsed time.
+- On a narrow terminal `R<cache_read>` folds first, then `<rate>t/s`, then
+  `↓<out>`, then the Session title is cut, then `dir@branch` shrinks, then
+  secondary single-word badges fold into `+N`; the model and `used/limit (pct%)`
+  stay visible.
 
 ### Editor
 
@@ -267,13 +276,15 @@ spinner; there is no per-second timer and no timer when idle.
 | Block | Shape |
 |---|---|
 | User message | Accent rail on the composer surface: pad row, the text with its own line breaks, a meta row with the time and `↗ steering`, pad row. More than 12 lines fold to `… N more lines` |
-| Agent message | Neutral thin rail (`│`) with no accent surface: header row with mode glyph (`⇥` steer / `↳` follow-up / `◆`), authoritative sender identity (`member` / `agent_name` / `role` / `relation`), and `HH:MM:SS` timestamp; body lines fold beyond 6 lines and split `Worked` runs cleanly |
+| Agent message | Bidirectional communication row: a child Session's initial `[task]` prompt stays on the main timeline as its Turn opener, while mid-Turn incoming ordinary messages (`│ ← From <sender> [steer\|follow-up] · <preview>` in warm amber), outgoing `agent send` (`●`/`✓`/`✗`/`⊘ → To <target> [steer\|follow-up] · <preview>` in cool `hunk`), and settled child results (`✓`/`✗`/`⊘ ← From <member> [final] · <preview>` in semantic `success`/`failure`/`meta`) fold inside the Turn's unified `Working`/`Worked` group (keeping their own row only when a finished Turn has that single step alone with no tools, searches, or thinking). Expanded inside `▾ Working`/`▾ Worked`, all three unfold into symmetric indented cards (`  ▎`); child cards include a clickable `Inspect full child session · click or ctrl+b` link |
 | Assistant answer | Markdown in the content column, no rail |
 | Thinking (folded) | `∴ newest heading  +N` in dim italic; click or Ctrl+O opens it |
 | Thinking (open) | Neutral rail, dim italic, bold headings, original line breaks; click folds it |
 | Tool (folded) | One step row; see below |
 | Tool (expanded) | Keeps the folded step row intact on line 0, then unfolds the detail card indented one level (`  ▎`, aligned under the tool name and running output rail): neutral rail on the card surface (failure rail and surface when failed), wrapped command or clipped subject, body with failure reason, and footer facts |
-| Agent | Dispatch step (`agent <task> · ctrl+b`) plus inline final-feedback step mirroring `agent send` (`✓ agent from ← <member> [final] · <preview>`, expanding to `From <member> · final · HH:MM:SS · completed` card with body and `ctrl+b` link) |
+| Web search (folded) | One tool-style step row inside `Working`/`Worked`: live 2×2 pulse (`⠐…⠒`) / `✓` / `✗` / `⊘`, 6-col `search` label, live status or query/URL/pattern subject, and right-aligned phase / source count / duration (`starting`, `searching`, `N sources · 1.4s`, `failed`, `incomplete`) |
+| Web search (expanded) | Clickable both while live inside `Working` and after completion: keeps the header row on line 0 and unfolds an indented detail card (`  ▎`) showing live `Status` with ticking elapsed time, `Progress` phase trail (`in_progress → searching → completed`), `Query`/`Queries` or `URL`/`Pattern`, and `Sources (N)` (bounded to `EXPANDED_ROWS` with `/export for full list`); live updates and `response.completed` source enrichment refresh the open card in place without collapsing |
+| Agent | Dispatch step (`agent <task> · ctrl+b`), outgoing `agent send`, mid-Turn incoming `AgentMessage`, and settled `[final]` feedback fold together inside the Turn's unified `Working`/`Worked` group, preserving distinct outgoing/incoming direction and color cues when expanded |
 | Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file changed (+39 −0) · /diff` in meta colour |
 | Failed Turn | `failed · 47s · 2 tool rounds` and the message behind a quote rail `│`, three rows until expanded |
 | Context compaction | Thin divider with `Context compacted · 177 items · 190 positions · 42k −67.2%` centered by display columns. At narrow widths the metrics stay on one row without the heading. Clicking the divider toggles just this summary; clicking its open body closes it without interfering with drag-to-select |
@@ -303,10 +314,12 @@ spinner; there is no per-second timer and no timer when idle.
 
 ### Work groups
 
-A Turn's work folds while it runs and after it ends. Each run of work between
-two user messages is one group, so a Turn steered twice has three groups, each
-followed by what the model said to close that run. A child's delivered result
-is not a user message and never splits a run:
+A Turn's work folds while it runs and after it ends. Only human messages
+(prompts, steering, follow-ups) and a child Session's initial delegated `[task]`
+prompt start a new run; local tools, hosted `web_search` calls, Agent dispatch
+cards, outgoing `agent send`, mid-Turn incoming `AgentMessage`, and settled
+`[final]` child feedback all stay inside that run's single `Working`/`Worked`
+group so inter-agent exchanges never chop the Turn's progress or final answer:
 
 ```
 ▎ go
@@ -320,19 +333,26 @@ is not a user message and never splits a run:
   which changes as the work moves on. Once finished, a closed `Worked` group
   collapses to its single summary row without the latest-step preview line.
 - While a run goes on, everything in it folds from the very first step:
-  thinking, tool calls (individual failures still render `✗` when expanded,
-  without adding a failure count to the group summary), Agent cards (counted as
-  `N agents`), text, and automatic compaction recorded for that Turn.
-  Compaction does not add to the tool count. A closed, live `Working` group
-  can preview `› Context compacted` as its latest step; once the group becomes
-  `Worked`, the step stays inside the group. Manual compaction and compaction
-  without a confirmed Turn remain standalone dividers.
+  thinking, hosted `web_search` steps (counted separately as `N search` /
+  `N searches` and surfaced on the Activity Line as `searching web` /
+  `opening page` / `searching page`), local tool calls (individual failures
+  still render `✗` when expanded, without adding a failure count to the group
+  summary), Agent dispatch cards, inter-agent `send` / incoming `AgentMessage` /
+  settled `[final]` steps, text, and automatic compaction recorded for that
+  Turn. Compaction does not add to the tool or search count. A closed, live
+  `Working` group can preview `› Context compacted`, `› agent from child …`,
+  or `⠐ search searching web…` as its latest step; clicking a live `search`
+  preview opens `Working` and expands that live search card in one click so
+  status and phase transitions can be watched in real time. Manual compaction
+  and compaction without a confirmed Turn remain standalone dividers.
 - Once the run is done, only the final assistant answer text stays outside
-  `Worked`; all earlier notes, tool calls, Agent cards and thinking (including
-  thinking attached to that final response, or a thinking-only Turn with no
-  tool calls) fold into the group.
-- Done, a run with a single tool and no thinking keeps its own row, and a plain
-  answer with neither tools nor thinking renders directly without a group.
+  `Worked`; all earlier notes, hosted `web_search` steps, tool calls, Agent
+  dispatch cards, inter-agent steps, and thinking (including thinking attached
+  to that final response, or a thinking-only Turn with no tool calls) fold into
+  the group.
+- Done, a run with a single work step (one tool, search, or agent step) and no
+  thinking keeps its own row, and a plain answer with neither work steps nor
+  thinking renders directly without a group.
 - Open (`▾`), the steps follow one level in (two columns) under the summary,
   and each opens into its card at that level, so an Agent card or tool card
   reads as part of its group. Click the summary (or the newest-step row while
@@ -437,7 +457,6 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 | `warning` | Usage notices, risk labels, an Agent waiting for input |
 | `border` | Sheet rules, the welcome card |
 | `composer_bg` | Editor and user-message surface |
-| `sheet_bg` | Subtle surface fill for bottom sheets and floating completion popups |
 | `card_bg` | Expanded card surface (success uses the same surface) |
 | `card_failure_bg` | Failed expanded card surface |
 | `thinking_rail`, `notice_rail`, `status_rail`, `card_rail` | One neutral grey |
@@ -477,18 +496,24 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 ```
 ─ Title ──────────────────────────────────── 1/18 · 18 sessions ─
   / type to filter…                             [All]  workspace
+  enter open  ctrl+n rename  ctrl+d delete             esc close
+  ─────────────────────────────────────────────────────────────
+
 ▎ ✓ primary label                     ● paused   Agent      now ┃
     other label                       ○ idle     Agent       1m │
+
   ─────────────────────────────────────────────────────────────
   preview metadata / details (no duplication of row columns)
-─ enter open  ctrl+n rename  ctrl+d delete ────────── esc close ─
+─────────────────────────────────────────────────────────────────
 ```
 
 - Shared by every bottom sheet (`Sessions`, `Agents`, `Inbox`, `Workspace`,
   `Models`, `Network`, `Reasoning`, `/tree`, `Approval`/`Question`, `Confirm`, `F8`,
   `Find`) and by the floating `/` command and `@` file completion semi-popups.
-- Subtle `sheet_bg` surface fill separates every sheet from the transcript and
-  footer (dropping cleanly to terminal default on `NO_COLOR`).
+- Sheets inherit the terminal's native background (`Color::Reset`) so every popup
+  matches the conversation transcript seamlessly in both dark and light themes
+  (and on `NO_COLOR`), reserving background color for the selected row's
+  `selection_bg` band.
 - `/` and `@` completion popups float directly **above the pinned composer**
   (and below the Activity Line so long-running task status stays visible).
 - `@` has its own filter, leaving the draft unchanged while browsing. Both
@@ -501,6 +526,18 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
   `/ filter` prompt (active input or quiet shortcut hint, never causing layout
   shifts) with optional right-aligned clickable `chrome::render_tabs` tabs
   (`Inbox` scope tabs, `Sessions` multi-workspace tabs, `/tree` view tabs).
+- Header key-hint row sits directly below the toolbar (or directly below the top
+  rule when there is no toolbar) using structured `FooterItem` entries: semantic
+  prompts (e.g. destructive confirmation warnings) stay intact without bolding
+  prose words as keys, inactive actions are hidden in empty states, and `esc`
+  pins cleanly to the right edge (inset by 2 cells) while dropping middle hints
+  gracefully when narrow.
+- Whenever main content (`body`, `rows`, or `notes`) is present, a quiet inset
+  hairline divider (`  ───…`) separates the header control block from the body,
+  and 1 blank breathing row sits above and below the main content (auto-collapsing
+  on cramped short terminals before shrinking the list below 3 rows). Input-only
+  sheets (`Find`, `Rename Session`) omit the divider and extra blank rows so the
+  transcript stays visible above.
 - Rows use neutral primary text (`text`/`dim`/`faint`) and reserve semantic
   color for compact glyphs/badges (`●`/`○` state dots, `↗ steer` / `⇥ steer` /
   `✓ result` channel badges, `✓` current marker, `▎` selection rail). Aligned
@@ -516,14 +553,11 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
   (`Sessions`: fixed 2 lines, `Inbox`: fixed 3 lines, `Agents`: locked per
   list) use `Sheet::notes_height` so rapid `↑`/`↓` navigation never bounces the
   sheet height vertically.
+- A quiet unadorned bottom rule (`───…`) closes the sheet cleanly above the
+  footer without competing with footer text.
 - Mouse: single-click highlights a row; double-click confirms; clicking tabs
   switches scope/view; clicking `/ filter` focuses filter mode; clicking or
   dragging the right-edge scrollbar scrubs selection.
-- Bottom rule uses structured `FooterItem` entries: semantic prompts (e.g.
-  destructive confirmation warnings) stay intact without bolding prose words as
-  keys, inactive actions are hidden in empty states, and `esc` pins cleanly to
-  the right edge on wide terminals while dropping middle hints gracefully when
-  narrow.
 
 ### Full-screen views
 
@@ -545,9 +579,10 @@ with `← Title`: the arrow says Esc goes back.
   wrapped rows cached by content, width and theme).
 - **Conversation tree (`/tree`, `/fork`, `/duplicate pick`)** renders as a
   **non-fullscreen adaptive bottom sheet** in the composer slot (like `/sessions`,
-  up to ~60% viewport height / 22 rows, leaving the live transcript visible
-  above). It uses the sheet border language (`─ Title · session · Turns a–b ─── k of n ─`
-  and `─ key hints ─`), distinguishes `Copied from` from `Tree parent`, pairs a
+  up to ~60% viewport height / 24 rows, leaving the live transcript visible
+  above). It uses the sheet border language (`─ Title · Turns a–b ─── k of n ─`,
+  toolbar above header key hints, section divider, vertical breathing room, and
+  quiet bottom rule), distinguishes `Copied from` from `Tree parent`, pairs a
   unified `/ Filter this page` bar with clickable `Tab` view tabs
   (`[All] User Replies`; copy modes lock to `Replies`), and renders a real
   in-page DFS tree with branch-only indentation: linear turns stay vertically
@@ -628,7 +663,7 @@ confirms; Enter, `n` and Esc cancel.
 ## Checklist for a visible change
 
 1. **Reuse existing UI primitives first**: Does it fit one of the canonical
-   surface families (block shape, `panel::Sheet` / shared `panel::{title_border,hint_border}`,
+   surface families (block shape, `panel::Sheet` / shared `panel::{title_border,hint_line_items}`,
    `views::page::render`, `views::split::layout_panes`) and reuse `ui::chrome`
    helpers (`draw_rule`, `draw_scrollbar`, `render_tabs`, `prompt_line`,
    `draw_filter_header`, `paint_highlight_band`, `section_header`, `key_hints`,

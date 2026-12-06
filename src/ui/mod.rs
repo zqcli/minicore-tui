@@ -46,7 +46,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     if let Some(fatal) = &app.fatal
         && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
     {
-        draw_fatal(frame, area, fatal);
+        draw_fatal(frame, area, app.styles, fatal);
         return None;
     }
     let styles = app.styles;
@@ -311,13 +311,14 @@ pub fn format_tokens(value: u64) -> String {
     }
 }
 
-fn draw_fatal(frame: &mut Frame, area: Rect, fatal: &crate::app::Fatal) {
-    let styles = Styles::of(theme::Palette::dark());
-    let mut lines = vec![
-        Line::styled("Fatal error", styles.failure()),
-        Line::raw(""),
-        Line::styled(fatal.reason.clone(), styles.text()),
-    ];
+fn draw_fatal(frame: &mut Frame, area: Rect, styles: Styles, fatal: &crate::app::Fatal) {
+    let wrap_w = usize::from(area.width.saturating_sub(2)).max(1);
+    let mut lines = vec![Line::styled("Fatal error", styles.failure()), Line::raw("")];
+    lines.extend(crate::wrap::wrapped(
+        &crate::wrap::sanitize(&fatal.reason),
+        wrap_w,
+        styles.text(),
+    ));
     lines.push(Line::raw(""));
     lines.push(Line::styled(
         "Press q to quit · F8 review local input confirmations",

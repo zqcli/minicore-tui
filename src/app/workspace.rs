@@ -270,7 +270,7 @@ impl App {
                                 tasks::options(),
                             )
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| crate::fault::call_error(&e))?;
                         entries.append(&mut page.entries);
                         cursor = page.next_cursor.take();
                         if cursor.is_none() {
@@ -361,10 +361,12 @@ impl App {
                             tasks::options(),
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::fault::call_error(&e))?;
                     match receipt.result {
                         DirectoryMkdirResult::Created { path } => Ok(path),
-                        DirectoryMkdirResult::Failed { error } => Err(error.to_string()),
+                        DirectoryMkdirResult::Failed { error } => {
+                            Err(crate::fault::summary(&error))
+                        }
                         DirectoryMkdirResult::Creating {} => {
                             Err("Directory creation is still in progress".into())
                         }

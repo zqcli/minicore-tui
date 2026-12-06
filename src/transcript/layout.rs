@@ -54,6 +54,7 @@ impl Uses {
                 expanded: call.expanded.is_none(),
                 show_reasoning: call.agent_card.is_some(),
             },
+            Block::WebSearch(step) => Self::expanded(step.expanded.is_none()),
             Block::User {
                 kind: super::UserKind::Delegated,
                 expanded,

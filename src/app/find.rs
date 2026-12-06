@@ -40,9 +40,9 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
                 let short: String = summary.session_id.chars().take(6).collect();
                 let header = match summary.member.as_deref() {
                     Some(member) => {
-                        format!("from ← {member} (#{short}) [final] · {}", summary.outcome)
+                        format!("← From {member} (#{short}) [final] · {}", summary.outcome)
                     }
-                    None => format!("from ← #{short} [final] · {}", summary.outcome),
+                    None => format!("← From #{short} [final] · {}", summary.outcome),
                 };
                 let mut parts = vec![header];
                 if let Some(fault) = &summary.fault {
@@ -127,6 +127,17 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
             ];
             if let Some(error) = &call.result_error {
                 fields.push((Field::Output, error.as_str().into()));
+            }
+            fields
+        }
+        Block::WebSearch(step) => {
+            let mut fields = vec![(
+                Field::Detail,
+                format!("search {}", step.header_subject()).into(),
+            )];
+            let body = step.searchable_body();
+            if !body.is_empty() {
+                fields.push((Field::Output, body.into()));
             }
             fields
         }
@@ -313,6 +324,7 @@ impl App {
         let folded = match (found.field, session.transcript.blocks().get(found.block)) {
             (Field::Thinking, Some(Block::Assistant { expanded, .. })) => !expanded.unwrap_or(all),
             (Field::Output, Some(Block::Tool(call))) => !call.is_expanded(all),
+            (Field::Output, Some(Block::WebSearch(step))) => !step.is_expanded(all),
             (
                 Field::Text,
                 Some(Block::User {
@@ -332,6 +344,7 @@ impl App {
                 | Some(Block::AgentMessage { expanded, .. })
                 | Some(Block::Compaction { expanded, .. }) => *expanded = Some(true),
                 Some(Block::Tool(call)) => call.expanded = Some(true),
+                Some(Block::WebSearch(step)) => step.expanded = Some(true),
                 _ => unreachable!("a folded match has expandable content"),
             }
         }

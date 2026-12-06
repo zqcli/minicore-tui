@@ -10,7 +10,7 @@ use minicore_host_runtime::model::Usage;
 use minicore_host_transport::OutputBuffer;
 
 use super::{App, LiveTurn, NoticeLevel, Scroll, session::Output, tasks::OutputRead};
-use crate::transcript::{Block, HistorySource, RequestKey, ToolKey};
+use crate::transcript::{Block, HistorySource, RequestKey, ToolKey, WebSearchKey};
 
 const OUTPUT_PAGE_BYTES: u64 = 64 * 1024;
 
@@ -92,6 +92,31 @@ impl App {
             ObservationEvent::Activity(ActivityEvent::ModelOutput { source, .. }) => {
                 self.apply_outputs(epoch, restarted.then_some(&source.turn.turn_id));
             }
+            ObservationEvent::Activity(ActivityEvent::WebSearch { source, data }) => {
+                let turn_id = source.turn.turn_id.clone();
+                let key = WebSearchKey {
+                    request: RequestKey::response(turn_id.clone(), source.response_index),
+                    id: data.id,
+                };
+                let session = self.session_mut(epoch);
+                let changed = session.transcript.upsert_web_search(
+                    key,
+                    data.phase,
+                    data.action,
+                    data.recorded_at,
+                );
+                if let Some(live) = &mut session.live
+                    && live.turn_id == turn_id
+                {
+                    live.running_search = session
+                        .transcript
+                        .active_search_label(&turn_id)
+                        .map(str::to_owned);
+                }
+                if changed {
+                    session.transcript.regroup(&turn_id);
+                }
+            }
             ObservationEvent::Activity(ActivityEvent::ToolOutput { source, .. }) => {
                 let key = tool_ref(&source);
                 if self.session_mut(epoch).transcript.find_tool(&key).is_none() {
@@ -100,6 +125,7 @@ impl App {
                 self.advance_outputs(epoch);
             }
             ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) => {
+                let turn_id = source.turn.turn_id.clone();
                 self.install_records(
                     epoch,
                     &[HistoryRecordData {
@@ -113,6 +139,15 @@ impl App {
                         },
                     }],
                 );
+                let session = self.session_mut(epoch);
+                if let Some(live) = &mut session.live
+                    && live.turn_id == turn_id
+                {
+                    live.running_search = session
+                        .transcript
+                        .active_search_label(&turn_id)
+                        .map(str::to_owned);
+                }
                 self.refresh_context_for(epoch);
             }
             ObservationEvent::Activity(ActivityEvent::ToolStarted { source, data }) => {
@@ -206,6 +241,10 @@ impl App {
                             .iter()
                             .find(|tool| tool.state == ToolCallState::Running)
                             .map(|tool| tool.name.clone()),
+                        running_search: session
+                            .transcript
+                            .active_search_label(&source.turn_id)
+                            .map(str::to_owned),
                         interrupting: data.state == TurnState::Cancelling,
                     })
                 }
@@ -216,6 +255,26 @@ impl App {
         }
         let fresh = session.completed.insert(source.turn_id.clone());
         if let Some(outcome) = data.outcome {
+            if fresh && outcome == TurnOutcome::Failed {
+                let target = session.address();
+                if let Some(fault) = &data.fault {
+                    self.set_last_error(crate::fault::turn_details(
+                        &target,
+                        &source.turn_id,
+                        fault,
+                        data.persistence_fault.as_ref(),
+                        &data.cleanup_faults,
+                    ));
+                } else if let Some(save_fault) = &data.persistence_fault {
+                    self.set_last_error(crate::fault::turn_details(
+                        &target,
+                        &source.turn_id,
+                        save_fault,
+                        None,
+                        &data.cleanup_faults,
+                    ));
+                }
+            }
             let record = data
                 .history_position
                 .zip(data.recorded_at.zip(data.finished_at))
@@ -401,9 +460,14 @@ impl App {
             let transcript = &mut self.session_mut(epoch).transcript;
             if let Some(at) = transcript.blocks().iter().position(
                 |block| matches!(block, Block::TurnEnd { turn_id: known, .. } if known == &turn_id),
-            ) && let Some(Block::TurnEnd { saving, .. }) = transcript.block_mut(at)
+            ) && let Some(Block::TurnEnd {
+                saving,
+                persistence_fault,
+                ..
+            }) = transcript.block_mut(at)
             {
                 *saving = Some(PersistenceState::Persisted);
+                *persistence_fault = None;
             }
         }
     }
@@ -423,20 +487,28 @@ impl App {
             .filter(|live| &live.turn_id == turn_id)
             .map(|live| live.started.elapsed());
         let changes = crate::transcript::turn_changes(session.transcript.blocks(), turn_id);
+        let fault_code = data.fault.as_ref().map(Fault::code);
+        let persistence_fault = data.persistence_fault.as_ref().map(crate::fault::summary);
         let transcript = &mut session.transcript;
         let at = transcript.blocks().iter().rposition(
             |block| matches!(block, Block::TurnEnd { turn_id: known, .. } if known == turn_id),
         );
         if let Some(Block::TurnEnd {
             saving,
+            fault_code: known_code,
+            persistence_fault: known_persistence_fault,
             duration: known_duration,
             changes: known_changes,
             ..
         }) = at.and_then(|at| transcript.block_mut(at))
         {
             let regroup = (known_duration.is_none() && duration.is_some())
-                || (known_changes.is_none() && changes.is_some());
+                || (known_changes.is_none() && changes.is_some())
+                || (known_code.is_none() && fault_code.is_some())
+                || (*known_persistence_fault != persistence_fault);
             *saving = Some(data.persistence);
+            *known_code = known_code.or(fault_code);
+            *known_persistence_fault = persistence_fault;
             *known_duration = known_duration.or(duration);
             *known_changes = known_changes.or(changes);
             regroup
@@ -445,6 +517,8 @@ impl App {
                 turn_id: turn_id.clone(),
                 outcome,
                 reason: data.fault.as_ref().map(|fault| fault.message().to_owned()),
+                fault_code,
+                persistence_fault,
                 duration,
                 requests: data.requests,
                 tool_rounds: data.tool_rounds,
@@ -769,7 +843,9 @@ pub(super) fn event_turn(event: &ObservationEvent) -> Option<&TurnIdentity> {
         ObservationEvent::State(StateEvent::Turn { source, .. }) => Some(source),
         ObservationEvent::State(StateEvent::Toolcall { source, .. }) => Some(&source.turn),
         ObservationEvent::Activity(
-            ActivityEvent::ModelOutput { source, .. } | ActivityEvent::ModelFinished { source, .. },
+            ActivityEvent::ModelOutput { source, .. }
+            | ActivityEvent::WebSearch { source, .. }
+            | ActivityEvent::ModelFinished { source, .. },
         ) => Some(&source.turn),
         ObservationEvent::Activity(
             ActivityEvent::ToolOutput { source, .. }
@@ -797,6 +873,7 @@ pub(super) fn event_session(event: &ObservationEvent) -> Option<&SessionIdentity
 enum Anchor {
     History(HistorySource),
     Response(RequestKey),
+    WebSearch(WebSearchKey),
     Tool(ToolKey),
     Turn(TurnId),
 }
@@ -806,6 +883,7 @@ fn anchor_for(transcript: &crate::transcript::Transcript, at: usize) -> Option<A
     }
     match transcript.blocks().get(at)? {
         Block::Assistant { key, .. } => Some(Anchor::Response(key.clone())),
+        Block::WebSearch(step) => Some(Anchor::WebSearch(step.key.clone())),
         Block::Tool(call) => Some(Anchor::Tool(call.key.clone())),
         Block::TurnEnd { turn_id, .. } => Some(Anchor::Turn(turn_id.clone())),
         _ => None,
@@ -818,6 +896,10 @@ fn find_anchor(transcript: &crate::transcript::Transcript, anchor: &Anchor) -> O
             .blocks()
             .iter()
             .position(|block| matches!(block, Block::Assistant { key: known, .. } if known == key)),
+        Anchor::WebSearch(key) => transcript
+            .blocks()
+            .iter()
+            .position(|block| matches!(block, Block::WebSearch(step) if &step.key == key)),
         Anchor::Tool(key) => transcript
             .blocks()
             .iter()

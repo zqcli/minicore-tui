@@ -24,14 +24,15 @@ pub fn sheet_height(tree: &TreeState, room: u16, screen_height: u16) -> u16 {
         return 0;
     }
     let provenance = u16::from(tree.source.is_some() || tree.parent.is_some());
-    // Top rule (1) + filter/tabs (1) + provenance (0..1) + divider & detail (2) + bottom rule (1).
-    let chrome = 5 + provenance;
+    // Top rule (1) + filter/tabs (1) + header hints (1) + header divider (1)
+    // + top/bottom breathing (2) + provenance (0..1) + divider & detail (2) + bottom rule (1).
+    let chrome = 9 + provenance;
     let desired_list = if tree.loading || tree.pending || tree.error.is_some() {
         2
     } else {
         tree.visible.len().clamp(3, 14) as u16
     };
-    let cap = ((u32::from(screen_height) * 60) / 100).clamp(12, 22) as u16;
+    let cap = ((u32::from(screen_height) * 60) / 100).clamp(14, 24) as u16;
     let target = (chrome + desired_list).min(cap);
     if screen_height < 20 {
         (chrome + desired_list).min(room)
@@ -488,7 +489,7 @@ mod tests {
         let lines = capture(
             |frame| render(frame, frame.area(), styles, &mut state),
             90,
-            14,
+            18,
         );
         assert!(
             lines[0].starts_with("─ Tree ") && lines[0].contains("Turns 1–7"),
@@ -497,6 +498,14 @@ mod tests {
         assert!(
             lines[1].contains("Filter this page") && lines[1].contains("[All]"),
             "filter bar and view tabs: {lines:?}"
+        );
+        assert!(
+            lines[2].contains("enter select") && lines[2].contains("esc close"),
+            "header hint row sits below toolbar: {lines:?}"
+        );
+        assert!(
+            lines[3].starts_with("  ─"),
+            "header divider separates controls from tree body: {lines:?}"
         );
         assert_eq!(state.mode_tabs.len(), 3);
         assert!(
@@ -517,9 +526,10 @@ mod tests {
             lines.iter().any(|l| l.contains('┃') || l.contains('│')),
             "scrollable tree renders tracked scrollbar: {lines:?}"
         );
-        assert!(
-            lines.last().unwrap().starts_with("─ ") && lines.last().unwrap().contains("esc close"),
-            "panel-style bottom hint border: {lines:?}"
+        assert_eq!(
+            lines.last().unwrap(),
+            &"─".repeat(90),
+            "quiet closing rule at bottom: {lines:?}"
         );
     }
 
