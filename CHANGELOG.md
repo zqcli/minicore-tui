@@ -1,8 +1,12 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.15.12` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.16.0` · **Updated**: `2026-12-07`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.16.0 — 2026-12-07
+
+- Embed MiniCore Host 0.16.0 with `pi`-aligned `prompt_cache_key`, `session-id` / `x-client-request-id` request headers across SSE & WSS, per-session persistent Responses WebSocket connection reuse, and neutral multi-agent dispatch guidance (`agent` tool description & `subagent.md`).
 
 ## 0.15.12 — 2026-12-06
 
