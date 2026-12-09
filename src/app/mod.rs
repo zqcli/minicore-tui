@@ -52,16 +52,18 @@ use crate::ui::transcript::RenderState;
 use crate::ui::views;
 
 pub use actions::{Action, Answer};
+pub use live::{ReturnEntry, ReturnOverlay};
 pub use overlay::{Overlay, Panel, TaskFocus};
 pub use session::{LiveStatus, LiveTurn, PendingInteraction, Session};
 pub use tasks::{MESSAGE_CAPACITY, SessionOp, Tx, bootstrap};
 
-/// State for the `Ctrl+B` Async Tasks Inspector: its own transcript layout cache,
-/// scroll anchor, per-task isolated child drafts and shared split hit geometry.
+/// Shared state for the Tasks and Sessions conversation panes.
 pub struct TaskInspector {
     pub layout: Layout<RenderState>,
     pub target: Option<SessionRef>,
     pub loading: Option<SessionRef>,
+    pub loading_task: Option<tokio::task::AbortHandle>,
+    loading_generation: u64,
     pub scroll: Scroll,
     pub held: bool,
     /// Active scrollbar thumb grab offset (rows below thumb top) while dragging
@@ -77,6 +79,8 @@ pub struct TaskInspector {
     pub hit: crate::ui::views::split::SplitHitAreas,
     /// Clickable `Inbox · ... · ctrl+i` row inside the detail facts header.
     pub inbox_hit: Option<ratatui::layout::Rect>,
+    pub tasks_hit: Option<ratatui::layout::Rect>,
+    pub tab_hits: Vec<(ratatui::layout::Rect, overlay::SessionScope)>,
     /// Selected row index inside the Tasks composer `/` command completion sheet.
     pub slash_selected: usize,
     /// Set by `Esc` while editing a `/` command in Tasks so the popup stays hidden until re-triggered.
@@ -89,6 +93,8 @@ impl Default for TaskInspector {
             layout: Layout::default(),
             target: None,
             loading: None,
+            loading_task: None,
+            loading_generation: 0,
             scroll: Scroll::Follow,
             held: false,
             scrollbar_grab: None,
@@ -98,9 +104,26 @@ impl Default for TaskInspector {
             drafts: HashMap::new(),
             hit: crate::ui::views::split::SplitHitAreas::default(),
             inbox_hit: None,
+            tasks_hit: None,
+            tab_hits: Vec::new(),
             slash_selected: 0,
             slash_dismissed: false,
         }
+    }
+}
+
+impl TaskInspector {
+    fn cancel_loading(&mut self) {
+        if let Some(task) = self.loading_task.take() {
+            task.abort();
+        }
+        self.loading = None;
+    }
+}
+
+impl Drop for TaskInspector {
+    fn drop(&mut self) {
+        self.cancel_loading();
     }
 }
 
@@ -117,7 +140,7 @@ pub enum Msg {
         Box<agent_cards::Read>,
     ),
     Opened(u64, SessionRef, Result<Box<tasks::Opened>, String>),
-    InspectorOpened(SessionRef, Result<Box<tasks::Opened>, String>),
+    InspectorOpened(u64, SessionRef, Result<Box<tasks::Opened>, String>),
     TreeChanged {
         id: u64,
         source: SessionRef,
@@ -272,9 +295,8 @@ pub struct App {
     /// New Sessions use it (`None` = cleared / no workspace); opening another
     /// Session only changes `workspace`.
     pub launch_workspace: Option<PathBuf>,
-    /// A child Session opened from its delegation card, and the parent that
-    /// Esc returns to while that child is current.
-    pub return_to: Option<(SessionRef, SessionRef)>,
+    pub return_stack: Vec<ReturnEntry>,
+    pending_restore: Option<(SessionRef, ReturnOverlay)>,
     pub resident: resident::Sessions,
     pub draft_text: String,
     pub ring: bool,
@@ -319,10 +341,6 @@ pub struct App {
     pub show_reasoning: bool,
     pub quit: bool,
     pub quit_armed: Option<tokio::time::Instant>,
-    /// Session epoch, optional active Turn ID, and timestamp when a first `Esc`
-    /// armed cancellation in the main conversation view; a second `Esc` for the
-    /// same epoch and Turn within [`CANCEL_WINDOW`] cancels it.
-    pub cancel_armed: Option<(u64, Option<TurnId>, tokio::time::Instant)>,
     pub ready: bool,
     pub fatal: Option<Fatal>,
     pub started: Instant,
@@ -362,9 +380,6 @@ pub struct App {
 pub const NOTICE_TTL: Duration = Duration::from_secs(5);
 pub const FLASH_TTL: Duration = Duration::from_secs(1);
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-/// A second `Esc` in the main conversation view within this window confirms
-/// cancelling an active Turn or manual compaction.
-pub const CANCEL_WINDOW: Duration = Duration::from_secs(2);
 
 impl App {
     pub fn new(client: HostClient, tx: Tx, workspace: PathBuf) -> Self {
@@ -375,7 +390,8 @@ impl App {
             tasks: tasks::Tasks::default(),
             local_files: local_files::LocalFiles::default(),
             launch_workspace: Some(workspace.clone()),
-            return_to: None,
+            return_stack: Vec::new(),
+            pending_restore: None,
             workspace,
             resident: resident::Sessions::default(),
             draft_text: String::new(),
@@ -416,7 +432,6 @@ impl App {
             show_reasoning: true,
             quit: false,
             quit_armed: None,
-            cancel_armed: None,
             ready: false,
             fatal: None,
             started: Instant::now(),
@@ -523,33 +538,68 @@ impl App {
                 }
                 self.opening_target = None;
                 self.loading_session = false;
+                let restore = self.pending_restore.take();
                 match result {
-                    Ok(opened) => self.adopt(*opened),
+                    Ok(opened) => {
+                        self.adopt(*opened);
+                        if let Some((expected, restore)) = restore
+                            && expected == target
+                        {
+                            self.apply_return_overlay(restore);
+                        }
+                    }
                     Err(error) => {
-                        self.with_notice_for(&target, |app| app.notice(NoticeLevel::Error, error))
+                        if let Some((expected, restore)) = restore
+                            && expected == target
+                        {
+                            match restore {
+                                ReturnOverlay::Tasks {
+                                    parent_return: Some(parent),
+                                    ..
+                                } => self.restore_parent_overlay(Some(parent)),
+                                other => {
+                                    if let Some(active) =
+                                        self.resident.current().map(Session::address)
+                                    {
+                                        self.return_stack.push(ReturnEntry {
+                                            active,
+                                            host_session: expected,
+                                            restore: other,
+                                        });
+                                    }
+                                }
+                            }
+                        } else if self
+                            .return_stack
+                            .last()
+                            .is_some_and(|entry| entry.active == target)
+                            && let Some(entry) = self.return_stack.pop()
+                        {
+                            self.apply_return_overlay(entry.restore);
+                        }
+                        self.with_notice_for(&target, |app| app.notice(NoticeLevel::Error, error));
                     }
                 }
             }
-            Msg::InspectorOpened(target, result) => {
-                if self.task_inspector.loading.as_ref() == Some(&target) {
-                    self.task_inspector.loading = None;
+            Msg::InspectorOpened(generation, target, result) => {
+                if generation != self.task_inspector.loading_generation
+                    || self.task_inspector.loading.as_ref() != Some(&target)
+                {
+                    return false;
                 }
+                self.task_inspector.loading = None;
+                self.task_inspector.loading_task = None;
                 match result {
                     Ok(opened) => {
                         if self.resident.find(&target).is_none() {
                             self.install_opened(*opened, false);
-                            self.resident
-                                .evict_idle_except(self.task_inspector.target.as_ref(), 8);
+                            self.resident.evict_idle_except(Some(&target), 8);
                         }
-                        if self.task_inspector.target.as_ref() == Some(&target) {
-                            self.load_session_usage(target.clone(), false);
-                            self.task_inspector.layout.clear();
-                        }
+                        self.load_session_usage(target, false);
+                        self.task_inspector.layout.clear();
                     }
                     Err(error) => {
-                        if self.task_inspector.target.as_ref() == Some(&target) {
-                            self.notice(NoticeLevel::Error, error);
-                        }
+                        self.with_notice_for(&target, |app| app.notice(NoticeLevel::Error, error));
                     }
                 }
             }
@@ -573,6 +623,7 @@ impl App {
                         .expect("creation owns its opened result");
                     let select = generation == self.open_generation;
                     if select {
+                        self.clear_return_stack();
                         self.loading_session = false;
                     }
                     let epoch = self.install_opened(*opened, select);
@@ -777,15 +828,10 @@ impl App {
         }
         if matches!(self.overlay, Overlay::Sessions { .. }) {
             let order = self.session_rows();
-            let (filter, scope) = match &self.overlay {
-                Overlay::Sessions { filter, scope, .. } => (filter.clone(), *scope),
-                _ => (String::new(), overlay::SessionScope::All),
-            };
-            let visible = self.picker_sessions_scoped(&order, scope, &filter).len();
-            if let Overlay::Sessions { rows, selected, .. } = &mut self.overlay {
+            if let Overlay::Sessions { rows, .. } = &mut self.overlay {
                 *rows = order;
-                *selected = (*selected).min(visible.saturating_sub(1));
             }
+            self.reconcile_sessions_inspector();
         } else if let Overlay::Agents { filter, selected } = &mut self.overlay {
             let visible = overlay::matching_agents(&self.agents, filter).len();
             *selected = (*selected).min(visible.saturating_sub(1));
@@ -798,10 +844,6 @@ impl App {
         });
         self.flash = self.flash.take().filter(|(_, at)| at.elapsed() < FLASH_TTL);
         self.scrolled_at = self.scrolled_at.filter(|at| at.elapsed() < FLASH_TTL);
-        self.cancel_armed = self
-            .cancel_armed
-            .take()
-            .filter(|(_, _, at)| at.elapsed() <= CANCEL_WINDOW);
         self.step_drag_scroll();
     }
     /// Next wake deadline while left-mouse drag is held at a scrollable edge.
@@ -811,7 +853,7 @@ impl App {
     }
     pub fn animating(&self) -> bool {
         self.status_label().is_some()
-            || (matches!(self.overlay, Overlay::Delegations { .. })
+            || (self.overlay.is_split_conversation()
                 && self.inspected_session().is_some_and(Session::is_busy))
             || overlay::has_running_tasks(self)
     }
@@ -822,40 +864,7 @@ impl App {
             .map(|n| n.at + NOTICE_TTL)
             .chain(self.flash.iter().map(|(_, at)| *at + FLASH_TTL))
             .chain(self.scrolled_at.map(|at| at + FLASH_TTL))
-            .chain(
-                self.cancel_armed
-                    .as_ref()
-                    .map(|(_, _, at)| *at + CANCEL_WINDOW),
-            )
             .min()
-    }
-    /// True when the first `Esc` has armed cancellation for `epoch` and the
-    /// session still has the same cancellable Turn or manual compaction in flight.
-    pub fn cancel_armed_for(&self, epoch: u64) -> bool {
-        let Some((armed_epoch, armed_turn, at)) = self.cancel_armed.as_ref() else {
-            return false;
-        };
-        *armed_epoch == epoch
-            && at.elapsed() <= CANCEL_WINDOW
-            && self.resident.get(epoch).is_some_and(|session| {
-                let interrupting = session.live.as_ref().is_some_and(|live| {
-                    live.interrupting
-                        || live.state.state == minicore_host_protocol::TurnState::Cancelling
-                });
-                if interrupting {
-                    return false;
-                }
-                match armed_turn {
-                    Some(turn_id) => {
-                        session.is_busy()
-                            && session.state.data.active_turn_id.as_ref() == Some(turn_id)
-                    }
-                    None => matches!(
-                        session.state.data.compaction.as_ref().map(|c| &c.source),
-                        Some(minicore_host_core::CompactionSource::Manual { .. })
-                    ),
-                }
-            })
     }
     pub fn declared_context_window(&self, session: &Session) -> Option<u64> {
         self.models
@@ -985,7 +994,7 @@ impl App {
         ) {
             return &self.unconfirmed_editor;
         }
-        if matches!(self.overlay, Overlay::Delegations { .. }) {
+        if self.overlay.is_split_conversation() {
             return &self.task_inspector.composer;
         }
         if self.overlay.is_none()
@@ -1010,7 +1019,7 @@ impl App {
         ) {
             return &mut self.unconfirmed_editor;
         }
-        if matches!(self.overlay, Overlay::Delegations { .. }) {
+        if self.overlay.is_split_conversation() {
             return &mut self.task_inspector.composer;
         }
         if self.overlay.is_none()
@@ -1039,29 +1048,74 @@ impl App {
         (!matched.is_empty()).then(|| selected.min(matched.len() - 1))
     }
 
+    pub(crate) fn session_inspector_index(
+        &self,
+        shown: &[&minicore_host_core::SessionSummary],
+        selected: usize,
+    ) -> Option<usize> {
+        self.task_inspector
+            .target
+            .as_ref()
+            .and_then(|target| {
+                shown.iter().position(|info| {
+                    info.agent_id == target.agent_id && info.id == target.session_id
+                })
+            })
+            .or_else(|| (!shown.is_empty()).then(|| selected.min(shown.len() - 1)))
+    }
+
     pub(crate) fn flash_text(&mut self, text: impl Into<String>) {
         self.flash = Some((text.into(), tokio::time::Instant::now()));
     }
 
     pub(super) fn sync_inspector_selection(&mut self) {
-        let Overlay::Delegations {
-            filter, selected, ..
+        if let Overlay::Sessions {
+            rows,
+            scope: overlay::SessionScope::Workspace,
+            ..
         } = &self.overlay
-        else {
-            return;
-        };
-        let all = overlay::async_tasks(self);
-        let matched = overlay::matching_async_tasks(self, &all, filter);
-        let next = self.inspector_index(&matched, *selected);
-        if let Some(next) = next
-            && let Overlay::Delegations { selected, .. } = &mut self.overlay
+            && !self.sessions_scope_counts(rows).has_multi_workspace
+            && let Overlay::Sessions { scope, .. } = &mut self.overlay
         {
-            *selected = next;
+            *scope = overlay::SessionScope::All;
+        }
+        let next = match &self.overlay {
+            Overlay::Delegations {
+                filter, selected, ..
+            } => {
+                let all = overlay::async_tasks(self);
+                let matched = overlay::matching_async_tasks(self, &all, filter);
+                self.inspector_index(&matched, *selected)
+            }
+            Overlay::Sessions {
+                filter,
+                selected,
+                rows,
+                scope,
+                ..
+            } => {
+                let shown = self.picker_sessions_scoped(rows, *scope, filter);
+                self.session_inspector_index(&shown, *selected)
+            }
+            _ => None,
+        };
+        if let Some(next) = next {
+            match &mut self.overlay {
+                Overlay::Delegations { selected, .. } | Overlay::Sessions { selected, .. } => {
+                    *selected = next;
+                }
+                _ => {}
+            }
         }
     }
 
-    /// The child selected explicitly by the user; background reprioritization cannot retarget it.
+    /// The selected split conversation, and whether its history is unavailable.
     pub fn inspected_target(&self) -> Option<(SessionRef, bool)> {
+        if matches!(self.overlay, Overlay::Sessions { .. }) {
+            return self
+                .selected_session()
+                .map(|info| (overlay::session_target(info), false));
+        }
         let Overlay::Delegations {
             filter, selected, ..
         } = &self.overlay
@@ -1116,69 +1170,133 @@ impl App {
         self.resident.find_mut(&target)
     }
 
-    /// Ensures the currently selected `Ctrl+B` child Session is loaded into
-    /// `self.resident` in the background without switching away from the parent.
+    /// Loads the explicitly selected split row without switching the foreground session.
+    /// Call `sync_inspector_selection` first to preserve identity after a background reorder.
     pub fn ensure_inspector_session(&mut self) {
-        let next = if let Overlay::Delegations {
-            filter, selected, ..
-        } = &self.overlay
-        {
-            let all = overlay::async_tasks(self);
-            let matched = overlay::matching_async_tasks(self, &all, filter);
-            matched
-                .get((*selected).min(matched.len().saturating_sub(1)))
-                .and_then(|item| item.open_target())
-                .map(|(target, _)| target)
-        } else {
-            None
+        let selection = match &self.overlay {
+            Overlay::Delegations {
+                filter, selected, ..
+            } => {
+                let all = overlay::async_tasks(self);
+                let matched = overlay::matching_async_tasks(self, &all, filter);
+                matched
+                    .get((*selected).min(matched.len().saturating_sub(1)))
+                    .and_then(|item| item.open_target())
+            }
+            Overlay::Sessions {
+                filter,
+                selected,
+                rows,
+                scope,
+                ..
+            } => {
+                let shown = self.picker_sessions_scoped(rows, *scope, filter);
+                shown
+                    .get((*selected).min(shown.len().saturating_sub(1)))
+                    .map(|info| (overlay::session_target(info), false))
+            }
+            _ => None,
         };
-        if self.task_inspector.target != next {
-            if let Some(prev) = self.task_inspector.target.take() {
-                if self.task_inspector.composer.is_empty() {
-                    self.task_inspector.drafts.remove(&prev);
-                } else {
-                    let saved = self.task_inspector.composer.take_submission();
-                    self.task_inspector.drafts.insert(prev, saved);
-                }
-            }
-            self.task_inspector.composer = composer::Composer::new();
-            if let Some(ref target) = next
-                && let Some(saved) = self.task_inspector.drafts.remove(target)
-            {
-                self.task_inspector.composer.restore_submission(saved);
-            }
-            self.task_inspector.target = next.clone();
-            self.task_inspector.layout.clear();
-            self.task_inspector.scroll = Scroll::Follow;
-            self.task_inspector.held = false;
-            self.task_inspector.scrollbar_grab = None;
-            self.task_inspector.fallback_scroll = 0;
-            self.task_inspector.fallback_scrollbar = None;
-            self.task_inspector.slash_selected = 0;
-            self.task_inspector.slash_dismissed = false;
-        }
-        let Some(target) = next else {
+        self.set_inspector_target(selection.as_ref().map(|(target, _)| target.clone()));
+        let Some((target, false)) = selection else {
+            self.task_inspector.cancel_loading();
             return;
         };
-        if self
-            .inspected_target()
-            .is_some_and(|(_, unavailable)| unavailable)
-        {
-            return;
-        }
         if self.resident.find(&target).is_some() {
-            self.load_session_usage(target.clone(), false);
+            self.load_session_usage(target, false);
             return;
         }
         if self.task_inspector.loading.as_ref() == Some(&target) {
             return;
         }
         self.task_inspector.loading = Some(target.clone());
+        self.task_inspector.loading_generation += 1;
+        let generation = self.task_inspector.loading_generation;
         let client = self.client.clone();
-        self.spawn_msg(async move {
-            let result = tasks::open(client, target.clone(), LaunchSettings::default()).await;
-            Msg::InspectorOpened(target, result)
-        });
+        let tx = self.tx.clone();
+        self.task_inspector.loading_task = Some(
+            tokio::spawn(async move {
+                let result = tasks::open(client, target.clone(), LaunchSettings::default()).await;
+                let _ = tx
+                    .send(Msg::InspectorOpened(generation, target, result))
+                    .await;
+            })
+            .abort_handle(),
+        );
+    }
+
+    fn set_inspector_target(&mut self, target: Option<SessionRef>) {
+        let inspector = &mut self.task_inspector;
+        if inspector.target == target {
+            return;
+        }
+        inspector.cancel_loading();
+        if let Some(prev) = inspector.target.take() {
+            if inspector.composer.is_empty() {
+                inspector.drafts.remove(&prev);
+            } else {
+                inspector
+                    .drafts
+                    .insert(prev, inspector.composer.take_submission());
+            }
+        }
+        inspector.composer = composer::Composer::new();
+        if let Some(saved) = target
+            .as_ref()
+            .and_then(|target| inspector.drafts.remove(target))
+        {
+            inspector.composer.restore_submission(saved);
+        }
+        inspector.target = target;
+        inspector.layout.clear();
+        inspector.scroll = Scroll::Follow;
+        inspector.held = false;
+        inspector.scrollbar_grab = None;
+        inspector.fallback_scroll = 0;
+        inspector.fallback_scrollbar = None;
+        inspector.slash_selected = 0;
+        inspector.slash_dismissed = false;
+        self.selection = None;
+        self.drag_scroll = None;
+    }
+
+    pub(super) fn restore_tasks_parent_overlay(&mut self, parent: Option<Box<Overlay>>) {
+        if matches!(parent.as_deref(), Some(Overlay::Sessions { .. })) {
+            self.set_inspector_target(self.resident.current().map(Session::address));
+        }
+        self.restore_parent_overlay(parent);
+    }
+
+    pub(super) fn restore_parent_overlay(&mut self, parent: Option<Box<Overlay>>) {
+        self.overlay = parent.map_or(Overlay::None, |parent| *parent);
+        if matches!(self.overlay, Overlay::Sessions { .. }) {
+            let order = self.session_rows();
+            if let Overlay::Sessions { rows, .. } = &mut self.overlay {
+                *rows = order;
+            }
+        }
+        self.sync_inspector_selection();
+        self.ensure_inspector_session();
+    }
+
+    pub(crate) fn reconcile_sessions_inspector(&mut self) {
+        if !matches!(self.overlay, Overlay::Sessions { .. }) {
+            return;
+        }
+        let prev_target = self.task_inspector.target.clone();
+        self.sync_inspector_selection();
+        let next_target = self.selected_session().map(overlay::session_target);
+        if next_target != prev_target {
+            if let Overlay::Sessions {
+                focus, detail_open, ..
+            } = &mut self.overlay
+                && *focus == overlay::TaskFocus::Composer
+            {
+                *focus = overlay::TaskFocus::List;
+                *detail_open = false;
+            }
+            self.ensure_inspector_session();
+        }
     }
 
     /// Scrolls the `Ctrl+B` right-hand child conversation pane by `delta` rows.
@@ -1267,10 +1385,22 @@ impl App {
         self.task_inspector.held = true;
     }
 
-    /// Sends the `Ctrl+B` bottom composer text directly to the selected child Session,
-    /// or runs a child-scoped `/` slash command when the input starts with `/`.
+    /// Sends the split composer text to the selected session, or runs a scoped slash command.
     pub fn submit_inspector_composer(&mut self, follow: bool) {
-        if !self.ready {
+        if !self.ready || !self.overlay.is_split_conversation() {
+            return;
+        }
+        // A live Sessions scope can lose its selected row between keypresses.
+        // Save the old row's draft before accepting any input for the fallback.
+        if matches!(self.overlay, Overlay::Sessions { .. })
+            && self.inspected_target().map(|(target, _)| target) != self.task_inspector.target
+        {
+            self.sync_inspector_selection();
+            self.ensure_inspector_session();
+            self.notice(
+                NoticeLevel::Info,
+                "Session selection changed; check the selected session",
+            );
             return;
         }
         let trimmed = self.task_inspector.composer.text().trim();
@@ -1310,16 +1440,13 @@ impl App {
         }) else {
             self.sync_inspector_selection();
             self.ensure_inspector_session();
-            self.notice(
-                NoticeLevel::Info,
-                "Loading child Session; try again in a moment",
-            );
+            self.notice(NoticeLevel::Info, "Loading session; try again in a moment");
             return;
         };
         if lifecycle != SessionLifecycle::Open {
             self.notice(
                 NoticeLevel::Error,
-                "Child Session is closed and cannot receive new messages",
+                "Session is closed and cannot receive new messages",
             );
             return;
         }
@@ -1354,7 +1481,24 @@ impl App {
         );
     }
 
-    /// Executes a slash command entered inside the `Ctrl+B` Tasks child composer.
+    pub(crate) fn copy_selected_session(&mut self) {
+        let Some(info) = self.selected_session() else {
+            return;
+        };
+        let target = overlay::session_target(info);
+        if let Some(answer) = self
+            .resident
+            .find(&target)
+            .and_then(|session| session.transcript.last_answer())
+            .map(str::to_owned)
+        {
+            self.copy(answer);
+        } else {
+            self.copy_with_label(target.session_id.to_string(), "Session ID copied");
+        }
+    }
+
+    /// Executes a slash command from a split conversation's composer.
     pub(super) fn execute_task_command(&mut self, name: &str, arg: &str) {
         let prefill = |app: &mut Self, text: &str| {
             app.task_inspector.composer.clear();
@@ -1363,7 +1507,8 @@ impl App {
             app.task_inspector.slash_dismissed = false;
         };
 
-        // Global UI / navigation commands that do not require an open child session.
+        let sessions = matches!(self.overlay, Overlay::Sessions { .. });
+        // Global UI / navigation commands that do not require an open session.
         match name {
             "theme" => {
                 match arg {
@@ -1382,16 +1527,40 @@ impl App {
                 self.open_panel(Panel::Error);
                 return;
             }
+            "copy" if sessions => {
+                self.copy_selected_session();
+                return;
+            }
             "copy" => {
                 self.copy_selected_delegation();
+                return;
+            }
+            "open" if sessions => {
+                self.open_selected_session_full_view();
                 return;
             }
             "open" => {
                 self.open_selected_delegation();
                 return;
             }
+            "tasks" if sessions => {
+                self.open_tasks_for_selected_session();
+                return;
+            }
+            "tasks" => {
+                self.notice(
+                    NoticeLevel::Usage,
+                    "Use /sessions to select a session's tasks",
+                );
+                return;
+            }
+            "stop" | "cancel" => {
+                self.interrupt_active();
+                return;
+            }
             "inbox" => {
                 match arg {
+                    "" | "all" if sessions => self.open_inbox_for_selected_session(),
                     "" | "all" => self.open_inbox_for_selected_task(),
                     "agent" => {
                         let parent = std::mem::replace(&mut self.overlay, Overlay::None);
@@ -1412,13 +1581,13 @@ impl App {
             if commands::is_builtin(name) {
                 self.notice(
                     NoticeLevel::Usage,
-                    format!("/{name} is only available in the main view (Esc to leave Tasks)"),
+                    format!("/{name} is only available in the main view"),
                 );
             } else {
                 let known = commands::task_commands().into_iter().map(|cmd| cmd.name);
                 let hint = match commands::closest(name, known) {
                     Some(suggestion) => format!("Did you mean /{suggestion}?"),
-                    None => "Type / to see commands available in Tasks".to_owned(),
+                    None => "Type / to see available commands".to_owned(),
                 };
                 self.notice(
                     NoticeLevel::Usage,
@@ -1429,7 +1598,7 @@ impl App {
         }
 
         let Some((target, unavailable)) = self.inspected_target() else {
-            self.notice(NoticeLevel::Usage, "Select a task first");
+            self.notice(NoticeLevel::Usage, "Select a session first");
             return;
         };
         if unavailable {
@@ -1454,10 +1623,7 @@ impl App {
         }) else {
             self.sync_inspector_selection();
             self.ensure_inspector_session();
-            self.notice(
-                NoticeLevel::Info,
-                "Loading child Session; try again in a moment",
-            );
+            self.notice(NoticeLevel::Info, "Loading session; try again in a moment");
             return;
         };
 
@@ -1481,9 +1647,6 @@ impl App {
                 } else {
                     self.session_control_for(epoch, "resume");
                 }
-            }
-            "cancel" => {
-                self.interrupt_session(epoch);
             }
             "close" => {
                 if lifecycle != SessionLifecycle::Open {
@@ -1719,7 +1882,7 @@ impl App {
     }
 
     fn selection_layout(&self) -> &Layout<RenderState> {
-        if matches!(self.overlay, Overlay::Delegations { .. }) {
+        if self.overlay.is_split_conversation() {
             &self.task_inspector.layout
         } else {
             &self.layout

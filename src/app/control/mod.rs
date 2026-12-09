@@ -276,15 +276,6 @@ impl App {
         if data.state != TurnState::Finished {
             return;
         }
-        if self
-            .cancel_armed
-            .as_ref()
-            .is_some_and(|(armed_epoch, armed_turn, _)| {
-                *armed_epoch == epoch && armed_turn.as_ref() == Some(&source.turn_id)
-            })
-        {
-            self.cancel_armed = None;
-        }
         let session = self.session_mut(epoch);
         let fresh = session.completed.insert(source.turn_id.clone());
         if let Some(outcome) = data.outcome {

@@ -9,6 +9,7 @@ pub mod help;
 mod mermaid;
 pub mod page;
 pub mod remote;
+pub mod sessions;
 pub mod split;
 pub mod tasks;
 pub mod tree;
@@ -225,9 +226,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
                 fb.as_ref(),
             ));
         }
-        Overlay::Delegations { .. } => {
-            tasks::render(frame, area, styles, app);
-        }
+        Overlay::Delegations { .. } => tasks::render(frame, area, styles, app),
+        Overlay::Sessions { .. } => sessions::render(frame, area, styles, app),
         Overlay::Error {
             text,
             scroll,

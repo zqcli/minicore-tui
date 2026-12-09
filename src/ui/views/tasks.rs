@@ -3,7 +3,7 @@
 //! scrolling, and direct child messaging from the bottom composer), built on
 //! the shared [`super::split`] two-pane engine.
 
-use minicore_host_protocol::{ReasoningPreference, Residency, StorageMode};
+use minicore_host_protocol::{ReasoningPreference, Residency, SessionRef, StorageMode};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -26,7 +26,7 @@ pub use super::split::MIN_SPLIT_WIDTH;
 const LIST_COLUMN: u16 = 38;
 pub const ITEM_HEIGHT: usize = 3;
 
-fn list_column_width(viewport_width: u16) -> u16 {
+pub(super) fn list_column_width(viewport_width: u16) -> u16 {
     if viewport_width >= 120 {
         ((u32::from(viewport_width) * 30) / 100).clamp(38, 46) as u16
     } else {
@@ -42,6 +42,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         selected,
         focus,
         detail_open,
+        ..
     } = &app.overlay
     else {
         return;
@@ -53,6 +54,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
 
     app.task_inspector.hit.reset(ITEM_HEIGHT);
     app.task_inspector.inbox_hit = None;
+    app.task_inspector.tasks_hit = None;
+    app.task_inspector.tab_hits.clear();
     app.task_inspector.fallback_scrollbar = None;
 
     let top = super::top_chrome_rows(area.height);
@@ -245,7 +248,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
             ("enter", "message"),
             ("ctrl+i", "inbox"),
             ("ctrl+e", "full view"),
-            ("ctrl+x", "stop child"),
+            ("ctrl+esc", "interrupt"),
             ("ctrl+y", "copy"),
             ("←/esc", "list"),
         ],
@@ -423,84 +426,21 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         }
     }
 
-    // Highlight pending approvals/questions prominently so stalled long tasks stand out.
-    if needs_input_banner && transcript_area.height > 1 {
-        let banner = Line::from(vec![
-            Span::styled("⚠ ", styles.warning()),
-            Span::styled(
-                "Waiting for approval or input · press ctrl+e to open and answer",
-                styles.warning(),
-            ),
-        ]);
-        frame.buffer_mut().set_line(
-            transcript_area.x,
-            transcript_area.y,
-            &banner,
-            transcript_area.width,
-        );
-        transcript_area = Rect {
-            y: transcript_area.y + 1,
-            height: transcript_area.height.saturating_sub(1),
-            ..transcript_area
-        };
+    if needs_input_banner {
+        transcript_area = draw_waiting_banner(frame, transcript_area, styles);
     }
 
-    let fold = Fold {
-        expanded: app.tools_expanded,
-        groups_expanded: app.groups_expanded,
-        show_reasoning: app.show_reasoning,
-    };
-    let elapsed = app.started.elapsed();
-
-    // Prefer the real live resident child Session so Working/Worked, tool cards,
-    // follow-up turns and full history render identically to the main conversation.
-    if let Some((target, unavailable)) = &target_ref
-        && !unavailable
-        && let Some(session) = app.resident.find(target)
+    if let Some(target) = target
+        && app.resident.find(target).is_some()
     {
-        let earlier = if session.loading_older {
-            Some("↑ Loading earlier history…".to_owned())
-        } else {
-            let hidden = session.hidden_items();
-            (hidden > 0)
-                .then(|| format!("↑ {hidden} earlier items · scroll up or press Home to load"))
-        };
-        if let Some(note) = earlier
-            && transcript_area.height > 1
-        {
-            frame.buffer_mut().set_line(
-                transcript_area.x,
-                transcript_area.y,
-                &chrome::styled(&note, styles.meta()),
-                transcript_area.width,
-            );
-            transcript_area = Rect {
-                y: transcript_area.y + 1,
-                height: transcript_area.height.saturating_sub(1),
-                ..transcript_area
-            };
-        }
-        let transcript = &session.transcript;
-        if transcript.blocks().is_empty() {
-            frame.buffer_mut().set_line(
-                transcript_area.x,
-                transcript_area.y,
-                &chrome::styled("Waiting for child output…", styles.dim()),
-                transcript_area.width,
-            );
-            return;
-        }
-        let scrollbar = app.scrollbar_glyph(app.task_inspector.scrollbar_grab.is_some());
-        crate::ui::transcript::Pane {
-            transcript,
-            layout: &mut app.task_inspector.layout,
-            scroll: &mut app.task_inspector.scroll,
-            selection: &mut app.selection,
-            held: app.task_inspector.held,
-            fold,
-            elapsed,
-        }
-        .draw_embedded(frame, transcript_area, styles, scrollbar);
+        render_live_transcript(
+            frame,
+            transcript_area,
+            styles,
+            app,
+            target,
+            "Waiting for child output…",
+        );
         return;
     }
 
@@ -532,8 +472,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
                 scroll: &mut app.task_inspector.scroll,
                 selection: &mut app.selection,
                 held: app.task_inspector.held,
-                fold,
-                elapsed,
+                fold: inspector_fold(app.tools_expanded, app.groups_expanded, app.show_reasoning),
+                elapsed: app.started.elapsed(),
             }
             .draw_embedded(frame, transcript_area, styles, scrollbar);
             return;
@@ -570,6 +510,103 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
         );
         app.task_inspector.fallback_scroll = clamped;
         app.view_surface = Some(surface);
+    }
+}
+
+pub(super) fn draw_waiting_banner(frame: &mut Frame, area: Rect, styles: Styles) -> Rect {
+    if area.height > 1 {
+        frame.buffer_mut().set_line(
+            area.x,
+            area.y,
+            &Line::styled(
+                "⚠ Waiting for approval or input · press ctrl+e to open and answer",
+                styles.warning(),
+            ),
+            area.width,
+        );
+        Rect {
+            y: area.y + 1,
+            height: area.height - 1,
+            ..area
+        }
+    } else {
+        area
+    }
+}
+
+/// Renders the resident conversation through the same layout as the foreground
+/// transcript, keeping its layout, selection and scrolling in the inspector.
+pub(super) fn render_live_transcript(
+    frame: &mut Frame,
+    mut area: Rect,
+    styles: Styles,
+    app: &mut App,
+    target: &SessionRef,
+    empty_label: &str,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let Some(session) = app.resident.find(target) else {
+        let label = if app.task_inspector.loading.as_ref() == Some(target) {
+            "Loading conversation…"
+        } else {
+            "Conversation unavailable"
+        };
+        frame.buffer_mut().set_line(
+            area.x,
+            area.y,
+            &chrome::styled(label, styles.dim()),
+            area.width,
+        );
+        return;
+    };
+    let earlier = if session.loading_older {
+        Some("↑ Loading earlier history…".to_owned())
+    } else {
+        let hidden = session.hidden_items();
+        (hidden > 0).then(|| format!("↑ {hidden} earlier items · scroll up or press Home to load"))
+    };
+    if let Some(note) = earlier
+        && area.height > 1
+    {
+        frame.buffer_mut().set_line(
+            area.x,
+            area.y,
+            &chrome::styled(&note, styles.meta()),
+            area.width,
+        );
+        area.y += 1;
+        area.height -= 1;
+    }
+    let transcript = &session.transcript;
+    if transcript.blocks().is_empty() {
+        frame.buffer_mut().set_line(
+            area.x,
+            area.y,
+            &chrome::styled(empty_label, styles.dim()),
+            area.width,
+        );
+        return;
+    }
+    let scrollbar = app.scrollbar_glyph(app.task_inspector.scrollbar_grab.is_some());
+    crate::ui::transcript::Pane {
+        transcript,
+        layout: &mut app.task_inspector.layout,
+        scroll: &mut app.task_inspector.scroll,
+        selection: &mut app.selection,
+        held: app.task_inspector.held,
+        fold: inspector_fold(app.tools_expanded, app.groups_expanded, app.show_reasoning),
+        elapsed: app.started.elapsed(),
+    }
+    .draw_embedded(frame, area, styles, scrollbar);
+}
+
+fn inspector_fold(expanded: bool, groups_expanded: bool, show_reasoning: bool) -> Fold {
+    Fold {
+        expanded,
+        groups_expanded,
+        show_reasoning,
     }
 }
 
@@ -642,7 +679,7 @@ fn detail_facts(
     ]
 }
 
-fn inbox_fact_line(
+pub(super) fn inbox_fact_line(
     counts: (usize, usize),
     reason: &str,
     width: u16,

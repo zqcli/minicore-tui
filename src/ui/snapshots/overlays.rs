@@ -86,7 +86,9 @@ fn a_choice_question_uses_input_wording_and_its_native_choice_index() {
 #[test]
 fn pending_and_submitted_interactions_allow_session_navigation_without_losing_the_answer() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let mut app = app();
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
     app.composer.set_text("conversation draft");
     let original = app.resident.current().unwrap().address();
     for request in [
@@ -150,14 +152,16 @@ fn a_text_question_uses_its_separate_editor_without_exposing_the_draft() {
 
 #[test]
 fn the_sessions_picker_shows_live_and_unloaded_sessions_across_agents() {
-    let mut app = app();
-    let mut running = session(&app, 2, "Port the lexer");
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    let mut running = session(app, 2, "Port the lexer");
     set_running(&mut running, live(2));
-    let mut asking = session(&app, 3, "Clean the build");
+    let mut asking = session(app, 3, "Clean the build");
     set_interaction(&mut asking, approval());
-    let mut done = session(&app, 4, "Write the docs");
+    let mut done = session(app, 4, "Write the docs");
     done.unseen = true;
-    let mut other = catalog(&session(&app, 5, "Review the parser"));
+    let mut other = catalog(&session(app, 5, "Review the parser"));
     other.agent_id = native_id(2).parse().unwrap();
     other.residency = minicore_host_protocol::Residency::Unloaded;
     app.agents.push(agent(2, "Reviewer"));
@@ -169,19 +173,36 @@ fn the_sessions_picker_shows_live_and_unloaded_sessions_across_agents() {
         app.resident.insert(session);
     }
     app.open_panel(crate::app::Panel::Sessions);
-    let rendered = render(&mut app, 100, 20);
+    let rendered = render(app, 110, 30);
     assert!(
-        rendered.contains("Reviewer") && rendered.contains("unloaded"),
+        rendered.contains("Reviewer") && rendered.contains("Port the lexer"),
         "{rendered}"
     );
     snapshot("sessions-picker-live", rendered);
 }
 
-fn session_picker_row<'a>(screen: &'a str, short_id: &str) -> &'a str {
-    screen
-        .lines()
-        .find(|line| line.contains(short_id))
-        .unwrap_or_else(|| panic!("missing Session {short_id}:\n{screen}"))
+/// Returns the 2-line card slice (`title_row + meta_row`) in the left pane of the
+/// split `/sessions` workspace for the item whose metadata row carries `short_id`.
+fn session_picker_card(screen: &str, short_id: &str) -> (String, String) {
+    let lines: Vec<&str> = screen.lines().collect();
+    let idx = lines
+        .iter()
+        .position(|line| {
+            let left = line.split('│').next().unwrap_or(line);
+            left.contains(short_id)
+        })
+        .unwrap_or_else(|| panic!("missing Session {short_id}:\n{screen}"));
+    let title_row = idx
+        .checked_sub(1)
+        .and_then(|i| lines.get(i))
+        .map(|line| line.split('│').next().unwrap_or(line).to_owned())
+        .unwrap_or_default();
+    let meta_row = lines[idx]
+        .split('│')
+        .next()
+        .unwrap_or(lines[idx])
+        .to_owned();
+    (title_row, meta_row)
 }
 
 #[test]
@@ -190,9 +211,11 @@ fn session_picker_keeps_ids_when_distinct_long_titles_clip_alike() {
     const SECOND: u64 = 12_222_200_000_000_000_002;
     let prefix = "Daily inventory review: inspect source inputs, validate business rules, compare reports, and prepare the requested updates for";
     for phase in ["unloaded", "running", "current"] {
-        let mut app = app();
+        let mut fixture = app();
+        let _guard = fixture._runtime.enter();
+        let app = &mut fixture.app;
         for (index, suffix) in [(FIRST, "CASE_CHARLIE"), (SECOND, "CASE_DELTA")] {
-            let mut session = session(&app, index, &format!("{prefix} {suffix}"));
+            let mut session = session(app, index, &format!("{prefix} {suffix}"));
             if phase == "unloaded" {
                 let mut info = catalog(&session);
                 info.residency = minicore_host_protocol::Residency::Unloaded;
@@ -207,26 +230,21 @@ fn session_picker_keeps_ids_when_distinct_long_titles_clip_alike() {
             app.resident.select(Some(FIRST));
         }
         app.open_panel(crate::app::Panel::Sessions);
-        let screen = render(&mut app, 134, 20);
-        let first = session_picker_row(&screen, "111111");
-        let second = session_picker_row(&screen, "122222");
-        let status = if phase == "unloaded" {
-            "unloaded"
-        } else {
-            "running 0m"
-        };
+        let screen = render(app, 134, 24);
+        let (first_title, first_meta) = session_picker_card(&screen, "111111");
+        let (second_title, second_meta) = session_picker_card(&screen, "122222");
         assert!(
-            first.contains(status) && second.contains(status),
+            first_title.contains('…') && second_title.contains('…'),
             "{screen}"
         );
-        assert!(first.contains('…') && second.contains('…'), "{screen}");
-        assert!(!screen.contains("CASE_CHARLIE") && !screen.contains("CASE_DELTA"));
+        assert!(
+            first_meta.contains("111111") && second_meta.contains("122222"),
+            "{screen}"
+        );
         if phase == "current" {
-            assert!(first.trim_start().starts_with(['✓', '▎']) && !second.contains('✓'));
-        } else {
-            assert_eq!(
-                first.split_once("111111").unwrap().0.trim(),
-                second.split_once("122222").unwrap().0.trim()
+            assert!(
+                first_title.contains('◆') && !second_title.contains('◆'),
+                "{screen}"
             );
         }
     }
@@ -234,17 +252,19 @@ fn session_picker_keeps_ids_when_distinct_long_titles_clip_alike() {
 
 #[test]
 fn session_picker_keeps_ids_for_duplicate_and_renamed_titles() {
-    let mut app = app();
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
     for index in [11_111_100_000_000_000_001, 12_222_200_000_000_000_002] {
-        let session = session(&app, index, "SAME_NAME_CONTROL");
+        let session = session(app, index, "SAME_NAME_CONTROL");
         app.agents[0].sessions.push(catalog(&session));
     }
     app.open_panel(crate::app::Panel::Sessions);
-    let screen = render(&mut app, 100, 20);
+    let screen = render(app, 110, 24);
     for id in ["111111", "122222"] {
-        let row = session_picker_row(&screen, id);
-        assert!(row.contains("SAME_NAME_CONTROL"), "{screen}");
-        assert!(row.contains("Coder"), "{screen}");
+        let (title, meta) = session_picker_card(&screen, id);
+        assert!(title.contains("SAME_NAME_CONTROL"), "{screen}");
+        assert!(meta.contains("Coder") && meta.contains(id), "{screen}");
     }
 
     let first_id = native_id(11_111_100_000_000_000_001);
@@ -255,32 +275,54 @@ fn session_picker_keeps_ids_for_duplicate_and_renamed_titles() {
         .unwrap();
     first.title = Some("RENAMED_SESSION".into());
     app.open_panel(crate::app::Panel::Sessions);
-    let renamed = render(&mut app, 100, 20);
-    assert!(session_picker_row(&renamed, "111111").contains("RENAMED_SESSION"));
-    assert!(session_picker_row(&renamed, "122222").contains("SAME_NAME_CONTROL"));
+    let renamed = render(app, 110, 24);
+    assert!(
+        session_picker_card(&renamed, "111111")
+            .0
+            .contains("RENAMED_SESSION")
+    );
+    assert!(
+        session_picker_card(&renamed, "122222")
+            .0
+            .contains("SAME_NAME_CONTROL")
+    );
 
     if let Overlay::Sessions { filter, .. } = &mut app.overlay {
         *filter = "RENAMED_SESSION".into();
     }
-    let filtered = render(&mut app, 100, 20);
-    assert!(session_picker_row(&filtered, "111111").contains("RENAMED_SESSION"));
+    let filtered = render(app, 110, 24);
+    assert!(
+        session_picker_card(&filtered, "111111")
+            .0
+            .contains("RENAMED_SESSION")
+    );
     assert!(!filtered.contains("122222"));
     app.open_panel(crate::app::Panel::Sessions);
-    let reopened = render(&mut app, 100, 20);
-    assert!(session_picker_row(&reopened, "111111").contains("RENAMED_SESSION"));
-    assert!(session_picker_row(&reopened, "122222").contains("SAME_NAME_CONTROL"));
+    let reopened = render(app, 110, 24);
+    assert!(
+        session_picker_card(&reopened, "111111")
+            .0
+            .contains("RENAMED_SESSION")
+    );
+    assert!(
+        session_picker_card(&reopened, "122222")
+            .0
+            .contains("SAME_NAME_CONTROL")
+    );
 }
 
 #[test]
 fn session_picker_keeps_ids_when_narrow_rows_have_long_unicode_metadata() {
-    let mut app = app();
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
     app.agents[0].name = "工作代理名称".repeat(20);
     for (index, suffix) in [
         (11_111_100_000_000_000_001, "甲"),
         (12_222_200_000_000_000_002, "乙"),
     ] {
         let title = format!("{}{suffix}", "共享会话标题".repeat(20));
-        let mut session = session(&app, index, &title);
+        let mut session = session(app, index, &title);
         session.info.config.workspace = Some(
             serde_json::from_value(json!({"path":format!("/work/{}", "项目工作区".repeat(20))}))
                 .unwrap(),
@@ -290,11 +332,12 @@ fn session_picker_keeps_ids_when_narrow_rows_have_long_unicode_metadata() {
         app.resident.insert(session);
     }
     app.open_panel(crate::app::Panel::Sessions);
-    for columns in [9, 10, 11, 24, 40, 80] {
-        let screen = render(&mut app, columns, 20);
+    for columns in [32, 48, 80, 120] {
+        let screen = render(app, columns, 24);
         for id in ["111111", "122222"] {
-            let row = session_picker_row(&screen, id);
-            assert_eq!(row.contains('…'), columns >= 11, "{screen}");
+            let (title, meta) = session_picker_card(&screen, id);
+            assert!(title.contains('…'), "columns={columns}\n{screen}");
+            assert!(meta.contains(id), "columns={columns}\n{screen}");
         }
     }
 }
@@ -346,7 +389,9 @@ fn deleting_an_agent_requires_a_key_and_keeps_the_captured_session_scope() {
 #[test]
 fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let mut app = app();
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
     let original = app.resident.current().unwrap().address();
     let mut same_id = app.agents[0].sessions[0].clone();
     same_id.agent_id = native_id(2).parse().unwrap();
@@ -354,15 +399,14 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     app.agents.push(agent(2, "Reviewer"));
     app.agents[1].sessions.push(same_id.clone());
     app.open_panel(crate::app::Panel::Sessions);
-    let sheet = crate::ui::sheets::sheet(&app, app.styles).unwrap();
-    assert_eq!(
-        sheet
-            .rows
-            .iter()
-            .filter(|row| row.mark == Some(true))
-            .count(),
-        1
-    );
+    let screen = render(app, 110, 24);
+    let current_marks = screen
+        .lines()
+        .filter(|line| line.contains('│'))
+        .map(|line| line.split('│').next().unwrap_or(""))
+        .filter(|left| left.contains("◆ "))
+        .count();
+    assert_eq!(current_marks, 1, "{screen}");
     let confirmed = |app: &App| match &app.overlay {
         Overlay::Confirm {
             action: crate::app::Action::DeleteSession(target),
@@ -371,15 +415,13 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
         _ => panic!("deletion needs explicit confirmation"),
     };
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    assert_eq!(confirmed(&app), original);
+    assert_eq!(confirmed(app), original);
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(matches!(app.overlay, Overlay::Sessions { .. }));
-    if let Overlay::Sessions { selected, .. } = &mut app.overlay {
-        *selected = 1;
-    }
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(
-        confirmed(&app),
+        confirmed(app),
         crate::app::overlay::session_target(&same_id)
     );
 }
@@ -387,9 +429,11 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
 #[test]
 fn session_rename_keeps_its_target_when_the_catalog_reorders() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let mut app = app();
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
     let original = app.resident.current().unwrap().address();
-    let other = catalog(&session(&app, 2, "Later session"));
+    let other = catalog(&session(app, 2, "Later session"));
     app.agents[0].sessions.push(other);
     app.open_panel(crate::app::Panel::Sessions);
     app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
@@ -434,15 +478,24 @@ fn busy_child_session_shows_cancel_hint_alongside_esc_back() {
     let child_target = child.address();
     app.resident.insert(child);
     app.resident.select(Some(2));
-    app.return_to = Some((child_target, parent));
+    app.return_stack.push(crate::app::ReturnEntry {
+        active: child_target.clone(),
+        host_session: parent,
+        restore: crate::app::ReturnOverlay::Tasks {
+            filter: String::new(),
+            selected_child: child_target,
+            detail_open: false,
+            parent_return: None,
+        },
+    });
     running_bash(&mut app);
     let rendered = render(&mut app, 110, 14);
     let activity = rendered
         .lines()
         .find(|line| line.contains("Working 0m"))
         .unwrap_or_default();
-    assert!(activity.contains("↰ esc back"), "{activity}");
-    assert!(activity.contains("ctrl+b · stop in Tasks"), "{activity}");
+    assert!(activity.contains("↰ esc tasks"), "{activity}");
+    assert!(activity.contains("ctrl+esc interrupt"), "{activity}");
 }
 
 #[test]
@@ -580,7 +633,9 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use minicore_host_protocol::TurnId;
 
-    let mut app = app();
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
     let mut running = app.agents[0].sessions[0].clone();
     running.id = "11111111111111111111".parse().unwrap();
     running.title = Some("Active build task".into());
@@ -595,25 +650,37 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
     app.agents[0].sessions = vec![running, idle];
     app.open_panel(crate::app::Panel::Sessions);
 
-    let all_view = render(&mut app, 96, 20);
+    let all_view = render(app, 96, 20);
     assert!(all_view.contains("All (2)"), "{all_view}");
     assert!(all_view.contains("Running (1)"), "{all_view}");
     assert!(all_view.contains("Active build task"), "{all_view}");
     assert!(all_view.contains("Finished archive"), "{all_view}");
 
-    // Tab switches to Running scope showing only running sessions.
-    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    let running_view = render(&mut app, 96, 20);
+    // Shift+Tab switches to Running scope showing only running sessions.
+    app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    let running_view = render(app, 96, 20);
     assert!(running_view.contains("Active build task"), "{running_view}");
     assert!(
         !running_view.contains("Finished archive"),
         "idle session must be excluded under Running tab:\n{running_view}"
     );
 
-    // Next Tab cycles back to All when only one workspace exists.
-    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    let back_all = render(&mut app, 96, 20);
+    // Next Shift+Tab cycles back to All when only one workspace exists.
+    app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    let back_all = render(app, 96, 20);
     assert!(back_all.contains("Finished archive"), "{back_all}");
+
+    // Tab focuses the right-pane transcript detail; Esc returns focus to the list.
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(
+        app.overlay.split_focus(),
+        Some(crate::app::overlay::TaskFocus::Detail)
+    );
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(
+        app.overlay.split_focus(),
+        Some(crate::app::overlay::TaskFocus::List)
+    );
 }
 
 #[test]

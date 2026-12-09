@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.16.2` · **Updated**: `2026-12-09`
+> - **Baseline**: `0.16.4` · **Updated**: `2026-12-09`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -180,7 +180,8 @@ filtering, and `F4` toggles the dark/light theme from any view.
 | `Enter` | Send `Steer` (`next-step`) or run a slash command (blank Enter never auto-resumes a paused Session; use `/continue`) |
 | `Alt+Enter`, `Ctrl+Enter` | Send `FollowUp` (`next-turn`) |
 | `Shift+Enter`, `Ctrl+J` | Insert newline |
-| `Esc` | Close view/sheet → clear selection → back to parent from child → press twice within 2s to cancel active Turn or manual compaction (first press warns to avoid accidental cancel; queue kept) → clear idle draft (`Ctrl+Z` restores) |
+| `Esc` | Close the innermost popup or view → clear selection → return to the originating workspace or conversation → clear an idle draft (`Ctrl+Z` restores) |
+| `Ctrl+Esc` | Interrupt the active or inspected session’s Turn or compaction, keeping the queue. Requires CSI u keyboard enhancement; use `/stop` on older terminals. |
 | `Ctrl+C` | Copy editor selection, otherwise clear draft; press twice within 500 ms to quit |
 | `Ctrl+D` | Quit when empty, otherwise delete forward |
 | `↑`, `↓` | Move across draft lines, then browse accepted prompt history |
@@ -214,7 +215,7 @@ filtering, and `F4` toggles the dark/light theme from any view.
 | `Ctrl+O` | Global expand/fold for tools, thinking, summaries and failure details |
 | `Ctrl+T` | Hide or show thinking |
 | `Ctrl+F` | Find within loaded transcript (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` prev) |
-| `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions picker, model picker, cycle model, cycle reasoning |
+| `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions workspace, model picker, cycle model, cycle reasoning |
 | `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
 | Click tool / `∴` thinking / `▸ Worked` / `Context compacted` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content across screens with accelerating edge auto-scroll (chrome excluded) |
 | Click failed Turn / Turn-end with changes | Open full `/error` view or live `/diff` workspace |
@@ -227,15 +228,13 @@ not trigger `c` or `s`.
 
 ## Pickers, views & interactions
 
-- **Unified bottom sheets** (`Ctrl+R` Sessions, `Ctrl+L` Models, `/network`,
+- **Unified bottom sheets** (`Ctrl+L` Models, `/network`,
   `/agents`, `/reasoning`, `/workspace`, `/inbox`, `/tree`, `F8`, `Find`,
   approvals, confirmations, and floating `/` / `@` completion popups): shared
   `ui::panel::Sheet` surface with aligned responsive columns, unified single-row
-  `/ ` filter + clickable scope tabs (`Tab` or click; `Sessions` shows
-  `All` / `Running` + workspace tabs and highlights sessions active within the
-  last 8 hours, `Inbox` shows scope tabs, `/tree` shows view tabs),
-  `▎ ✓` selection & current-item markers, tracked right-edge scrollbars (wheel,
-  click, drag), fixed preview heights (`Sessions` 2 lines, `Inbox` 3 lines,
+  `/ ` filter + clickable scope and view tabs (`Tab` or click, e.g. `/inbox`
+  and `/tree`), `▎ ✓` selection & current-item markers, tracked right-edge
+  scrollbars (wheel, click, drag), fixed preview heights (`Inbox` 3 lines,
   `Agents` locked per list) preventing height bounce during `↑`/`↓`, single-click
   highlight / double-click confirm, and `y`-only destructive confirmations.
 - **Read-only full-screen views** (`/usage`, `/diff`, `F1` Help, `/context`,
@@ -245,8 +244,7 @@ not trigger `c` or `s`.
   close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, `c` copy, and bottom key hints
   (`Esc` returns with transcript scroll intact).
 - **Conversation tree sheet (`/tree`, `/fork`, `/duplicate pick`)**: opens as a
-  non-fullscreen adaptive bottom sheet (like `/sessions`, keeping the live
-  transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
+  non-fullscreen adaptive bottom sheet (keeping the live transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
   for earlier-page parents) with the active path to `●` highlighted. `↑↓`/`PgUp`/`PgDn`
   move within the loaded page (crossing an edge or `←`/`→` loads the adjacent
   page; ≤50 Turns / 100 previews per page); `Tab` (or clicking `[All]`/`User`/`Replies`)
@@ -272,17 +270,16 @@ not trigger `c` or `s`.
   (`needs input` → `running` → `paused` → `idle (failed)` → `idle` → `closed`),
   with multi-word AND and `agent:`/`a:`, `role:`/`r:`, `status:`/`s:` prefix
   filters (`idle`, `running`, `paused`, `waiting_input`, `closed`, `failed`),
-  `Ctrl+X` (stop child) and `Ctrl+T` (toggle thinking) available in both list
-  and detail focus, and child slash commands including `/close`. Press `Ctrl+I`
+  `Ctrl+Esc` to interrupt the selected child, `Ctrl+T` to toggle thinking in
+  list and detail, and child slash commands including `/close`. Press `Ctrl+I`
   (or click the Detail `Inbox` row)
   to inspect that task's pending queue in the unified bottom `Inbox` sheet (`Esc`
   returns to Tasks), or use the isolated bottom composer to `Steer`/`FollowUp`
-  directly or run child-scoped `/` commands (`/pause`, `/continue`, `/cancel`,
+  directly or run child-scoped `/` commands (`/pause`, `/continue`, `/stop`,
   `/compact`, `/model`, `/reasoning`, `/search`, `/approval`, `/inbox`,
   `/rename`, `/copy`, `/export`, `/open`, `/theme`, `/help`, `/error`) with the
-  floating `ui::panel::Sheet` autocomplete popup (`Ctrl+X` stops child Turn,
-  `Ctrl+E` opens full child Session, `Ctrl+G` jumps to origin, `Ctrl+Y` copies
-  result).
+  floating autocomplete popup. `Ctrl+E` opens the full child Session (`Esc`
+  returns to Tasks), `Ctrl+G` jumps to origin, and `Ctrl+Y` copies the result.
 - **Usage telemetry (`/usage [overall]`)**: full-screen `Session` and
   Host-backed `Overall` tabs (`Tab` switches tabs). On the `Session` tab, `Main`
   is shown by default; whenever delegated subagents exist (live, persistent, or
@@ -314,17 +311,50 @@ not trigger `c` or `s`.
   Turn); text questions use a separate answer editor preserving the main draft.
   `Ctrl+R` remains available during pending interactions.
 
+## Sessions workspace
+
+Open `/sessions` or press `Ctrl+R`. The left column shows sessions with status,
+relative age, Agent, short ID, workspace when different, and child task badges.
+The right column shows the selected live conversation, its configuration,
+context and token usage, and links to its Tasks and Inbox. Sessions waiting for
+approval or input show a warning; open the full conversation to answer. Below
+96 columns or 12 body rows, use the same keys to switch between list and detail.
+
+| Focus | Key or gesture | Action |
+|---|---|---|
+| List | Type or paste, `Backspace`, `Ctrl+U` | Filter by title, prompt preview or ID; remove the last filter character or clear the filter |
+| List | `↑`/`↓`, click a row | Select a session |
+| List or detail | `Shift+Tab`, click scope tab | Cycle `All`, `Running`, and the current workspace when multiple workspaces are present |
+| List | `→`, `Tab` | Focus the selected session’s transcript |
+| List or detail | `Enter` (also `Tab` in detail) | Focus the bottom composer when the session can receive messages; from the list, open detail for read-only sessions |
+| Detail | `↑`/`↓`, `j`/`k`, wheel | Scroll the transcript |
+| List, detail or composer | `PgUp`/`PgDn` | Page through the transcript |
+| List or detail | `Home`/`End` | Load earlier history or jump to the latest message |
+| List or detail | `Ctrl+O`, `Ctrl+T`, `Ctrl+Y` | Fold transcript details, toggle thinking, or copy the latest answer |
+| List or detail | `Ctrl+E` | Open the selected session in full view; `Esc` returns to Sessions |
+| List or detail | `Ctrl+B`, `Ctrl+I` | Open the selected session’s Tasks or Inbox; click the corresponding detail row or press `Esc` inside to return to Sessions |
+| List or detail | `Ctrl+N` | Rename inline; `Enter` saves and `Esc` cancels |
+| List or detail | `Ctrl+D` | Review deletion; `y` confirms and `Esc` cancels |
+| Composer | `Enter`, `Alt+Enter`/`Ctrl+Enter` | Steer or send a follow-up to the selected session; the original draft stays separate |
+| Composer | `/`, `Ctrl+O` | Open scoped command completion or fold the transcript |
+| Composer | `Esc`, `Tab` with an empty draft | Close completion first, then return to list |
+| List or detail | `Ctrl+R` | Close Sessions |
+| Detail or list | `←`/`Esc` in detail; `Esc` in list | Return to list or close Sessions |
+| Any | `Ctrl+Esc` | Interrupt the selected session’s Turn or compaction; use `/stop` on terminals without CSI u |
+
 ## Slash commands
 
 | Command | Effect |
 |---|---|
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
-| `/new [path]`, `/sessions`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), open, inspect, set default, or rename Sessions |
+| `/new [path]`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), inspect, set default, or rename Sessions |
+| `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
 | `/workspace [path\|clear]` | Open the interactive workspace switcher sheet (also clickable on footer `◆ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
 | `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace (3-line cards, child-scoped `/` commands + autocomplete, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
-| `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (`Esc` cancels Turn while preserving queued inputs; blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
+| `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
+| `/stop` | Interrupt the active Turn or compaction while keeping queued inputs (terminal-independent alternative to `Ctrl+Esc`) |
 | `/model [ref]`, `/reasoning [level]` | Switch Session model (applying target `default_reasoning`) or reasoning preference (omit arg for picker) |
 | `/network [name\|direct\|default]` | Open the filterable outbound network picker (`direct` + configured `network` profiles with descriptions & live availability), switch the active provider to a profile or `direct`, or clear override with `default` |
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |

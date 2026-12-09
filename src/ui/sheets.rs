@@ -1,4 +1,4 @@
-//! Builders for the selectors and the inline completion list: the sessions,
+//! Builders for the selectors and the inline completion list: the
 //! agents, inbox, workspace, model and reasoning pickers, approval prompt and
 //! find bar each turn app state into one unified [`Sheet`].
 
@@ -7,9 +7,8 @@ use std::path::Path;
 use ratatui::text::{Line, Span};
 
 use crate::app::commands::COMMANDS;
-use crate::app::overlay::{
-    self, SessionScope, matching_models, session_label, short_session_id, workspace_name,
-};
+use crate::app::overlay::{self, matching_models};
+pub(crate) use crate::app::overlay::{session_label, short_session_id};
 use crate::app::{App, Overlay, Session};
 use crate::transcript::Block;
 use minicore_host_core::{InteractionRequestData, ModelDescription, ProviderApi, SessionSummary};
@@ -135,21 +134,6 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             sheet.footer(footer)
         }
         Overlay::None => return interaction_sheet(app, styles),
-        Overlay::Sessions {
-            filter,
-            selected,
-            rows,
-            scope,
-            renaming,
-        } => {
-            let state = SessionsState {
-                filter,
-                selected: *selected,
-                scope: *scope,
-                renaming: renaming.as_ref(),
-            };
-            sessions_sheet(app, rows, &state, styles)
-        }
         Overlay::Models { filter, selected } => models_sheet(app, filter, *selected, styles),
         Overlay::Network { filter, selected } => network_sheet(app, filter, *selected, styles),
         Overlay::Agents { filter, selected } => agents_sheet(app, filter, *selected, styles),
@@ -226,6 +210,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
         Overlay::Palette { .. }
         | Overlay::Files { .. }
         | Overlay::Delegations { .. }
+        | Overlay::Sessions { .. }
         | Overlay::Context { .. }
         | Overlay::SessionInfo { .. }
         | Overlay::Help { .. }
@@ -431,10 +416,10 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     .selected((total > 0).then_some(*selected)),
             )
         }
-        Overlay::Delegations {
-            focus: crate::app::TaskFocus::Composer,
-            ..
-        } if app.task_palette_open() => {
+        _ if app.overlay.is_split_conversation()
+            && app.overlay.split_focus() == Some(crate::app::TaskFocus::Composer)
+            && app.task_palette_open() =>
+        {
             let selected = app.task_inspector.slash_selected;
             if let Some((cmd, _)) = app.task_palette_arg() {
                 let current = app.task_current_value(cmd);
@@ -505,152 +490,6 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
         }
         _ => None,
     }
-}
-
-/// The sessions picker's own state, as the sheet shows it.
-struct SessionsState<'a> {
-    filter: &'a str,
-    selected: usize,
-    scope: SessionScope,
-    /// The title being typed, when a rename is under way.
-    renaming: Option<&'a (minicore_host_protocol::SessionRef, String)>,
-}
-
-fn sessions_sheet(
-    app: &App,
-    rows: &[minicore_host_protocol::SessionRef],
-    state: &SessionsState,
-    styles: Styles,
-) -> Sheet {
-    let SessionsState {
-        filter,
-        selected,
-        scope,
-        renaming,
-    } = *state;
-    let foreground = app.resident.current().map(Session::address);
-    let now = jiff::Timestamp::now().as_second();
-    if let Some((target, title)) = renaming {
-        let name = app
-            .session_summary(target)
-            .map(session_label)
-            .unwrap_or_else(|| short_session_id(target.session_id.as_str()));
-        return Sheet::new("Rename Session")
-            .status(name)
-            .input(title, "enter new title…")
-            .footer(vec![
-                FooterItem::key("enter", "save"),
-                FooterItem::key("esc", "cancel"),
-            ]);
-    }
-
-    let catalog = app.picker_session_rows(rows);
-    let counts = app.count_picker_sessions(&catalog);
-    let effective_scope = if !counts.has_multi_workspace && scope == SessionScope::Workspace {
-        SessionScope::All
-    } else {
-        scope
-    };
-    let shown = app.filter_picker_sessions(&catalog, effective_scope, filter);
-    let workspace = app.workspace.to_string_lossy();
-
-    let status = if shown.len() == counts.total && effective_scope == SessionScope::All {
-        plural(counts.total as u64, "session")
-    } else {
-        format!("{} of {}", shown.len(), counts.total)
-    };
-
-    let mut tabs = vec![
-        TabItem::new(
-            0,
-            format!("All ({})", counts.total),
-            effective_scope == SessionScope::All,
-        ),
-        TabItem::new(
-            1,
-            format!("Running ({})", counts.running),
-            effective_scope == SessionScope::Running,
-        ),
-    ];
-    if counts.has_multi_workspace {
-        let ws_short = app
-            .workspace
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "workspace".to_owned());
-        tabs.push(TabItem::new(
-            2,
-            format!("{} ({})", truncate(&ws_short, 16), counts.same_workspace),
-            effective_scope == SessionScope::Workspace,
-        ));
-    }
-
-    let prefixes = session_tree_prefixes(&shown);
-    let list = shown
-        .iter()
-        .zip(prefixes)
-        .map(|(info, prefix)| {
-            let target = overlay::session_target(info);
-            let current = foreground.as_ref() == Some(&target);
-            let live = app.resident.find(&target);
-            let state_badge = Some(session_state_badge(live, info));
-            let context = RowContext {
-                agent: Some(agent_label(app, &info.agent_id)),
-                state: state_badge,
-                current,
-                running: app.session_is_running(info),
-                other_workspace: info
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|value| value.path != workspace),
-            };
-            session_row(info, &context, now).prefix(prefix)
-        })
-        .collect::<Vec<_>>();
-
-    let clamped_selected =
-        (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
-    let notes = match clamped_selected.and_then(|idx| shown.get(idx)) {
-        None if effective_scope == SessionScope::Running && filter.is_empty() => {
-            vec![Line::styled("  No running sessions", styles.dim())]
-        }
-        None => vec![Line::styled("  No sessions found", styles.dim())],
-        Some(info) => session_preview(app, info, styles),
-    };
-
-    let mut footer = Vec::new();
-    if !shown.is_empty() {
-        footer.push(FooterItem::key("enter", "open"));
-        footer.push(FooterItem::key("ctrl+n", "rename"));
-        footer.push(FooterItem::key("ctrl+d", "delete"));
-    }
-    footer.push(FooterItem::key("tab", "scope"));
-    if !filter.is_empty() {
-        footer.push(FooterItem::key("ctrl+u", "clear"));
-    }
-    footer.push(FooterItem::key("esc", "close"));
-
-    Sheet::new("Sessions")
-        .status(status)
-        .filter_bar(FilterBar::filter(filter, true))
-        .tabs(tabs)
-        .columns(vec![
-            // Col 0: Semantic state (`● paused`, `● running 1m`, `○ unloaded`, `○ idle`)
-            ColumnSpec::left(6, 16, 46, 4),
-            // Col 1: Agent name
-            ColumnSpec::left(4, 14, 62, 2),
-            // Col 2: Other workspace badge (`◆ demo-infra`, auto-collapses when none)
-            ColumnSpec::left(4, 16, 90, 1),
-            // Col 3: Pinned faint 6-char short ID for unambiguous disambiguation
-            ColumnSpec::left(6, 6, 0, ColumnSpec::PINNED),
-            // Col 4: Relative age (`now`, `1m`, `3h`)
-            ColumnSpec::right(3, 4, 34, 3),
-        ])
-        .rows(list)
-        .selected(clamped_selected)
-        .notes(notes)
-        .notes_height(2)
-        .footer(footer)
 }
 
 fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
@@ -1706,27 +1545,16 @@ fn inbox_sheet(
 
 /// Semantic state badge for a session row (`● paused`, `● running 1m`, `○ unloaded`, etc.).
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct StateBadge {
-    glyph: &'static str,
-    glyph_tone: Tone,
-    label: String,
-    text_tone: Tone,
-}
-
-impl StateBadge {
-    fn to_cell(&self) -> Cell {
-        Cell::with_glyph(
-            self.glyph,
-            self.glyph_tone,
-            self.label.clone(),
-            self.text_tone,
-        )
-    }
+pub(crate) struct StateBadge {
+    pub glyph: &'static str,
+    pub glyph_tone: Tone,
+    pub label: String,
+    pub text_tone: Tone,
 }
 
 /// Unified Session status badge for `/sessions`, driven directly by Host's
 /// authoritative `SessionStatus` and orthogonal `last_outcome` (Main & Subagent alike).
-fn session_state_badge(live: Option<&Session>, info: &SessionSummary) -> StateBadge {
+pub(crate) fn session_state_badge(live: Option<&Session>, info: &SessionSummary) -> StateBadge {
     let status = live.map_or(info.status, Session::status);
     let last_outcome = live.and_then(Session::last_outcome).or(info.last_outcome);
     let pause_reasons = live.map_or(info.pause_reasons.as_slice(), |s| {
@@ -1848,74 +1676,15 @@ fn failed_unseen(session: &Session) -> bool {
 /// Window within which a session counts as recently active in `/sessions` (8 hours).
 const RECENT_SESSION_SECS: i64 = 8 * 3600;
 
-fn is_recent_session(updated_at: Timestamp, now_seconds: i64) -> bool {
+pub(crate) fn is_recent_session(updated_at: Timestamp, now_seconds: i64) -> bool {
     now_seconds.saturating_sub(super::blocks::timestamp(updated_at).as_second())
         <= RECENT_SESSION_SECS
-}
-
-/// What sets one sessions-picker row apart from the others.
-struct RowContext {
-    agent: Option<String>,
-    state: Option<StateBadge>,
-    current: bool,
-    running: bool,
-    other_workspace: bool,
-}
-
-/// Builds one structured Sessions row with recent-8h accent highlighting and
-/// aligned State / Agent / Workspace / Age columns.
-fn session_row(info: &SessionSummary, context: &RowContext, now_seconds: i64) -> Row {
-    let has_title = overlay::session_title(info).is_some();
-    let has_preview = info
-        .first_user_preview
-        .as_deref()
-        .is_some_and(|text| !text.is_empty());
-    let has_label = has_title || has_preview;
-    let recent = context.running || is_recent_session(info.last_activity_at, now_seconds);
-    let tone = if recent {
-        if has_label { Tone::Accent } else { Tone::Plain }
-    } else if has_title {
-        Tone::Plain
-    } else if has_preview {
-        Tone::Dim
-    } else {
-        Tone::Faint
-    };
-    let state_cell = context
-        .state
-        .as_ref()
-        .map(StateBadge::to_cell)
-        .unwrap_or_else(Cell::empty);
-    let agent_cell = context
-        .agent
-        .as_ref()
-        .map(|name| Cell::new(name.clone(), Tone::Dim))
-        .unwrap_or_else(Cell::empty);
-    let ws_cell = if context.other_workspace
-        && let Some(name) = workspace_name(info)
-    {
-        Cell::with_glyph("◆ ", Tone::Accent, name.into_owned(), Tone::Dim)
-    } else {
-        Cell::empty()
-    };
-    let id_cell = if !has_label {
-        Cell::empty()
-    } else {
-        Cell::new(short_session_id(info.id.as_str()), Tone::Faint)
-    };
-    let age_tone = if recent { Tone::Accent } else { Tone::Faint };
-    let age_cell = Cell::new(age_label(info.last_activity_at, now_seconds), age_tone);
-
-    Row::new(session_label(info), "")
-        .tone(tone)
-        .mark(context.current)
-        .cells(vec![state_cell, agent_cell, ws_cell, id_cell, age_cell])
 }
 
 /// Builds `├─ ` / `└─ ` / `│  ` tree prefixes for visible forked child sessions
 /// whose `tree_parent` is also present in `shown`. Deep nesting beyond 4 levels
 /// collapses leading ancestor stems into `… ` so session titles stay legible.
-fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
+pub(crate) fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
     const MAX_STEMS: usize = 4;
     let n = shown.len();
     let index_by_ref: std::collections::HashMap<_, usize> = shown
@@ -1969,61 +1738,8 @@ fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
     prefixes
 }
 
-/// The selected session's fixed 2-line preview:
-/// - Row 1: workspace · model/reasoning · id (plus inline accented `Copied from` for forks)
-/// - Row 2: `› first user prompt` or quiet `No messages yet` placeholder
-///
-/// Keeping the preview strictly 2 lines prevents vertical sheet jitter while scrolling.
-fn session_preview(app: &App, info: &SessionSummary, styles: Styles) -> Vec<Line<'static>> {
-    let mut facts = Vec::new();
-    if let Some(workspace) = &info.workspace {
-        let rel = super::transcript::home_relative(Path::new(&workspace.path))
-            .display()
-            .to_string();
-        facts.push(elide_path_left(&rel, 36));
-    }
-    facts.push(format!(
-        "{}/{}",
-        info.model,
-        reasoning_label(info.reasoning)
-    ));
-    facts.push(format!("id {}", short_session_id(info.id.as_str())));
-
-    let mut meta_spans = vec![Span::styled(
-        format!("  {}", facts.join(" · ")),
-        styles.meta(),
-    )];
-    if let Some(source) = &info.forked_from {
-        let source_name = app
-            .session_summary(&source.session)
-            .map(session_label)
-            .unwrap_or_else(|| short_session_id(source.session.session_id.as_str()));
-        let anchor = source
-            .turn_id
-            .as_ref()
-            .map_or("root", |id| short_session_id(id.as_str()));
-        meta_spans.push(Span::styled(" · ", styles.faint()));
-        meta_spans.push(Span::styled(
-            format!("Copied from {} @ {anchor}", truncate(source_name, 26)),
-            styles.accent(),
-        ));
-    }
-
-    let second = match info
-        .first_user_preview
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        Some(first) => Line::styled(format!("  › {}", truncate(first, 108)), styles.dim()),
-        None => Line::styled("  No messages yet", styles.faint()),
-    };
-
-    vec![Line::from(meta_spans), second]
-}
-
 /// `now`, `5m`, `3h`, `2d`, `1w`, `4mo` or `2y` from the Host timestamp.
-fn age_label(updated_at: Timestamp, now: i64) -> String {
+pub(crate) fn relative_age(updated_at: Timestamp, now: i64) -> String {
     let seconds = now.saturating_sub(super::blocks::timestamp(updated_at).as_second());
     match seconds {
         ..=59 => "now".into(),
@@ -2091,9 +1807,6 @@ mod tests {
     }
     fn stamp(value: &str) -> Timestamp {
         serde_json::from_value(json!(value)).unwrap()
-    }
-    fn now() -> i64 {
-        super::super::blocks::timestamp(stamp("2026-01-02T06:04:05.006Z")).as_second()
     }
 
     const NO_SUBJECT: Subject<'static> = Subject {
@@ -2205,58 +1918,11 @@ mod tests {
         assert_eq!(sheet.status.as_deref(), Some("3 of 5"));
     }
 
-    fn context(current: bool, other_workspace: bool) -> RowContext {
-        RowContext {
-            agent: None,
-            state: None,
-            current,
-            running: false,
-            other_workspace,
-        }
-    }
-
-    #[test]
-    fn a_session_row_highlights_recent_activity_and_uses_structured_columns() {
-        let mut ctx = context(true, true);
-        ctx.agent = Some("Coder".into());
-        ctx.running = true;
-        ctx.state = Some(StateBadge {
-            glyph: "● ",
-            glyph_tone: Tone::Success,
-            label: "running 0m".into(),
-            text_tone: Tone::Dim,
-        });
-        let mut other = info();
-        other.workspace = Some(serde_json::from_value(json!({"path":"/work/stockroom"})).unwrap());
-        let row = session_row(&other, &ctx, now());
-        assert_eq!(row.label, "Fix the parser");
-        assert_eq!(row.tone, Tone::Accent);
-        assert_eq!(row.mark, Some(true));
-        assert_eq!(row.cells.len(), 5);
-        assert_eq!(row.cells[0].text, "running 0m");
-        assert_eq!(row.cells[1].text, "Coder");
-        assert_eq!(row.cells[2].text, "stockroom");
-        assert_eq!(row.cells[3].text, "1acdef");
-        assert_eq!(row.cells[4].text, "3h");
-        assert_eq!(row.cells[4].tone, Tone::Accent);
-
-        // Older than 8h (and not running) drops back to neutral / faint age.
-        let stale_now = now() + 9 * 3600;
-        let stale_ctx = context(false, false);
-        let stale_row = session_row(&other, &stale_ctx, stale_now);
-        assert_eq!(stale_row.tone, Tone::Plain);
-        assert_eq!(stale_row.cells[4].tone, Tone::Faint);
-    }
-
     #[test]
     fn session_labels_use_titles_then_user_previews_then_ids() {
         let mut info = info();
         info.first_user_preview = Some("Investigate network latency".into());
-        // Beyond the 8-hour recent window, title/preview/id fall back cleanly.
-        let older_now = now() + 12 * 3600;
-        let row = session_row(&info, &context(false, false), older_now);
-        assert_eq!(row.label, "Fix the parser");
-        assert_eq!(row.tone, Tone::Plain);
+        assert_eq!(session_label(&info), "Fix the parser");
         let matches = |info: &SessionSummary, text: &str| {
             !overlay::matching_sessions(std::slice::from_ref(info), text).is_empty()
         };
@@ -2265,27 +1931,16 @@ mod tests {
         assert!(matches(&info, "1acdef"));
         assert!(matches(&info, info.id.as_str()));
         info.title = Some("  ".into());
-        let row = session_row(&info, &context(true, false), older_now);
-        assert_eq!(row.label, "Investigate network latency");
-        assert_eq!(row.tone, Tone::Dim);
+        assert_eq!(session_label(&info), "Investigate network latency");
         info.first_user_preview = None;
-        let row = session_row(&info, &context(true, false), older_now);
-        assert_eq!(row.label, "1acdef");
-        assert_eq!(row.tone, Tone::Faint);
-        assert!(row.cells[3].text.is_empty());
-
-        // Within 8h, even a preview-only session highlights with Tone::Accent.
-        info.first_user_preview = Some("Investigate network latency".into());
-        let recent_row = session_row(&info, &context(false, false), now());
-        assert_eq!(recent_row.tone, Tone::Accent);
-        assert_eq!(recent_row.cells[4].tone, Tone::Accent);
+        assert_eq!(session_label(&info), "1acdef");
     }
 
     #[test]
     fn ages_cover_every_unit() {
         let stamp = stamp("2026-01-02T03:04:05Z");
         let base = super::super::blocks::timestamp(stamp).as_second();
-        let age = |seconds| age_label(stamp, base + seconds);
+        let age = |seconds| relative_age(stamp, base + seconds);
         assert_eq!(age(30), "now");
         assert_eq!(age(600), "10m");
         assert_eq!(age(7200), "2h");
@@ -2479,94 +2134,5 @@ mod tests {
         assert_eq!(models.rows[0].cells[0].text, "luna");
         assert_eq!(models.rows[0].cells[1].text, "372k ctx");
         assert_eq!(models.rows[0].cells[2].text, "reasoning · web");
-    }
-
-    #[test]
-    fn sessions_sheet_exposes_workspace_tabs_only_when_multiple_workspaces_exist() {
-        let mut app = crate::ui::snapshots::app();
-        let single_rows = app.session_rows();
-        let single = sessions_sheet(
-            &app,
-            &single_rows,
-            &SessionsState {
-                filter: "",
-                selected: 0,
-                scope: SessionScope::All,
-                renaming: None,
-            },
-            styles(),
-        );
-        assert_eq!(single.tabs.len(), 2);
-        assert!(single.tabs[0].active && single.tabs[0].label.starts_with("All"));
-        assert!(single.tabs[1].label.starts_with("Running"));
-
-        let mut other = info();
-        other.id = format!("{:020}", 99).parse().unwrap();
-        other.workspace = Some(serde_json::from_value(json!({"path":"/work/other-repo"})).unwrap());
-        app.agents[0].sessions.push(other);
-        let multi_rows = app.session_rows();
-        let multi = sessions_sheet(
-            &app,
-            &multi_rows,
-            &SessionsState {
-                filter: "",
-                selected: 0,
-                scope: SessionScope::All,
-                renaming: None,
-            },
-            styles(),
-        );
-        assert_eq!(multi.tabs.len(), 3);
-        assert!(multi.tabs[0].active && multi.tabs[0].label.starts_with("All"));
-        assert!(multi.tabs[1].label.starts_with("Running"));
-    }
-
-    #[test]
-    fn sessions_sheet_height_stays_constant_across_empty_normal_and_forked_rows() {
-        let mut app = crate::ui::snapshots::app();
-        let parent_ref = overlay::session_target(&app.agents[0].sessions[0]);
-
-        let mut empty = info();
-        empty.id = format!("{:020}", 10).parse().unwrap();
-        empty.title = None;
-        empty.first_user_preview = None;
-
-        let mut normal = info();
-        normal.id = format!("{:020}", 11).parse().unwrap();
-        normal.title = Some("Normal".into());
-        normal.first_user_preview = Some("Fix the parser".into());
-
-        let mut forked = info();
-        forked.id = format!("{:020}", 12).parse().unwrap();
-        forked.title = Some("Forked".into());
-        forked.first_user_preview = Some("Explore alternative".into());
-        forked.tree_parent = Some(parent_ref.clone());
-        forked.forked_from = Some(minicore_host_protocol::SessionForkOrigin {
-            session: parent_ref,
-            turn_id: None,
-        });
-
-        app.agents[0].sessions.extend([empty, normal, forked]);
-        let rows = app.session_rows();
-        let heights: Vec<u16> = (0..rows.len())
-            .map(|selected| {
-                sessions_sheet(
-                    &app,
-                    &rows,
-                    &SessionsState {
-                        filter: "",
-                        selected,
-                        scope: SessionScope::All,
-                        renaming: None,
-                    },
-                    styles(),
-                )
-                .height()
-            })
-            .collect();
-        assert!(
-            heights.windows(2).all(|w| w[0] == w[1]),
-            "sheet height bounced across rows: {heights:?}"
-        );
     }
 }

@@ -2136,6 +2136,7 @@ async fn tasks_window_keeps_global_selection_and_mouse_identity() {
         selected: 63,
         focus: TaskFocus::List,
         detail_open: false,
+        return_to: None,
     };
     let text = h.render_text(110, 24);
     assert!(
@@ -2162,5 +2163,538 @@ async fn tasks_window_keeps_global_selection_and_mouse_identity() {
     let text = h.render_text(62, 24);
     assert!(text.contains("member-16"));
     assert_eq!(h.app.task_inspector.hit.list_first, 0);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() {
+    use crate::app::{Overlay, Panel};
+    use crossterm::event::KeyCode;
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let root_addr = h.native.target.clone();
+    let alpha = h.another_session().await;
+    let beta = h.another_session().await;
+
+    h.app.composer.set_text("Launch two workers");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (parent, alpha_call) = launch(&mut h, root, &alpha, "alpha-worker", "Audit auth").await;
+    alpha_call.text("Alpha done");
+    alpha_call.finish();
+    let (parent, beta_call) = launch(&mut h, parent, &beta, "beta-worker", "Audit billing").await;
+    beta_call.text("Beta done");
+    beta_call.finish();
+    parent.text("Both workers settled");
+    parent.finish();
+    settle(&mut h).await;
+
+    // Open /tasks, filter down to beta's task ("Audit billing"), then Ctrl+E into full-screen child view.
+    h.app.open_panel(Panel::Delegations);
+    h.until(|app| app.inspected_session().is_some()).await;
+    h.type_text("billing");
+    assert!(matches!(
+        &h.app.overlay,
+        Overlay::Delegations { filter, .. } if filter == "billing"
+    ));
+    h.until(|app| app.inspected_session().is_some_and(|s| s.address() == beta))
+        .await;
+
+    h.ctrl(KeyCode::Char('e'));
+    h.until(|app| {
+        app.overlay.is_none() && app.resident.current().is_some_and(|s| s.address() == beta)
+    })
+    .await;
+    assert_eq!(h.app.return_hint_label(), Some("↰ esc tasks"));
+
+    // First Esc returns to /tasks on the parent session with filter and selection intact.
+    h.press(KeyCode::Esc);
+    h.until(|app| {
+        matches!(
+            &app.overlay,
+            Overlay::Delegations { filter, .. } if filter == "billing"
+        ) && app
+            .resident
+            .current()
+            .is_some_and(|s| s.address() == root_addr)
+    })
+    .await;
+    assert_eq!(
+        h.app.inspected_session().map(|s| s.address()),
+        Some(beta.clone())
+    );
+
+    // Second Esc exits /tasks back to the parent conversation.
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    assert_eq!(
+        h.app.resident.current().map(|s| s.address()),
+        Some(root_addr)
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
+    use crate::app::{Overlay, Panel, overlay::TaskFocus};
+    use crossterm::event::KeyCode;
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let root_addr = h.native.target.clone();
+    let other = h.another_session().await;
+
+    // Give `root_addr` a real conversation and a created child subagent so Host
+    // sets delegation provenance (`delegated_by` / `delegation_root`).
+    h.app.composer.set_text("Own primary workspace");
+    h.app.on_action(Action::Submit { follow: false });
+    let root_call = h.next_call().await;
+    let root_loop = root_call.context.loop_id;
+    root_call.tool(
+        "create-sub",
+        json!({
+            "action": "create",
+            "resource": "session",
+            "member": "sub-worker",
+            "text": "Verify checkout"
+        }),
+    );
+    let first = h.next_call().await;
+    let second = h.next_call().await;
+    let (root_parent, sub_call) = if first.context.loop_id == root_loop {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let sub_id: minicore_host_protocol::SessionId =
+        root_parent.tool_result().unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+    let sub = SessionRef {
+        agent_id: root_addr.agent_id.clone(),
+        session_id: sub_id,
+    };
+    h.until(|app| card(app, "create-sub").is_some()).await;
+    sub_call.text("Checkout verified");
+    sub_call.finish();
+    root_parent.text("Primary work finished");
+    root_parent.finish();
+    settle(&mut h).await;
+
+    // Switch foreground to `other` with an unsent main draft.
+    h.open(&other).await;
+    h.app.refresh_catalogs();
+    h.until(|app| {
+        app.sessions().any(|s| s.id == other.session_id)
+            && app.sessions().any(|s| s.id == sub.session_id)
+    })
+    .await;
+    h.app.composer.set_text("Keep other draft");
+
+    // Open /sessions; child `sub` is hidden from top-level list while `root_addr` shows `1 task`.
+    h.ctrl(KeyCode::Char('r'));
+    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    let initial_screen = h.render_text(120, 26);
+    assert!(
+        initial_screen.contains("All (2)"),
+        "delegated child must stay hidden from top-level /sessions:\n{initial_screen}"
+    );
+    h.type_text(root_addr.session_id.as_str());
+    h.until(|app| {
+        app.inspected_session()
+            .is_some_and(|s| s.address() == root_addr)
+    })
+    .await;
+    assert_eq!(
+        h.app.resident.current().map(|s| s.address()),
+        Some(other.clone()),
+        "browsing /sessions must not switch foreground session"
+    );
+    let screen = h.render_text(120, 26);
+    assert!(screen.contains("1 task"), "expected child badge:\n{screen}");
+    assert!(
+        screen.contains("Primary work finished"),
+        "expected live transcript in right pane:\n{screen}"
+    );
+
+    // Enter focuses the split composer and sends directly to `root_addr` while keeping `other` draft intact.
+    h.press(KeyCode::Enter);
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions {
+            focus: TaskFocus::Composer,
+            ..
+        }
+    ));
+    h.type_text("Quick ping in split view");
+    h.press(KeyCode::Enter);
+    let ping_call = h.next_call().await;
+    assert!(
+        ping_call
+            .users()
+            .iter()
+            .any(|text| text.contains("Quick ping in split view"))
+    );
+    ping_call.text("Pong from primary");
+    ping_call.finish();
+    h.until(|app| {
+        app.inspected_session().is_some_and(|s| {
+            !s.is_busy()
+                && s.transcript
+                    .last_answer()
+                    .is_some_and(|ans| ans.contains("Pong from primary"))
+        })
+    })
+    .await;
+    assert_eq!(h.app.composer.text(), "Keep other draft");
+
+    // Esc returns from Composer to List; Ctrl+B drills into `root_addr`'s /tasks.
+    h.press(KeyCode::Esc);
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions {
+            focus: TaskFocus::List,
+            ..
+        }
+    ));
+    h.ctrl(KeyCode::Char('b'));
+    h.until(|app| {
+        matches!(app.overlay, Overlay::Delegations { .. })
+            && app.inspected_session().is_some_and(|s| s.address() == sub)
+    })
+    .await;
+
+    // Ctrl+E enters `sub` full-screen; Esc returns to /tasks; Esc returns to /sessions.
+    h.ctrl(KeyCode::Char('e'));
+    h.until(|app| {
+        app.overlay.is_none() && app.resident.current().is_some_and(|s| s.address() == sub)
+    })
+    .await;
+    assert_eq!(h.app.return_hint_label(), Some("↰ esc tasks"));
+
+    h.press(KeyCode::Esc);
+    h.until(|app| {
+        matches!(app.overlay, Overlay::Delegations { .. })
+            && app
+                .resident
+                .current()
+                .is_some_and(|s| s.address() == root_addr)
+    })
+    .await;
+
+    h.press(KeyCode::Esc);
+    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    assert_eq!(
+        h.app
+            .selected_session()
+            .map(crate::app::overlay::session_target),
+        Some(root_addr.clone())
+    );
+
+    // Ctrl+E on `root_addr` opens it full-screen; Esc returns to /sessions; Esc closes /sessions.
+    h.ctrl(KeyCode::Char('e'));
+    h.until(|app| {
+        app.overlay.is_none()
+            && app
+                .resident
+                .current()
+                .is_some_and(|s| s.address() == root_addr)
+    })
+    .await;
+    assert_eq!(h.app.return_hint_label(), Some("↰ esc sessions"));
+
+    h.press(KeyCode::Esc);
+    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    assert_eq!(
+        h.app.resident.current().map(|s| s.address()),
+        Some(root_addr)
+    );
+    let _ = Panel::Sessions;
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interrupts() {
+    use crate::app::{Overlay, Panel};
+    use crossterm::event::KeyCode;
+
+    let mut h = Harness::opened().await;
+    let active_turn = |app: &App| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.state.data.active_turn_id.is_some())
+    };
+
+    // 1. Main view: plain Esc does not interrupt; Ctrl+Esc interrupts immediately.
+    h.app.composer.set_text("Long task one");
+    h.app.on_action(Action::Submit { follow: false });
+    let first = h.next_call().await;
+    h.until(active_turn).await;
+    h.press(KeyCode::Esc);
+    assert!(!first.context.cancellation.is_cancelled());
+    assert!(h.app.is_busy());
+    h.ctrl(KeyCode::Esc);
+    h.until(|app| !app.is_busy()).await;
+    assert!(first.context.cancellation.is_cancelled());
+    drop(first);
+
+    // 2. Main view: `/stop` interrupts immediately (fallback for terminals without CSI u).
+    h.app.composer.set_text("Long task two");
+    h.app.on_action(Action::Submit { follow: false });
+    let second = h.next_call().await;
+    h.until(active_turn).await;
+    h.app.composer.set_text("/stop");
+    h.press(KeyCode::Enter);
+    h.until(|app| !app.is_busy()).await;
+    assert!(second.context.cancellation.is_cancelled());
+    drop(second);
+
+    // 3. Inside /sessions: plain Esc exits the workspace without interrupting; Ctrl+Esc interrupts.
+    h.app.composer.set_text("Long task three");
+    h.app.on_action(Action::Submit { follow: false });
+    let third = h.next_call().await;
+    h.until(active_turn).await;
+    h.app.open_panel(Panel::Sessions);
+    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    assert!(!third.context.cancellation.is_cancelled());
+
+    h.app.open_panel(Panel::Sessions);
+    h.ctrl(KeyCode::Esc);
+    h.until(|app| !app.is_busy()).await;
+    assert!(third.context.cancellation.is_cancelled());
+    drop(third);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
+    use crate::app::{Overlay, overlay::TaskFocus};
+    use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut h = Harness::opened().await;
+    let session_a = h.native.target.clone();
+    let session_b = h.another_session().await;
+    let active_turn_for = |target: &SessionRef| {
+        let target = target.clone();
+        move |app: &App| {
+            app.resident
+                .find(&target)
+                .is_some_and(|s| s.state.data.active_turn_id.is_some())
+        }
+    };
+
+    // Start running turns on both B and A (with A as foreground).
+    h.open(&session_b).await;
+    h.app.composer.set_text("Keep B running");
+    h.app.on_action(Action::Submit { follow: false });
+    let call_b = h.next_call().await;
+    h.until(active_turn_for(&session_b)).await;
+
+    h.open(&session_a).await;
+    h.app.composer.set_text("Keep A running");
+    h.app.on_action(Action::Submit { follow: false });
+    let call_a = h.next_call().await;
+    h.until(active_turn_for(&session_a)).await;
+
+    h.app.refresh_catalogs();
+    h.until(|app| app.sessions().any(|s| s.id == session_b.session_id))
+        .await;
+
+    // Inspect B in /sessions, open B's Inbox, then press Ctrl+Esc:
+    // must interrupt B (the inspected target), never foreground A!
+    h.ctrl(KeyCode::Char('r'));
+    h.type_text(session_b.session_id.as_str());
+    h.until(|app| {
+        app.inspected_session()
+            .is_some_and(|s| s.address() == session_b)
+    })
+    .await;
+    h.ctrl(KeyCode::Char('i'));
+    assert!(matches!(
+        &h.app.overlay,
+        Overlay::Inbox {
+            target_scope: Some((t, _)),
+            ..
+        } if *t == session_b
+    ));
+
+    // Create a third session while nested inside Inbox to verify rows refresh on Esc restore.
+    let session_c = h.another_session().await;
+    h.app.refresh_catalogs();
+    h.until(|app| app.sessions().any(|s| s.id == session_c.session_id))
+        .await;
+
+    h.ctrl(KeyCode::Esc);
+    h.until(|app| app.resident.find(&session_b).is_some_and(|s| !s.is_busy()))
+        .await;
+    assert!(call_b.context.cancellation.is_cancelled());
+    assert!(
+        !call_a.context.cancellation.is_cancelled(),
+        "Ctrl+Esc inside B's Inbox must not cancel foreground A"
+    );
+    drop(call_b);
+
+    // Returning from Inbox to /sessions must pick up session_c in rows immediately.
+    h.press(KeyCode::Esc);
+    assert!(matches!(
+        &h.app.overlay,
+        Overlay::Sessions { rows, .. } if rows.contains(&session_c)
+    ));
+    h.ctrl(KeyCode::Char('u'));
+
+    // On an 80-col narrow terminal, clicking a row once selects without hiding the list,
+    // and clicking the same row again after a redraw confirms full-view open.
+    let _ = h.render_text(80, 24);
+    let list_area = h.app.task_inspector.hit.list_area;
+    assert!(!list_area.is_empty());
+    let click_x = list_area.x + 2;
+    let click_y = list_area.y + 3; // second 3-line card
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: click_x,
+        row: click_y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions {
+            focus: TaskFocus::List,
+            detail_open: false,
+            ..
+        }
+    ));
+    let _ = h.render_text(80, 24);
+    assert!(!h.app.task_inspector.hit.list_area.is_empty());
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: click_x,
+        row: click_y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert!(h.app.overlay.is_none());
+
+    call_a.text("A finished cleanly");
+    call_a.finish();
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions() {
+    use crate::app::{Overlay, overlay::TaskFocus};
+    use crossterm::event::KeyCode;
+
+    let mut h = Harness::opened().await;
+    let session_a = h.native.target.clone();
+    let session_b = h.another_session().await;
+    let active_turn_for = |target: &SessionRef| {
+        let target = target.clone();
+        move |app: &App| {
+            app.resident
+                .find(&target)
+                .is_some_and(|s| s.state.data.active_turn_id.is_some())
+        }
+    };
+
+    // Start both A and B running.
+    h.open(&session_b).await;
+    h.app.composer.set_text("Run B");
+    h.app.on_action(Action::Submit { follow: false });
+    let call_b = h.next_call().await;
+    h.until(active_turn_for(&session_b)).await;
+
+    h.open(&session_a).await;
+    h.app.composer.set_text("Run A");
+    h.app.on_action(Action::Submit { follow: false });
+    let call_a = h.next_call().await;
+    h.until(active_turn_for(&session_a)).await;
+
+    h.app.refresh_catalogs();
+    h.until(|app| {
+        app.sessions()
+            .filter(|s| s.status == minicore_host_protocol::SessionStatus::Running)
+            .count()
+            == 2
+    })
+    .await;
+
+    // Open /sessions -> Running scope -> select A -> Enter Composer -> type draft for A.
+    h.ctrl(KeyCode::Char('r'));
+    h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
+    if h.app.task_inspector.target.as_ref() != Some(&session_a) {
+        h.press(KeyCode::Down);
+    }
+    assert_eq!(h.app.task_inspector.target.as_ref(), Some(&session_a));
+    h.press(KeyCode::Enter);
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions {
+            focus: TaskFocus::Composer,
+            ..
+        }
+    ));
+    h.type_text("Draft only for A");
+    assert_eq!(h.app.task_inspector.composer.text(), "Draft only for A");
+
+    // Finish A: A immediately exits Running scope; draft must be saved under A,
+    // composer cleared for B, and focus demoted to List.
+    call_a.text("A done");
+    call_a.finish();
+    h.until(|app| app.task_inspector.target.as_ref() == Some(&session_b))
+        .await;
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions {
+            focus: TaskFocus::List,
+            ..
+        }
+    ));
+    assert!(
+        h.app.task_inspector.composer.is_empty(),
+        "B must never inherit A's draft"
+    );
+
+    // Returning to All scope and selecting A restores A's exact draft.
+    h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
+    h.type_text(session_a.session_id.as_str());
+    assert_eq!(h.app.task_inspector.target.as_ref(), Some(&session_a));
+    assert_eq!(h.app.task_inspector.composer.text(), "Draft only for A");
+
+    // Simulated open failure on Ctrl+E must reinstate /sessions with its filter intact.
+    h.ctrl(KeyCode::Char('u'));
+    h.type_text(session_b.session_id.as_str());
+    let evicted = session_b.clone();
+    // Simulate failed open of an unloaded target from /sessions.
+    let ghost = SessionRef {
+        agent_id: evicted.agent_id.clone(),
+        session_id: "99999999999999999999".parse().unwrap(),
+    };
+    let mut ghost_summary = h.app.agents[0].sessions[0].clone();
+    ghost_summary.id = ghost.session_id.clone();
+    ghost_summary.residency = minicore_host_protocol::Residency::Unloaded;
+    h.app.agents[0].sessions.push(ghost_summary);
+    h.ctrl(KeyCode::Char('u'));
+    if let Overlay::Sessions { rows, .. } = &mut h.app.overlay {
+        rows.push(ghost.clone());
+    }
+    h.type_text(ghost.session_id.as_str());
+    h.ctrl(KeyCode::Char('e'));
+    h.until(|app| {
+        matches!(
+            &app.overlay,
+            Overlay::Sessions { filter, .. } if filter == ghost.session_id.as_str()
+        ) && app
+            .notices
+            .iter()
+            .any(|n| n.level == crate::app::NoticeLevel::Error)
+    })
+    .await;
+
+    call_b.text("B done");
+    call_b.finish();
     h.finish().await;
 }

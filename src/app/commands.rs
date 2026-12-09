@@ -58,6 +58,11 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Rename this session; omit the title to edit the current one",
     },
     Command {
+        name: "stop",
+        args: "",
+        description: "Interrupt the active turn or compaction in this session",
+    },
+    Command {
         name: "tasks",
         args: "",
         description: "Inspect and search async tasks and delegated children",
@@ -292,6 +297,7 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         "sessions" => Executed::Panel(super::Panel::Sessions),
         "pause" => Executed::Action(Action::Pause),
         "continue" => Executed::Action(Action::Resume),
+        "stop" => Executed::Action(Action::InterruptActive),
         "rename" if !arg.is_empty() => Executed::Action(Action::Rename(arg.to_owned())),
         "rename" => Executed::Prefill("/rename ".into()),
         "tasks" => Executed::Panel(super::Panel::Delegations),
@@ -406,12 +412,14 @@ pub fn is_builtin(name: &str) -> bool {
 const TASK_BUILTIN_NAMES: &[&str] = &[
     "pause",
     "continue",
+    "stop",
     "compact",
     "model",
     "reasoning",
     "search",
     "approval",
     "inbox",
+    "tasks",
     "rename",
     "copy",
     "export",
@@ -424,17 +432,17 @@ const TASK_EXTRA_COMMANDS: &[Command<'static>] = &[
     Command {
         name: "cancel",
         args: "",
-        description: "Stop the active turn in this child session",
+        description: "Stop the active turn in this session",
     },
     Command {
         name: "close",
         args: "",
-        description: "Close this child session permanently (history stays readable)",
+        description: "Close this session permanently (history stays readable)",
     },
     Command {
         name: "open",
         args: "",
-        description: "Open this child session in the full conversation view",
+        description: "Open this session in the full conversation view",
     },
 ];
 

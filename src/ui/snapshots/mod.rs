@@ -982,8 +982,7 @@ fn hint_row(rendered: &str) -> Option<&str> {
                 "steer ·",
                 "queued ·",
                 "paused ·",
-                "esc×2 interrupt",
-                "esc cancel",
+                "ctrl+esc interrupt",
                 "/inbox",
             ]
             .iter()
@@ -1199,17 +1198,12 @@ fn the_dock_hint_follows_what_the_keys_can_do() {
         running.starts_with("⠋ Working 0m · running bash"),
         "{running}"
     );
-    assert!(running.ends_with("  esc×2 interrupt"), "{running}");
+    assert!(running.ends_with("  ctrl+esc interrupt"), "{running}");
 
-    // First Esc in the main conversation arms cancellation with a clear warning
-    // instead of cancelling immediately.
+    // Plain Esc never interrupts or arms cancellation in the main conversation.
     app.escape();
-    let armed = hints(&mut app).unwrap();
-    assert!(
-        armed.contains("Press Esc again to cancel") && armed.ends_with("  esc cancel"),
-        "{armed}"
-    );
-    app.cancel_armed = None;
+    let after_esc = hints(&mut app).unwrap();
+    assert!(after_esc.ends_with("  ctrl+esc interrupt"), "{after_esc}");
 
     app.composer.set_text("draft");
     let drafting = hints(&mut app).unwrap();
@@ -1247,7 +1241,7 @@ fn the_dock_hint_follows_what_the_keys_can_do() {
     app.composer.clear();
     let waiting = hints(&mut app).unwrap();
     assert!(
-        waiting.ends_with("  esc×2 interrupt  1⇥ · /inbox"),
+        waiting.ends_with("  ctrl+esc interrupt  1⇥ · /inbox"),
         "{waiting}"
     );
 
@@ -1885,8 +1879,8 @@ fn waiting_on_tasks_separates_main_and_tasks_status() {
         "expected LiveWaiting composer placeholder:\n{screen}"
     );
     assert!(
-        screen.contains("esc×2 cancel wait"),
-        "expected cancel wait hint on right:\n{screen}"
+        screen.contains("ctrl+esc interrupt"),
+        "expected interrupt hint on right:\n{screen}"
     );
     assert!(
         !screen.contains("running agent"),
@@ -1945,6 +1939,19 @@ fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
         selected: 0,
         focus: crate::app::TaskFocus::List,
         detail_open: false,
+        return_to: None,
+    };
+    assert_footer_flash(app, "Copied!");
+
+    let rows = app.session_rows();
+    app.overlay = Overlay::Sessions {
+        filter: String::new(),
+        selected: 0,
+        rows,
+        scope: crate::app::overlay::SessionScope::All,
+        focus: crate::app::TaskFocus::List,
+        detail_open: false,
+        renaming: None,
     };
     assert_footer_flash(app, "Copied!");
 

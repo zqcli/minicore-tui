@@ -3,6 +3,7 @@
 
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
+use super::overlay::{TaskFocus, async_tasks, matching_async_tasks, session_target};
 use super::{App, DOUBLE_CLICK, Overlay, Panel, Press, Scroll};
 use super::{scrollbar, selection};
 use crate::transcript::{Block, Grouping, Transcript};
@@ -87,7 +88,7 @@ impl App {
             }
         }
         // Single-click selects and double-click confirms on any bottom sheet
-        // (Sessions, Models, Agents, Reasoning, Approval, Unconfirmed, Inbox,
+        // (Models, Agents, Reasoning, Approval, Unconfirmed, Inbox,
         // Workspace) and on the floating `/` command and `@` file semi-popups.
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             && self.sheet_hit.contains(cell.0, cell.1)
@@ -117,8 +118,8 @@ impl App {
                 ..
             }
         );
-        let inspector_editor =
-            matches!(self.overlay, Overlay::Delegations { .. }) && self.inspected_can_send();
+        let split_conversation = self.overlay.is_split_conversation();
+        let inspector_editor = split_conversation && self.inspected_can_send();
         let editor = (inspector_editor
             || ((!self.has_interaction()
                 || uncertain_edit
@@ -146,12 +147,10 @@ impl App {
                         .composer_area
                         .contains(ratatui::layout::Position::new(cell.0, cell.1)) =>
             {
-                if let Overlay::Delegations {
-                    focus, detail_open, ..
-                } = &mut self.overlay
-                {
-                    *focus = super::overlay::TaskFocus::Composer;
+                if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
+                    *focus = TaskFocus::Composer;
                     *detail_open = true;
+                    self.sheet_click = None;
                 }
                 self.press = None;
                 self.selection = None;
@@ -183,7 +182,7 @@ impl App {
             }
             _ => {}
         }
-        if !matches!(self.overlay, Overlay::Delegations { .. }) {
+        if !split_conversation {
             self.task_inspector.scrollbar_grab = None;
         }
         // A full-screen view hides the transcript the press would land on.
@@ -204,10 +203,10 @@ impl App {
                 // The transcript scrolls only while it is the visible surface.
                 match self.overlay {
                     Overlay::None | Overlay::Find { .. } => self.scroll_by(delta),
-                    Overlay::Delegations { .. } => {
+                    _ if split_conversation => {
+                        self.sheet_click = None;
                         if self.task_inspector.hit.in_list(cell.0, cell.1) {
                             self.overlay_move(delta.signum());
-                            self.ensure_inspector_session();
                         } else {
                             self.inspector_scroll_by(delta);
                         }
@@ -228,16 +227,14 @@ impl App {
                 }
                 true
             }
-            MouseEventKind::Down(MouseButton::Left)
-                if matches!(self.overlay, Overlay::Delegations { .. }) =>
-            {
+            MouseEventKind::Down(MouseButton::Left) if split_conversation => {
                 self.drag_scroll = None;
+                if !self.task_inspector.hit.in_list(cell.0, cell.1) {
+                    self.sheet_click = None;
+                }
                 if let Some((origin_y, start, len)) = self.inspector_scrollbar_thumb(cell) {
-                    if let Overlay::Delegations {
-                        focus, detail_open, ..
-                    } = &mut self.overlay
-                    {
-                        *focus = super::overlay::TaskFocus::Detail;
+                    if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
+                        *focus = TaskFocus::Detail;
                         *detail_open = true;
                     }
                     self.press = None;
@@ -259,11 +256,8 @@ impl App {
                     .is_some_and(|s| s.area.contains(cell.into()))
                 {
                     self.task_inspector.scrollbar_grab = None;
-                    if let Overlay::Delegations {
-                        focus, detail_open, ..
-                    } = &mut self.overlay
-                    {
-                        *focus = super::overlay::TaskFocus::Detail;
+                    if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
+                        *focus = TaskFocus::Detail;
                         *detail_open = true;
                     }
                     self.press_view_at(cell);
@@ -277,11 +271,8 @@ impl App {
                         .contains(cell.into())
                 {
                     self.task_inspector.scrollbar_grab = None;
-                    if let Overlay::Delegations {
-                        focus, detail_open, ..
-                    } = &mut self.overlay
-                    {
-                        *focus = super::overlay::TaskFocus::Detail;
+                    if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
+                        *focus = TaskFocus::Detail;
                         *detail_open = true;
                     }
                     self.press_at(cell);
@@ -295,8 +286,7 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left)
-                if matches!(self.overlay, Overlay::Delegations { .. })
-                    && self.task_inspector.scrollbar_grab.is_some() =>
+                if split_conversation && self.task_inspector.scrollbar_grab.is_some() =>
             {
                 if let Some(grab) = self.task_inspector.scrollbar_grab {
                     self.drag_inspector_scrollbar(cell.1, grab);
@@ -304,14 +294,13 @@ impl App {
                 true
             }
             MouseEventKind::Up(MouseButton::Left)
-                if matches!(self.overlay, Overlay::Delegations { .. })
-                    && self.task_inspector.scrollbar_grab.take().is_some() =>
+                if split_conversation && self.task_inspector.scrollbar_grab.take().is_some() =>
             {
                 self.scrolled_at = Some(tokio::time::Instant::now());
                 true
             }
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-                if matches!(self.overlay, Overlay::Delegations { .. })
+                if split_conversation
                     && self.press.as_ref().is_some_and(|press| {
                         press.is_view
                             || (self
@@ -344,7 +333,7 @@ impl App {
                 }
                 true
             }
-            MouseEventKind::Moved if matches!(self.overlay, Overlay::Delegations { .. }) => {
+            MouseEventKind::Moved if split_conversation => {
                 let on_thumb = self.inspector_scrollbar_thumb(cell).is_some();
                 if on_thumb {
                     self.scrolled_at = Some(tokio::time::Instant::now());
@@ -569,7 +558,7 @@ impl App {
         } else {
             let layout = self.selection_layout();
             let area = layout.viewport.area();
-            let can_load_older = if matches!(self.overlay, Overlay::Delegations { .. }) {
+            let can_load_older = if self.overlay.is_split_conversation() {
                 self.inspected_session().is_some_and(|session| {
                     session
                         .history
@@ -725,7 +714,7 @@ impl App {
             let max_top = total.saturating_sub(usize::from(area.height));
             let new_top = old_top.saturating_add_signed(delta).min(max_top);
             let actual_delta = new_top as isize - old_top as isize;
-            if matches!(self.overlay, Overlay::Delegations { .. }) {
+            if self.overlay.is_split_conversation() {
                 self.task_inspector.fallback_scroll = new_top;
                 self.scrolled_at = Some(tokio::time::Instant::now());
             } else if actual_delta != 0 {
@@ -741,7 +730,7 @@ impl App {
                 new_top > 0
             };
         }
-        let inspector = matches!(self.overlay, Overlay::Delegations { .. });
+        let inspector = self.overlay.is_split_conversation();
         let (old_top, height, total) = {
             let layout = self.selection_layout();
             (
@@ -1071,7 +1060,6 @@ impl App {
             Overlay::Palette { selected }
             | Overlay::Files { selected, .. }
             | Overlay::Workspace { selected, .. }
-            | Overlay::Sessions { selected, .. }
             | Overlay::Models { selected, .. }
             | Overlay::Network { selected, .. }
             | Overlay::Agents { selected, .. }
@@ -1111,35 +1099,22 @@ impl App {
         }
         if let Some(tab_id) = self.sheet_hit.tab_at(column, row) {
             self.sheet_click = None;
-            match &mut self.overlay {
-                Overlay::Sessions {
-                    scope, selected, ..
-                } => {
-                    *scope = match tab_id {
-                        0 => super::overlay::SessionScope::All,
-                        1 => super::overlay::SessionScope::Running,
-                        _ => super::overlay::SessionScope::Workspace,
-                    };
+            if let Overlay::Inbox { target_scope, .. } = &mut self.overlay {
+                let scope_clone = target_scope.clone();
+                let all = super::inbox::collect_items(self, scope_clone.as_ref());
+                let tabs = super::inbox::tabs_for(&all, scope_clone.as_ref());
+                if let Some((next_tab, _, _)) = tabs.into_iter().nth(tab_id)
+                    && let Overlay::Inbox {
+                        tab,
+                        selected,
+                        confirm_delete,
+                        ..
+                    } = &mut self.overlay
+                {
+                    *tab = next_tab;
                     *selected = 0;
+                    *confirm_delete = None;
                 }
-                Overlay::Inbox { target_scope, .. } => {
-                    let scope_clone = target_scope.clone();
-                    let all = super::inbox::collect_items(self, scope_clone.as_ref());
-                    let tabs = super::inbox::tabs_for(&all, scope_clone.as_ref());
-                    if let Some((next_tab, _, _)) = tabs.into_iter().nth(tab_id)
-                        && let Overlay::Inbox {
-                            tab,
-                            selected,
-                            confirm_delete,
-                            ..
-                        } = &mut self.overlay
-                    {
-                        *tab = next_tab;
-                        *selected = 0;
-                        *confirm_delete = None;
-                    }
-                }
-                _ => {}
             }
             return true;
         }
@@ -1180,15 +1155,11 @@ impl App {
                     self.on_action(action);
                 }
             }
-            Overlay::Delegations {
-                focus: super::overlay::TaskFocus::Composer,
-                ..
-            } if self.task_palette_open() => {
+            _ if self.task_palette_open() => {
                 self.accept_task_completion(true);
             }
             Overlay::Workspace { .. } => self.accept_workspace(),
-            Overlay::Sessions { .. }
-            | Overlay::Models { .. }
+            Overlay::Models { .. }
             | Overlay::Network { .. }
             | Overlay::Agents { .. }
             | Overlay::Reasoning { .. } => {
@@ -1284,48 +1255,54 @@ impl App {
         false
     }
 
-    /// Handles left clicks inside the `Ctrl+B` Async Tasks Inspector:
-    /// selecting rows in the left list, focusing the right child conversation,
-    /// jumping to tail, or toggling `Working`/`Worked`/tool/thinking folds.
+    /// Handles left clicks in Sessions and Tasks: list rows, header actions,
+    /// focusing the right conversation, jumping to tail, or toggling folds.
     /// Plain text returns false so successive clicks can select a word or row.
     fn click_task_inspector(&mut self, (column, row): (u16, u16)) -> bool {
+        let pos = ratatui::layout::Position::new(column, row);
+        let sessions = matches!(self.overlay, Overlay::Sessions { .. });
+        if sessions {
+            if let Some((_, scope)) = self
+                .task_inspector
+                .tab_hits
+                .iter()
+                .find(|(hit, _)| hit.contains(pos))
+                .copied()
+            {
+                self.sheet_click = None;
+                self.select_sessions_scope(scope);
+                return true;
+            }
+            if self
+                .task_inspector
+                .tasks_hit
+                .is_some_and(|hit| hit.contains(pos))
+            {
+                self.sheet_click = None;
+                self.open_tasks_for_selected_session();
+                return true;
+            }
+        }
         if let Some(hit) = self.task_inspector.inbox_hit
-            && hit.contains(ratatui::layout::Position::new(column, row))
+            && hit.contains(pos)
         {
-            self.open_inbox_for_selected_task();
+            self.sheet_click = None;
+            if sessions {
+                self.open_inbox_for_selected_session();
+            } else {
+                self.open_inbox_for_selected_task();
+            }
             return true;
         }
         if self.task_inspector.hit.in_list(column, row) {
-            let matched_len = if let Overlay::Delegations { filter, .. } = &self.overlay {
-                let all = super::overlay::async_tasks(self);
-                super::overlay::matching_async_tasks(self, &all, filter).len()
-            } else {
-                0
-            };
-            let picked = self
-                .task_inspector
-                .hit
-                .list_item_at(column, row, matched_len);
-            if let Overlay::Delegations {
-                selected, focus, ..
-            } = &mut self.overlay
-            {
-                *focus = super::overlay::TaskFocus::List;
-                if let Some(idx) = picked {
-                    *selected = idx;
-                }
-            }
-            self.ensure_inspector_session();
+            self.click_inspector_list(column, row);
             return true;
         }
         if !self.task_inspector.hit.in_detail(column, row) {
             return false;
         }
-        if let Overlay::Delegations {
-            focus, detail_open, ..
-        } = &mut self.overlay
-        {
-            *focus = super::overlay::TaskFocus::Detail;
+        if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
+            *focus = TaskFocus::Detail;
             *detail_open = true;
         }
         if self.on_inspector_jump_label((column, row)) {
@@ -1362,6 +1339,54 @@ impl App {
             return true;
         }
         false
+    }
+
+    fn click_inspector_list(&mut self, column: u16, row: u16) {
+        let at = |len| self.task_inspector.hit.list_item_at(column, row, len);
+        let picked = match &self.overlay {
+            Overlay::Sessions {
+                rows,
+                scope,
+                filter,
+                ..
+            } => {
+                let shown = self.picker_sessions_scoped(rows, *scope, filter);
+                at(shown.len()).map(|idx| (idx, Some(session_target(shown[idx]))))
+            }
+            Overlay::Delegations { filter, .. } => {
+                let all = async_tasks(self);
+                let shown = matching_async_tasks(self, &all, filter);
+                at(shown.len()).map(|idx| (idx, shown[idx].open_target().map(|(child, _)| child)))
+            }
+            _ => return,
+        };
+        let sessions = matches!(self.overlay, Overlay::Sessions { .. });
+        if let Some((focus, _)) = self.overlay.split_focus_mut() {
+            *focus = TaskFocus::List;
+        }
+        let Some((idx, target)) = picked else {
+            self.sheet_click = None;
+            return;
+        };
+        let now = tokio::time::Instant::now();
+        let confirmed = target == self.task_inspector.target
+            && self
+                .sheet_click
+                .is_some_and(|(prev, at)| prev == idx && now - at <= DOUBLE_CLICK);
+        self.sheet_click = (!confirmed).then_some((idx, now));
+        if let Overlay::Sessions { selected, .. } | Overlay::Delegations { selected, .. } =
+            &mut self.overlay
+        {
+            *selected = idx;
+        }
+        self.ensure_inspector_session();
+        if confirmed {
+            if sessions {
+                self.open_selected_session_full_view();
+            } else {
+                self.open_selected_delegation();
+            }
+        }
     }
 
     fn on_inspector_jump_label(&self, (column, row): (u16, u16)) -> bool {

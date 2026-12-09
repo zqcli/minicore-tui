@@ -1,23 +1,48 @@
 //! Terminal selection changes no Host default or execution owner.
 
-use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session};
+use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session, TaskFocus, overlay};
 use minicore_host_protocol::*;
 use std::collections::HashSet;
+
+#[derive(Debug)]
+pub enum ReturnOverlay {
+    Conversation,
+    Tasks {
+        filter: String,
+        selected_child: SessionRef,
+        detail_open: bool,
+        parent_return: Option<Box<Overlay>>,
+    },
+    Sessions {
+        filter: String,
+        scope: overlay::SessionScope,
+        selected_session: SessionRef,
+        detail_open: bool,
+    },
+}
+
+#[derive(Debug)]
+pub struct ReturnEntry {
+    pub active: SessionRef,
+    pub host_session: SessionRef,
+    pub restore: ReturnOverlay,
+}
 
 impl App {
     pub fn open_session(&mut self, target: SessionRef) {
         if self
-            .return_to
-            .as_ref()
-            .is_some_and(|(child, _)| child != &target)
+            .return_stack
+            .last()
+            .is_some_and(|entry| entry.active != target)
         {
-            self.return_to = None;
+            self.clear_return_stack();
         }
-        if self
-            .resident
-            .current()
-            .is_some_and(|s| s.info.agent_id == target.agent_id && s.info.id == target.session_id)
-        {
+        self.open_session_keeping_stack(target);
+    }
+
+    fn open_session_keeping_stack(&mut self, target: SessionRef) {
+        self.pending_restore = None;
+        if self.current_ref().as_ref() == Some(&target) {
             self.cancel_navigation();
             return;
         }
@@ -79,6 +104,7 @@ impl App {
         self.open_generation += 1;
         self.opening_target = None;
         self.loading_session = false;
+        self.pending_restore = None;
     }
     pub(super) fn select_session(&mut self, epoch: Option<u64>) {
         self.cancel_navigation();
@@ -114,29 +140,30 @@ impl App {
         self.composer.set_text(&text);
         self.layout.clear();
         self.overlay = Overlay::None;
+        self.ensure_inspector_session();
         self.selection = None;
         self.drag_scroll = None;
     }
     pub(super) fn scroll_for(&self, epoch: u64) -> Scroll {
-        if self.resident.is_current(epoch) {
-            self.scroll
-        } else if self
+        if self
             .inspected_session()
             .is_some_and(|session| session.epoch == epoch)
         {
             self.task_inspector.scroll
+        } else if self.resident.is_current(epoch) {
+            self.scroll
         } else {
             self.resident.get(epoch).expect("resident scroll").scroll
         }
     }
     pub(super) fn set_scroll_for(&mut self, epoch: u64, scroll: Scroll) {
-        if self.resident.is_current(epoch) {
-            self.scroll = scroll;
-        } else if self
+        if self
             .inspected_session()
             .is_some_and(|session| session.epoch == epoch)
         {
             self.task_inspector.scroll = scroll;
+        } else if self.resident.is_current(epoch) {
+            self.scroll = scroll;
         } else {
             self.session_mut(epoch).scroll = scroll;
         }
@@ -163,22 +190,199 @@ impl App {
 
 impl App {
     fn current_ref(&self) -> Option<SessionRef> {
-        self.resident.current().map(|session| SessionRef {
-            agent_id: session.info.agent_id.clone(),
-            session_id: session.info.id.clone(),
+        self.resident.current().map(Session::address)
+    }
+
+    pub(crate) fn open_child(&mut self, child: SessionRef) {
+        self.open_child_with_return(child, ReturnOverlay::Conversation);
+    }
+
+    pub(crate) fn open_child_with_return(&mut self, child: SessionRef, restore: ReturnOverlay) {
+        if let Some(parent) = self.current_ref() {
+            self.return_stack.push(ReturnEntry {
+                active: child.clone(),
+                host_session: parent,
+                restore,
+            });
+        }
+        self.open_session_keeping_stack(child);
+    }
+
+    pub(crate) fn open_session_from_workspace(
+        &mut self,
+        target: SessionRef,
+        restore: ReturnOverlay,
+    ) {
+        self.return_stack.push(ReturnEntry {
+            active: target.clone(),
+            host_session: target.clone(),
+            restore,
+        });
+        self.open_session_keeping_stack(target);
+    }
+
+    pub(crate) fn open_selected_session_full_view(&mut self) {
+        let Some(target) = self.selected_session().map(overlay::session_target) else {
+            return;
+        };
+        let Overlay::Sessions {
+            filter,
+            scope,
+            detail_open,
+            ..
+        } = std::mem::replace(&mut self.overlay, Overlay::None)
+        else {
+            unreachable!("selected session belongs to Sessions");
+        };
+        self.ensure_inspector_session();
+        self.open_session_from_workspace(
+            target.clone(),
+            ReturnOverlay::Sessions {
+                filter,
+                scope,
+                selected_session: target,
+                detail_open,
+            },
+        );
+    }
+
+    pub(crate) fn open_tasks_for_selected_session(&mut self) {
+        let Some(target) = self.selected_session().map(overlay::session_target) else {
+            return;
+        };
+        self.sync_inspector_selection();
+        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+        self.ensure_inspector_session();
+        self.restore_overlay_at(
+            target.clone(),
+            ReturnOverlay::Tasks {
+                filter: String::new(),
+                // Opening a fresh list has no child selection to restore. The
+                // host itself cannot match a child, so the list uses row zero.
+                selected_child: target,
+                detail_open: false,
+                parent_return: Some(Box::new(parent)),
+            },
+        );
+    }
+
+    pub(crate) fn session_child_counts(&self, root: &SessionRef) -> (usize, usize, usize) {
+        let mut seen = std::collections::HashSet::new();
+        let (mut total, mut running, mut needs_input) = (0, 0, 0);
+        let mut tally = |target: SessionRef, fallback: Option<SessionStatus>| {
+            if !seen.insert(target.clone()) {
+                return;
+            }
+            total += 1;
+            let status = self
+                .resident
+                .find(&target)
+                .map(Session::status)
+                .or_else(|| self.session_summary(&target).map(|row| row.status))
+                .or(fallback);
+            match status {
+                Some(SessionStatus::Running | SessionStatus::Compacting) => running += 1,
+                Some(SessionStatus::WaitingInput) => needs_input += 1,
+                _ => {}
+            }
+        };
+        for row in self.sessions() {
+            if row.delegation_root.as_ref() != Some(root) && row.delegated_by.as_ref() != Some(root)
+            {
+                continue;
+            }
+            tally(overlay::session_target(row), Some(row.status));
+        }
+        if let Some(session) = self.resident.find(root) {
+            for block in session.transcript.blocks() {
+                if let crate::transcript::Block::Tool(call) = block
+                    && let Some(card) = call.agent_card.as_deref()
+                {
+                    let fallback = card
+                        .state
+                        .as_ref()
+                        .map(|s| s.data.status)
+                        .or_else(|| card.live_status());
+                    tally(card.key.child.clone(), fallback);
+                }
+            }
+        }
+        (total, running, needs_input)
+    }
+
+    pub(crate) fn clear_return_stack(&mut self) {
+        self.return_stack.clear();
+        self.pending_restore = None;
+    }
+
+    fn active_return_entry(&self) -> Option<&ReturnEntry> {
+        let entry = self.return_stack.last()?;
+        (self.current_ref().as_ref() == Some(&entry.active)).then_some(entry)
+    }
+
+    pub fn return_target(&self) -> Option<&SessionRef> {
+        self.active_return_entry().map(|entry| &entry.host_session)
+    }
+
+    pub fn return_hint_label(&self) -> Option<&'static str> {
+        Some(match self.active_return_entry()?.restore {
+            ReturnOverlay::Conversation => "↰ esc back",
+            ReturnOverlay::Tasks { .. } => "↰ esc tasks",
+            ReturnOverlay::Sessions { .. } => "↰ esc sessions",
         })
     }
 
-    /// Opens a delegated child so that Esc comes back to this Session.
-    pub(super) fn open_child(&mut self, child: SessionRef) {
-        let parent = self.current_ref();
-        self.open_session(child.clone());
-        self.return_to = parent.map(|parent| (child, parent));
+    pub(super) fn restore_overlay_at(&mut self, host: SessionRef, restore: ReturnOverlay) {
+        let resident = self.resident.find(&host).is_some();
+        self.open_session_keeping_stack(host.clone());
+        if resident {
+            self.apply_return_overlay(restore);
+        } else {
+            self.pending_restore = Some((host, restore));
+        }
     }
 
-    /// The parent Esc returns to, while the child opened from it is current.
-    pub fn return_target(&self) -> Option<&SessionRef> {
-        let (child, parent) = self.return_to.as_ref()?;
-        (self.current_ref().as_ref() == Some(child)).then_some(parent)
+    pub(crate) fn apply_return_overlay(&mut self, restore: ReturnOverlay) {
+        let target = match restore {
+            ReturnOverlay::Conversation => {
+                self.overlay = Overlay::None;
+                None
+            }
+            ReturnOverlay::Tasks {
+                filter,
+                selected_child,
+                detail_open,
+                parent_return,
+            } => {
+                self.overlay = Overlay::Delegations {
+                    filter,
+                    selected: 0,
+                    focus: TaskFocus::List,
+                    detail_open,
+                    return_to: parent_return,
+                };
+                Some(selected_child)
+            }
+            ReturnOverlay::Sessions {
+                filter,
+                scope,
+                selected_session,
+                detail_open,
+            } => {
+                self.overlay = Overlay::Sessions {
+                    filter,
+                    selected: 0,
+                    rows: self.session_rows(),
+                    scope,
+                    focus: TaskFocus::List,
+                    detail_open,
+                    renaming: None,
+                };
+                Some(selected_session)
+            }
+        };
+        self.set_inspector_target(target);
+        self.sync_inspector_selection();
+        self.ensure_inspector_session();
     }
 }

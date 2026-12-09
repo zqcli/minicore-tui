@@ -239,6 +239,7 @@ impl App {
                 if let Overlay::Sessions { selected, .. } = &mut self.overlay {
                     *selected = (*selected).min(visible.saturating_sub(1));
                 }
+                self.reconcile_sessions_inspector();
             }
             return;
         }
@@ -273,6 +274,7 @@ impl App {
                 apply(row);
             }
         }
+        self.reconcile_sessions_inspector();
     }
 
     /// Run after one complete message reduction, so a final baseline can finish

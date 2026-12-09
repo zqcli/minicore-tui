@@ -66,6 +66,8 @@ pub enum Overlay {
         rows: Vec<SessionRef>,
         /// Workspace filter tab (`All` vs current workspace when multiple exist).
         scope: SessionScope,
+        focus: TaskFocus,
+        detail_open: bool,
         /// The new title being typed for the selected session.
         renaming: Option<(SessionRef, String)>,
     },
@@ -100,6 +102,7 @@ pub enum Overlay {
         focus: TaskFocus,
         /// On narrow terminals (`< 96` cols), toggles between list and child conversation.
         detail_open: bool,
+        return_to: Option<Box<Overlay>>,
     },
     /// The inline Host file browser; its filter never edits the draft.
     Files {
@@ -169,6 +172,7 @@ impl Overlay {
             Self::Diff(_)
                 | Self::Mermaid(_)
                 | Self::Delegations { .. }
+                | Self::Sessions { .. }
                 | Self::Help { .. }
                 | Self::Error { .. }
                 | Self::Context { .. }
@@ -176,6 +180,29 @@ impl Overlay {
                 | Self::Remote { .. }
                 | Self::Usage(_)
         )
+    }
+
+    pub fn is_split_conversation(&self) -> bool {
+        matches!(self, Self::Delegations { .. } | Self::Sessions { .. })
+    }
+
+    pub fn split_focus(&self) -> Option<TaskFocus> {
+        match self {
+            Self::Delegations { focus, .. } | Self::Sessions { focus, .. } => Some(*focus),
+            _ => None,
+        }
+    }
+
+    pub fn split_focus_mut(&mut self) -> Option<(&mut TaskFocus, &mut bool)> {
+        match self {
+            Self::Delegations {
+                focus, detail_open, ..
+            }
+            | Self::Sessions {
+                focus, detail_open, ..
+            } => Some((focus, detail_open)),
+            _ => None,
+        }
     }
 }
 
@@ -1221,9 +1248,9 @@ impl App {
         else {
             return None;
         };
-        self.picker_sessions_scoped(rows, *scope, filter)
-            .get(*selected)
-            .copied()
+        let shown = self.picker_sessions_scoped(rows, *scope, filter);
+        let index = self.session_inspector_index(&shown, *selected)?;
+        shown.get(index).copied()
     }
 
     /// Opens a picker or view, seeding it from the current state.
@@ -1269,6 +1296,7 @@ impl App {
                 selected: 0,
                 focus: TaskFocus::List,
                 detail_open: false,
+                return_to: None,
             },
             Panel::Sessions => {
                 let rows = self.session_rows();
@@ -1283,6 +1311,8 @@ impl App {
                     selected,
                     rows,
                     scope: SessionScope::All,
+                    focus: TaskFocus::List,
+                    detail_open: false,
                     renaming: None,
                 }
             }
@@ -1349,7 +1379,7 @@ impl App {
                 current: 0,
             },
         };
-        if matches!(self.overlay, Overlay::Delegations { .. }) {
+        if self.overlay.is_split_conversation() {
             self.ensure_inspector_session();
         }
     }
@@ -1366,6 +1396,7 @@ impl App {
             selected,
             focus: TaskFocus::List,
             detail_open: true,
+            return_to: None,
         };
         self.ensure_inspector_session();
     }
@@ -1613,13 +1644,8 @@ impl App {
 
     /// Leading `/name` query in the `Ctrl+B` Tasks composer when slash completion is open.
     pub fn task_palette_query(&self) -> Option<&str> {
-        if !matches!(
-            self.overlay,
-            Overlay::Delegations {
-                focus: TaskFocus::Composer,
-                ..
-            }
-        ) || self.task_inspector.slash_dismissed
+        if self.overlay.split_focus() != Some(TaskFocus::Composer)
+            || self.task_inspector.slash_dismissed
         {
             return None;
         }
@@ -1633,13 +1659,8 @@ impl App {
 
     /// Active `/name arg` argument completion in the `Ctrl+B` Tasks composer.
     pub fn task_palette_arg(&self) -> Option<(&str, &str)> {
-        if !matches!(
-            self.overlay,
-            Overlay::Delegations {
-                focus: TaskFocus::Composer,
-                ..
-            }
-        ) || self.task_inspector.slash_dismissed
+        if self.overlay.split_focus() != Some(TaskFocus::Composer)
+            || self.task_inspector.slash_dismissed
         {
             return None;
         }
@@ -1688,10 +1709,18 @@ impl App {
         let Some(query) = self.task_palette_query() else {
             return Vec::new();
         };
-        commands::filter_task(query)
+        self.matching_task_commands(query)
             .into_iter()
             .map(|command| (command.name.to_owned(), command.description.to_owned()))
             .collect()
+    }
+
+    fn matching_task_commands(&self, query: &str) -> Vec<commands::Command<'static>> {
+        let mut rows = commands::filter_task(query);
+        if !matches!(self.overlay, Overlay::Sessions { .. }) {
+            rows.retain(|command| command.name != "tasks");
+        }
+        rows
     }
 
     fn task_arg_rows(&self, name: &str, filter: &str) -> Vec<(String, String)> {
@@ -1751,8 +1780,11 @@ impl App {
         rows
     }
 
-    /// Re-syncs Tasks `/` popup visibility and clamps selection after any edit.
+    /// Re-syncs split `/` popup visibility and clamps selection after any edit.
     pub fn sync_task_palette(&mut self) {
+        if !self.overlay.is_split_conversation() {
+            return;
+        }
         let text = self.task_inspector.composer.text();
         if !text.starts_with('/') {
             self.task_inspector.slash_dismissed = false;
@@ -1770,8 +1802,11 @@ impl App {
         }
     }
 
-    /// Accepts the currently highlighted row in the Tasks `/` completion sheet.
+    /// Accepts the currently highlighted row in the split `/` completion sheet.
     pub fn accept_task_completion(&mut self, run: bool) {
+        if !self.overlay.is_split_conversation() {
+            return;
+        }
         if let Some((cmd, _)) = self
             .task_palette_arg()
             .map(|(c, f)| (c.to_owned(), f.to_owned()))
@@ -1799,7 +1834,7 @@ impl App {
             }
             return;
         };
-        let matches = commands::filter_task(&query);
+        let matches = self.matching_task_commands(&query);
         let Some(cmd) = matches.get(self.task_inspector.slash_selected) else {
             if run {
                 self.submit_inspector_composer(false);

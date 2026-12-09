@@ -72,6 +72,10 @@ impl App {
             Overlay::Delegations {
                 focus: super::TaskFocus::Composer,
                 ..
+            }
+            | Overlay::Sessions {
+                focus: super::TaskFocus::Composer,
+                ..
             } if self.inspected_can_send() => Some(PasteTarget::TaskComposer {
                 target: self.task_inspector.target.clone(),
                 version: self.task_inspector.composer.version(),

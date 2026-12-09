@@ -430,6 +430,22 @@ pub fn tabs_for(
 }
 
 impl App {
+    pub(crate) fn open_inbox_for_selected_session(&mut self) {
+        let Some(row) = self.selected_session() else {
+            return;
+        };
+        let session = super::overlay::session_target(row);
+        let label = row
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("#{}", short_session_id(row.id.as_str())));
+        self.sync_inspector_selection();
+        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+        self.open_inbox(InboxTab::Target { session, label }, Some(Box::new(parent)));
+    }
+
     /// Opens the unified bottom `Inbox` sheet on `tab`, optionally remembering
     /// a parent overlay (`return_to`, e.g. `Ctrl+B` Tasks) to restore on `Esc`.
     pub fn open_inbox(&mut self, tab: InboxTab, return_to: Option<Box<Overlay>>) {
@@ -617,8 +633,8 @@ impl App {
         if let Some(prev) = edit.previous_draft {
             self.composer.restore_submission(prev);
         }
-        if let Some(parent) = edit.return_to {
-            self.overlay = *parent;
+        if edit.return_to.is_some() {
+            self.restore_parent_overlay(edit.return_to);
         }
         if text.text().trim_end().is_empty() {
             self.flash_text("Edit discarded");
@@ -734,8 +750,8 @@ impl App {
         let Some(edit) = self.inbox_edit.take() else {
             return false;
         };
-        if let Some(parent) = edit.return_to {
-            self.overlay = *parent;
+        if edit.return_to.is_some() {
+            self.restore_parent_overlay(edit.return_to);
         }
         self.notice(
             NoticeLevel::Info,

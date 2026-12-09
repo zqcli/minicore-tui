@@ -4,17 +4,18 @@
 
 use std::time::Duration;
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::composer::Editor;
 use super::theme::Styles;
 use super::{composer, sheets};
-use crate::app::{App, Notice, NoticeLevel, Session};
+use crate::app::{App, Notice, NoticeLevel, Overlay, Session, TaskFocus};
 use crate::wrap;
 use minicore_host_core::InteractionRequestData;
 use minicore_host_protocol::{
-    CompactionState, InputQueue, MessageSource, QueuedInputRecord, TurnPhase, TurnState,
+    CompactionState, InputQueue, MessageSource, QueuedInputRecord, SessionStatus, TurnPhase,
+    TurnState,
 };
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 
@@ -39,7 +40,7 @@ pub struct Dock {
 /// The dock for a band `width` cells wide on a terminal `height` rows tall.
 pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: bool) -> Dock {
     let (footer, workspace_cols) = footer(app, styles, width);
-    if app.overlay.is_view() && !matches!(app.overlay, crate::app::Overlay::Delegations { .. }) {
+    if app.overlay.is_view() && !app.overlay.is_split_conversation() {
         return Dock {
             footer,
             workspace_cols,
@@ -58,7 +59,8 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
     }
 
     let text_input = app.resident.current().filter(|session| {
-            !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
+            !app.overlay.is_split_conversation()
+                && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
                 && session.interaction.as_ref().is_some_and(|pending| {
                     matches!(pending.request(), InteractionRequestData::ToolInput { request } if request.answer_kind == ToolInputAnswerKind::Text)
                 })
@@ -118,7 +120,11 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
             styles.accent(),
         ));
     }
-    if let Some(session) = app.resident.current() {
+    if let Some(session) = if app.overlay.is_split_conversation() {
+        app.inspected_session()
+    } else {
+        app.resident.current()
+    } {
         if let Some(reason) = &session.state.data.block_reason {
             above.push(padded(
                 &format!("{} · {}", reason.message, reason.resolution),
@@ -130,7 +136,7 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
             above.push(padded(error, width, styles.failure()));
         }
     }
-    if !matches!(app.overlay, crate::app::Overlay::Delegations { .. })
+    if !app.overlay.is_split_conversation()
         && working_line(app, styles).is_some()
         && let Some(err_notice) = app
             .notices
@@ -149,7 +155,7 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
     let (activity, badge_cols) = activity_line(app, styles, width);
     let mut user_queue_row = None;
     let mut inbox_badge_hit = None;
-    let user_bar = (!matches!(app.overlay, crate::app::Overlay::Delegations { .. }))
+    let user_bar = (!app.overlay.is_split_conversation())
         .then(|| {
             app.resident
                 .current()
@@ -182,11 +188,11 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
             ..Dock::default()
         };
     }
-    let editor_mode = match &app.overlay {
-        crate::app::Overlay::Delegations { focus, .. } => {
+    let editor_mode = match app.overlay.split_focus() {
+        Some(focus) => {
             if !app.inspected_can_send() {
                 Editor::Closed
-            } else if *focus == crate::app::TaskFocus::Composer {
+            } else if focus == TaskFocus::Composer {
                 Editor::Live
             } else {
                 Editor::TaskInactive
@@ -338,37 +344,54 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
     let plain = |text: std::borrow::Cow<'static, str>| {
         (RightKeyKind::Plain, vec![Span::styled(text, faint)])
     };
-    if let crate::app::Overlay::Delegations { focus, .. } = &app.overlay {
-        match focus {
-            crate::app::TaskFocus::Composer if app.inspected_can_send() => {
+    if let Overlay::Sessions {
+        renaming: Some(_), ..
+    } = &app.overlay
+    {
+        return vec![plain("enter save".into()), plain("esc cancel".into())];
+    }
+    if let Some(focus) = app.overlay.split_focus() {
+        let sessions = matches!(app.overlay, Overlay::Sessions { .. });
+        if focus == TaskFocus::Composer {
+            if app.inspected_can_send() {
                 keys.push(plain(
                     "enter send · / commands · alt+enter follow-up".into(),
                 ));
-                keys.push(plain("esc list".into()));
             }
-            crate::app::TaskFocus::Detail => {
-                if app.inspected_can_send() {
-                    keys.push(plain("enter message".into()));
-                }
-                keys.push(plain("↑↓/jk scroll".into()));
-                keys.push(plain("ctrl+i inbox".into()));
-                keys.push(plain("ctrl+e full view".into()));
-                keys.push(plain("←/esc list".into()));
-            }
-            _ => {
-                if app.inspected_can_send() {
-                    keys.push(plain("enter message".into()));
-                }
-                keys.push(plain("→/tab scroll".into()));
-                keys.push(plain("ctrl+i inbox".into()));
-                keys.push(plain("ctrl+e full view".into()));
-                keys.push(plain("esc back".into()));
-            }
+            keys.push(plain("esc list".into()));
+            return keys;
         }
+        if app.inspected_can_send() {
+            keys.push(plain("enter message".into()));
+        }
+        keys.push(plain(
+            match focus {
+                TaskFocus::Detail => "↑↓/jk scroll",
+                TaskFocus::List if sessions => "⇧tab scope",
+                _ => "→/tab scroll",
+            }
+            .into(),
+        ));
+        if sessions {
+            keys.push(plain("ctrl+b tasks".into()));
+        }
+        keys.push(plain("ctrl+i inbox".into()));
+        keys.push(plain("ctrl+e full view".into()));
+        keys.push(plain("ctrl+esc interrupt".into()));
+        keys.push(plain(
+            if focus == TaskFocus::Detail {
+                "←/esc list"
+            } else {
+                "esc back"
+            }
+            .into(),
+        ));
         return keys;
     }
-    if app.return_target().is_some() && app.composer.is_empty() {
-        keys.push(plain("↰ esc back".into()));
+    if let Some(label) = app.return_hint_label()
+        && app.composer.is_empty()
+    {
+        keys.push(plain(label.into()));
     }
     let Some(session) = app.resident.current() else {
         return keys;
@@ -377,14 +400,8 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
         return keys;
     }
     let drafting = !app.composer.is_empty();
-    let cancel_armed = app.cancel_armed_for(session.epoch);
     let waiting_on_tasks = session.waiting_on_tasks().is_some();
-    if cancel_armed {
-        keys.push((
-            RightKeyKind::Plain,
-            vec![Span::styled("esc cancel", styles.warning())],
-        ));
-    } else if session.paused() {
+    if session.paused() {
         keys.push(plain(
             if drafting {
                 "paused · enter sends"
@@ -397,14 +414,8 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
         keys.push(plain("enter wakes main · alt+enter follow-up".into()));
     } else if drafting && (session.is_busy() || session.compacting()) {
         keys.push(plain("enter steer · alt+enter follow-up".into()));
-    } else if session.is_busy() {
-        if app.return_target().is_some() {
-            keys.push(plain("ctrl+b · stop in Tasks".into()));
-        } else if waiting_on_tasks {
-            keys.push(plain("esc×2 cancel wait".into()));
-        } else {
-            keys.push(plain("esc×2 interrupt".into()));
-        }
+    } else if session.is_busy() || session.compacting() {
+        keys.push(plain("ctrl+esc interrupt".into()));
     }
     let tasks = crate::app::overlay::task_items(app);
     let (agent_steer, agent_follow) = crate::app::inbox::agent_inbox_counts(app, &tasks);
@@ -498,7 +509,7 @@ const LEFT_ROOM: usize = 28;
 /// badge if visible.
 fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usize, usize)>) {
     let mut left_error_notice: Option<&Notice> = None;
-    let left = if matches!(app.overlay, crate::app::Overlay::Delegations { .. }) {
+    let left = if app.overlay.is_split_conversation() {
         let error_notice = app
             .notices
             .back()
@@ -576,20 +587,48 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
     (Line::from(spans), badge_cols)
 }
 
-/// Status row left side while `Ctrl+B` Async Tasks Inspector is open:
-/// shows the selected child's own live Working state or a clear reply target.
+/// The selected conversation's activity or message destination.
 fn inspector_activity_left(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
-    let crate::app::Overlay::Delegations { focus, .. } = &app.overlay else {
-        return None;
+    let focus = app.overlay.split_focus()?;
+    let inspected = app.inspected_session();
+    let (short_id, kind, needs_input) = match &app.overlay {
+        Overlay::Sessions { .. } => {
+            let (target, unavailable) = app.inspected_target()?;
+            if unavailable {
+                return None;
+            }
+            let needs_input = inspected
+                .map(Session::status)
+                .or_else(|| app.session_summary(&target).map(|info| info.status))
+                == Some(SessionStatus::WaitingInput);
+            (
+                sheets::short_session_id(target.session_id.as_str()).to_owned(),
+                "Session",
+                needs_input,
+            )
+        }
+        Overlay::Delegations { .. } => {
+            let item = crate::app::overlay::selected_async_task(app)?;
+            (item.short_id().to_owned(), "Child", item.needs_input(app))
+        }
+        _ => return None,
     };
-    let item = crate::app::overlay::selected_async_task(app)?;
-    let short_id = item.short_id();
-    if let Some(child) = app.inspected_session()
-        && child.is_busy()
+    if needs_input {
+        return Some(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("⚠ {kind} {short_id} needs input · ctrl+e to respond"),
+                styles.warning(),
+            ),
+        ]);
+    }
+    if let Some(session) = inspected
+        && (session.is_busy() || session.compacting())
     {
         let glyph = spinner(app.started.elapsed());
-        let mut text = format!("Child {short_id} · Working");
-        if let Some(live) = &child.live {
+        let compaction = compaction_label(session);
+        let mut text = format!("{kind} {short_id} · {}", compaction.unwrap_or("Working"));
+        if let Some(live) = session.live.as_ref().filter(|_| compaction.is_none()) {
             if let Some(tool) = &live.running_tool {
                 text.push_str(&format!(" · running {tool}"));
             } else if let Some(search) = &live.running_search {
@@ -609,31 +648,22 @@ fn inspector_activity_left(app: &App, styles: Styles) -> Option<Vec<Span<'static
             Span::styled(text, styles.dim()),
         ]);
     }
-    if item.needs_input(app) {
-        return Some(vec![
-            Span::raw("  "),
-            Span::styled(
-                format!("⚠ Child {short_id} needs input · ctrl+e to respond"),
-                styles.warning(),
-            ),
-        ]);
-    }
     if !app.inspected_can_send() {
         return Some(vec![
             Span::raw("  "),
-            Span::styled(format!("Child {short_id} · read-only"), styles.meta()),
+            Span::styled(format!("{kind} {short_id} · read-only"), styles.meta()),
         ]);
     }
-    let prompt = if *focus == crate::app::TaskFocus::Composer {
-        format!("↳ Message to agent · Session {short_id}")
-    } else {
-        format!("↳ Session {short_id} · press enter or click editor to message")
+    let prompt = match (kind, focus) {
+        ("Session", TaskFocus::Composer) => format!("↳ Message to session · {short_id}"),
+        (_, TaskFocus::Composer) => format!("↳ Message to agent · Session {short_id}"),
+        _ => format!("↳ {kind} {short_id} · press enter or click editor to message"),
     };
     Some(vec![
         Span::raw("  "),
         Span::styled(
             prompt,
-            if *focus == crate::app::TaskFocus::Composer {
+            if focus == TaskFocus::Composer {
                 styles.accent()
             } else {
                 styles.dim()
@@ -642,39 +672,25 @@ fn inspector_activity_left(app: &App, styles: Styles) -> Option<Vec<Span<'static
     ])
 }
 
-/// `⠋ Working (esc to interrupt) · Running bash … · request 3` while
+fn compaction_label(session: &Session) -> Option<&'static str> {
+    let activity = session.state.data.compaction.as_ref()?;
+    Some(match activity.state {
+        CompactionState::Preparing {} => "Preparing compaction",
+        CompactionState::Summarizing {} => "Summarizing context",
+        CompactionState::Merging {} => "Merging summary",
+        CompactionState::Committing { .. } => "Saving compaction",
+        CompactionState::Finished { .. } => return None,
+    })
+}
+
+/// `⠋ Working · running bash … · request 3` while
 /// something is in flight.
 fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
     let session = app.resident.current();
     let live = session.and_then(|session| session.live.as_ref());
     let interrupting =
         live.is_some_and(|live| live.interrupting || live.state.state == TurnState::Cancelling);
-    let compaction = session
-        .and_then(|session| session.state.data.compaction.as_ref())
-        .and_then(|activity| {
-            Some(match activity.state {
-                CompactionState::Preparing {} => "Preparing compaction",
-                CompactionState::Summarizing {} => "Summarizing context",
-                CompactionState::Merging {} => "Merging summary",
-                CompactionState::Committing { .. } => "Saving compaction",
-                CompactionState::Finished { .. } => return None,
-            })
-        });
-    if !interrupting
-        && !app.has_interaction()
-        && let Some(session) = session
-        && app.cancel_armed_for(session.epoch)
-    {
-        let label = if compaction.is_some() {
-            "Press Esc again to cancel compaction"
-        } else {
-            "Press Esc again to cancel"
-        };
-        return Some(vec![
-            Span::styled("⚠ ", styles.warning()),
-            Span::styled(label, styles.warning().add_modifier(Modifier::BOLD)),
-        ]);
-    }
+    let compaction = session.and_then(compaction_label);
     let text = if let Some(label) = &compaction {
         *label
     } else if app.has_interaction() {

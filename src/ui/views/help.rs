@@ -40,7 +40,12 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Conversation & Queue",
         keys: "esc",
-        action: "close view · clear selection · back to the parent from a child · press twice to cancel active turn or compaction (keeps queue) · clear draft (ctrl+z restores)",
+        action: "close the innermost popup or view, clear selection, or return to the previous conversation or workspace; clears an idle draft (ctrl+z restores)",
+    },
+    KeyRow {
+        category: "Conversation & Queue",
+        keys: "ctrl+esc",
+        action: "interrupt the active or inspected session’s turn or compaction (keeps queue); requires CSI u keyboard enhancement; use /stop on older terminals",
     },
     KeyRow {
         category: "Conversation & Queue",
@@ -214,8 +219,28 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
-        keys: "ctrl+r",
-        action: "sessions; untitled rows use their short ID",
+        keys: "ctrl+r, /sessions",
+        action: "full-screen session catalog beside the selected live conversation; narrow screens show one pane at a time",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "sessions: type · ↑↓ · ⇧tab",
+        action: "filter by title, preview or ID (ctrl+u clears) · select · cycle scope; →/tab focuses transcript",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "sessions: enter · ctrl+e",
+        action: "message the selected session · open full view (esc returns); ctrl+b tasks · ctrl+i inbox",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "sessions detail: ↑↓ · ←/esc",
+        action: "scroll (jk, pgup/pgdn) · fold (ctrl+o / ctrl+t) · return to list",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "sessions draft: enter · esc",
+        action: "steer (alt+enter follow-up) · / commands · close completion or return to list",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
@@ -235,7 +260,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "ctrl+b, /tasks",
-        action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message or run child /commands, ctrl+i inbox, ctrl+e full view, ctrl+g goto, ctrl+y copy",
+        action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message or run child /commands, ctrl+i inbox, ctrl+e full view (esc returns to Tasks), ctrl+g goto, ctrl+y copy",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
@@ -244,13 +269,13 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
-        keys: "tasks: ctrl+x / ctrl+t",
-        action: "stop the selected child’s turn (keeps queue) / toggle thinking visibility in list or detail",
+        keys: "tasks: ctrl+esc / ctrl+t",
+        action: "interrupt the selected child’s turn (keeps queue) / toggle thinking visibility in list or detail",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "sessions: ctrl+n / ctrl+d",
-        action: "rename / review deleting the selected session; y confirms",
+        action: "rename inline (enter saves, esc cancels) / review deleting the selected session (y confirms)",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",

@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.16.2` · **Updated**: `2026-12-09`
+> - **Baseline**: `0.16.4` · **Updated**: `2026-12-09`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -43,9 +43,9 @@ this specification defines how things look and behave, and why.
    move what the user is reading. Every fold opens and closes in place below
    the row clicked; a collapse may leave blank rows at the end until the view
    scrolls.
-7. **Reuse primitives across peer surfaces.** Peer bottom sheets (`/sessions`,
-   `/agents`, `/inbox`, `/tree`, `/model`, `/network`), full-screen views
-   (`/tasks`, `/diff`, `/usage`), scrollbars and foldable cards share one set of
+7. **Reuse primitives across peer surfaces.** Peer bottom sheets (`/agents`, `/inbox`,
+   `/tree`, `/model`, `/network`), full-screen views (`/sessions`, `/tasks`,
+   `/diff`, `/usage`), scrollbars and foldable cards share one set of
    UI primitives (`ui::panel`, `ui::chrome`, `ui::views::{page,split}`,
    `ui::theme`) so identical roles look, feel and evolve as one — never
    hand-roll parallel copies.
@@ -142,9 +142,8 @@ place and the title the name's.
 
 Pickers replace the dock and editor as a bottom sheet. Read-only full-screen
 views (Help, Diff, Error details, Context, Session, Remote, Usage) expand across
-the full height above the footer and hide the inactive composer; `Ctrl+B` Async
-Tasks retains the bottom composer so the user can message the selected child
-directly. Every full-screen view shares the same `← Title` top chrome, subtle
+the full height above the footer and hide the inactive composer. Sessions and
+Async Tasks retain the bottom composer for messaging the selected session. Every full-screen view shares the same `← Title` top chrome, subtle
 top divider rule, scrollable body with tracked scrollbar, uppercase section
 headers and bottom key hints (bold-dim key, faint verb, two spaces between pairs).
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
@@ -182,27 +181,28 @@ Drawn once, in front of block 0, so it scrolls away with the history:
 It holds identity, the workspace and the three entry points. It does not list
 recent Sessions (Ctrl+R does).
 
-### Session picker
+### Sessions workspace
 
-`/sessions` / Ctrl+R uses the explicit nonblank title, then Host's bounded
-first-user-prompt preview, then the short ID. Sessions active within the last
-8 hours (or currently running) highlight their title/preview and relative age
-in `accent` for quick scanning; older explicit titles use neutral primary text
-(`text`), older prompt previews use secondary text (`dim`), and empty Sessions'
-IDs are fainter (`faint`) so semantic color stays clear alongside compact
-status indicators (`● running`, `● paused`, `● failed`, `○ unloaded`/`○ idle`)
-and current-item checkmarks (`✓`). Selection paints `selection_bg` with
-high-contrast `selection_fg` + bold weight across the list content band.
-Subtree-ranked DFS ordering keeps forked child Sessions directly beneath their
-`tree_parent`, and the shared toolbar row exposes clickable/`Tab` scope tabs
-(`[All (N)]  Running (R)` plus `<workspace> (M)` when multiple workspaces
-exist). Short ID, left-elided workspace path, model/reasoning, copy provenance,
-and first prompt live in the selected-row preview below a hairline divider.
+`/sessions` (`Ctrl+R`) places the searchable session catalog beside the
+selected session’s live transcript. The left list has a filter or inline
+rename field, then clickable `All (N)` and `Running (M)` tabs plus the current
+workspace when multiple workspaces are present (`Shift+Tab` cycles scopes).
+Each three-line entry shows the tree prefix, state glyph, display title, `◆`
+for the current session, relative age, Agent, six-character ID, other workspace,
+and child task counts when known. Entries active within the last 8 hours or
+currently running use `accent` for title and relative age. Forks remain
+under their `tree_parent` in subtree-ranked DFS order. The display title falls
+back from explicit nonblank title to Host’s first user prompt preview to the
+short ID. The catalog provides the preview without reading every session’s
+history; rename edits the real title and can clear it. Filters match the title,
+preview and Session ID.
 
-The catalog provides the one-line preview; opening the picker never reads every
-Session's history. It ignores Agent/system/tool input and stays separate from
-`title`. Rename starts from the real title, and clearing it reveals the preview
-again. Filters match both the real title and preview, as well as Session IDs.
+The detail pane shares the live transcript renderer with Async Tasks. It shows
+session facts, context occupancy, exact session usage when available, clickable
+`Tasks` / `Inbox` actions where applicable, and a prominent warning when the
+session needs approval or input. `Ctrl+E` opens the selected session in full
+view; `Esc` returns to Sessions. `Ctrl+B` opens the selected session’s Tasks,
+and `Esc` returns to Sessions. See the [Sessions shortcut table](docs/guide.md#sessions-workspace).
 
 ### Activity line
 
@@ -215,9 +215,10 @@ One row directly above the editor, present only with content.
   rounds here. Otherwise the latest notice (errors add ` · /error`), in the
   content column.
 - **Right, keys that work now**, separated by two spaces, in this order:
-  `↰ esc back`; one of `paused · /continue resumes`,
-  `enter steer · alt+enter follow-up`, `ctrl+b · stop in Tasks` (when a child is busy) or
-  `esc×2 interrupt` (pressing `Esc` once arms cancellation with `⚠ Press Esc again to cancel` and `esc cancel` for 2s to prevent accidental cancels; pressing `Esc` a second time cancels); clickable Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
+  `↰ esc tasks`, `↰ esc sessions` or `↰ esc back` when a return destination is
+  available; `paused · /continue resumes` or `enter steer · alt+enter follow-up`
+  when applicable; `ctrl+esc interrupt` while working or compacting; clickable
+  Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
   messages wait across the collaboration scope, clicking opens `/inbox` on `Agent`);
   async task status (`⚠ N needs input · M running · ctrl+b` or `N running · ctrl+b`).
 - **Narrow terminals:** the left keeps at least 28 columns (or its own width).
@@ -411,7 +412,9 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     Agent name, Session ID and status (`Ctrl+U` clears); `↑↓` selects a task;
     `→`/`Tab` focuses the right conversation pane; `Enter` focuses the bottom
     message composer for that child; `Ctrl+E` opens the full-screen child
-    Session; `Ctrl+G` jumps to the origin dispatch; `Ctrl+Y` copies the answer.
+    Session and `Esc` returns to Tasks; `Ctrl+Esc` interrupts the selected
+    child’s active Turn or compaction; `Ctrl+G` jumps to the origin dispatch;
+    `Ctrl+Y` copies the answer.
   - **Right pane (Detail focus):** loads the selected child `Session` in the
     background without switching away from the parent. A pinned header shows the
     selected child's model, reasoning level, storage mode and residency. It
@@ -432,7 +435,7 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     `FollowUp` (`Alt+Enter`) messages to the selected child `Session` using an
     isolated draft buffer so the parent's draft is never disturbed (`Esc`
     returns to the task list). Leading `/` commands target the inspected child
-    session (`/pause`, `/continue`, `/cancel`, `/compact`, `/model`,
+    session (`/pause`, `/continue`, `/stop`, `/compact`, `/model`,
     `/reasoning`, `/search`, `/approval`, `/inbox`, `/rename`, `/copy`,
     `/export`, `/open`, `/theme`, `/help`, `/error`) with the unified
     `ui::panel::Sheet` autocomplete popup floating above the composer; unknown
@@ -493,9 +496,9 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 | `│` | Live output or quote | Under a running step, failure message |
 | `─` | Divider | Compaction and summary rows, sheet rules |
 | `→` | Pointer | Selected sheet row |
-| `✓` (pointer column) | Current item | Model, reasoning and Session lists |
+| `✓` (pointer column) | Current item | Model and reasoning lists |
 | `↗` | Steering | User message meta row |
-| `↰` | Back to parent | Activity line in a child |
+| `↰` | Back to originating view | Activity line in a full conversation |
 | `…` | Cut text or more lines | Anywhere text is truncated |
 | `⠋` … | Spinner | Activity line only |
 
@@ -504,9 +507,9 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 ### Bottom sheet and semi-popup template
 
 ```
-─ Title ──────────────────────────────────── 1/18 · 18 sessions ─
-  / type to filter…                             [All]  workspace
-  enter open  ctrl+n rename  ctrl+d delete             esc close
+─ Title ────────────────────────────────────────────── 1 of 18 ─
+  / type to filter…                          [All]  Agent  User
+  enter select                                        esc close
   ─────────────────────────────────────────────────────────────
 
 ▎ ✓ primary label                     ● paused   Agent      now ┃
@@ -517,7 +520,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 ─────────────────────────────────────────────────────────────────
 ```
 
-- Shared by every bottom sheet (`Sessions`, `Agents`, `Inbox`, `Workspace`,
+- Shared by every bottom sheet (`Agents`, `Inbox`, `Workspace`,
   `Models`, `Network`, `Reasoning`, `/tree`, `Approval`/`Question`, `Confirm`, `F8`,
   `Find`) and by the floating `/` command and `@` file completion semi-popups.
 - Sheets inherit the terminal's native background (`Color::Reset`) so every popup
@@ -560,8 +563,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 - Preview/notes sit beneath a quiet inset hairline divider (`  ───…`) and carry
   supplementary metadata only (full path/model/ID/provenance/message body)
   without repeating row columns. Sheets whose items vary in preview length
-  (`Sessions`: fixed 2 lines, `Inbox`: fixed 3 lines, `Agents`: locked per
-  list) use `Sheet::notes_height` so rapid `↑`/`↓` navigation never bounces the
+  (`Inbox`: fixed 3 lines, `Agents`: locked per list) use `Sheet::notes_height` so rapid `↑`/`↓` navigation never bounces the
   sheet height vertically.
 - A quiet unadorned bottom rule (`───…`) closes the sheet cleanly above the
   footer without competing with footer text.
@@ -571,14 +573,15 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 
 ### Full-screen views
 
-Help, Diff, Async Tasks (`Ctrl+B`), Error details, Context and Session start
+Help, Diff, Sessions (`Ctrl+R`), Async Tasks (`Ctrl+B`), Error details, Context and Session start
 with `← Title`: the arrow says Esc goes back.
 
-- **Two-pane split workspaces (`Ctrl+B` and `/diff`)** share the same split-pane
-  layout (`≥96` columns side-by-side with focus-colored `│` divider and `─` pane
-  rules; `<96` columns toggle between searchable list and detail), live `/ `
-  filtering (`Ctrl+U` clears), `List ↔ Detail` focus (`→`/`Enter` scroll detail
-  with `↑↓`/`jk`/`PgUp`/`PgDn`, `←`/`Esc` back to list), and dual-pane mouse
+- **Two-pane split workspaces (`/sessions`, `/tasks`, `/diff`)** share the
+  split-pane layout (side-by-side from 96 columns and 12 body rows, with a
+  focus-colored `│` divider and `─` pane rules; smaller views toggle between
+  searchable list and detail), live `/ ` filtering (`Ctrl+U` clears),
+  `List ↔ Detail` focus (scroll detail with `↑↓`/`jk`/`PgUp`/`PgDn`, `←`/`Esc`
+  back to list), and dual-pane mouse
   click/wheel behavior. `/diff` uses compact 1-line file rows (`▎ M path +a −r`),
   supports live refresh (`Ctrl+R` in list, `r` in detail), and exposes top
   `[Git]  Session` tabs (`Tab` or click): **Git** shows the live Git worktree
@@ -588,8 +591,8 @@ with `← Title`: the arrow says Esc goes back.
   outside paths left-elided with full absolute path in detail header and copy,
   wrapped rows cached by content, width and theme).
 - **Conversation tree (`/tree`, `/fork`, `/duplicate pick`)** renders as a
-  **non-fullscreen adaptive bottom sheet** in the composer slot (like `/sessions`,
-  up to ~60% viewport height / 24 rows, leaving the live transcript visible
+  **non-fullscreen adaptive bottom sheet** in the composer slot (up to ~60%
+  viewport height / 24 rows, leaving the live transcript visible
   above). It uses the sheet border language (`─ Title · Turns a–b ─── k of n ─`,
   toolbar above header key hints, section divider, vertical breathing room, and
   quiet bottom rule), distinguishes `Copied from` from `Tree parent`, pairs a
@@ -636,9 +639,12 @@ confirms; Enter, `n` and Esc cancel.
   is terminal. `Ctrl+B` aggregates by unique Child Session and stays live across
   follow-up messages.
 
-- **Esc** closes the innermost thing: view or sheet, then selection, then back
-  to the parent from a child, then interrupts the Turn (queue kept), then clears
-  an idle draft (Ctrl+Z restores).
+- **Esc** closes the innermost popup or view, clears selection, returns to the
+  originating workspace or conversation, or clears an idle draft (`Ctrl+Z`
+  restores it). An active approval or input prompt retains its own Esc action.
+- **Ctrl+Esc** interrupts the active or inspected session’s Turn or compaction
+  while keeping the queue. It requires CSI u keyboard enhancement; older
+  terminals can use `/stop`.
 - **Enter** in the editor steers (blank Enter never auto-resumes a paused Session;
   use `/continue`); **Alt+Enter** sends a follow-up. A slash command runs instead
   of being sent.

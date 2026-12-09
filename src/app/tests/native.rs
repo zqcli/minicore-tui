@@ -237,14 +237,14 @@ async fn compaction_unchanged_cancelled_and_compacted_do_not_report_failure() {
     request_compaction(&mut h, &target).await;
     let cancelled = h.next_call().await;
     h.until(App::compacting).await;
-    // First Esc warns instead of cancelling immediately; second Esc cancels.
+    // Plain Esc never interrupts compaction; Ctrl+Esc cancels immediately.
     h.press(KeyCode::Esc);
     assert!(
-        h.render_text(90, 18)
+        !h.render_text(90, 18)
             .contains("Press Esc again to cancel compaction")
     );
     assert!(!cancelled.context.cancellation.is_cancelled());
-    h.press(KeyCode::Esc);
+    h.ctrl(KeyCode::Esc);
     h.until(|app| {
         matches!(
             compaction_result(app, &target),
@@ -476,14 +476,27 @@ async fn session_picker_names_stay_stable_after_opening_history() {
 
     // A fresh frontend sees the catalog before it has opened the target's history.
     let mut h = Harness::from_native(native).await;
-    let sheet = |app: &App| crate::ui::sheets::sheet(app, app.styles).unwrap();
+    let selected_label = |app: &App| {
+        app.selected_session()
+            .map(|s| crate::app::overlay::session_label(s).to_owned())
+            .unwrap()
+    };
+    let rename_buffer = |app: &App| -> Option<String> {
+        match &app.overlay {
+            crate::app::Overlay::Sessions {
+                renaming: Some((_, buf)),
+                ..
+            } => Some(buf.clone()),
+            _ => None,
+        }
+    };
     let id = target.session_id.as_str();
     assert!(h.app.live(&target).is_none());
     h.app.composer.set_text("/sessions");
     h.press(KeyCode::Enter);
     h.app.on_paste(id);
-    assert_eq!(sheet(&h.app).rows[0].label, PROMPT);
-    h.press(KeyCode::Enter);
+    assert_eq!(selected_label(&h.app), PROMPT);
+    h.ctrl(KeyCode::Char('e'));
     h.until(|app| app.live(&target).is_some()).await;
     let opened = h.app.resident.current().unwrap();
     assert_eq!(opened.address(), target);
@@ -491,9 +504,9 @@ async fn session_picker_names_stay_stable_after_opening_history() {
     assert_eq!(opened.auto_title().as_deref(), Some(PROMPT));
 
     h.ctrl(KeyCode::Char('r'));
-    assert_eq!(sheet(&h.app).rows[0].label, PROMPT);
+    assert_eq!(selected_label(&h.app), PROMPT);
     h.app.on_paste(PROMPT);
-    assert_eq!(sheet(&h.app).rows[0].label, PROMPT);
+    assert_eq!(selected_label(&h.app), PROMPT);
     h.press(KeyCode::Esc);
     h.ctrl(KeyCode::Char('r'));
     h.ctrl(KeyCode::Char('d'));
@@ -502,13 +515,13 @@ async fn session_picker_names_stay_stable_after_opening_history() {
         crate::app::Overlay::Confirm { lines, .. } if lines[0].starts_with(PROMPT)
     ));
     h.press(KeyCode::Char('n'));
-    h.ctrl(KeyCode::Char('r'));
+    assert!(matches!(
+        &h.app.overlay,
+        crate::app::Overlay::Sessions { .. }
+    ));
     h.ctrl(KeyCode::Char('n'));
-    assert_eq!(sheet(&h.app).status.as_deref(), Some(PROMPT));
-    assert_eq!(
-        sheet(&h.app).filter_bar.as_ref().map(|f| f.query.as_str()),
-        Some("")
-    );
+    assert!(h.render_text(110, 24).contains(PROMPT));
+    assert_eq!(rename_buffer(&h.app).as_deref(), Some(""));
     h.type_text(TITLE);
     h.press(KeyCode::Enter);
     h.until(|app| {
@@ -517,11 +530,11 @@ async fn session_picker_names_stay_stable_after_opening_history() {
     })
     .await;
     h.app.on_paste("prj mrc");
-    assert_eq!(sheet(&h.app).rows[0].label, TITLE);
+    assert_eq!(selected_label(&h.app), TITLE);
     h.ctrl(KeyCode::Char('u'));
     h.app.on_paste(PROMPT);
-    assert_eq!(sheet(&h.app).rows[0].label, TITLE);
-    h.press(KeyCode::Enter);
+    assert_eq!(selected_label(&h.app), TITLE);
+    h.ctrl(KeyCode::Char('e'));
     h.until(|app| {
         app.resident
             .current()
@@ -530,10 +543,7 @@ async fn session_picker_names_stay_stable_after_opening_history() {
     .await;
     h.ctrl(KeyCode::Char('r'));
     h.ctrl(KeyCode::Char('n'));
-    assert_eq!(
-        sheet(&h.app).filter_bar.as_ref().map(|f| f.query.as_str()),
-        Some(TITLE)
-    );
+    assert_eq!(rename_buffer(&h.app).as_deref(), Some(TITLE));
     for _ in TITLE.chars() {
         h.press(KeyCode::Backspace);
     }
@@ -543,7 +553,7 @@ async fn session_picker_names_stay_stable_after_opening_history() {
             .any(|s| s.id == target.session_id && s.title.is_none())
     })
     .await;
-    assert_eq!(sheet(&h.app).rows[0].label, PROMPT);
+    assert_eq!(selected_label(&h.app), PROMPT);
     h.finish().await;
 }
 
@@ -948,18 +958,12 @@ async fn cancellation_keeps_its_original_turn_and_preserves_accepted_follow_up()
         .clone()
         .unwrap();
     h.open(&original).await;
-    // First Esc in main conversation arms cancellation with a warning without
-    // cancelling the active Turn; typing another key disarms it; two Esc presses
-    // within CANCEL_WINDOW confirm cancellation.
+    // Plain Esc never interrupts an active Turn; Ctrl+Esc interrupts only the
+    // foreground session while leaving background sessions running.
     h.press(KeyCode::Esc);
-    assert!(h.render_text(90, 18).contains("Press Esc again to cancel"));
     assert!(!original_call.context.cancellation.is_cancelled());
-    h.press(KeyCode::Char('a'));
-    assert!(!h.render_text(90, 18).contains("Press Esc again to cancel"));
-    h.app.composer.clear();
-    h.press(KeyCode::Esc);
-    assert!(h.render_text(90, 18).contains("Press Esc again to cancel"));
-    h.press(KeyCode::Esc);
+    assert!(h.render_text(90, 18).contains("ctrl+esc interrupt"));
+    h.ctrl(KeyCode::Esc);
     h.open(&other).await;
     let successor = h.next_call().await;
     assert_users(&successor, &["cancel this turn", "accepted successor"]);
@@ -1132,7 +1136,6 @@ async fn escape_cancel_arm_does_not_leak_across_turn_boundary() {
             .is_some_and(|s| s.state.data.active_turn_id.is_some())
     })
     .await;
-    let epoch = h.app.resident.current().unwrap().epoch;
     let turn_one = h
         .app
         .resident
@@ -1144,26 +1147,15 @@ async fn escape_cancel_arm_does_not_leak_across_turn_boundary() {
         .clone()
         .expect("turn one active");
 
-    // First Esc arms cancellation specifically for turn one.
+    // Plain Esc never interrupts an active Turn.
     h.app.escape();
-    assert!(h.app.cancel_armed_for(epoch));
-    assert_eq!(
-        h.app
-            .cancel_armed
-            .as_ref()
-            .and_then(|(_, tid, _)| tid.clone()),
-        Some(turn_one.clone())
-    );
+    assert!(!call_one.context.cancellation.is_cancelled());
 
-    // Finish turn one and immediately start turn two within the 2s cancel window.
+    // Finish turn one and start turn two.
     call_one.text("done one");
     call_one.finish();
     h.until(|app| app.resident.current().is_some_and(|s| !s.is_busy()))
         .await;
-    assert!(
-        h.app.cancel_armed.is_none(),
-        "finishing the armed turn must clear cancel_armed"
-    );
 
     submit(&mut h, "turn two", false);
     let call_two = h.next_call().await;
@@ -1185,23 +1177,17 @@ async fn escape_cancel_arm_does_not_leak_across_turn_boundary() {
         .expect("turn two active");
     assert_ne!(turn_one, turn_two);
 
-    // Pressing Esc now must only arm turn two, never immediately cancel it.
+    // Plain Esc still never interrupts turn two; Ctrl+Esc interrupts it immediately.
     h.app.escape();
-    assert!(h.app.cancel_armed_for(epoch));
-    assert!(
-        !h.app
-            .resident
+    assert!(!call_two.context.cancellation.is_cancelled());
+    h.ctrl(KeyCode::Esc);
+    h.until(|app| {
+        app.resident
             .current()
-            .unwrap()
-            .live
-            .as_ref()
-            .is_some_and(|live| live.interrupting)
-    );
-
-    call_two.text("done two");
-    call_two.finish();
-    h.until(|app| app.resident.current().is_some_and(|s| !s.is_busy()))
-        .await;
+            .is_some_and(|s| s.live.as_ref().is_some_and(|live| live.interrupting) || !s.is_busy())
+    })
+    .await;
+    assert!(call_two.context.cancellation.is_cancelled());
     h.finish().await;
 }
 

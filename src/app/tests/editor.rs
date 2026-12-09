@@ -116,7 +116,7 @@ async fn hidden_drafts_keep_their_viewport_until_the_editor_returns() {
     h.screen(80, 24);
     let top = h.app.composer.view_top.get();
     assert!(top > 0);
-    for panel in [Panel::Help, Panel::Sessions] {
+    for panel in [Panel::Help, Panel::Models] {
         h.app.open_panel(panel);
         h.screen(30, 20);
         assert_eq!(
@@ -126,6 +126,14 @@ async fn hidden_drafts_keep_their_viewport_until_the_editor_returns() {
         );
         assert!(h.app.composer_area.is_empty());
     }
+    h.app.open_panel(Panel::Sessions);
+    h.screen(110, 20);
+    assert_eq!(
+        h.app.composer.view_top.get(),
+        top,
+        "main draft viewport must stay intact behind /sessions"
+    );
+    assert!(!h.app.composer_area.is_empty());
     h.app.overlay = Overlay::None;
     h.screen(30, 20);
     assert!(h.app.composer.view_top.get() > top);
@@ -420,10 +428,35 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     h.ctrl(KeyCode::Char('r'));
     h.type_text(id);
     assert_eq!(query_state(&h.app.overlay), (id, 0));
+    // Enter aligns with /tasks: focuses the right-pane composer without leaving Sessions.
     let action = h
         .app
         .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(matches!(action, Some(Action::OpenSession(found)) if found == target));
+    assert!(action.is_none());
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Sessions {
+            focus: crate::app::TaskFocus::Composer,
+            ..
+        }
+    ));
+    h.press(KeyCode::Esc);
+    // Ctrl+E enters the full-screen single-agent view for the selected session,
+    // and Esc (with empty draft) returns to /sessions with filter & selection preserved.
+    h.ctrl(KeyCode::Char('e'));
+    assert!(h.app.overlay.is_none());
+    h.until(|app| app.resident.current().map(|s| s.address()) == Some(target.clone()))
+        .await;
+    assert_eq!(h.app.return_hint_label(), Some("↰ esc sessions"));
+    h.press(KeyCode::Esc);
+    assert!(matches!(
+        &h.app.overlay,
+        Overlay::Sessions { filter, .. } if filter == id
+    ));
+    assert_eq!(
+        crate::app::overlay::session_target(h.app.selected_session().unwrap()),
+        target
+    );
     h.native
         .client
         .session(target)
@@ -607,11 +640,13 @@ async fn query_paste_dispatch_preserves_other_editors_and_read_only_boundaries()
     else {
         unreachable!()
     };
-    let before = (target.clone(), title.clone());
-    h.app.on_paste("unrequested rename change");
+    let expected_title = format!("{title} pasted title");
+    let expected = (target.clone(), expected_title);
+    h.app.on_paste(" pasted title");
     assert!(
-        matches!(&h.app.overlay, Overlay::Sessions { filter, renaming: Some(value), .. } if filter.is_empty() && *value == before)
+        matches!(&h.app.overlay, Overlay::Sessions { filter, renaming: Some(value), .. } if filter.is_empty() && *value == expected)
     );
+    assert_eq!(h.app.composer.text(), "@");
     h.app.open_panel(Panel::Find);
     h.app.fatal = Some(crate::app::Fatal {
         reason: "terminal fixture failure".into(),

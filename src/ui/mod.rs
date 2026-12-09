@@ -55,8 +55,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     // composer so the entire viewport above the footer belongs to the view.
     // Inline completion popups (`/` and `@`) float right above the pinned
     // composer while keeping the Activity Line visible above them.
-    let read_only_view =
-        app.overlay.is_view() && !matches!(app.overlay, Overlay::Delegations { .. });
+    let read_only_view = app.overlay.is_view() && !app.overlay.is_split_conversation();
     let room = area.height.saturating_sub(2);
     let sheet = sheets::sheet(app, styles).filter(|_| !app.overlay.is_view());
     let completion = sheets::completion_sheet(app, styles);
@@ -174,31 +173,27 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     }
     draw_rows(frame, slot_area, &dock.editor);
     // The command list edits the composer; the file browser has its own filter.
-    // Ctrl+B can focus its child reply box.
-    if matches!(
-        app.overlay,
-        Overlay::None
-            | Overlay::Palette { .. }
-            | Overlay::Delegations { .. }
-            | Overlay::Unconfirmed {
-                mode: crate::app::unconfirmed::ReviewMode::Edit(_),
-                ..
-            }
-    ) && slot_area.height > 0
+    // Split conversation views can focus their own reply box.
+    if (app.overlay.is_split_conversation()
+        || matches!(
+            app.overlay,
+            Overlay::None
+                | Overlay::Palette { .. }
+                | Overlay::Unconfirmed {
+                    mode: crate::app::unconfirmed::ReviewMode::Edit(_),
+                    ..
+                }
+        ))
+        && slot_area.height > 0
     {
         app.composer_max_rows = composer::max_rows(area.height);
         app.composer_area = Rect {
             height: slot_area.height.min(dock.editor_rows),
             ..slot_area
         };
-        let show_caret = !matches!(app.overlay, Overlay::Delegations { .. })
-            || (matches!(
-                app.overlay,
-                Overlay::Delegations {
-                    focus: crate::app::TaskFocus::Composer,
-                    ..
-                }
-            ) && app.inspected_can_send());
+        let show_caret = !app.overlay.is_split_conversation()
+            || (app.overlay.split_focus() == Some(crate::app::TaskFocus::Composer)
+                && app.inspected_can_send());
         if show_caret {
             return Some(Position {
                 x: (slot_area.x + dock.cursor.1).min(area.right().saturating_sub(1)),

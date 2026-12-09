@@ -1022,7 +1022,7 @@ impl App {
                 if owns_view || current {
                     self.select_session(Some(epoch));
                     if result.target != source {
-                        self.return_to = None;
+                        self.clear_return_stack();
                     }
                 }
                 self.refresh_catalogs();

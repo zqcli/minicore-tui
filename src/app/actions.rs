@@ -46,6 +46,7 @@ pub enum Action {
     SetWebSearch(Option<WebSearchMode>),
     SetNetwork(Option<String>),
     Compact,
+    InterruptActive,
     CopyLastAnswer,
     Export(Option<String>),
     EditDraft,
@@ -97,6 +98,7 @@ impl App {
             Action::OpenTree(mode) => self.open_tree(mode),
             Action::DuplicateSession => self.duplicate_session(),
             Action::SelectAgent(id) => {
+                self.clear_return_stack();
                 self.selected_agent = Some(id.clone());
                 self.select_session(None);
                 if let Some(session_id) = self
@@ -193,6 +195,7 @@ impl App {
             Action::SetWebSearch(mode) => self.set_web_search(mode),
             Action::SetNetwork(network) => self.set_network(network),
             Action::Compact => self.compact(),
+            Action::InterruptActive => self.interrupt_active(),
             Action::CopyLastAnswer => self.copy_last_answer(),
             Action::Export(path) => {
                 if let Some(session) = self.resident.current() {
@@ -516,6 +519,7 @@ impl App {
         }
         self.open_generation += 1;
         let generation = self.open_generation;
+        self.pending_restore = None;
         self.opening_target = None;
         self.loading_session = true;
         self.pending_creations
@@ -644,18 +648,23 @@ impl App {
         });
     }
     pub(super) fn interrupt_session(&mut self, epoch: u64) {
-        self.cancel_armed = None;
         if !self.require_control() {
             return;
         }
         let Some(session) = self.resident.get_mut(epoch) else {
             return;
         };
-        let Some(turn_id) = session.state.data.active_turn_id.clone() else {
+        let Some(turn_id) = session
+            .state
+            .data
+            .active_turn_id
+            .clone()
+            .or_else(|| session.live.as_ref().map(|live| live.turn_id.clone()))
+        else {
             return;
         };
         if let Some(live) = &mut session.live {
-            if live.interrupting {
+            if live.interrupting || live.state.state == TurnState::Cancelling {
                 return;
             }
             live.interrupting = true;
@@ -681,99 +690,89 @@ impl App {
             SessionOp::Cancelled { turn_id, result }
         });
     }
-    /// Arms cancellation on the first `Esc` in the main conversation view and
-    /// confirms on the second `Esc` for the same Session + Turn within [`super::CANCEL_WINDOW`].
-    fn confirm_escape_cancel(&mut self, epoch: u64, turn_id: Option<TurnId>) -> bool {
-        let now = tokio::time::Instant::now();
-        if self
-            .cancel_armed
-            .as_ref()
-            .is_some_and(|(armed_epoch, armed_turn, at)| {
-                *armed_epoch == epoch
-                    && *armed_turn == turn_id
-                    && now.saturating_duration_since(*at) <= super::CANCEL_WINDOW
-            })
-        {
-            self.cancel_armed = None;
-            true
-        } else {
-            self.cancel_armed = Some((epoch, turn_id, now));
-            false
-        }
-    }
     pub fn escape(&mut self) {
-        // In a child opened through Tasks, Esc returns to the parent without
-        // stopping delegated work. Tasks has a separate stop shortcut.
-        if self.composer.is_empty()
-            && let Some(parent) = self.return_target().cloned()
-        {
-            self.cancel_armed = None;
-            self.open_session(parent);
-            return;
-        }
-        if let Some((epoch, turn_id, interrupting)) = self
-            .resident
-            .current()
-            .filter(|session| session.is_busy())
-            .and_then(|session| {
-                let turn_id = session.state.data.active_turn_id.clone()?;
-                let interrupting = session.live.as_ref().is_some_and(|live| {
-                    live.interrupting || live.state.state == TurnState::Cancelling
-                });
-                Some((session.epoch, turn_id, interrupting))
-            })
-        {
-            if interrupting || !self.require_control() {
-                self.cancel_armed = None;
-                return;
-            }
-            if self.confirm_escape_cancel(epoch, Some(turn_id)) {
-                self.interrupt_session(epoch);
-            }
-            return;
-        }
-        let compact = self.resident.current().and_then(|s| {
-            s.state
-                .data
-                .compaction
-                .as_ref()
-                .map(|a| (s.epoch, s.client.clone(), a.source.clone()))
-        });
-        if let Some((
-            epoch,
-            client,
-            minicore_host_core::CompactionSource::Manual {
-                operation_id: target_operation_id,
-            },
-        )) = compact
-        {
-            if !self.require_control() {
-                self.cancel_armed = None;
-                return;
-            }
-            if !self.confirm_escape_cancel(epoch, None) {
-                return;
-            }
-            self.mutate(epoch, "cancel compaction", async move {
-                client
-                    .cancel_compact(
-                        CompactCancelRequest {
-                            operation_id: tasks::operation_id()?,
-                            target_operation_id,
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                    .map(drop)
-                    .map_err(|e| crate::fault::call_error_details(&e))
-            });
-        } else if !self.composer.is_empty() {
-            self.cancel_armed = None;
+        if !self.composer.is_empty() {
             self.composer.clear();
             self.notice(NoticeLevel::Info, "Draft cleared · ctrl+z restores it");
-        } else {
-            self.cancel_armed = None;
+            return;
         }
+        if self.return_target().is_some()
+            && let Some(entry) = self.return_stack.pop()
+        {
+            self.restore_overlay_at(entry.host_session, entry.restore);
+        }
+    }
+
+    fn interrupt_target_session(&self) -> Option<&super::Session> {
+        match &self.overlay {
+            super::Overlay::Delegations { .. } | super::Overlay::Sessions { .. } => {
+                self.inspected_session()
+            }
+            super::Overlay::Inbox {
+                target_scope: Some((target, _)),
+                ..
+            } => self.resident.find(target),
+            super::Overlay::Confirm {
+                action,
+                return_to: Some(parent),
+                ..
+            } if parent.is_split_conversation() => match action {
+                Action::DeleteSession(target) | Action::CloseTarget(target) => {
+                    self.resident.find(target)
+                }
+                _ => self
+                    .task_inspector
+                    .target
+                    .as_ref()
+                    .and_then(|target| self.resident.find(target)),
+            },
+            _ => self.resident.current(),
+        }
+    }
+
+    pub fn interrupt_active(&mut self) {
+        let Some(session) = self.interrupt_target_session() else {
+            return;
+        };
+        let epoch = session.epoch;
+        if session.is_busy()
+            && !session
+                .live
+                .as_ref()
+                .is_some_and(|live| live.interrupting || live.state.state == TurnState::Cancelling)
+        {
+            self.interrupt_session(epoch);
+            return;
+        }
+        let Some(minicore_host_core::CompactionSource::Manual {
+            operation_id: target_operation_id,
+        }) = session
+            .state
+            .data
+            .compaction
+            .as_ref()
+            .filter(|_| session.compacting())
+            .map(|activity| activity.source.clone())
+        else {
+            return;
+        };
+        let client = session.client.clone();
+        if !self.require_control() {
+            return;
+        }
+        self.mutate(epoch, "cancel compaction", async move {
+            client
+                .cancel_compact(
+                    CompactCancelRequest {
+                        operation_id: tasks::operation_id()?,
+                        target_operation_id,
+                    },
+                    tasks::options(),
+                )
+                .await
+                .map(drop)
+                .map_err(|e| crate::fault::call_error_details(&e))
+        });
     }
     pub(super) fn compact(&mut self) {
         let Some(epoch) = self.resident.current().map(|session| session.epoch) else {

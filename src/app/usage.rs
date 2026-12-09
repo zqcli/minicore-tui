@@ -642,7 +642,7 @@ impl App {
     }
 
     pub(super) fn refresh_usage_for(&mut self, target: &SessionRef) {
-        let visible = matches!(self.overlay, Overlay::Delegations { .. })
+        let visible = self.overlay.is_split_conversation()
             && self.task_inspector.target.as_ref() == Some(target)
             || matches!(&self.overlay, Overlay::Usage(u) if u.tab == UsageTab::Session && match &u.selected_target {
                 UsageTargetKey::Main => self.resident.current().is_some_and(|s| s.address() == *target),

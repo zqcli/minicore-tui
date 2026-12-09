@@ -47,12 +47,17 @@ impl App {
         self.drag_scroll = None;
         self.composer_dragging = false;
         self.sheet_click = None;
-        if key.code != KeyCode::Esc
-            || !self.overlay.is_none()
-            || self.has_interaction()
-            || self.fatal.is_some()
-        {
-            self.cancel_armed = None;
+        if self.fatal.is_some() {
+            return (key.code == KeyCode::Esc
+                || (is_plain(key) && ascii_key(key.code) == KeyCode::Char('q')))
+            .then_some(Action::Quit);
+        }
+        if key.code == KeyCode::F(4) && is_plain(key) {
+            return Some(Action::ToggleTheme);
+        }
+        if key.code == KeyCode::Esc && is_ctrl(key) {
+            self.interrupt_active();
+            return None;
         }
         if key.code == KeyCode::F(8) {
             self.open_unconfirmed();
@@ -61,14 +66,6 @@ impl App {
         if matches!(self.overlay, super::Overlay::Unconfirmed { .. }) {
             self.on_unconfirmed_key(key);
             return None;
-        }
-        if self.fatal.is_some() {
-            return (key.code == KeyCode::Esc
-                || (is_plain(key) && ascii_key(key.code) == KeyCode::Char('q')))
-            .then_some(Action::Quit);
-        }
-        if key.code == KeyCode::F(4) && is_plain(key) {
-            return Some(Action::ToggleTheme);
         }
         if !self.overlay.is_none() {
             return self.on_overlay_key(key);
@@ -232,6 +229,7 @@ pub(super) fn edit_text(editor: &mut super::composer::Composer, key: KeyEvent) {
             editor.redo();
         }
         KeyCode::Char('d') if alt => editor.delete_word_right(),
+        KeyCode::Char('d') if ctrl => editor.delete(),
         KeyCode::Char(_) if ctrl => {}
         KeyCode::Char(_) => {
             if let KeyCode::Char(ch) = key.code {

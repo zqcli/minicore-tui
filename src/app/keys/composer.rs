@@ -85,12 +85,8 @@ impl App {
             KeyCode::Enter if shift => self.composer.newline(),
             KeyCode::Enter => return self.submit_or_command(),
             KeyCode::Char('j') if ctrl => self.composer.newline(),
-            KeyCode::Esc if self.composer.selection().is_some() => {
-                self.cancel_armed = None;
-                self.composer.clear_selection();
-            }
+            KeyCode::Esc if self.composer.selection().is_some() => self.composer.clear_selection(),
             KeyCode::Esc if self.inbox_edit.is_some() => {
-                self.cancel_armed = None;
                 self.cancel_inbox_edit();
             }
             KeyCode::Esc => self.escape(),
