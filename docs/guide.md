@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.15.9` · **Updated**: `2026-12-05`
+> - **Baseline**: `0.16.2` · **Updated**: `2026-12-09`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -180,7 +180,7 @@ filtering, and `F4` toggles the dark/light theme from any view.
 | `Enter` | Send `Steer` (`next-step`) or run a slash command (blank Enter never auto-resumes a paused Session; use `/continue`) |
 | `Alt+Enter`, `Ctrl+Enter` | Send `FollowUp` (`next-turn`) |
 | `Shift+Enter`, `Ctrl+J` | Insert newline |
-| `Esc` | Close view/sheet → clear selection → back to parent from child → interrupt active Turn (queue kept) → clear idle draft (`Ctrl+Z` restores) |
+| `Esc` | Close view/sheet → clear selection → back to parent from child → press twice within 2s to cancel active Turn or manual compaction (first press warns to avoid accidental cancel; queue kept) → clear idle draft (`Ctrl+Z` restores) |
 | `Ctrl+C` | Copy editor selection, otherwise clear draft; press twice within 500 ms to quit |
 | `Ctrl+D` | Quit when empty, otherwise delete forward |
 | `↑`, `↓` | Move across draft lines, then browse accepted prompt history |
@@ -296,9 +296,8 @@ not trigger `c` or `s`.
   or stale totals. Main and individual subagent totals also use Host queries,
   not transcript scans. `—` means unknown, `0` means confirmed zero, and `+`
   marks a known subtotal. Output includes reasoning. Failed/interrupted and
-  compaction tokens appear separately when available. Context uses the last
-  full prompt count for the active model; after compaction or a model change,
-  it stays unknown until a matching response reports usage. The `m` heatmap
+  compaction tokens appear separately when available. For context occupancy and
+  its source, see `/context`. The `m` heatmap
   toggle offers tokens or Sessions; cost and request-success placeholders
   are not displayed. Committed usage refreshes the open view automatically.
   Errors use the existing notice and short retry text. Press `r` to retry.
@@ -331,7 +330,7 @@ not trigger `c` or `s`.
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
-| `/compact`, `/context` | Trigger manual compaction or inspect native history/compaction facts |
+| `/compact`, `/context` | Trigger native manual compaction, or inspect context occupancy, latest response usage scope, and compaction status (`external` when the harness manages it) |
 | `/usage [overall]` | Open full-screen `Session` (`Main`/subagent/`All (+N)` switcher via `←`/`→`, `[`/`]`, `0`–`9`, `a`, click) & Host-backed `Overall` telemetry and heatmap view (`Tab`, `1`–`5`/`t`, `m`, `k`, `d`, `Enter`, `r`, `c`) |
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |

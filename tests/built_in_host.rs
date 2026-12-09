@@ -509,6 +509,7 @@ fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
     let suffix = match api {
         ProviderApi::ChatCompletions => "/chat/completions",
         ProviderApi::Responses => "/responses",
+        ProviderApi::Agy => "",
     };
     let baseurl = endpoint.strip_suffix(suffix).unwrap().to_owned();
     let config = HostConfig {

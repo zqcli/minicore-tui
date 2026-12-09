@@ -28,8 +28,9 @@ fn install_session_usage(
 
 fn usage_fixture() -> Fixture {
     use minicore_host_core::{
-        ContextBoundModel, ContextHistory, ContextHistorySave, ContextQueuedInputs,
-        ContextResponseUsage, ContextTurnBinding, SessionContextData, SessionContextSnapshot,
+        ContextBoundModel, ContextHistory, ContextHistorySave, ContextOccupancy,
+        ContextOccupancySource, ContextQueuedInputs, ContextResponseUsage, ContextTurnBinding,
+        SessionContextData, SessionContextSnapshot, UsageScope,
     };
     use minicore_host_protocol::{CompactionSettings, Residency};
     use minicore_host_runtime::model::Usage;
@@ -73,6 +74,12 @@ fn usage_fixture() -> Fixture {
             history_loaded: true,
             config_revision: 0,
             model: "anthropic/sonnet-4-5".parse().unwrap(),
+            source: minicore_host_protocol::AgentSource::Native,
+            occupancy: Some(ContextOccupancy {
+                used_tokens: Some(68_400),
+                window_tokens: Some(200_000),
+                source: ContextOccupancySource::LastRequest,
+            }),
             reasoning: minicore_host_protocol::ReasoningPreference::Auto,
             compaction_settings: CompactionSettings::default(),
             active_turn: Some(ContextTurnBinding {
@@ -85,6 +92,8 @@ fn usage_fixture() -> Fixture {
                 },
                 reasoning: minicore_host_protocol::ReasoningPreference::Auto,
                 compaction_settings: CompactionSettings::default(),
+                context_used_tokens: None,
+                context_window_tokens: None,
             }),
             queued_inputs: ContextQueuedInputs {
                 next_step: 0,
@@ -101,6 +110,9 @@ fn usage_fixture() -> Fixture {
                     raw_item_index: 39,
                     model: "anthropic/sonnet-4-5".parse().unwrap(),
                     covered_by_compaction: false,
+                    predates_compaction: false,
+                    scope: UsageScope::SingleRequest,
+                    valid_for_current_context: true,
                     prompt_tokens: Some(68_400),
                     generated_tokens: Some(800),
                     usage: Usage::new(10_400, 800, 0)

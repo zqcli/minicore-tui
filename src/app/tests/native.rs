@@ -237,6 +237,13 @@ async fn compaction_unchanged_cancelled_and_compacted_do_not_report_failure() {
     request_compaction(&mut h, &target).await;
     let cancelled = h.next_call().await;
     h.until(App::compacting).await;
+    // First Esc warns instead of cancelling immediately; second Esc cancels.
+    h.press(KeyCode::Esc);
+    assert!(
+        h.render_text(90, 18)
+            .contains("Press Esc again to cancel compaction")
+    );
+    assert!(!cancelled.context.cancellation.is_cancelled());
     h.press(KeyCode::Esc);
     h.until(|app| {
         matches!(
@@ -941,6 +948,17 @@ async fn cancellation_keeps_its_original_turn_and_preserves_accepted_follow_up()
         .clone()
         .unwrap();
     h.open(&original).await;
+    // First Esc in main conversation arms cancellation with a warning without
+    // cancelling the active Turn; typing another key disarms it; two Esc presses
+    // within CANCEL_WINDOW confirm cancellation.
+    h.press(KeyCode::Esc);
+    assert!(h.render_text(90, 18).contains("Press Esc again to cancel"));
+    assert!(!original_call.context.cancellation.is_cancelled());
+    h.press(KeyCode::Char('a'));
+    assert!(!h.render_text(90, 18).contains("Press Esc again to cancel"));
+    h.app.composer.clear();
+    h.press(KeyCode::Esc);
+    assert!(h.render_text(90, 18).contains("Press Esc again to cancel"));
     h.press(KeyCode::Esc);
     h.open(&other).await;
     let successor = h.next_call().await;
@@ -1100,5 +1118,210 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     assert_eq!(retained.tokens.total, Some(5_220));
     assert_eq!(retained.requests_total, 2);
     h.app.close_usage();
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn escape_cancel_arm_does_not_leak_across_turn_boundary() {
+    let mut h = Harness::opened().await;
+    submit(&mut h, "turn one", false);
+    let call_one = h.next_call().await;
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.state.data.active_turn_id.is_some())
+    })
+    .await;
+    let epoch = h.app.resident.current().unwrap().epoch;
+    let turn_one = h
+        .app
+        .resident
+        .current()
+        .unwrap()
+        .state
+        .data
+        .active_turn_id
+        .clone()
+        .expect("turn one active");
+
+    // First Esc arms cancellation specifically for turn one.
+    h.app.escape();
+    assert!(h.app.cancel_armed_for(epoch));
+    assert_eq!(
+        h.app
+            .cancel_armed
+            .as_ref()
+            .and_then(|(_, tid, _)| tid.clone()),
+        Some(turn_one.clone())
+    );
+
+    // Finish turn one and immediately start turn two within the 2s cancel window.
+    call_one.text("done one");
+    call_one.finish();
+    h.until(|app| app.resident.current().is_some_and(|s| !s.is_busy()))
+        .await;
+    assert!(
+        h.app.cancel_armed.is_none(),
+        "finishing the armed turn must clear cancel_armed"
+    );
+
+    submit(&mut h, "turn two", false);
+    let call_two = h.next_call().await;
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.state.data.active_turn_id.is_some())
+    })
+    .await;
+    let turn_two = h
+        .app
+        .resident
+        .current()
+        .unwrap()
+        .state
+        .data
+        .active_turn_id
+        .clone()
+        .expect("turn two active");
+    assert_ne!(turn_one, turn_two);
+
+    // Pressing Esc now must only arm turn two, never immediately cancel it.
+    h.app.escape();
+    assert!(h.app.cancel_armed_for(epoch));
+    assert!(
+        !h.app
+            .resident
+            .current()
+            .unwrap()
+            .live
+            .as_ref()
+            .is_some_and(|live| live.interrupting)
+    );
+
+    call_two.text("done two");
+    call_two.finish();
+    h.until(|app| app.resident.current().is_some_and(|s| !s.is_busy()))
+        .await;
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn overall_usage_renders_quota_while_overall_query_is_loading_or_failed() {
+    use minicore_host_core::{
+        QuotaBucketRow, QuotaGroupRow, QuotaProfileRow, QuotaStatus, UsageQuotaResult,
+    };
+    use minicore_host_protocol::AgentSource;
+
+    let mut h = Harness::opened().await;
+    h.app.open_usage(crate::usage::UsageTab::Overall);
+    let generation = h.app.usage_cache.generation;
+    h.app.on_usage_quota_loaded(
+        generation,
+        Ok(Box::new(UsageQuotaResult {
+            profiles: vec![QuotaProfileRow {
+                source: AgentSource::Agy,
+                profile: "default".into(),
+                agents: vec!["agy".into()],
+                status: QuotaStatus::Ok,
+                checked_at: None,
+                message: None,
+                groups: vec![QuotaGroupRow {
+                    name: "Gemini".into(),
+                    description: None,
+                    buckets: vec![QuotaBucketRow {
+                        id: "hydrogen".into(),
+                        name: "Hydrogen".into(),
+                        window: None,
+                        remaining_pct: 84.0,
+                        resets_at: None,
+                    }],
+                }],
+            }],
+        })),
+    );
+
+    // Even before overall `usage.query` settles (Loading), the quota section must render.
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, &mut h.app);
+        })
+        .unwrap();
+    let screen: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        screen.contains("EXTERNAL HARNESS QUOTA"),
+        "quota section must show while overall usage is loading:\n{screen}"
+    );
+    assert!(screen.contains("Hydrogen"), "{screen}");
+    h.app.close_usage();
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn working_row_shows_step_zero_usage_as_soon_as_first_tool_runs() {
+    use minicore_host_runtime::model::Usage;
+
+    let mut h = Harness::from_native(crate::testing::NativeHost::with_agent_tool().await).await;
+    submit(&mut h, "inspect live working", false);
+    let first = h.next_call().await;
+    first.reasoning("checking");
+    first.usage(
+        Usage::new(4_000, 200, 100)
+            .with_cache_read_tokens(Some(16_000))
+            .with_cache_write_tokens(Some(0))
+            .with_provider_token_parts(Some(20_000), Some(300)),
+    );
+    first.tool("call_1", serde_json::json!({ "action": "list" }));
+
+    // As soon as step 0 commits and tool execution begins, the live `Working` row
+    // carries step 0's prompt/output tokens and cache hit %.
+    let second = h.next_call().await;
+    h.until(|app| {
+        let session = app.resident.current().unwrap();
+        (0..session.transcript.len()).any(|i| {
+            matches!(
+                session.transcript.grouping(i),
+                crate::transcript::Grouping::Head { summary, .. }
+                    if summary.live && summary.run_usage.is_some()
+            )
+        })
+    })
+    .await;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, &mut h.app);
+        })
+        .unwrap();
+    let screen: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        screen.contains("Working")
+            && screen.contains("↑20k ↓300")
+            && screen.contains("cache 80.0%"),
+        "expected live Working row with step-0 usage on screen:\n{screen}"
+    );
+
+    second.text("all done");
+    second.usage(
+        Usage::new(1_000, 50, 0)
+            .with_cache_read_tokens(Some(19_500))
+            .with_cache_write_tokens(Some(0))
+            .with_provider_token_parts(Some(20_500), Some(50)),
+    );
+    second.finish();
+    h.until(|app| app.resident.current().is_some_and(|s| !s.is_busy()))
+        .await;
     h.finish().await;
 }

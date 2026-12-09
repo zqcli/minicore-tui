@@ -332,6 +332,9 @@ mod tests {
                         content: Vec::new(),
                         finish_reason: ModelFinishReason::Stop,
                         usage: Usage::default(),
+                        usage_scope: minicore_host_core::UsageScope::SingleRequest,
+                        prompt_tokens: None,
+                        generated_tokens: None,
                         timing: None,
                     },
                     output_positions: vec![ChannelPosition {

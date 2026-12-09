@@ -197,6 +197,9 @@ async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
                     content: vec![AssistantPart::Text("αβ🙂".into())],
                     finish_reason: ModelFinishReason::Stop,
                     usage: Usage::default(),
+                    usage_scope: minicore_host_core::UsageScope::SingleRequest,
+                    prompt_tokens: None,
+                    generated_tokens: None,
                     timing: None,
                 },
                 output_positions: vec![ChannelPosition {

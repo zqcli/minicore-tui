@@ -1,5 +1,6 @@
 //! `Session` tab body renderer for `/usage`.
 
+use minicore_host_core::ContextOccupancySource;
 use ratatui::text::{Line, Span};
 
 use crate::ui::theme::Styles;
@@ -19,14 +20,12 @@ pub fn build_session_lines(
     compact_v: bool,
     styles: Styles,
 ) -> Vec<Line<'static>> {
-    build_session_lines_scoped(
-        has_session,
-        stats,
-        "CONTEXT WINDOW (LAST REQ)",
-        width,
-        compact_v,
-        styles,
-    )
+    let context_label = match stats.context.source {
+        ContextOccupancySource::ExternalReported => "CONTEXT WINDOW (REPORTED)",
+        ContextOccupancySource::LastRequest => "CONTEXT WINDOW (LAST REQ)",
+        ContextOccupancySource::Unknown => "CONTEXT WINDOW",
+    };
+    build_session_lines_scoped(has_session, stats, context_label, width, compact_v, styles)
 }
 
 pub fn build_session_lines_scoped(
@@ -347,7 +346,10 @@ fn push_context_section(
     width: usize,
     styles: Styles,
 ) {
-    let right = ctx.format_ratio(true).unwrap_or_else(|| "—".to_owned());
+    let right = ctx
+        .format_ratio(true)
+        .or_else(|| ctx.used.map(|used| format_compact_tokens(Some(used))))
+        .unwrap_or_else(|| "—".to_owned());
     lines.push(two_sided_header(
         left,
         &right,

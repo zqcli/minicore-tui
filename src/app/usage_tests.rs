@@ -1,6 +1,7 @@
 use super::*;
 use crate::testing::{NativeHost, real_bounded};
-use minicore_host_protocol::{MessageId, MessageInput, MessageMode};
+use minicore_host_core::StateEvent;
+use minicore_host_protocol::{AgentSource, MessageId, MessageInput, MessageMode, TurnIdentity};
 use minicore_host_runtime::model::Usage;
 
 async fn complete_turn(native: &mut NativeHost) {
@@ -116,6 +117,92 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
         app.on_msg(real_bounded(rx.recv()).await.unwrap());
     }
     assert_eq!(app.session_usage_result(&target).unwrap().requests_total, 3);
+    drop(app);
+    native.finish().await;
+}
+
+#[tokio::test]
+async fn resident_usage_uses_live_context_and_external_compaction_label() {
+    let mut native = NativeHost::new().await;
+    let target = native.target.clone();
+    let client = native.client.session(target.clone());
+    client
+        .send(
+            MessageInput {
+                message_id: MessageId::new().unwrap(),
+                mode: MessageMode::Steer,
+                text: "live context fixture".into(),
+                in_reply_to: None,
+            },
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    let call = real_bounded(native.calls.recv()).await.unwrap();
+    let mut info = client.info(CallOptions::default()).await.unwrap();
+    info.config.source = AgentSource::Agy;
+    info.config.execution.compaction.enabled = true;
+    let state = client.state(CallOptions::default()).await.unwrap();
+    let mut context = client.context(CallOptions::default()).await.unwrap();
+    let turn = TurnIdentity {
+        session: context.source.clone(),
+        turn_id: state.data.active_turn_id.clone().unwrap(),
+        load_id: state.data.load_id.clone(),
+    };
+    context.data.source = AgentSource::Agy;
+    let mut session = crate::app::Session::new(info, state, 1, client);
+    session.context = Some(context);
+
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
+    app.resident.insert(session);
+    app.resident.select(Some(1));
+    app.usage_cache.sessions.insert(
+        target,
+        SessionUsage {
+            source: Some(turn.session.clone()),
+            state: UsageQueryState::Ready(Box::default()),
+        },
+    );
+    app.on_session_event(
+        1,
+        ObservationEvent::State(StateEvent::Turn {
+            source: turn,
+            data: serde_json::from_value(serde_json::json!({
+                "state": "running", "runner_revision": 1, "config_revision": 0,
+                "outcome": null, "persistence": "not_applicable", "requests": 1,
+                "tool_rounds": 0, "phase": "model", "model_retry": null,
+                "model_attempts": [1], "fault": null, "persistence_fault": null,
+                "context_used_tokens": 0, "context_window_tokens": 32000,
+            }))
+            .unwrap(),
+        }),
+    );
+
+    let context = app.resident.current_mut().unwrap().context.take().unwrap();
+    let active = context.data.active_turn.unwrap();
+    assert_eq!(active.context_used_tokens, Some(0));
+    assert_eq!(active.context_window_tokens, Some(32_000));
+    let occupancy = context.data.occupancy.unwrap();
+    assert_eq!(occupancy.used_tokens, Some(0));
+    assert_eq!(occupancy.window_tokens, Some(32_000));
+    assert_eq!(occupancy.source, ContextOccupancySource::ExternalReported);
+
+    // /usage still reflects the current LiveTurn while its context read is absent.
+    let stats = app
+        .compute_session_target_stats(&UsageSessionTarget::Main)
+        .unwrap();
+    assert_eq!(
+        stats.context.source,
+        ContextOccupancySource::ExternalReported
+    );
+    assert_eq!(stats.context.used, Some(0));
+    assert_eq!(stats.context.limit, Some(32_000));
+    assert_eq!(stats.context.pct, Some(0.0));
+    assert_eq!(stats.features.unwrap().compaction, "external (agy)");
+
+    call.text("done");
+    call.finish();
     drop(app);
     native.finish().await;
 }

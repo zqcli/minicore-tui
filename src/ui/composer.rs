@@ -28,6 +28,8 @@ pub enum Editor {
     Live,
     /// Session is running or compacting; enter steers, alt+enter queues a follow-up.
     LiveBusy,
+    /// Session is passively waiting on background tasks (`agent(wait)`); enter wakes main immediately.
+    LiveWaiting,
     /// Session queue is paused; enter resumes or sends a draft.
     LivePaused,
     /// The `Ctrl+B` child message composer when the task list or detail has focus.
@@ -42,6 +44,7 @@ impl Editor {
         match self {
             Self::Live => "Message… · / commands · @ files",
             Self::LiveBusy => "Steer… · alt+enter follow-up",
+            Self::LiveWaiting => "Message… (wakes main) · alt+enter follow-up",
             Self::LivePaused => "Session paused · /continue resumes or type to queue",
             Self::TaskInactive => "enter or click here to message this agent…",
             Self::Closed => "session closed · /new starts a new one",
@@ -571,6 +574,8 @@ mod tests {
         }
         let (busy, _) = render(&Composer::new(), styles(), 50, 12, Editor::LiveBusy);
         assert!(busy[1].to_string().contains("Steer…"));
+        let (waiting, _) = render(&Composer::new(), styles(), 60, 12, Editor::LiveWaiting);
+        assert!(waiting[1].to_string().contains("Message… (wakes main)"));
         let (paused, _) = render(&Composer::new(), styles(), 60, 12, Editor::LivePaused);
         assert!(paused[1].to_string().contains("Session paused"));
     }

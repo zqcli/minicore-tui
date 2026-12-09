@@ -17,7 +17,7 @@ use crate::usage::{OverallPane, OverallStats, UsageMetric, UsageRange, UsageTab}
 
 use super::ViewFeedback;
 
-pub use overall::build_overall_lines;
+pub use overall::{append_quota_section, build_overall_lines};
 pub use session::{build_session_lines, build_session_lines_scoped};
 
 /// Click hit-test targets for the full-screen `/usage` view.
@@ -50,6 +50,9 @@ pub struct OverallRender<'a> {
     pub range: UsageRange,
     pub pane: OverallPane,
     pub selected_session: usize,
+    pub quota: Option<&'a minicore_host_core::UsageQuotaResult>,
+    pub quota_loading: bool,
+    pub quota_error: Option<&'a str>,
 }
 
 /// Cache key for laid-out `/usage` body lines.

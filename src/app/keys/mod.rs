@@ -47,6 +47,13 @@ impl App {
         self.drag_scroll = None;
         self.composer_dragging = false;
         self.sheet_click = None;
+        if key.code != KeyCode::Esc
+            || !self.overlay.is_none()
+            || self.has_interaction()
+            || self.fatal.is_some()
+        {
+            self.cancel_armed = None;
+        }
         if key.code == KeyCode::F(8) {
             self.open_unconfirmed();
             return None;

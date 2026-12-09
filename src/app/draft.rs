@@ -10,6 +10,51 @@ impl App {
             .map(|s| s.info.config.model.as_str())
             .or_else(|| self.launch.model.as_ref().map(ModelRef::as_str))
     }
+    /// Execution backend source (`native` or external harness like `agy`) of
+    /// the current Session or selected Agent.
+    pub fn active_agent_source(&self) -> AgentSource {
+        if let Some(session) = self.resident.current() {
+            return session.info.config.source;
+        }
+        self.current_agent_id()
+            .and_then(|id| self.agents.iter().find(|agent| &agent.id == id))
+            .map(|agent| agent.source)
+            .unwrap_or(AgentSource::Native)
+    }
+    /// Whether any configured Agent or provider uses an external harness backend.
+    pub fn has_external_harness_agents(&self) -> bool {
+        self.agents.iter().any(|agent| !agent.source.is_native())
+    }
+    /// Models selectable for an Agent/Session with execution backend `source`.
+    ///
+    /// - `AgentSource::Native` excludes models backed by any external harness
+    ///   provider (`agy` today, or future harness sources).
+    /// - Specific external harness sources (`agy`, etc.) may only select models
+    ///   backed by a provider targeting that exact source.
+    pub fn selectable_models_for(
+        &self,
+        source: AgentSource,
+    ) -> Vec<minicore_host_core::ModelDescription> {
+        self.models
+            .iter()
+            .filter(|model| {
+                match self
+                    .providers
+                    .iter()
+                    .find(|provider| provider.name == model.provider)
+                {
+                    Some(provider) => provider.api.compatible_with_source(source),
+                    // Minimal test fixtures without provider entries remain usable for native sessions.
+                    None => source.is_native(),
+                }
+            })
+            .cloned()
+            .collect()
+    }
+    /// Models selectable for the current Agent/Session.
+    pub fn selectable_models(&self) -> Vec<minicore_host_core::ModelDescription> {
+        self.selectable_models_for(self.active_agent_source())
+    }
     pub fn reasoning(&self) -> Option<ReasoningPreference> {
         self.resident
             .current()
@@ -343,6 +388,93 @@ mod tests {
         app.set_model("p/gamma".parse().unwrap());
         assert_eq!(app.model_id(), Some("p/gamma"));
         assert_eq!(app.reasoning(), Some(ReasoningPreference::Low));
+
+        drop(app);
+        fixture.finish().await;
+    }
+
+    #[tokio::test]
+    async fn agy_agent_only_selects_agy_models_while_native_sees_all() {
+        use minicore_host_core::{
+            AgentSummary, ModelDescription, ProviderApi, ProviderDescription,
+        };
+        let fixture = NativeHost::new().await;
+        let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
+        let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
+        app.providers = vec![
+            ProviderDescription {
+                name: "openai".into(),
+                api: ProviderApi::Responses,
+                stream: None,
+                request_timeout_ms: None,
+                default_network: minicore_host_core::DIRECT_NETWORK.into(),
+                active_network: minicore_host_core::DIRECT_NETWORK.into(),
+                custom_header_count: 0,
+            },
+            ProviderDescription {
+                name: "agy".into(),
+                api: ProviderApi::Agy,
+                stream: None,
+                request_timeout_ms: None,
+                default_network: minicore_host_core::DIRECT_NETWORK.into(),
+                active_network: minicore_host_core::DIRECT_NETWORK.into(),
+                custom_header_count: 0,
+            },
+        ];
+        app.models = vec![
+            ModelDescription {
+                model: "openai/gpt-6".parse().unwrap(),
+                provider: "openai".into(),
+                context_window: 200_000,
+                supported_reasoning: vec![ReasoningPreference::Auto],
+                default_reasoning: None,
+                supports_tools: true,
+                supports_web_search: true,
+                web_search: None,
+            },
+            ModelDescription {
+                model: "agy/gemini-4-hydrogen".parse().unwrap(),
+                provider: "agy".into(),
+                context_window: 1_000_000,
+                supported_reasoning: vec![ReasoningPreference::Auto],
+                default_reasoning: None,
+                supports_tools: true,
+                supports_web_search: false,
+                web_search: None,
+            },
+        ];
+
+        // Native agent excludes models backed by external harness providers (`agy`, etc.).
+        let native_models = app.selectable_models();
+        assert_eq!(native_models.len(), 1);
+        assert_eq!(native_models[0].model.as_str(), "openai/gpt-6");
+
+        // AGY agent only sees models backed by an `api: agy` provider.
+        let agy_id = AgentId::new().unwrap();
+        app.agents = vec![AgentSummary {
+            id: agy_id.clone(),
+            host_id: HostId::new().unwrap(),
+            name: "agy".into(),
+            source: AgentSource::Agy,
+            role: String::new(),
+            mode: StorageMode::Memory,
+            lifecycle: AgentLifecycle::Active,
+            config_revision: ConfigRevision::default(),
+            default_session_id: None,
+            metadata_saving: false,
+            metadata_fault: None,
+            deletion: None,
+            sessions: Vec::new(),
+        }];
+        app.selected_agent = Some(agy_id);
+        let filtered = app.selectable_models();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].model.as_str(), "agy/gemini-4-hydrogen");
+
+        // Target-scoped helper lets Tasks filter a native child independently of an AGY parent.
+        let child_models = app.selectable_models_for(AgentSource::Native);
+        assert_eq!(child_models.len(), 1);
+        assert_eq!(child_models[0].model.as_str(), "openai/gpt-6");
 
         drop(app);
         fixture.finish().await;

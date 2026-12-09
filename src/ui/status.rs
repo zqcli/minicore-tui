@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::composer::Editor;
@@ -202,6 +202,13 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
         _ if app
             .resident
             .current()
+            .is_some_and(|session| session.waiting_on_tasks().is_some()) =>
+        {
+            Editor::LiveWaiting
+        }
+        _ if app
+            .resident
+            .current()
             .is_some_and(|session| session.is_busy() || session.compacting()) =>
         {
             Editor::LiveBusy
@@ -370,7 +377,14 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
         return keys;
     }
     let drafting = !app.composer.is_empty();
-    if session.paused() {
+    let cancel_armed = app.cancel_armed_for(session.epoch);
+    let waiting_on_tasks = session.waiting_on_tasks().is_some();
+    if cancel_armed {
+        keys.push((
+            RightKeyKind::Plain,
+            vec![Span::styled("esc cancel", styles.warning())],
+        ));
+    } else if session.paused() {
         keys.push(plain(
             if drafting {
                 "paused · enter sends"
@@ -379,13 +393,17 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
             }
             .into(),
         ));
+    } else if drafting && waiting_on_tasks {
+        keys.push(plain("enter wakes main · alt+enter follow-up".into()));
     } else if drafting && (session.is_busy() || session.compacting()) {
         keys.push(plain("enter steer · alt+enter follow-up".into()));
     } else if session.is_busy() {
         if app.return_target().is_some() {
             keys.push(plain("ctrl+b · stop in Tasks".into()));
+        } else if waiting_on_tasks {
+            keys.push(plain("esc×2 cancel wait".into()));
         } else {
-            keys.push(plain("esc interrupt".into()));
+            keys.push(plain("esc×2 interrupt".into()));
         }
     }
     let tasks = crate::app::overlay::task_items(app);
@@ -414,12 +432,15 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
             closed,
         } = crate::app::overlay::task_counts(app, &tasks);
         let idle = idle.saturating_sub(failed);
-        let mut group = Vec::new();
-        let push_part =
+        let main_actively_working = session.is_busy() && !waiting_on_tasks;
+        let mut group = vec![Span::styled("Tasks: ", styles.meta())];
+        let mut first_part = true;
+        let mut push_part =
             |group: &mut Vec<Span<'static>>, text: std::borrow::Cow<'static, str>, style: Style| {
-                if !group.is_empty() {
+                if !first_part {
                     group.push(Span::styled(" · ", styles.meta()));
                 }
+                first_part = false;
                 group.push(Span::styled(text, style));
             };
         if needs_input > 0 {
@@ -430,11 +451,12 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
             );
         }
         if running > 0 {
-            push_part(
-                &mut group,
-                format!("{running} running").into(),
-                styles.accent(),
-            );
+            let label = if !main_actively_working {
+                format!("{} {running} running", spinner(app.started.elapsed()))
+            } else {
+                format!("{running} running")
+            };
+            push_part(&mut group, label.into(), styles.accent());
         }
         if paused > 0 {
             push_part(
@@ -638,6 +660,21 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
                 CompactionState::Finished { .. } => return None,
             })
         });
+    if !interrupting
+        && !app.has_interaction()
+        && let Some(session) = session
+        && app.cancel_armed_for(session.epoch)
+    {
+        let label = if compaction.is_some() {
+            "Press Esc again to cancel compaction"
+        } else {
+            "Press Esc again to cancel"
+        };
+        return Some(vec![
+            Span::styled("⚠ ", styles.warning()),
+            Span::styled(label, styles.warning().add_modifier(Modifier::BOLD)),
+        ]);
+    }
     let text = if let Some(label) = &compaction {
         *label
     } else if app.has_interaction() {
@@ -663,6 +700,41 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
         ]);
     } else if session.is_some_and(|s| s.paused() && s.is_busy()) {
         "Pausing after current step"
+    } else if let Some(wait) = session.and_then(Session::waiting_on_tasks) {
+        let elapsed = wait
+            .started_at
+            .map(|started| minutes(started.elapsed()))
+            .or_else(|| live.map(|l| minutes(l.started.elapsed())));
+        let mut spans = vec![
+            Span::styled("◌", styles.meta()),
+            Span::raw(" "),
+            Span::styled("Waiting on tasks", styles.dim()),
+        ];
+        let target_label = match wait.members.len() {
+            0 => None,
+            1 => Some(wait.members[0].clone()),
+            2 => Some(format!("{}, {}", wait.members[0], wait.members[1])),
+            n => Some(format!("{n} tasks")),
+        };
+        match (target_label, elapsed) {
+            (Some(target), Some(dur)) => {
+                spans.push(Span::styled(
+                    format!(" ({} · {dur})", wrap::sanitize(&target)),
+                    styles.meta(),
+                ));
+            }
+            (Some(target), None) => {
+                spans.push(Span::styled(
+                    format!(" ({})", wrap::sanitize(&target)),
+                    styles.meta(),
+                ));
+            }
+            (None, Some(dur)) => {
+                spans.push(Span::styled(format!(" · {dur}"), styles.meta()));
+            }
+            (None, None) => {}
+        }
+        return Some(spans);
     } else if session.is_some_and(Session::is_busy) {
         "Working"
     } else {
@@ -1043,13 +1115,11 @@ fn session_usage_spans(
         latest_response_speed_tok_s,
     };
 
-    let current = CurrentRequestUsage::from_context(
-        session.context.as_ref(),
-        app.declared_context_window(session),
-    );
-    let active_model = session
-        .context
-        .as_ref()
+    let declared_window = app.declared_context_window(session);
+    let current = CurrentRequestUsage::from_context(session.context.as_ref(), declared_window)
+        .with_live(session.live.as_ref(), declared_window);
+    let context = session.context.as_ref();
+    let active_model = context
         .map(|ctx| {
             ctx.data
                 .active_turn
@@ -1062,13 +1132,17 @@ fn session_usage_spans(
         None
     } else {
         session.transcript.latest_response().and_then(|metrics| {
-            let context_covers_metrics = session
-                .context
-                .as_ref()
+            let history = context
                 .and_then(|ctx| ctx.data.history.as_ref())
-                .is_some_and(|history| history.position > metrics.position);
-            let fallback_generated = context_covers_metrics.then_some(current.output).flatten();
-            latest_response_speed_tok_s(metrics, active_model, fallback_generated)
+                .filter(|history| history.position > metrics.position);
+            if context.is_some_and(|ctx| ctx.data.occupancy.is_some())
+                && history
+                    .and_then(|history| history.latest_response.as_ref())
+                    .is_some_and(|response| !response.valid_for_current_context)
+            {
+                return None;
+            }
+            latest_response_speed_tok_s(metrics, active_model)
         })
     };
     if !current.has_displayable_data() && speed.is_none() {
@@ -1084,7 +1158,7 @@ fn session_usage_spans(
         spans.push(Span::styled(ratio, style));
     } else if let Some(used) = current.context.used {
         spans.push(Span::styled(
-            format!("↑{}", format_compact_tokens(Some(used))),
+            format!("ctx {}", format_compact_tokens(Some(used))),
             styles.meta(),
         ));
     }

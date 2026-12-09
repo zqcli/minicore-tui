@@ -21,6 +21,7 @@ use ratatui::text::{Line, Span};
 
 use crate::app::commands::COMMANDS;
 use crate::app::{App, NoticeLevel, Overlay};
+use crate::usage::{ContextUsage, format_compact_tokens};
 
 use super::chrome as ui_chrome;
 use super::theme::Styles;
@@ -199,6 +200,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
         return true;
     }
     let selection = app.selection;
+    let declared_window = app
+        .resident
+        .current()
+        .and_then(|s| app.declared_context_window(s));
     match &mut app.overlay {
         Overlay::Mermaid(view) => {
             mermaid::render(frame, area, styles, view, fb.as_ref());
@@ -245,6 +250,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
                 area,
                 styles,
                 app.resident.current(),
+                declared_window,
                 scroll,
                 selection,
                 fb.as_ref(),
@@ -263,15 +269,15 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
         return vec![styled("No session is open", styles.dim())];
     };
     let info = &session.info;
+    let declared_window = app.declared_context_window(session);
+    let context = ContextUsage::from_context(session.context.as_ref(), declared_window)
+        .with_live(session.live.as_ref(), declared_window);
     let tokens = session
         .context
         .as_ref()
         .and_then(|context| context.data.history.as_ref())
         .and_then(|history| history.latest_response.as_ref())
-        .map_or_else(
-            || "not reported".to_owned(),
-            |response| context::usage_text(&response.usage),
-        );
+        .map_or_else(|| "not reported".to_owned(), context::response_usage_text);
     let mut identity = vec![
         ("id", info.id.to_string(), None),
         (
@@ -395,6 +401,13 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
                 .and_then(|context| context.data.history.as_ref())
                 .map(|history| history.raw_items.to_string())
                 .unwrap_or_else(|| "unknown".to_owned()),
+            None,
+        ),
+        (
+            "context",
+            context
+                .format_ratio(true)
+                .unwrap_or_else(|| format_compact_tokens(context.used)),
             None,
         ),
         ("last usage", tokens, None),

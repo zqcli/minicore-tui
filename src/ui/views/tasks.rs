@@ -15,6 +15,7 @@ use crate::transcript::{TokenTotals, layout::Fold};
 use crate::ui::chrome;
 use crate::ui::panel::truncate;
 use crate::ui::theme::Styles;
+use crate::usage::format_compact_tokens;
 use crate::wrap;
 
 use super::chrome as draw_chrome;
@@ -608,7 +609,7 @@ fn detail_facts(
         count.map_or_else(
             || "—".to_owned(),
             |n| {
-                let mut formatted = crate::ui::format_tokens(n);
+                let mut formatted = format_compact_tokens(Some(n));
                 if missing {
                     formatted.push('+');
                 }

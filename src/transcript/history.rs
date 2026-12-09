@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 use minicore_host_core::{
-    HistoryItemData, HistoryRecordData, ModelFinishedData, ModelResponseData,
+    HistoryItemData, HistoryRecordData, ModelFinishedData, ModelResponseData, UsageScope,
 };
 use minicore_host_protocol::{
     MessageMode, MessageSource, ModelOutputIdentity, ToolCallId, ToolCallRef, TurnId,
@@ -12,8 +12,8 @@ use minicore_host_protocol::{
 use minicore_host_runtime::model::{AssistantPart, ModelTiming, Usage, WebSearchAction};
 
 use super::{
-    Block, HistorySource, RequestKey, ToolCall, ToolKey, Transcript, UserKind, WebSearchKey,
-    WebSearchStep,
+    Block, HistorySource, RequestKey, RunUsage, ToolCall, ToolKey, Transcript, UserKind,
+    WebSearchKey, WebSearchStep,
 };
 
 /// Authoritative usage and timing of the latest complete assistant response
@@ -23,6 +23,8 @@ pub struct LatestResponseMetrics {
     pub position: u64,
     pub model: Option<String>,
     pub usage: Usage,
+    pub generated_tokens: Option<u64>,
+    pub scope: UsageScope,
     pub timing: Option<ModelTiming>,
 }
 
@@ -108,6 +110,9 @@ impl Transcript {
                     content: Vec::new(),
                     finish_reason: data.result.finish_reason,
                     usage: data.result.usage,
+                    usage_scope: data.result.usage_scope,
+                    prompt_tokens: data.result.prompt_tokens,
+                    generated_tokens: data.result.generated_tokens,
                     timing: data.result.timing,
                 },
             },
@@ -149,6 +154,8 @@ impl Transcript {
                 position,
                 model: response.model.as_ref().map(|m| m.as_str().to_owned()),
                 usage: response.usage,
+                generated_tokens: response.generated_tokens,
+                scope: response.usage_scope,
                 timing: response.timing,
             });
         }
@@ -695,6 +702,18 @@ fn append_response(
         }
     };
     index.source(transcript, at, source(record, search_count));
+    transcript.metadata[at].usage = match &record.item {
+        HistoryItemData::Assistant { response } => run_usage(
+            &response.usage,
+            response.prompt_tokens,
+            response.generated_tokens,
+        ),
+        HistoryItemData::Partial { partial } => partial
+            .usage
+            .as_ref()
+            .and_then(|usage| run_usage(usage, None, None)),
+        _ => None,
+    };
     if partial {
         return;
     }
@@ -738,6 +757,43 @@ fn append_response(
         );
         backfill_tool_duration(transcript, at);
     }
+}
+
+fn run_usage(usage: &Usage, prompt: Option<u64>, generated: Option<u64>) -> Option<RunUsage> {
+    let counts = RunUsage {
+        prompt: prompt.or(usage.provider_input_tokens()).or_else(|| {
+            usage
+                .input_tokens()?
+                .checked_add(usage.cache_read_tokens()?)?
+                .checked_add(usage.cache_write_tokens()?)
+        }),
+        generated: generated.or(usage.provider_output_tokens()).or_else(|| {
+            usage
+                .output_tokens()?
+                .checked_add(usage.reasoning_tokens()?)
+        }),
+        cache_read: usage.cache_read_tokens(),
+        provider_total: usage.provider_total_tokens(),
+        ..RunUsage::default()
+    };
+    (counts != RunUsage::default() && has_reported_usage(usage, counts)).then_some(counts)
+}
+
+/// Ignore all-zero placeholders from intermediate external tool-call waves.
+fn has_reported_usage(usage: &Usage, counts: RunUsage) -> bool {
+    [
+        counts.prompt,
+        counts.generated,
+        counts.cache_read,
+        counts.provider_total,
+        usage.input_tokens(),
+        usage.output_tokens(),
+        usage.reasoning_tokens(),
+        usage.cache_write_tokens(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| value > 0)
 }
 
 /// Restores a tool call's wall time on history reload from its saved
@@ -1740,5 +1796,181 @@ mod tests {
         assert!(md.contains("**Web search** (`ws_live`, completed)"));
         assert!(md.contains("- ratatui layout"));
         assert!(md.contains("- https://ratatui.rs/concepts/layout/"));
+    }
+
+    #[test]
+    fn working_and_worked_sum_run_usage_and_ignore_zero_placeholders() {
+        fn summary(transcript: &Transcript, live: bool) -> &crate::transcript::GroupSummary {
+            (0..transcript.len())
+                .find_map(|i| match transcript.grouping(i) {
+                    crate::transcript::Grouping::Head { summary, .. } if summary.live == live => {
+                        Some(summary.as_ref())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        }
+
+        let mut transcript = Transcript::default();
+
+        // First request uses gross counts supplied by Host despite missing parts.
+        let mut req0 = record(
+            0,
+            json!({
+                "kind": "assistant",
+                "response": {
+                    "content": [
+                        {"type": "tool_call", "data": {
+                            "tool_call_id": "call_1",
+                            "name": "read",
+                            "arguments": {"path": "a.rs"},
+                            "call_index": 0
+                        }}
+                    ],
+                    "finish_reason": "tool_calls",
+                    "prompt_tokens": 10000,
+                    "generated_tokens": 200,
+                    "usage": {
+                        "input_tokens": 3000,
+                        "output_tokens": 120,
+                        "cache_read_tokens": 7000
+                    }
+                }
+            }),
+        );
+        req0.response_index = Some(0);
+        transcript.install_history_records(&[req0]);
+        let first_usage = RunUsage {
+            prompt: Some(10_000),
+            generated: Some(200),
+            cache_read: Some(7_000),
+            provider_total: None,
+            ..RunUsage::default()
+        };
+        assert_eq!(summary(&transcript, true).run_usage, Some(first_usage));
+
+        // The placeholder's total of zero must not replace an unknown total.
+        let mut req1 = record(
+            1,
+            json!({
+                "kind": "assistant",
+                "response": {
+                    "content": [
+                        {"type": "tool_call", "data": {
+                            "tool_call_id": "call_2",
+                            "name": "bash",
+                            "arguments": {"command": "echo ok"},
+                            "call_index": 0
+                        }}
+                    ],
+                    "finish_reason": "tool_calls",
+                    "usage": {
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "reasoning_tokens": 0,
+                        "cache_read_tokens": 0,
+                        "cache_write_tokens": 0,
+                        "provider_total_tokens": 0
+                    }
+                }
+            }),
+        );
+        req1.response_index = Some(1);
+        transcript.install_history_records(&[req1]);
+        assert_eq!(summary(&transcript, true).run_usage, Some(first_usage));
+
+        // The final answer contributes even though it renders outside Worked.
+        let mut req2 = record(
+            2,
+            json!({
+                "kind": "assistant",
+                "response": {
+                    "content": [{"type": "text", "data": "All set."}],
+                    "finish_reason": "stop",
+                    "usage": {
+                        "input_tokens": 2000,
+                        "output_tokens": 300,
+                        "reasoning_tokens": 100,
+                        "cache_read_tokens": 18000,
+                        "cache_write_tokens": 0,
+                        "provider_total_tokens": 20400
+                    }
+                }
+            }),
+        );
+        req2.response_index = Some(2);
+        let done = record(
+            3,
+            json!({
+                "kind": "turn_finished",
+                "finished_at": "2026-11-13T10:00:05Z",
+                "requests": 3,
+                "tool_rounds": 2,
+                "model_attempts": [1, 1, 1],
+                "outcome": "completed",
+                "reason": null
+            }),
+        );
+        transcript.install_history_records(&[req2.clone(), done]);
+        transcript.install_history_records(&[req2]); // History replay does not count twice.
+        let worked = summary(&transcript, false);
+        let usage = worked.run_usage.unwrap();
+        assert_eq!(
+            usage,
+            RunUsage {
+                prompt: Some(30_000),
+                generated: Some(600),
+                cache_read: Some(25_000),
+                provider_total: Some(20_400),
+                ..RunUsage::default()
+            }
+        );
+        assert!((usage.cache_hit_pct().unwrap() - 83.333333).abs() < 1e-6);
+        assert!(!worked.waiting_on_tasks);
+    }
+
+    #[test]
+    fn run_usage_marks_partial_fields_and_withholds_incomplete_cache_ratio() {
+        let first = RunUsage {
+            prompt: Some(100),
+            generated: Some(20),
+            cache_read: Some(100),
+            ..RunUsage::default()
+        };
+        let second = RunUsage {
+            prompt: Some(100),
+            generated: Some(30),
+            cache_read: None,
+            ..RunUsage::default()
+        };
+        let combined = first.add(second);
+        assert_eq!(combined.prompt, Some(200));
+        assert_eq!(combined.generated, Some(50));
+        assert!(!combined.prompt_incomplete);
+        assert!(!combined.generated_incomplete);
+        assert!(combined.cache_read_incomplete);
+        assert_eq!(combined.cache_hit_pct(), None);
+
+        let third = RunUsage {
+            prompt: None,
+            generated: Some(10),
+            ..RunUsage::default()
+        };
+        let partial = combined.add(third);
+        assert!(partial.prompt_incomplete);
+        assert!(!partial.generated_incomplete);
+        assert_eq!(partial.cache_hit_pct(), None);
+    }
+
+    #[test]
+    fn run_usage_does_not_fill_missing_parts_with_zero() {
+        let usage = Usage::from_optional(Some(30), Some(8), None).with_cache_read_tokens(Some(10));
+        assert_eq!(
+            run_usage(&usage, None, None),
+            Some(RunUsage {
+                cache_read: Some(10),
+                ..RunUsage::default()
+            })
+        );
     }
 }

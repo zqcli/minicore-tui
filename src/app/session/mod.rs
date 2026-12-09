@@ -206,6 +206,24 @@ impl Session {
                     && live.state.phase.is_none()
             })
     }
+    /// True when this session's active Turn is passively blocked only on
+    /// `agent(wait)` (so background tasks are doing the work while the main
+    /// conversation is ready to wake immediately on user input).
+    pub fn waiting_on_tasks(&self) -> Option<crate::transcript::WaitingOnTasks> {
+        if self.interaction.is_some()
+            || self.compacting()
+            || self.paused()
+            || self.state.data.preparing
+        {
+            return None;
+        }
+        let turn_id = self.state.data.active_turn_id.as_ref()?;
+        let live = self.live.as_ref()?;
+        if live.interrupting || live.state.state != TurnState::Running {
+            return None;
+        }
+        self.transcript.waiting_on_tasks(turn_id)
+    }
     pub fn compacting(&self) -> bool {
         self.state
             .data
@@ -248,6 +266,7 @@ impl Session {
             Some(match self.live.as_ref().map(|live| live.state.state) {
                 Some(TurnState::Cancelling) => "Cancelling",
                 Some(TurnState::Finalizing) => "Finishing",
+                _ if self.waiting_on_tasks().is_some() => "Waiting on tasks",
                 _ => "Working",
             })
         } else {

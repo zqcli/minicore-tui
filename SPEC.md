@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.15.11` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.16.2` · **Updated**: `2026-12-09`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -158,8 +158,12 @@ metrics come only from scoped Host `usage.query`. `—` is unknown, `0` is a
 confirmed zero and `+` marks a known subtotal. Output includes reasoning;
 cache hit is the Host-proven ratio. Failed/interrupted and compaction usage
 are shown separately when provided. There is no cost placeholder or inferred
-request-success KPI. Context occupancy uses a full prompt count from the last
-response for the current execution model, never a response already compacted.
+request-success KPI. Context occupancy is shared by `/usage`, the footer,
+`/session`, and `/context`. External harnesses report occupancy directly;
+native Sessions use the last single request's full prompt count while its
+model and compaction projection still match. `/context` labels the occupancy
+source (`reported`, `last single request`, or `unknown`), identifies external
+compaction, and shows latest response usage separately with its scope.
 Usage refreshes at committed response/turn/compaction events, coalescing
 in-flight requests without polling. Failure keeps the existing notice and
 short retry message, not a permanent detailed error section.
@@ -213,7 +217,7 @@ One row directly above the editor, present only with content.
 - **Right, keys that work now**, separated by two spaces, in this order:
   `↰ esc back`; one of `paused · /continue resumes`,
   `enter steer · alt+enter follow-up`, `ctrl+b · stop in Tasks` (when a child is busy) or
-  `esc interrupt`; clickable Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
+  `esc×2 interrupt` (pressing `Esc` once arms cancellation with `⚠ Press Esc again to cancel` and `esc cancel` for 2s to prevent accidental cancels; pressing `Esc` a second time cancels); clickable Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
   messages wait across the collaboration scope, clicking opens `/inbox` on `Agent`);
   async task status (`⚠ N needs input · M running · ctrl+b` or `N running · ctrl+b`).
 - **Narrow terminals:** the left keeps at least 28 columns (or its own width).
@@ -247,15 +251,15 @@ spinner; there is no per-second timer and no timer when idle.
   `ui::chrome::flash_badge` in bold success colour at the exact bottom-right
   edge across **every** surface (main conversation idle/busy, bottom sheets,
   `Ctrl+B` Tasks, and all full-screen panels) for `FLASH_TTL` (2s). Otherwise
-  shows latest-request prompt occupancy against the model's declared context
-  window (`used/limit (pct%)` colored with `styles.ctx_bar(pct)` and matching
-  `/usage`'s `ContextUsage`, or `—/limit` after compaction) followed by latest
-  `↓<out>`, `R<cache_read>`, and authoritative decode speed (`<rate>t/s`,
+  shows context occupancy (`used/limit (pct%)` colored with
+  `styles.ctx_bar(pct)`, `ctx <used>` if the window is unknown, or `—/limit`
+  when the known window has no current count after compaction). The latest
+  single request may add `↓<out>`, `R<cache_read>`, and decode speed (`<rate>t/s`,
   computed with the same formula as Host `usage.query`: `generated_tokens /
   (duration_ms - first_token_ms)` when `generated_tokens >= 10` and matching the
-  current model; omitted when unavailable or superseded by compaction). Cumulative
-  totals and full telemetry live in `/usage` (`Session` tab) and `/context`. No
-  elapsed time.
+  current model; omitted when unavailable or superseded by compaction).
+  Cumulative totals live in `/usage`; `/context` explains occupancy and latest
+  response scope. The footer omits elapsed time.
 - On a narrow terminal `R<cache_read>` folds first, then `<rate>t/s`, then
   `↓<out>`, then the Session title is cut, then `dir@branch` shrinks, then
   secondary single-word badges fold into `+N`; the model and `used/limit (pct%)`
@@ -364,7 +368,13 @@ group so inter-agent exchanges never chop the Turn's progress or final answer:
   the tall editor activity-line spinner; settled thinking returns to `∴`.
 - The summary says `Working` while the run goes on and `Worked` with its
   duration after: the Turn's time for a single run, otherwise from the message
-  that opened the run to the one that closed it.
+  that opened the run to the one that closed it. The summary reports cumulative
+  Run usage (`↑<prompt> ↓<generated>` or provider total if only that is known),
+  skipping external placeholder records. When cache hit is calculable, it adds
+  `cache <pct>%` (green at 70% or higher). `Working` can also show an external
+  harness's live occupancy as `ctx <used>/<window>` or `ctx <used>` with no
+  known window. That live label disappears when the group settles to `Worked`.
+  The `TurnEnd` (`completed`) line does not repeat token or cache metrics.
 
 ### Async tasks and delegated Agents
 

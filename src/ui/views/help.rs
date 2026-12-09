@@ -40,7 +40,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Conversation & Queue",
         keys: "esc",
-        action: "close view · clear selection · back to the parent from a child · interrupt turn, keep queue · clear draft (ctrl+z restores)",
+        action: "close view · clear selection · back to the parent from a child · press twice to cancel active turn or compaction (keeps queue) · clear draft (ctrl+z restores)",
     },
     KeyRow {
         category: "Conversation & Queue",

@@ -6,8 +6,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_core::{
-    ActivityEvent, ObservationEvent, SessionContextSnapshot, SessionInfo, UsageQueryRequest,
-    UsageQueryResult,
+    ActivityEvent, ContextOccupancySource, ObservationEvent, SessionContextSnapshot, SessionInfo,
+    UsageQueryRequest, UsageQueryResult, UsageQuotaRequest, UsageQuotaResult,
 };
 use minicore_host_protocol::{CallOptions, SessionIdentity, SessionRef};
 use ratatui::Frame;
@@ -22,7 +22,7 @@ use crate::ui::views::usage::{
 };
 use crate::usage::{
     ContextUsage, OverallPane, OverallStats, SessionFeatures, SessionStats, UsageMetric,
-    UsageRange, UsageTab, format_overall_summary_text, format_session_summary_text,
+    UsageRange, UsageTab, format_overall_summary_text, format_session_summary_text_scoped,
     overall_stats_from_host, session_stats_from_host,
 };
 
@@ -131,6 +131,12 @@ pub(crate) enum UsageQueryState {
     Failed,
 }
 
+pub(crate) enum UsageQuotaState {
+    Loading,
+    Ready(Box<UsageQuotaResult>),
+    Failed(String),
+}
+
 pub(crate) struct SessionUsage {
     pub(crate) source: Option<SessionIdentity>,
     pub(crate) state: UsageQueryState,
@@ -156,6 +162,7 @@ struct SessionTreeUsage {
 pub struct UsageCache {
     pub(crate) sessions: HashMap<SessionRef, SessionUsage>,
     overall: Option<(OverallScope, UsageQueryState)>,
+    quota: Option<UsageQuotaState>,
     session_tree: Option<SessionTreeUsage>,
     pub subagent_meta: HashMap<SessionRef, SubagentUsageMeta>,
     pub generation: u64,
@@ -167,6 +174,7 @@ pub struct UsageCache {
     target_hits: Vec<UsageTargetKey>,
     pub layout: UsageLayout,
     pub scan_task: Option<tokio::task::AbortHandle>,
+    pub quota_task: Option<tokio::task::AbortHandle>,
     #[cfg(test)]
     pub clock_override: Option<(jiff::Timestamp, jiff::tz::TimeZone)>,
 }
@@ -183,6 +191,9 @@ impl Drop for UsageCache {
             task.abort();
         }
         if let Some(task) = self.scan_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.quota_task.take() {
             task.abort();
         }
     }
@@ -219,7 +230,11 @@ impl App {
         if let Some(task) = self.usage_cache.scan_task.take() {
             task.abort();
         }
+        if let Some(task) = self.usage_cache.quota_task.take() {
+            task.abort();
+        }
         self.usage_cache.overall = None;
+        self.usage_cache.quota = None;
         self.usage_cache.scan_dirty = false;
     }
 
@@ -702,6 +717,10 @@ impl App {
     }
 
     fn start_overall_usage_scan(&mut self) {
+        self.start_overall_usage_scan_inner(false);
+    }
+
+    fn start_overall_usage_scan_inner(&mut self, force_quota: bool) {
         let Overlay::Usage(state) = &self.overlay else {
             return;
         };
@@ -738,6 +757,49 @@ impl App {
         })
         .abort_handle();
         self.usage_cache.scan_task = Some(handle);
+        self.start_usage_quota_scan(generation, force_quota);
+    }
+
+    fn start_usage_quota_scan(&mut self, generation: u64, force: bool) {
+        if !self.has_external_harness_agents() {
+            self.usage_cache.quota = None;
+            return;
+        }
+        self.usage_cache.quota = Some(UsageQuotaState::Loading);
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        let handle = tokio::spawn(async move {
+            let result = client
+                .usage_quota(
+                    UsageQuotaRequest {
+                        force,
+                        profile: None,
+                    },
+                    CallOptions::default(),
+                )
+                .await
+                .map(Box::new)
+                .map_err(|error| crate::fault::call_error_details(&error));
+            let _ = tx.send(Msg::UsageQuotaLoaded { generation, result }).await;
+        })
+        .abort_handle();
+        self.usage_cache.quota_task = Some(handle);
+    }
+
+    pub(super) fn on_usage_quota_loaded(
+        &mut self,
+        generation: u64,
+        result: Result<Box<UsageQuotaResult>, String>,
+    ) {
+        if generation != self.usage_cache.generation {
+            return;
+        }
+        self.usage_cache.quota_task = None;
+        self.usage_cache.quota = Some(match result {
+            Ok(snapshot) => UsageQuotaState::Ready(snapshot),
+            Err(error) => UsageQuotaState::Failed(error),
+        });
+        self.usage_cache.layout.clear();
     }
 
     pub(super) fn on_usage_overall_loaded(
@@ -835,7 +897,7 @@ impl App {
                 if let Some(tab) = next_tab {
                     match tab {
                         UsageTab::Session => self.scan_selected_session_target(),
-                        UsageTab::Overall => self.start_overall_usage_scan(),
+                        UsageTab::Overall => self.start_overall_usage_scan_inner(true),
                     }
                 }
             }
@@ -858,7 +920,7 @@ impl App {
                 if let Some(tab) = next_tab {
                     match tab {
                         UsageTab::Session => self.scan_selected_session_target(),
-                        UsageTab::Overall => self.start_overall_usage_scan(),
+                        UsageTab::Overall => self.start_overall_usage_scan_inner(true),
                     }
                 }
             }
@@ -945,7 +1007,7 @@ impl App {
                 if let Some(tab) = tab {
                     match tab {
                         UsageTab::Session => self.scan_selected_session_target(),
-                        UsageTab::Overall => self.start_overall_usage_scan(),
+                        UsageTab::Overall => self.start_overall_usage_scan_inner(true),
                     }
                 }
             }
@@ -1097,7 +1159,8 @@ impl App {
                 let Some(stats) = self.compute_session_target_stats(&target) else {
                     return;
                 };
-                format_session_summary_text(&stats)
+                let combined = matches!(target, UsageSessionTarget::Combined { .. });
+                format_session_summary_text_scoped(&stats, combined)
             }
             UsageTab::Overall => {
                 let Some(stats) = self.compute_current_overall_stats(metric, 24) else {
@@ -1223,9 +1286,22 @@ impl App {
             let (lines, clamped_selected) = match tab {
                 UsageTab::Session => {
                     if let Some(stats) = self.compute_session_target_stats(&active_target) {
-                        let context_label = match &active_target {
-                            UsageSessionTarget::Combined { .. } => "MAIN CONTEXT WINDOW (LAST REQ)",
-                            _ => "CONTEXT WINDOW (LAST REQ)",
+                        let combined = matches!(active_target, UsageSessionTarget::Combined { .. });
+                        let context_label = match (combined, stats.context.source) {
+                            (true, ContextOccupancySource::ExternalReported) => {
+                                "MAIN CONTEXT WINDOW (REPORTED)"
+                            }
+                            (false, ContextOccupancySource::ExternalReported) => {
+                                "CONTEXT WINDOW (REPORTED)"
+                            }
+                            (true, ContextOccupancySource::LastRequest) => {
+                                "MAIN CONTEXT WINDOW (LAST REQ)"
+                            }
+                            (false, ContextOccupancySource::LastRequest) => {
+                                "CONTEXT WINDOW (LAST REQ)"
+                            }
+                            (true, ContextOccupancySource::Unknown) => "MAIN CONTEXT WINDOW",
+                            (false, ContextOccupancySource::Unknown) => "CONTEXT WINDOW",
                         };
                         (
                             build_session_lines_scoped(
@@ -1246,6 +1322,15 @@ impl App {
                     }
                 }
                 UsageTab::Overall => {
+                    let (quota, quota_loading, quota_error) = match self.usage_cache.quota.as_ref()
+                    {
+                        Some(UsageQuotaState::Ready(snapshot)) => {
+                            (Some(snapshot.as_ref()), false, None)
+                        }
+                        Some(UsageQuotaState::Loading) => (None, true, None),
+                        Some(UsageQuotaState::Failed(err)) => (None, false, Some(err.as_str())),
+                        None => (None, false, None),
+                    };
                     if let Some(stats) =
                         self.compute_current_overall_stats(metric, heatmap_weeks_for_area(area))
                     {
@@ -1258,6 +1343,9 @@ impl App {
                                 range,
                                 pane,
                                 selected_session: clamped_selected,
+                                quota,
+                                quota_loading,
+                                quota_error,
                             },
                             content_w,
                             compact_v,
@@ -1272,7 +1360,17 @@ impl App {
                             } else {
                                 Line::styled("Usage unavailable · r retry", styles.failure())
                             };
-                        (vec![line], 0)
+                        let mut lines = vec![line];
+                        crate::ui::views::usage::append_quota_section(
+                            &mut lines,
+                            quota,
+                            quota_loading,
+                            quota_error,
+                            content_w,
+                            compact_v,
+                            styles,
+                        );
+                        (lines, 0)
                     }
                 }
             };
@@ -1316,6 +1414,7 @@ impl App {
                         let ctx = ContextUsage::from_context(meta.context.as_ref(), None);
                         ctx.used.hash(&mut h);
                         ctx.limit.hash(&mut h);
+                        std::mem::discriminant(&ctx.source).hash(&mut h);
                     }
                 }
             }
@@ -1337,10 +1436,13 @@ impl App {
         let cfg = &session.info.config;
         let model_desc = self.models.iter().find(|m| m.model == cfg.model);
         let declared_window = self.declared_context_window(session);
-        let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window);
+        let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window)
+            .with_live(session.live.as_ref(), declared_window);
         ctx.used.hash(h);
         ctx.limit.hash(h);
+        std::mem::discriminant(&ctx.source).hash(h);
         cfg.model.as_str().hash(h);
+        cfg.source.as_str().hash(h);
         model_desc.map(|m| m.supports_web_search).hash(h);
         model_desc
             .and_then(|m| m.web_search)
@@ -1414,28 +1516,34 @@ impl App {
     }
 
     fn compute_session_target_stats(&self, target: &UsageSessionTarget) -> Option<SessionStats> {
-        let (result, info, context, is_main) = match target {
+        let (result, info, context, live, is_main) = match target {
             UsageSessionTarget::Main => {
                 let session = self.resident.current()?;
                 (
                     self.session_usage_result(&session.address())?,
                     Some(&session.info),
                     session.context.as_ref(),
+                    session.live.as_ref(),
                     true,
                 )
             }
             UsageSessionTarget::Subagent { target, .. } => {
                 let result = self.session_usage_result(target)?;
-                let (info, context) = if let Some(session) = self.resident.find(target) {
-                    (Some(&session.info), session.context.as_ref())
+                let (info, context, live) = if let Some(session) = self.resident.find(target) {
+                    (
+                        Some(&session.info),
+                        session.context.as_ref(),
+                        session.live.as_ref(),
+                    )
                 } else {
                     let metadata = self.usage_cache.subagent_meta.get(target);
                     (
                         metadata.and_then(|m| m.info.as_ref()),
                         metadata.and_then(|m| m.context.as_ref()),
+                        None,
                     )
                 };
-                (result, info, context, false)
+                (result, info, context, live, false)
             }
             UsageSessionTarget::Combined { .. } => {
                 let session = self.resident.current()?;
@@ -1447,6 +1555,7 @@ impl App {
                     query.snapshot.as_deref()?,
                     Some(&session.info),
                     session.context.as_ref(),
+                    session.live.as_ref(),
                     true,
                 )
             }
@@ -1458,6 +1567,7 @@ impl App {
                 .map(|model| model.context_window)
         });
         let mut stats = session_stats_from_host(result, context, declared_window);
+        stats.context = stats.context.with_live(live, declared_window);
         stats.features = info.map(|info| self.session_features_for(info, is_main));
         Some(stats)
     }
@@ -1473,6 +1583,7 @@ impl App {
         let model_api = provider_desc.map(|p| match p.api {
             ProviderApi::Responses => "responses",
             ProviderApi::ChatCompletions => "chat",
+            ProviderApi::Agy => "agy",
         });
         let (web_search, web_search_active) = if model_desc.is_some_and(|m| !m.supports_web_search)
         {
@@ -1539,7 +1650,9 @@ impl App {
             }
         });
         let storage = crate::ui::sheets::storage_label(info.mode).to_owned();
-        let compaction = if cfg.execution.compaction.enabled {
+        let compaction = if !cfg.source.is_native() {
+            format!("external ({})", cfg.source.as_str())
+        } else if cfg.execution.compaction.enabled {
             format!(
                 "on (trigger {}% · target {}%)",
                 cfg.execution.compaction.trigger_percent, cfg.execution.compaction.target_percent

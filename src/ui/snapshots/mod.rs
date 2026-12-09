@@ -566,6 +566,9 @@ fn the_footer_shows_latest_decode_speed_and_folds_before_output() {
         finish_reason: minicore_host_runtime::model::ModelFinishReason::Stop,
         usage: minicore_host_runtime::model::Usage::new(50_500, 1_800, 0)
             .with_cache_read_tokens(Some(33_800)),
+        usage_scope: minicore_host_core::UsageScope::SingleRequest,
+        prompt_tokens: Some(84_300),
+        generated_tokens: Some(1_800),
         timing: Some(minicore_host_runtime::model::ModelTiming {
             first_token_ms: Some(500),
             duration_ms: Some(26_815),
@@ -596,6 +599,29 @@ fn the_footer_shows_latest_decode_speed_and_folds_before_output() {
         "speed folds before output: {no_speed_footer}"
     );
 
+    // A retained suffix response is no longer current when its prompt predates compaction.
+    let session = app.resident.current_mut().unwrap();
+    let mut projected = session.context.clone().unwrap();
+    projected.data.occupancy = Some(minicore_host_core::ContextOccupancy {
+        used_tokens: None,
+        window_tokens: Some(200_000),
+        source: minicore_host_core::ContextOccupancySource::Unknown,
+    });
+    projected
+        .data
+        .history
+        .as_mut()
+        .unwrap()
+        .latest_response
+        .as_mut()
+        .unwrap()
+        .valid_for_current_context = false;
+    let previous = session.context.replace(projected);
+    let projected = render(&mut app, 118, 12);
+    let footer = projected.lines().last().unwrap();
+    assert!(!footer.contains("t/s"), "stale decode speed: {footer}");
+    app.resident.current_mut().unwrap().context = previous;
+
     // Newer response without timing honestly clears speed rather than repeating the old one.
     let no_timing = minicore_host_core::ModelResponseData {
         timing: None,
@@ -623,11 +649,52 @@ pub(super) fn context(
     serde_json::from_value(json!({
         "host_id":session.state.host_id,"host_incarnation":session.state.host_incarnation,"agent_id":session.info.agent_id,"session_id":session.info.id,
         "data":{"controller_revision":0,"residency":"loaded","load_id":native_id(1),"history_loaded":true,"config_revision":0,
-        "model":"gpt-6-luna","compaction_settings":session.info.config.execution.compaction,"active_turn":null,
+        "model":"gpt-6-luna","source":"native","compaction_settings":session.info.config.execution.compaction,"active_turn":null,
         "queued_inputs":{"next_step":0,"next_turn":0},"history":{"position":8,"raw_items":6,"effective_items":6,"projection":null,
-        "latest_response":{"raw_item_index":5,"model":"gpt-6-luna","covered_by_compaction":false,"usage":usage,"prompt_tokens":prompt_tokens,"generated_tokens":generated_tokens}},"compaction":null,
+        "latest_response":{"raw_item_index":5,"model":"gpt-6-luna","covered_by_compaction":false,"scope":"single_request","valid_for_current_context":true,"usage":usage,"prompt_tokens":prompt_tokens,"generated_tokens":generated_tokens}},"compaction":null,
         "history_save":{"pending":false,"running":false,"fault":null},"block_reason":null}
     })).unwrap()
+}
+
+#[test]
+fn context_view_distinguishes_reported_occupancy_from_turn_usage() {
+    use minicore_host_core::{ContextOccupancy, ContextOccupancySource, UsageScope};
+
+    let mut app = app();
+    let session = app.resident.current_mut().unwrap();
+    let mut snapshot = context(session, json!({}), Some(1_830_372), Some(800));
+    snapshot.data.source = minicore_host_protocol::AgentSource::Agy;
+    snapshot.data.occupancy = Some(ContextOccupancy {
+        used_tokens: Some(278_900),
+        window_tokens: Some(512_000),
+        source: ContextOccupancySource::ExternalReported,
+    });
+    let response = snapshot
+        .data
+        .history
+        .as_mut()
+        .unwrap()
+        .latest_response
+        .as_mut()
+        .unwrap();
+    response.scope = UsageScope::TurnAggregate;
+    response.valid_for_current_context = false;
+    session.context = Some(snapshot);
+    app.overlay = Overlay::Context { scroll: 0 };
+
+    let screen = render(&mut app, 110, 18);
+    assert!(
+        screen.contains("278.9k / 512k (54.5%) · reported"),
+        "{screen}"
+    );
+    assert!(screen.contains("external (agy)"), "{screen}");
+    assert!(screen.contains("gpt-6-luna (turn aggregate)"), "{screen}");
+    assert!(
+        screen.contains("Usage totals cover the entire turn."),
+        "{screen}"
+    );
+    let footer = screen.lines().last().unwrap();
+    assert!(footer.ends_with("278.9k/512k (54.5%)"), "{footer}");
 }
 
 #[test]
@@ -694,6 +761,8 @@ fn context_usage_requires_matching_model_and_proven_prompt_count() {
         },
         reasoning: minicore_host_protocol::ReasoningPreference::Auto,
         compaction_settings: session.info.config.execution.compaction.clone(),
+        context_used_tokens: None,
+        context_window_tokens: None,
     });
     let bound = CurrentRequestUsage::from_context(Some(&snapshot), Some(200_000));
     assert_eq!(
@@ -909,9 +978,16 @@ fn hint_row(rendered: &str) -> Option<&str> {
     rendered
         .lines()
         .find(|line| {
-            ["steer ·", "queued ·", "paused ·", "esc interrupt", "/inbox"]
-                .iter()
-                .any(|hint| line.contains(hint))
+            [
+                "steer ·",
+                "queued ·",
+                "paused ·",
+                "esc×2 interrupt",
+                "esc cancel",
+                "/inbox",
+            ]
+            .iter()
+            .any(|hint| line.contains(hint))
         })
         .map(str::trim)
 }
@@ -1123,7 +1199,17 @@ fn the_dock_hint_follows_what_the_keys_can_do() {
         running.starts_with("⠋ Working 0m · running bash"),
         "{running}"
     );
-    assert!(running.ends_with("  esc interrupt"), "{running}");
+    assert!(running.ends_with("  esc×2 interrupt"), "{running}");
+
+    // First Esc in the main conversation arms cancellation with a clear warning
+    // instead of cancelling immediately.
+    app.escape();
+    let armed = hints(&mut app).unwrap();
+    assert!(
+        armed.contains("Press Esc again to cancel") && armed.ends_with("  esc cancel"),
+        "{armed}"
+    );
+    app.cancel_armed = None;
 
     app.composer.set_text("draft");
     let drafting = hints(&mut app).unwrap();
@@ -1161,7 +1247,7 @@ fn the_dock_hint_follows_what_the_keys_can_do() {
     app.composer.clear();
     let waiting = hints(&mut app).unwrap();
     assert!(
-        waiting.ends_with("  esc interrupt  1⇥ · /inbox"),
+        waiting.ends_with("  esc×2 interrupt  1⇥ · /inbox"),
         "{waiting}"
     );
 
@@ -1737,6 +1823,8 @@ fn worked_group_row_omits_failed_count() {
         failed: 2,
         changes: None,
         latest: None,
+        run_usage: None,
+        waiting_on_tasks: false,
     };
     let line = crate::ui::blocks::group_row(&summary, false, Styles::of(Palette::dark()), 80);
     let text = line.to_string();
@@ -1762,6 +1850,48 @@ fn editor_working_line_omits_tool_rounds_and_keeps_flash_visible() {
     assert!(screen.contains("Working"), "{screen}");
     assert!(!screen.contains("tool round"), "{screen}");
     assert!(screen.contains("✓ Copied!"), "{screen}");
+}
+
+#[test]
+fn waiting_on_tasks_separates_main_and_tasks_status() {
+    let mut fixture = app();
+    let app = &mut fixture.app;
+    let session = app.resident.current_mut().unwrap();
+    let turn = turn_id(9);
+    let mut live_turn = live(9);
+    live_turn.running_tool = Some("agent".into());
+    set_running(session, live_turn);
+
+    let key = ToolCallRef {
+        turn_id: turn.clone(),
+        tool_call_id: "call_wait_1".to_owned().into(),
+    };
+    let (call, _) = session.transcript.ensure_tool(&key, "agent");
+    call.set_arguments(&serde_json::json!({
+        "action": "wait",
+        "members": ["rev-context-audit"]
+    }));
+    call.set_state(ToolState::Running);
+    session.transcript.regroup(&turn);
+
+    assert_eq!(session.status_label(), Some("Waiting on tasks"));
+    let screen = render(app, 100, 18);
+    assert!(
+        screen.contains("◌ Waiting on tasks (rev-context-audit"),
+        "expected passive Waiting on tasks dock row:\n{screen}"
+    );
+    assert!(
+        screen.contains("Message… (wakes main)"),
+        "expected LiveWaiting composer placeholder:\n{screen}"
+    );
+    assert!(
+        screen.contains("esc×2 cancel wait"),
+        "expected cancel wait hint on right:\n{screen}"
+    );
+    assert!(
+        !screen.contains("running agent"),
+        "passive wait must not show spinning running agent:\n{screen}"
+    );
 }
 
 #[test]

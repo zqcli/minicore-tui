@@ -1,6 +1,63 @@
 //! Compact numeric formatting, stacked bar widths, and plain-text `/usage` export.
 
+use minicore_host_core::{ContextOccupancySource, UsageScope};
+use minicore_host_runtime::model::Usage;
+
 use super::{OverallStats, RateSummary, SessionStats, UsageMetric, UsageRange};
+
+pub fn usage_scope_label(scope: UsageScope) -> &'static str {
+    match scope {
+        UsageScope::SingleRequest => "single request",
+        UsageScope::TurnAggregate => "turn aggregate",
+        UsageScope::Unknown => "unknown",
+    }
+}
+
+/// Exact reported counts for diagnostic details. Unknown counts are omitted.
+pub fn format_usage_breakdown(
+    usage: &Usage,
+    prompt_tokens: Option<u64>,
+    generated_tokens: Option<u64>,
+) -> String {
+    let mut fields = Vec::new();
+    for (label, count, parts) in [
+        (
+            "prompt",
+            prompt_tokens,
+            &[
+                ("uncached", usage.input_tokens()),
+                ("cache read", usage.cache_read_tokens()),
+                ("cache write", usage.cache_write_tokens()),
+            ][..],
+        ),
+        (
+            "generated",
+            generated_tokens,
+            &[
+                ("output", usage.output_tokens()),
+                ("reasoning", usage.reasoning_tokens()),
+            ][..],
+        ),
+    ] {
+        let parts: Vec<_> = parts
+            .iter()
+            .filter_map(|(label, count)| count.map(|count| format!("{label} {count}")))
+            .collect();
+        if let Some(count) = count {
+            fields.push(if parts.is_empty() {
+                format!("{label} {count}")
+            } else {
+                format!("{label} {count} ({})", parts.join(" · "))
+            });
+        } else {
+            fields.extend(parts);
+        }
+    }
+    if let Some(total) = usage.provider_total_tokens() {
+        fields.push(format!("total {total}"));
+    }
+    fields.join(" · ")
+}
 
 /// Allocates `width` columns across 4 segments (`dsh` style): every non-zero segment gets
 /// at least 1 cell (when `width >= non_zero`), and the sum equals `width` exactly.
@@ -186,6 +243,31 @@ pub fn format_overall_peak_tpm(peak: Option<u64>) -> String {
 
 /// Plain-text summary copied to the clipboard when pressing `c`.
 pub fn format_session_summary_text(stats: &SessionStats) -> String {
+    format_session_summary_text_scoped(stats, false)
+}
+
+/// Plain-text summary for the `/usage` `Session` tab; when `combined` is true
+/// (`All (+N)`), the context window line stays explicitly labeled as the main
+/// session's context window (matching the on-screen `MAIN CONTEXT WINDOW` header).
+pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) -> String {
+    let context_title = match (combined, stats.context.source) {
+        (true, ContextOccupancySource::ExternalReported) => "Main Context Window (Reported)",
+        (false, ContextOccupancySource::ExternalReported) => "Context Window (Reported)",
+        (true, ContextOccupancySource::LastRequest) => "Main Context Window (Last Req)",
+        (false, ContextOccupancySource::LastRequest) => "Context Window (Last Req)",
+        (true, ContextOccupancySource::Unknown) => "Main Context Window",
+        (false, ContextOccupancySource::Unknown) => "Context Window",
+    };
+    let context_value = stats
+        .context
+        .format_ratio(true)
+        .or_else(|| {
+            stats
+                .context
+                .used
+                .map(|used| format_compact_tokens(Some(used)))
+        })
+        .unwrap_or_else(|| "—".to_owned());
     let mut lines = vec![
         "Usage (Session)".to_owned(),
         format!(
@@ -204,12 +286,7 @@ pub fn format_session_summary_text(stats: &SessionStats) -> String {
             format_speed(stats.rates.speed_tok_s),
             format_pct(stats.tokens.cache_hit_pct),
         ),
-        format!(
-            "Context Window (Last Req): {} / {} ({})",
-            format_compact_tokens(stats.context.used),
-            format_compact_tokens(stats.context.limit),
-            format_pct(stats.context.pct),
-        ),
+        format!("{context_title}: {context_value}"),
         format!(
             "Messages: {} total (User {}, Assistant {}, Tool {}, Err {})",
             stats.messages.total(),

@@ -249,10 +249,43 @@ impl App {
                     })
                 }
             }
+            if let Some(used) = data.context_used_tokens {
+                let window = data.context_window_tokens.filter(|&w| w > 0);
+                if let Some(context) = session.context.as_mut()
+                    && let Some(active) = context.data.active_turn.as_mut().filter(|turn| {
+                        turn.turn_id == source.turn_id
+                            && Some(&turn.load_id) == source.load_id.as_ref()
+                    })
+                {
+                    active.context_used_tokens = Some(used);
+                    active.context_window_tokens = window.or(active.context_window_tokens);
+                    let existing_window = context
+                        .data
+                        .occupancy
+                        .as_ref()
+                        .and_then(|occupancy| occupancy.window_tokens)
+                        .or(active.context_window_tokens);
+                    context.data.occupancy = Some(ContextOccupancy {
+                        used_tokens: Some(used),
+                        window_tokens: window.or(existing_window),
+                        source: ContextOccupancySource::ExternalReported,
+                    });
+                }
+            }
         }
         if data.state != TurnState::Finished {
             return;
         }
+        if self
+            .cancel_armed
+            .as_ref()
+            .is_some_and(|(armed_epoch, armed_turn, _)| {
+                *armed_epoch == epoch && armed_turn.as_ref() == Some(&source.turn_id)
+            })
+        {
+            self.cancel_armed = None;
+        }
+        let session = self.session_mut(epoch);
         let fresh = session.completed.insert(source.turn_id.clone());
         if let Some(outcome) = data.outcome {
             if fresh && outcome == TurnOutcome::Failed {

@@ -111,24 +111,40 @@ fn latest_response_speed_matches_host_formula_and_guards() {
         position: 4,
         model: Some("gpt-6-luna".into()),
         usage: Usage::new(1_000, 100, 36),
+        generated_tokens: Some(136),
+        scope: UsageScope::SingleRequest,
         timing,
     };
-    let speed = latest_response_speed_tok_s(&metrics, Some("gpt-6-luna"), None).unwrap();
+    let speed = latest_response_speed_tok_s(&metrics, Some("gpt-6-luna")).unwrap();
     assert!((speed - 68.0).abs() < 1e-6, "{speed}");
+
+    for scope in [UsageScope::TurnAggregate, UsageScope::Unknown] {
+        assert_eq!(
+            latest_response_speed_tok_s(
+                &LatestResponseMetrics {
+                    scope,
+                    ..metrics.clone()
+                },
+                Some("gpt-6-luna"),
+            ),
+            None,
+        );
+    }
 
     // Mismatched active model hides stale speed.
     assert_eq!(
-        latest_response_speed_tok_s(&metrics, Some("claude-sonnet"), None),
+        latest_response_speed_tok_s(&metrics, Some("claude-sonnet")),
         None
     );
 
     // Fewer than 10 generated tokens stays hidden (matching Host usage.rs).
     let short = LatestResponseMetrics {
         usage: Usage::new(500, 9, 0),
+        generated_tokens: Some(9),
         ..metrics.clone()
     };
     assert_eq!(
-        latest_response_speed_tok_s(&short, Some("gpt-6-luna"), None),
+        latest_response_speed_tok_s(&short, Some("gpt-6-luna")),
         None
     );
 
@@ -141,7 +157,7 @@ fn latest_response_speed_matches_host_formula_and_guards() {
         ..metrics.clone()
     };
     assert_eq!(
-        latest_response_speed_tok_s(&zero_gen, Some("gpt-6-luna"), None),
+        latest_response_speed_tok_s(&zero_gen, Some("gpt-6-luna")),
         None
     );
     let no_timing = LatestResponseMetrics {
@@ -149,15 +165,216 @@ fn latest_response_speed_matches_host_formula_and_guards() {
         ..metrics.clone()
     };
     assert_eq!(
-        latest_response_speed_tok_s(&no_timing, Some("gpt-6-luna"), None),
+        latest_response_speed_tok_s(&no_timing, Some("gpt-6-luna")),
         None
     );
 
-    // Over WSS where provider_output_tokens is stripped, fallback_generated supplies the exact count.
+    // Over WSS where provider_output_tokens is stripped, the response's own
+    // authoritative `generated_tokens` supplies the exact count without cross-response fallback.
     let wss = LatestResponseMetrics {
         usage: Usage::from_optional(None, None, None),
+        generated_tokens: Some(200),
         ..metrics
     };
-    let wss_speed = latest_response_speed_tok_s(&wss, Some("gpt-6-luna"), Some(200)).unwrap();
+    let wss_speed = latest_response_speed_tok_s(&wss, Some("gpt-6-luna")).unwrap();
     assert!((wss_speed - 100.0).abs() < 1e-6, "{wss_speed}");
+}
+
+fn context_snapshot(scope: UsageScope, valid: bool) -> SessionContextSnapshot {
+    use minicore_host_core::{
+        ContextHistory, ContextHistorySave, ContextQueuedInputs, ContextResponseUsage,
+        SessionContextData,
+    };
+    use minicore_host_protocol::{AgentSource, Residency, SessionIdentity};
+    use minicore_host_runtime::model::Usage;
+
+    let id = "00000000000000000001";
+    SessionContextSnapshot {
+        source: SessionIdentity {
+            host_id: id.parse().unwrap(),
+            host_incarnation: id.parse().unwrap(),
+            agent_id: id.parse().unwrap(),
+            session_id: id.parse().unwrap(),
+        },
+        data: SessionContextData {
+            controller_revision: 1,
+            residency: Residency::Loaded,
+            load_id: Some(id.parse().unwrap()),
+            history_loaded: true,
+            config_revision: 0,
+            model: "fixture/model".parse().unwrap(),
+            source: if scope == UsageScope::TurnAggregate {
+                AgentSource::Agy
+            } else {
+                AgentSource::Native
+            },
+            reasoning: Default::default(),
+            compaction_settings: Default::default(),
+            occupancy: None,
+            active_turn: None,
+            queued_inputs: ContextQueuedInputs {
+                next_step: 0,
+                next_turn: 0,
+                agent_next_step: 0,
+                agent_next_turn: 0,
+            },
+            history: Some(ContextHistory {
+                position: 20,
+                raw_items: 16,
+                effective_items: 8,
+                projection: None,
+                latest_response: Some(ContextResponseUsage {
+                    raw_item_index: 14,
+                    model: "fixture/model".parse().unwrap(),
+                    covered_by_compaction: false,
+                    predates_compaction: false,
+                    scope,
+                    valid_for_current_context: valid,
+                    usage: Usage::new(100, 80, 0).with_cache_read_tokens(Some(200)),
+                    prompt_tokens: Some(300),
+                    generated_tokens: Some(80),
+                }),
+            }),
+            compaction: None,
+            history_save: ContextHistorySave {
+                pending: false,
+                running: false,
+                fault: None,
+            },
+            block_reason: None,
+        },
+    }
+}
+
+#[test]
+fn turn_aggregate_never_supplies_context_or_current_request_counters() {
+    use minicore_host_core::ContextOccupancy;
+
+    let mut snapshot = context_snapshot(UsageScope::TurnAggregate, false);
+    let current = CurrentRequestUsage::from_context(Some(&snapshot), Some(100_000));
+    assert_eq!(current.context.source, ContextOccupancySource::Unknown);
+    assert_eq!(
+        (current.context.used, current.output, current.cache_read),
+        (None, None, None)
+    );
+
+    snapshot.data.occupancy = Some(ContextOccupancy {
+        used_tokens: Some(0),
+        window_tokens: Some(32_000),
+        source: ContextOccupancySource::ExternalReported,
+    });
+    let current = CurrentRequestUsage::from_context(Some(&snapshot), Some(100_000));
+    assert_eq!(
+        current.context.source,
+        ContextOccupancySource::ExternalReported
+    );
+    assert_eq!(current.context.used, Some(0));
+    assert_eq!(current.context.limit, Some(32_000));
+    assert_eq!(current.context.pct, Some(0.0));
+    assert_eq!((current.output, current.cache_read), (None, None));
+}
+
+#[test]
+fn retained_pre_compaction_response_is_not_current_usage() {
+    use minicore_host_core::ContextOccupancy;
+
+    let mut snapshot = context_snapshot(UsageScope::SingleRequest, true);
+    let current = CurrentRequestUsage::from_context(Some(&snapshot), Some(100_000));
+    assert_eq!(current.context.source, ContextOccupancySource::LastRequest);
+    assert_eq!(current.context.used, Some(300));
+    assert_eq!((current.output, current.cache_read), (Some(80), Some(200)));
+
+    // The record can be retained by compaction while its request is invalidated.
+    let history = snapshot.data.history.as_mut().unwrap();
+    history.projection = Some(minicore_host_core::ContextProjection {
+        source_position: 15,
+        covered_items: 10,
+        summary: minicore_host_runtime::history::SummaryHistory {
+            content: minicore_host_runtime::Text::new("summary"),
+        },
+    });
+    let latest = history.latest_response.as_mut().unwrap();
+    latest.predates_compaction = true;
+    latest.valid_for_current_context = false;
+    let context = ContextUsage::from_context(Some(&snapshot), Some(100_000));
+    assert_eq!(context.used, None);
+    snapshot.data.occupancy = Some(ContextOccupancy {
+        used_tokens: None,
+        window_tokens: None,
+        source: ContextOccupancySource::Unknown,
+    });
+    let current = CurrentRequestUsage::from_context(Some(&snapshot), Some(100_000));
+    assert!(current.covered_by_compaction);
+    assert!(current.has_displayable_data());
+    assert_eq!(
+        current.context.format_ratio(false).as_deref(),
+        Some("—/100k")
+    );
+    assert_eq!((current.output, current.cache_read), (None, None));
+
+    // Switching models AFTER a post-compaction response must NOT falsely mark
+    // the response as covered by compaction even though `projection` exists.
+    snapshot
+        .data
+        .history
+        .as_mut()
+        .unwrap()
+        .latest_response
+        .as_mut()
+        .unwrap()
+        .predates_compaction = false;
+    let switched = CurrentRequestUsage::from_context(Some(&snapshot), Some(100_000));
+    assert!(!switched.covered_by_compaction);
+    assert!(!switched.has_displayable_data());
+}
+
+#[test]
+fn session_summary_text_labels_context_source_and_handles_missing_window() {
+    let mut stats = SessionStats {
+        context: ContextUsage {
+            used: Some(0),
+            limit: None,
+            pct: None,
+            source: ContextOccupancySource::ExternalReported,
+        },
+        ..SessionStats::default()
+    };
+    let copy = format_session_summary_text(&stats);
+    assert!(
+        copy.contains("Context Window (Reported): 0\n"),
+        "expected reported used-only context line: {copy}"
+    );
+    let combined_copy = format_session_summary_text_scoped(&stats, true);
+    assert!(
+        combined_copy.contains("Main Context Window (Reported): 0\n"),
+        "expected combined summary to label main context window: {combined_copy}"
+    );
+
+    stats.context = ContextUsage {
+        used: None,
+        limit: Some(1_048_576),
+        pct: None,
+        source: ContextOccupancySource::Unknown,
+    };
+    let copy = format_session_summary_text(&stats);
+    assert!(
+        copy.contains("Context Window: — / 1.05M\n"),
+        "expected unknown context heading with declared window: {copy}"
+    );
+}
+
+#[test]
+fn diagnostic_usage_breakdown_labels_exact_and_reported_counts() {
+    use minicore_host_runtime::model::Usage;
+
+    let usage = Usage::new(221_723, 4_029, 4_371)
+        .with_cache_read_tokens(Some(1_600_000))
+        .with_provider_total_tokens(Some(1_830_123));
+    assert_eq!(
+        format_usage_breakdown(&usage, Some(1_821_723), Some(8_400)),
+        "prompt 1821723 (uncached 221723 · cache read 1600000) · generated 8400 (output 4029 · reasoning 4371) · total 1830123"
+    );
+    let partial = Usage::from_optional(None, None, Some(0));
+    assert_eq!(format_usage_breakdown(&partial, None, None), "reasoning 0");
+    assert_eq!(format_usage_breakdown(&Usage::default(), None, None), "");
 }

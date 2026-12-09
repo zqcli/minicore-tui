@@ -416,7 +416,10 @@ impl App {
                 filter,
                 ..
             } => self.picker_sessions_scoped(rows, *scope, filter).len(),
-            Overlay::Models { filter, .. } => matching_models(&self.models, filter).len(),
+            Overlay::Models { filter, .. } => {
+                let models = self.selectable_models();
+                matching_models(&models, filter).len()
+            }
             Overlay::Network { filter, .. } => {
                 let choices = self.network_choices();
                 matching_networks(&choices, filter).len()
@@ -1274,9 +1277,12 @@ impl App {
                 self.find_step(true);
                 None
             }
-            Overlay::Models { filter, selected } => matching_models(&self.models, &filter)
-                .get(selected)
-                .map(|model| Action::SwitchModel(model.model.to_string())),
+            Overlay::Models { filter, selected } => {
+                let models = self.selectable_models();
+                matching_models(&models, &filter)
+                    .get(selected)
+                    .map(|model| Action::SwitchModel(model.model.to_string()))
+            }
             Overlay::Network { filter, selected } => {
                 let choices = self.network_choices();
                 matching_networks(&choices, &filter)

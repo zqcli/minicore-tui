@@ -64,6 +64,7 @@ fn agent(
         id: id.clone(),
         host_id: HostId::new().unwrap(),
         name: "Fixture".into(),
+        source: minicore_host_protocol::AgentSource::Native,
         role: "assistant".into(),
         mode: StorageMode::Persistent,
         lifecycle: AgentLifecycle::Active,

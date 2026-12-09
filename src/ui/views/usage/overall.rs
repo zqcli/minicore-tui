@@ -25,6 +25,9 @@ pub fn build_overall_lines(
         range,
         pane,
         selected_session,
+        quota,
+        quota_loading,
+        quota_error,
     } = *view;
     let mut lines = Vec::with_capacity(28);
 
@@ -112,7 +115,153 @@ pub fn build_overall_lines(
         styles,
     );
 
+    append_quota_section(
+        &mut lines,
+        quota,
+        quota_loading,
+        quota_error,
+        width,
+        compact_v,
+        styles,
+    );
+
     lines
+}
+
+/// Appends the independent `EXTERNAL HARNESS QUOTA` section (with a leading
+/// divider) whenever quota data is loading, ready with profiles, or errored.
+pub fn append_quota_section(
+    lines: &mut Vec<Line<'static>>,
+    quota: Option<&minicore_host_core::UsageQuotaResult>,
+    quota_loading: bool,
+    quota_error: Option<&str>,
+    width: usize,
+    compact_v: bool,
+    styles: Styles,
+) {
+    if !(quota_loading
+        || quota_error.is_some()
+        || quota.is_some_and(|result| !result.profiles.is_empty()))
+    {
+        return;
+    }
+    if !lines.is_empty() {
+        if !compact_v {
+            lines.push(Line::default());
+        }
+        lines.push(Line::from(Span::styled(
+            "─".repeat(width),
+            styles.card_rail(),
+        )));
+        if !compact_v {
+            lines.push(Line::default());
+        }
+    }
+    push_quota_section(lines, quota, quota_loading, quota_error, width, styles);
+}
+
+fn push_quota_section(
+    lines: &mut Vec<Line<'static>>,
+    quota: Option<&minicore_host_core::UsageQuotaResult>,
+    quota_loading: bool,
+    quota_error: Option<&str>,
+    width: usize,
+    styles: Styles,
+) {
+    use minicore_host_core::QuotaStatus;
+
+    lines.push(two_sided_header(
+        "EXTERNAL HARNESS QUOTA",
+        "[r] refresh",
+        width,
+        styles.dim(),
+        styles.dim(),
+    ));
+    if quota_loading {
+        lines.push(Line::styled(
+            "  Loading external harness quota…",
+            styles.dim(),
+        ));
+        return;
+    }
+    if let Some(error) = quota_error {
+        for row in crate::wrap::wrap(&format!("  Quota query failed: {error}"), width) {
+            lines.push(Line::styled(row, styles.failure()));
+        }
+        return;
+    }
+    let Some(result) = quota else {
+        return;
+    };
+    for profile in &result.profiles {
+        let agents = if profile.agents.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", profile.agents.join(", "))
+        };
+        let header_left = format!(
+            "{} · {}{}",
+            profile.source.as_str(),
+            profile.profile,
+            agents
+        );
+        let status_label = match profile.status {
+            QuotaStatus::Ok => "ok",
+            QuotaStatus::Unavailable => "unavailable",
+            QuotaStatus::Error => "error",
+        };
+        let status_style = match profile.status {
+            QuotaStatus::Ok => styles.dim(),
+            QuotaStatus::Unavailable => styles.dim(),
+            QuotaStatus::Error => styles.failure(),
+        };
+        lines.push(two_sided_header(
+            &header_left,
+            status_label,
+            width,
+            styles.text(),
+            status_style,
+        ));
+        if let Some(message) = profile.message.as_deref().filter(|m| !m.trim().is_empty()) {
+            for row in crate::wrap::wrap(&format!("  {message}"), width) {
+                lines.push(Line::styled(row, status_style));
+            }
+        }
+        for group in &profile.groups {
+            lines.push(Line::styled(format!("  {}", group.name), styles.dim()));
+            for bucket in &group.buckets {
+                let pct = bucket.remaining_pct.clamp(0.0, 100.0);
+                let bar_w = 12usize;
+                let filled = ((pct / 100.0) * bar_w as f64).round() as usize;
+                let filled = filled.min(bar_w);
+                let bar = format!(
+                    "{}{}",
+                    "█".repeat(filled),
+                    "░".repeat(bar_w.saturating_sub(filled))
+                );
+                let reset = bucket
+                    .resets_at
+                    .as_deref()
+                    .map(|ts| format!(" · resets {ts}"))
+                    .unwrap_or_default();
+                let label = if bucket.name.is_empty() {
+                    bucket.id.as_str()
+                } else {
+                    bucket.name.as_str()
+                };
+                let bar_style = if pct <= 15.0 {
+                    styles.failure()
+                } else {
+                    styles.text()
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("    {:<16} ", label), styles.dim()),
+                    Span::styled(bar, bar_style),
+                    Span::styled(format!(" {:>3.0}%{reset}", pct), styles.text()),
+                ]));
+            }
+        }
+    }
 }
 
 fn push_heatmap_section(

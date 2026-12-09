@@ -9,9 +9,11 @@ pub mod web_search;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use minicore_host_protocol::{MessageId, Timestamp, ToolCallRef, TurnId};
 use minicore_host_runtime::model::{WebSearchAction, WebSearchPhase};
+use serde_json::Value;
 
 pub use agent_card::ParentActions;
 pub use block::{Block, ChangeSummary, RequestKey, UserKind};
@@ -85,6 +87,8 @@ struct BlockMeta {
     grouping: Grouping,
     /// Drawn inside an Agent card: a later send into its child or its result.
     absorbed: bool,
+    /// Reported usage associated with this assistant block.
+    usage: Option<RunUsage>,
 }
 
 impl Default for BlockMeta {
@@ -95,6 +99,7 @@ impl Default for BlockMeta {
             user: None,
             grouping: Grouping::None,
             absorbed: false,
+            usage: None,
         }
     }
 }
@@ -165,6 +170,66 @@ pub struct GroupSummary {
     pub failed: usize,
     pub changes: Option<ChangeSummary>,
     pub latest: Option<(StepKind, String)>,
+    pub run_usage: Option<RunUsage>,
+    /// True when the active Turn is passively blocked only on `agent(wait)`.
+    pub waiting_on_tasks: bool,
+}
+
+/// Passive wait state when the active Turn is blocked only on `agent(wait)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingOnTasks {
+    pub members: Vec<String>,
+    pub started_at: Option<Instant>,
+}
+
+/// Usage reported by the responses in a run. Each count sums its known values
+/// while tracking whether any counted step omitted that field.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RunUsage {
+    pub prompt: Option<u64>,
+    pub generated: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub provider_total: Option<u64>,
+    pub prompt_incomplete: bool,
+    pub generated_incomplete: bool,
+    pub cache_read_incomplete: bool,
+}
+
+impl RunUsage {
+    pub fn cache_hit_pct(self) -> Option<f64> {
+        if self.prompt_incomplete || self.cache_read_incomplete {
+            return None;
+        }
+        let prompt = self.prompt?;
+        let read = self.cache_read?;
+        (prompt > 0 && read <= prompt).then(|| (read as f64 / prompt as f64) * 100.0)
+    }
+
+    fn add(self, other: Self) -> Self {
+        fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+            match (a, b) {
+                (Some(a), Some(b)) => Some(a.saturating_add(b)),
+                _ => a.or(b),
+            }
+        }
+        Self {
+            prompt: sum(self.prompt, other.prompt),
+            generated: sum(self.generated, other.generated),
+            cache_read: sum(self.cache_read, other.cache_read),
+            provider_total: sum(self.provider_total, other.provider_total),
+            prompt_incomplete: self.prompt_incomplete
+                || other.prompt_incomplete
+                || (self.prompt.is_some() != other.prompt.is_some()),
+            generated_incomplete: self.generated_incomplete
+                || other.generated_incomplete
+                || (self.generated.is_some() != other.generated.is_some()),
+            cache_read_incomplete: self.cache_read_incomplete
+                || other.cache_read_incomplete
+                || (self.cache_read.is_some() != other.cache_read.is_some())
+                || (self.prompt.is_some() && self.cache_read.is_none())
+                || (other.prompt.is_some() && other.cache_read.is_none()),
+        }
+    }
 }
 
 /// What the newest step of a group is, for its glyph.
@@ -842,6 +907,11 @@ impl Transcript {
                         .count(),
                     changes: end.filter(|_| final_run).and_then(|(_, changes)| changes),
                     latest: steps.last().and_then(|&index| latest(&self.blocks[index])),
+                    run_usage: blocks
+                        .iter()
+                        .filter_map(|&index| self.metadata[index].usage)
+                        .reduce(RunUsage::add),
+                    waiting_on_tasks: live && self.waiting_on_tasks(turn).is_some(),
                 })
             });
             let mut members = steps.iter().copied().peekable();
@@ -992,6 +1062,66 @@ impl Transcript {
             meta.history
                 .iter()
                 .any(|known| known.position == source.position && known.part == source.part)
+        })
+    }
+
+    /// Returns `Some` when `turn` has at least one running `agent(wait)` call
+    /// and no other active model stream, search, or non-wait tool call.
+    pub fn waiting_on_tasks(&self, turn: &TurnId) -> Option<WaitingOnTasks> {
+        let mut saw_wait = false;
+        let mut members = Vec::new();
+        let mut started_at: Option<Instant> = None;
+        for (index, block) in self.blocks.iter().enumerate() {
+            if self.turn_of(index) != Some(turn) {
+                continue;
+            }
+            match block {
+                Block::Assistant {
+                    streaming: true, ..
+                } => return None,
+                Block::WebSearch(step)
+                    if matches!(
+                        step.phase,
+                        WebSearchPhase::InProgress | WebSearchPhase::Searching
+                    ) =>
+                {
+                    return None;
+                }
+                Block::Tool(call)
+                    if matches!(call.state, ToolState::Pending | ToolState::Running) =>
+                {
+                    if call.agent_action() != Some("wait") {
+                        return None;
+                    }
+                    saw_wait = true;
+                    if let Some(started) = call.started_at {
+                        started_at = Some(match started_at {
+                            Some(prev) => prev.min(started),
+                            None => started,
+                        });
+                    }
+                    if let Some(list) = call
+                        .arguments
+                        .as_ref()
+                        .and_then(|args| args.get("members"))
+                        .and_then(Value::as_array)
+                    {
+                        for item in list {
+                            if let Some(member) =
+                                item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                                && !members.iter().any(|existing| existing == member)
+                            {
+                                members.push(member.to_owned());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        saw_wait.then_some(WaitingOnTasks {
+            members,
+            started_at,
         })
     }
 

@@ -1,7 +1,7 @@
 use super::tool::card_body;
 use super::*;
 use crate::transcript::UserKind;
-use crate::transcript::{ChangeSummary, EXPANDED_ROWS, RequestKey, ToolCall, ToolState};
+use crate::transcript::{ChangeSummary, EXPANDED_ROWS, RequestKey, RunUsage, ToolCall, ToolState};
 use crate::ui::rails::content_cells;
 use crate::ui::theme::Palette;
 use minicore_host_protocol::{ToolCallRef, TurnId};
@@ -1131,6 +1131,59 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
         open_tail.iter().any(|row| row == "  Final answer text."),
         "{open_tail:?}"
     );
+}
+
+#[test]
+fn group_rows_show_cumulative_run_usage_and_waiting_on_tasks() {
+    let mut summary = GroupSummary {
+        live: true,
+        tools: 2,
+        waiting_on_tasks: true,
+        ..GroupSummary::default()
+    };
+    let row = |summary: &GroupSummary| group_row(summary, false, styles(), 90);
+    assert_eq!(row(&summary).to_string(), "▸ Waiting on tasks · 2 tools");
+
+    summary.waiting_on_tasks = false;
+    summary.run_usage = Some(RunUsage {
+        prompt: Some(12_000),
+        generated: Some(180),
+        cache_read: None,
+        provider_total: None,
+        ..RunUsage::default()
+    });
+    assert_eq!(row(&summary).to_string(), "▸ Working · 2 tools · ↑12k ↓180");
+
+    summary.live = false;
+    summary.run_usage = Some(RunUsage {
+        prompt: Some(26_800),
+        generated: Some(520),
+        cache_read: Some(23_400),
+        provider_total: None,
+        ..RunUsage::default()
+    });
+    let worked = row(&summary);
+    assert_eq!(
+        worked.to_string(),
+        "▸ Worked · 2 tools · ↑26.8k ↓520 · cache 87.3%"
+    );
+    assert_eq!(worked.spans.last().unwrap().style, styles().success());
+
+    summary.run_usage = Some(RunUsage {
+        prompt: Some(26_800),
+        generated: Some(520),
+        cache_read: Some(23_400),
+        prompt_incomplete: true,
+        cache_read_incomplete: true,
+        ..RunUsage::default()
+    });
+    assert_eq!(
+        row(&summary).to_string(),
+        "▸ Worked · 2 tools · ↑26.8k+ ↓520"
+    );
+
+    summary.run_usage = None;
+    assert_eq!(row(&summary).to_string(), "▸ Worked · 2 tools");
 }
 
 #[test]

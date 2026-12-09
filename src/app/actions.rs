@@ -182,7 +182,8 @@ impl App {
                 });
             }
             Action::SwitchModel(text) => {
-                match super::commands::resolve_model(&self.models, &text) {
+                let models = self.selectable_models();
+                match super::commands::resolve_model(&models, &text) {
                     Ok(model) => self.set_model(model.model.clone()),
                     Err(error) => self.notice(NoticeLevel::Error, error),
                 }
@@ -643,6 +644,7 @@ impl App {
         });
     }
     pub(super) fn interrupt_session(&mut self, epoch: u64) {
+        self.cancel_armed = None;
         if !self.require_control() {
             return;
         }
@@ -679,17 +681,55 @@ impl App {
             SessionOp::Cancelled { turn_id, result }
         });
     }
+    /// Arms cancellation on the first `Esc` in the main conversation view and
+    /// confirms on the second `Esc` for the same Session + Turn within [`super::CANCEL_WINDOW`].
+    fn confirm_escape_cancel(&mut self, epoch: u64, turn_id: Option<TurnId>) -> bool {
+        let now = tokio::time::Instant::now();
+        if self
+            .cancel_armed
+            .as_ref()
+            .is_some_and(|(armed_epoch, armed_turn, at)| {
+                *armed_epoch == epoch
+                    && *armed_turn == turn_id
+                    && now.saturating_duration_since(*at) <= super::CANCEL_WINDOW
+            })
+        {
+            self.cancel_armed = None;
+            true
+        } else {
+            self.cancel_armed = Some((epoch, turn_id, now));
+            false
+        }
+    }
     pub fn escape(&mut self) {
         // In a child opened through Tasks, Esc returns to the parent without
         // stopping delegated work. Tasks has a separate stop shortcut.
         if self.composer.is_empty()
             && let Some(parent) = self.return_target().cloned()
         {
+            self.cancel_armed = None;
             self.open_session(parent);
             return;
         }
-        if let Some(session) = self.resident.current().filter(|session| session.is_busy()) {
-            self.interrupt_session(session.epoch);
+        if let Some((epoch, turn_id, interrupting)) = self
+            .resident
+            .current()
+            .filter(|session| session.is_busy())
+            .and_then(|session| {
+                let turn_id = session.state.data.active_turn_id.clone()?;
+                let interrupting = session.live.as_ref().is_some_and(|live| {
+                    live.interrupting || live.state.state == TurnState::Cancelling
+                });
+                Some((session.epoch, turn_id, interrupting))
+            })
+        {
+            if interrupting || !self.require_control() {
+                self.cancel_armed = None;
+                return;
+            }
+            if self.confirm_escape_cancel(epoch, Some(turn_id)) {
+                self.interrupt_session(epoch);
+            }
             return;
         }
         let compact = self.resident.current().and_then(|s| {
@@ -708,6 +748,10 @@ impl App {
         )) = compact
         {
             if !self.require_control() {
+                self.cancel_armed = None;
+                return;
+            }
+            if !self.confirm_escape_cancel(epoch, None) {
                 return;
             }
             self.mutate(epoch, "cancel compaction", async move {
@@ -724,8 +768,11 @@ impl App {
                     .map_err(|e| crate::fault::call_error_details(&e))
             });
         } else if !self.composer.is_empty() {
+            self.cancel_armed = None;
             self.composer.clear();
             self.notice(NoticeLevel::Info, "Draft cleared · ctrl+z restores it");
+        } else {
+            self.cancel_armed = None;
         }
     }
     pub(super) fn compact(&mut self) {
@@ -821,18 +868,18 @@ impl App {
         });
     }
     fn cycle_model(&mut self, forward: bool) {
-        if self.models.len() < 2 {
+        let models = self.selectable_models();
+        if models.len() < 2 {
             self.notice(NoticeLevel::Info, "Only one model is available");
             return;
         }
-        let at = self
-            .models
+        let at = models
             .iter()
             .position(|model| Some(model.model.as_str()) == self.model_id());
         let next = at.map_or(0, |at| {
-            super::picker::step(at, if forward { 1 } else { -1 }, self.models.len())
+            super::picker::step(at, if forward { 1 } else { -1 }, models.len())
         });
-        self.set_model(self.models[next].model.clone());
+        self.set_model(models[next].model.clone());
     }
     fn copy_last_answer(&mut self) {
         match self

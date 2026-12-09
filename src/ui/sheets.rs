@@ -655,11 +655,12 @@ fn sessions_sheet(
 
 fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
     let current = app.model_id();
-    let shown = matching_models(&app.models, filter);
-    let status = if shown.len() == app.models.len() {
-        plural(app.models.len() as u64, "model")
+    let models = app.selectable_models();
+    let shown = matching_models(&models, filter);
+    let status = if shown.len() == models.len() {
+        plural(models.len() as u64, "model")
     } else {
-        format!("{} of {}", shown.len(), app.models.len())
+        format!("{} of {}", shown.len(), models.len())
     };
     let rows = shown
         .iter()
@@ -688,6 +689,7 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
                 .map(|provider| match provider.api {
                     ProviderApi::Responses => "responses",
                     ProviderApi::ChatCompletions => "chat",
+                    ProviderApi::Agy => "agy",
                 });
             let levels: Vec<&str> = model
                 .supported_reasoning
@@ -964,7 +966,14 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
                 AgentLifecycle::Retired => ("○ ", Tone::Faint, "retired", Tone::Faint),
             };
             let role = agent.role.trim();
-            let role_cell = if role.is_empty() {
+            let role_cell = if !agent.source.is_native() {
+                let tag = if role.is_empty() {
+                    agent.source.as_str().to_owned()
+                } else {
+                    format!("{} · {role}", agent.source.as_str())
+                };
+                Cell::new(tag, Tone::Accent)
+            } else if role.is_empty() {
                 Cell::empty()
             } else {
                 Cell::new(role, Tone::Dim)
@@ -984,6 +993,9 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
         .and_then(|idx| agents.get(idx))
         .map(|agent| {
             let mut facts = Vec::new();
+            if !agent.source.is_native() {
+                facts.push(format!("Source {}", agent.source.as_str()));
+            }
             let role = agent.role.trim();
             if !role.is_empty() {
                 facts.push(format!("Role {role}"));

@@ -1,8 +1,9 @@
 //! Read-only Host context facts, with past response usage kept separate from context size.
 
-use minicore_host_core::{SessionContextData, SessionContextSnapshot};
+use minicore_host_core::{
+    ContextOccupancySource, ContextResponseUsage, SessionContextData, UsageScope,
+};
 use minicore_host_protocol::{CompactionOutcome, CompactionState, PersistenceState};
-use minicore_host_runtime::model::Usage;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -11,24 +12,33 @@ use crate::app::Session;
 use crate::ui::chrome;
 use crate::ui::format_tokens;
 use crate::ui::theme::Styles;
+use crate::usage::{
+    ContextUsage, format_compact_tokens, format_usage_breakdown, usage_scope_label,
+};
 
 use super::{ViewFeedback, styled};
 
-pub fn lines(session: Option<&Session>, styles: Styles) -> Vec<Line<'static>> {
-    report(session.and_then(|session| session.context.as_ref()), styles)
+pub fn lines(
+    session: Option<&Session>,
+    declared_window: Option<u64>,
+    styles: Styles,
+) -> Vec<Line<'static>> {
+    report_width(session, declared_window, styles, 100)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     styles: Styles,
     session: Option<&Session>,
+    declared_window: Option<u64>,
     scroll: &mut usize,
     selection: Option<crate::app::selection::Drag>,
     feedback: Option<&ViewFeedback>,
 ) -> crate::app::selection::ViewSurface {
     let width = usize::from(area.width.saturating_sub(2)).max(1);
-    let lines = report_width(session.and_then(|s| s.context.as_ref()), styles, width);
+    let lines = report_width(session, declared_window, styles, width);
     let (clamped, _, surface) = super::page::render(
         frame,
         area,
@@ -47,24 +57,24 @@ pub fn render(
     surface
 }
 
-pub fn text(session: Option<&Session>, styles: Styles) -> String {
-    lines(session, styles)
+pub fn text(session: Option<&Session>, declared_window: Option<u64>, styles: Styles) -> String {
+    lines(session, declared_window, styles)
         .iter()
         .map(Line::to_string)
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn report(context: Option<&SessionContextSnapshot>, styles: Styles) -> Vec<Line<'static>> {
-    report_width(context, styles, 100)
-}
-
 fn report_width(
-    context: Option<&SessionContextSnapshot>,
+    session: Option<&Session>,
+    declared_window: Option<u64>,
     styles: Styles,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let Some(context) = context else {
+    let Some(session) = session else {
+        return vec![styled("No session is open.", styles.dim())];
+    };
+    let Some(context) = session.context.as_ref() else {
         return vec![styled("Context facts are not loaded yet.", styles.dim())];
     };
     let data = &context.data;
@@ -89,6 +99,21 @@ fn report_width(
             None,
         ));
     }
+    let occupancy = ContextUsage::from_context(Some(context), declared_window)
+        .with_live(session.live.as_ref(), declared_window);
+    let origin = match occupancy.source {
+        ContextOccupancySource::ExternalReported => "reported",
+        ContextOccupancySource::LastRequest => "last single request",
+        ContextOccupancySource::Unknown => "unknown",
+    };
+    let occupancy_text = occupancy
+        .format_ratio(true)
+        .or_else(|| occupancy.used.map(|used| format_compact_tokens(Some(used))))
+        .map_or_else(|| origin.to_owned(), |ratio| format!("{ratio} · {origin}"));
+    rows.push(("context occupancy", occupancy_text, None));
+    if !data.source.is_native() {
+        rows.push(("compaction", format!("external ({})", data.source), None));
+    }
     match &data.history {
         Some(history) => {
             rows.push((
@@ -110,21 +135,35 @@ fn report_width(
                 ));
             }
             if let Some(response) = &history.latest_response {
-                rows.push((
-                    "latest response",
-                    format!("{} · {}", response.model, usage_text(&response.usage)),
-                    None,
-                ));
-                rows.push((
-                    "usage note",
-                    if response.covered_by_compaction {
-                        "Covered by compaction; past response usage is not the current context size."
-                    } else {
-                        "Past response usage is not the current context size."
+                rows.push(("latest response", response_usage_text(response), None));
+                let active_model = data
+                    .active_turn
+                    .as_ref()
+                    .map_or(data.model.as_str(), |turn| turn.model.model.as_str());
+                let note = match response.scope {
+                    UsageScope::TurnAggregate => {
+                        "Usage totals cover the entire turn. See context occupancy for the context size."
                     }
-                    .to_owned(),
-                    Some(styles.dim()),
-                ));
+                    UsageScope::Unknown => "Usage scope is unknown.",
+                    UsageScope::SingleRequest if response.covered_by_compaction => {
+                        "Compaction covered this response. Its usage describes the earlier context."
+                    }
+                    UsageScope::SingleRequest if response.model.as_str() != active_model => {
+                        "This response used a different model. Its usage describes the earlier context."
+                    }
+                    UsageScope::SingleRequest
+                        if !response.valid_for_current_context && history.projection.is_some() =>
+                    {
+                        "This response predates the compaction projection. Its usage describes the earlier context."
+                    }
+                    UsageScope::SingleRequest if !response.valid_for_current_context => {
+                        "This response's usage is outside the current context."
+                    }
+                    UsageScope::SingleRequest => {
+                        "The full prompt count, when available, gives the last-request context estimate."
+                    }
+                };
+                rows.push(("usage note", note.to_owned(), Some(styles.dim())));
             } else {
                 rows.push((
                     "latest response",
@@ -147,14 +186,7 @@ fn report_width(
         ),
         Some(styles.dim()),
     ));
-    let mut lines = vec![
-        chrome::section_header("Model & History", styles),
-        styled(
-            "Exact context token usage and percentage are not reported.",
-            styles.dim(),
-        ),
-        Line::default(),
-    ];
+    let mut lines = vec![chrome::section_header("Model & History", styles)];
     lines.extend(chrome::kv_lines(&rows, styles, width));
     let mut status_lines = Vec::new();
     compaction_lines(data, styles, &mut status_lines);
@@ -188,26 +220,22 @@ fn report_width(
     lines
 }
 
-pub(crate) fn usage_text(usage: &Usage) -> String {
-    let count = |value: Option<u64>| value.map_or_else(|| "?".to_owned(), format_tokens);
-    let mut parts = vec![format!(
-        "↑{} ↓{}",
-        count(usage.input_tokens()),
-        count(usage.output_tokens())
-    )];
-    if let Some(value) = usage.reasoning_tokens() {
-        parts.push(format!("reasoning {}", format_tokens(value)));
-    }
-    if let Some(value) = usage.cache_read_tokens() {
-        parts.push(format!("cache read {}", format_tokens(value)));
-    }
-    if let Some(value) = usage.cache_write_tokens() {
-        parts.push(format!("cache write {}", format_tokens(value)));
-    }
-    if let Some(value) = usage.provider_total_tokens() {
-        parts.push(format!("provider total {}", format_tokens(value)));
-    }
-    parts.join(" · ")
+pub(super) fn response_usage_text(response: &ContextResponseUsage) -> String {
+    let usage = format_usage_breakdown(
+        &response.usage,
+        response.prompt_tokens,
+        response.generated_tokens,
+    );
+    format!(
+        "{} ({}) · {}",
+        response.model,
+        usage_scope_label(response.scope),
+        if usage.is_empty() {
+            "not reported"
+        } else {
+            &usage
+        },
+    )
 }
 
 fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<Line<'static>>) {
@@ -281,31 +309,5 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
             ),
             styles.dim(),
         ));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_provider_counts_stay_unknown_instead_of_becoming_zero() {
-        assert_eq!(usage_text(&Usage::default()), "↑? ↓?");
-        assert_eq!(
-            usage_text(&Usage::from_optional(Some(42), None, None)),
-            "↑42 ↓?"
-        );
-    }
-
-    #[test]
-    fn provider_counts_remain_separate_instead_of_forming_a_context_estimate() {
-        let usage = Usage::new(1_200, 50, 30)
-            .with_cache_read_tokens(Some(400))
-            .with_cache_write_tokens(Some(20))
-            .with_provider_total_tokens(Some(1_280));
-        assert_eq!(
-            usage_text(&usage),
-            "↑1.2k ↓50 · reasoning 30 · cache read 400 · cache write 20 · provider total 1.3k"
-        );
     }
 }

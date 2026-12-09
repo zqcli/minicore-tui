@@ -85,8 +85,12 @@ impl App {
             KeyCode::Enter if shift => self.composer.newline(),
             KeyCode::Enter => return self.submit_or_command(),
             KeyCode::Char('j') if ctrl => self.composer.newline(),
-            KeyCode::Esc if self.composer.selection().is_some() => self.composer.clear_selection(),
+            KeyCode::Esc if self.composer.selection().is_some() => {
+                self.cancel_armed = None;
+                self.composer.clear_selection();
+            }
             KeyCode::Esc if self.inbox_edit.is_some() => {
+                self.cancel_armed = None;
                 self.cancel_inbox_edit();
             }
             KeyCode::Esc => self.escape(),
@@ -320,7 +324,8 @@ impl App {
     fn invalid_argument(&self, executed: &Executed) -> Option<String> {
         match executed {
             Executed::Action(Action::SwitchModel(arg)) => {
-                commands::resolve_model(&self.models, arg).err()
+                let models = self.selectable_models();
+                commands::resolve_model(&models, arg).err()
             }
             Executed::Action(Action::SetReasoning(level)) => {
                 let levels = self.reasoning_levels();

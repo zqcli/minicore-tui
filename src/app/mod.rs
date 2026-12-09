@@ -159,6 +159,10 @@ pub enum Msg {
         generation: u64,
         result: Result<Box<minicore_host_core::UsageQueryResult>, String>,
     },
+    UsageQuotaLoaded {
+        generation: u64,
+        result: Result<Box<minicore_host_core::UsageQuotaResult>, String>,
+    },
     UsageSessionTreeLoaded {
         generation: u64,
         root: SessionRef,
@@ -315,6 +319,10 @@ pub struct App {
     pub show_reasoning: bool,
     pub quit: bool,
     pub quit_armed: Option<tokio::time::Instant>,
+    /// Session epoch, optional active Turn ID, and timestamp when a first `Esc`
+    /// armed cancellation in the main conversation view; a second `Esc` for the
+    /// same epoch and Turn within [`CANCEL_WINDOW`] cancels it.
+    pub cancel_armed: Option<(u64, Option<TurnId>, tokio::time::Instant)>,
     pub ready: bool,
     pub fatal: Option<Fatal>,
     pub started: Instant,
@@ -354,6 +362,9 @@ pub struct App {
 pub const NOTICE_TTL: Duration = Duration::from_secs(5);
 pub const FLASH_TTL: Duration = Duration::from_secs(1);
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+/// A second `Esc` in the main conversation view within this window confirms
+/// cancelling an active Turn or manual compaction.
+pub const CANCEL_WINDOW: Duration = Duration::from_secs(2);
 
 impl App {
     pub fn new(client: HostClient, tx: Tx, workspace: PathBuf) -> Self {
@@ -405,6 +416,7 @@ impl App {
             show_reasoning: true,
             quit: false,
             quit_armed: None,
+            cancel_armed: None,
             ready: false,
             fatal: None,
             started: Instant::now(),
@@ -703,6 +715,9 @@ impl App {
             Msg::UsageOverallLoaded { generation, result } => {
                 self.on_usage_overall_loaded(generation, result)
             }
+            Msg::UsageQuotaLoaded { generation, result } => {
+                self.on_usage_quota_loaded(generation, result)
+            }
             Msg::UsageSessionTreeLoaded {
                 generation,
                 root,
@@ -783,6 +798,10 @@ impl App {
         });
         self.flash = self.flash.take().filter(|(_, at)| at.elapsed() < FLASH_TTL);
         self.scrolled_at = self.scrolled_at.filter(|at| at.elapsed() < FLASH_TTL);
+        self.cancel_armed = self
+            .cancel_armed
+            .take()
+            .filter(|(_, _, at)| at.elapsed() <= CANCEL_WINDOW);
         self.step_drag_scroll();
     }
     /// Next wake deadline while left-mouse drag is held at a scrollable edge.
@@ -803,7 +822,40 @@ impl App {
             .map(|n| n.at + NOTICE_TTL)
             .chain(self.flash.iter().map(|(_, at)| *at + FLASH_TTL))
             .chain(self.scrolled_at.map(|at| at + FLASH_TTL))
+            .chain(
+                self.cancel_armed
+                    .as_ref()
+                    .map(|(_, _, at)| *at + CANCEL_WINDOW),
+            )
             .min()
+    }
+    /// True when the first `Esc` has armed cancellation for `epoch` and the
+    /// session still has the same cancellable Turn or manual compaction in flight.
+    pub fn cancel_armed_for(&self, epoch: u64) -> bool {
+        let Some((armed_epoch, armed_turn, at)) = self.cancel_armed.as_ref() else {
+            return false;
+        };
+        *armed_epoch == epoch
+            && at.elapsed() <= CANCEL_WINDOW
+            && self.resident.get(epoch).is_some_and(|session| {
+                let interrupting = session.live.as_ref().is_some_and(|live| {
+                    live.interrupting
+                        || live.state.state == minicore_host_protocol::TurnState::Cancelling
+                });
+                if interrupting {
+                    return false;
+                }
+                match armed_turn {
+                    Some(turn_id) => {
+                        session.is_busy()
+                            && session.state.data.active_turn_id.as_ref() == Some(turn_id)
+                    }
+                    None => matches!(
+                        session.state.data.compaction.as_ref().map(|c| &c.source),
+                        Some(minicore_host_core::CompactionSource::Manual { .. })
+                    ),
+                }
+            })
     }
     pub fn declared_context_window(&self, session: &Session) -> Option<u64> {
         self.models
@@ -1463,7 +1515,8 @@ impl App {
                 if arg.is_empty() {
                     prefill(self, "/model ");
                 } else {
-                    match commands::resolve_model(&self.models, arg) {
+                    let models = self.selectable_models_for(config.source);
+                    match commands::resolve_model(&models, arg) {
                         Ok(model) => self.update_session_for(
                             epoch,
                             self.model_patch(Some(config.model.as_str()), model.model.clone()),
@@ -1711,7 +1764,11 @@ impl App {
         match &self.overlay {
             Overlay::Diff(diff) => diff::text(diff),
             Overlay::Error { text, .. } => crate::wrap::sanitize(text).into_owned(),
-            _ => views::context::text(self.resident.current(), self.styles),
+            _ => {
+                let session = self.resident.current();
+                let declared_window = session.and_then(|s| self.declared_context_window(s));
+                views::context::text(session, declared_window, self.styles)
+            }
         }
     }
 }

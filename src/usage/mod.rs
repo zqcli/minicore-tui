@@ -9,14 +9,18 @@ mod format;
 mod tests;
 
 use jiff::Timestamp as JiffTimestamp;
-use minicore_host_core::{SessionContextSnapshot, UsageAmount, UsageRangeKind, UsageTotalCoverage};
+use minicore_host_core::{
+    ContextOccupancySource, SessionContextSnapshot, UsageAmount, UsageRangeKind, UsageScope,
+    UsageTotalCoverage,
+};
 use minicore_host_protocol::{AgentId, SessionId, Timestamp};
 
 pub use compute::{overall_stats_from_host, quantile_thresholds, session_stats_from_host};
 pub use format::{
     format_compact_speed, format_compact_tokens, format_overall_peak_rpm, format_overall_peak_tpm,
     format_overall_summary_text, format_pct, format_session_rpm, format_session_summary_text,
-    format_session_tpm, format_speed, format_ttft, format_usage_total, segment_widths, usage_notes,
+    format_session_summary_text_scoped, format_session_tpm, format_speed, format_ttft,
+    format_usage_breakdown, format_usage_total, segment_widths, usage_notes, usage_scope_label,
 };
 
 /// Active tab inside the `/usage` modal.
@@ -175,12 +179,19 @@ pub struct RateSummary {
     pub speed_tok_s: Option<f64>,
 }
 
-/// Context window bar state (last-request prompt usage vs declared window).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Context window occupancy and the source of the used token count.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContextUsage {
     pub used: Option<u64>,
     pub limit: Option<u64>,
     pub pct: Option<f64>,
+    pub source: ContextOccupancySource,
+}
+
+impl Default for ContextUsage {
+    fn default() -> Self {
+        Self::new(None, None, ContextOccupancySource::Unknown)
+    }
 }
 
 impl ContextUsage {
@@ -188,21 +199,63 @@ impl ContextUsage {
         context: Option<&SessionContextSnapshot>,
         declared_window: Option<u64>,
     ) -> Self {
-        let limit = context
-            .and_then(|ctx| {
-                ctx.data
-                    .active_turn
-                    .as_ref()
-                    .map(|t| t.model.context_window)
-            })
+        let active_turn = context.and_then(|ctx| ctx.data.active_turn.as_ref());
+        let model_window = active_turn.map(|turn| turn.model.context_window);
+        if let Some(occupancy) = context.and_then(|ctx| ctx.data.occupancy.as_ref()) {
+            let limit = occupancy
+                .window_tokens
+                .or(model_window)
+                .or(declared_window)
+                .filter(|&w| w > 0);
+            return Self::new(occupancy.used_tokens, limit, occupancy.source);
+        }
+
+        let limit = active_turn
+            .and_then(|t| t.context_window_tokens.filter(|&w| w > 0))
+            .or(model_window)
             .or(declared_window)
             .filter(|&w| w > 0);
-        let used = current_response(context).and_then(|response| response.prompt_tokens);
-        let pct = match (used, limit) {
-            (Some(u), Some(l)) if l > 0 => Some((u as f64 / l as f64) * 100.0),
-            _ => None,
+        if let Some(used) = active_turn.and_then(|turn| turn.context_used_tokens) {
+            Self::new(Some(used), limit, ContextOccupancySource::ExternalReported)
+        } else if let Some(used) = current_single_request_response(context)
+            .filter(|response| response.valid_for_current_context)
+            .and_then(|response| response.prompt_tokens)
+        {
+            Self::new(Some(used), limit, ContextOccupancySource::LastRequest)
+        } else {
+            Self::new(None, limit, ContextOccupancySource::Unknown)
+        }
+    }
+
+    pub fn with_live(
+        self,
+        live: Option<&crate::app::LiveTurn>,
+        declared_window: Option<u64>,
+    ) -> Self {
+        let Some(live) = live else {
+            return self;
         };
-        Self { used, limit, pct }
+        let Some(used) = live.state.context_used_tokens else {
+            return self;
+        };
+        let limit = live
+            .state
+            .context_window_tokens
+            .filter(|&w| w > 0)
+            .or(self.limit)
+            .or(declared_window)
+            .filter(|&w| w > 0);
+        Self::new(Some(used), limit, ContextOccupancySource::ExternalReported)
+    }
+
+    fn new(used: Option<u64>, limit: Option<u64>, source: ContextOccupancySource) -> Self {
+        let pct = used.zip(limit).map(|(u, l)| (u as f64 / l as f64) * 100.0);
+        Self {
+            used,
+            limit,
+            pct,
+            source,
+        }
     }
 
     /// Formats context window occupancy consistently across `/usage` (`spaced = true`:
@@ -239,7 +292,7 @@ impl CurrentRequestUsage {
         context: Option<&SessionContextSnapshot>,
         declared_window: Option<u64>,
     ) -> Self {
-        let latest = current_response(context);
+        let latest = current_single_request_response(context);
         Self {
             context: ContextUsage::from_context(context, declared_window),
             output: latest.and_then(|response| response.generated_tokens),
@@ -247,8 +300,19 @@ impl CurrentRequestUsage {
             covered_by_compaction: context
                 .and_then(|ctx| ctx.data.history.as_ref())
                 .and_then(|history| history.latest_response.as_ref())
-                .is_some_and(|response| response.covered_by_compaction),
+                .is_some_and(|response| {
+                    response.covered_by_compaction || response.predates_compaction
+                }),
         }
+    }
+
+    pub fn with_live(
+        mut self,
+        live: Option<&crate::app::LiveTurn>,
+        declared_window: Option<u64>,
+    ) -> Self {
+        self.context = self.context.with_live(live, declared_window);
+        self
     }
 
     pub fn has_displayable_data(self) -> bool {
@@ -410,7 +474,7 @@ pub struct OverallStats {
     pub compaction_usage: Option<UsageAmount>,
 }
 
-fn current_response(
+fn current_single_request_response(
     context: Option<&SessionContextSnapshot>,
 ) -> Option<&minicore_host_core::ContextResponseUsage> {
     let context = context?;
@@ -421,33 +485,38 @@ fn current_response(
         .as_ref()
         .map(|turn| turn.model.model.as_str())
         .unwrap_or(context.data.model.as_str());
-    (!response.covered_by_compaction && response.model.as_str() == model).then_some(response)
+    (response.scope == UsageScope::SingleRequest
+        && !response.covered_by_compaction
+        && response.model.as_str() == model
+        && (context.data.occupancy.is_none() || response.valid_for_current_context))
+        .then_some(response)
 }
 
-/// Authoritative decode speed (`tok/s`) for the latest complete assistant
-/// response, matching Host `usage.query`'s `speed_tok_s` formula (`generated >= 10`
+/// Decode speed (`tok/s`) for the latest complete single-request response,
+/// matching Host `usage.query`'s `speed_tok_s` formula (`generated >= 10`
 /// and `duration_ms > first_token_ms`). Returns `None` if the model no longer
 /// matches, timing is absent, or generation was too short to measure reliably.
 pub fn latest_response_speed_tok_s(
     metrics: &crate::transcript::LatestResponseMetrics,
     active_model: Option<&str>,
-    fallback_generated: Option<u64>,
 ) -> Option<f64> {
+    if metrics.scope != UsageScope::SingleRequest {
+        return None;
+    }
     if let (Some(resp_model), Some(active)) = (metrics.model.as_deref(), active_model)
         && resp_model != active
     {
         return None;
     }
     let generated = metrics
-        .usage
-        .provider_output_tokens()
+        .generated_tokens
+        .or_else(|| metrics.usage.provider_output_tokens())
         .or_else(|| {
             metrics
                 .usage
                 .output_tokens()?
                 .checked_add(metrics.usage.reasoning_tokens()?)
-        })
-        .or(fallback_generated)?;
+        })?;
     if generated < 10 {
         return None;
     }
