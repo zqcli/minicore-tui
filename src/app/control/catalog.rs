@@ -214,32 +214,34 @@ impl App {
             for agent in &mut self.agents {
                 agent.sessions.retain(keep);
             }
-            if matches!(self.overlay, Overlay::Sessions { .. }) {
+            if self.sessions_sidebar.is_some() {
                 let target = SessionRef {
                     agent_id: snapshot.agent_id.clone(),
                     session_id: snapshot.session_id.clone(),
                 };
-                if let Overlay::Sessions { rows, renaming, .. } = &mut self.overlay {
-                    rows.retain(|row| {
+                if let Some(sb) = &mut self.sessions_sidebar {
+                    sb.rows.retain(|row| {
                         row.agent_id != snapshot.agent_id || row.session_id != snapshot.session_id
                     });
-                    if renaming.as_ref().is_some_and(|(known, _)| known == &target) {
-                        *renaming = None;
+                    if sb
+                        .renaming
+                        .as_ref()
+                        .is_some_and(|(known, _)| known == &target)
+                    {
+                        sb.renaming = None;
+                    }
+                    if sb.selected_target.as_ref() == Some(&target) {
+                        sb.selected_target = None;
                     }
                 }
-                let visible = match &self.overlay {
-                    Overlay::Sessions {
-                        rows,
-                        scope,
-                        filter,
-                        ..
-                    } => self.picker_sessions_scoped(rows, *scope, filter).len(),
-                    _ => 0,
-                };
-                if let Overlay::Sessions { selected, .. } = &mut self.overlay {
-                    *selected = (*selected).min(visible.saturating_sub(1));
+                let visible = self.sessions_sidebar.as_ref().map_or(0, |sb| {
+                    self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter)
+                        .len()
+                });
+                if let Some(sb) = &mut self.sessions_sidebar {
+                    sb.selected = sb.selected.min(visible.saturating_sub(1));
                 }
-                self.reconcile_sessions_inspector();
+                self.reconcile_sessions_sidebar();
             }
             return;
         }
@@ -274,7 +276,7 @@ impl App {
                 apply(row);
             }
         }
-        self.reconcile_sessions_inspector();
+        self.reconcile_sessions_sidebar();
     }
 
     /// Run after one complete message reduction, so a final baseline can finish
@@ -336,7 +338,6 @@ impl App {
                 if !matches!(
                     self.overlay,
                     Overlay::Unconfirmed { .. }
-                        | Overlay::Sessions { .. }
                         | Overlay::Agents { .. }
                         | Overlay::Help { .. }
                         | Overlay::Error { .. }

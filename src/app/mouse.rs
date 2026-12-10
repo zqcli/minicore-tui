@@ -94,6 +94,16 @@ impl App {
             && self.sheet_hit.contains(cell.0, cell.1)
         {
             self.composer_dragging = false;
+            if self.sessions_sidebar_visible()
+                && let Some(sb) = &mut self.sessions_sidebar
+            {
+                sb.focus = TaskFocus::Composer;
+                sb.detail_open = true;
+            }
+            if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
+                *focus = TaskFocus::Composer;
+                *detail_open = true;
+            }
             return self.click_sheet(cell);
         }
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && self.overlay.is_none() {
@@ -119,7 +129,16 @@ impl App {
             }
         );
         let split_conversation = self.overlay.is_split_conversation();
-        let inspector_editor = split_conversation && self.inspected_can_send();
+        let inspector_text_interaction = split_conversation
+            && self.inspected_session().is_some_and(|session| {
+                session
+                    .interaction
+                    .as_ref()
+                    .is_some_and(|pending| pending.is_text() && !pending.submitted)
+            });
+        let inspector_editor = split_conversation
+            && ((!self.inspected_has_interaction() && self.inspected_can_send())
+                || inspector_text_interaction);
         let editor = (inspector_editor
             || ((!self.has_interaction()
                 || uncertain_edit
@@ -147,6 +166,13 @@ impl App {
                         .composer_area
                         .contains(ratatui::layout::Position::new(cell.0, cell.1)) =>
             {
+                if self.sessions_sidebar_visible()
+                    && let Some(sb) = &mut self.sessions_sidebar
+                {
+                    sb.focus = TaskFocus::Composer;
+                    sb.detail_open = true;
+                    self.sheet_click = None;
+                }
                 if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
                     *focus = TaskFocus::Composer;
                     *detail_open = true;
@@ -202,11 +228,23 @@ impl App {
                 };
                 // The transcript scrolls only while it is the visible surface.
                 match self.overlay {
-                    Overlay::None | Overlay::Find { .. } => self.scroll_by(delta),
+                    Overlay::None | Overlay::Find { .. } => {
+                        if self.sessions_sidebar_visible()
+                            && self
+                                .sessions_sidebar
+                                .as_ref()
+                                .is_some_and(|sb| sb.hit.in_list(cell.0, cell.1))
+                        {
+                            self.sheet_click = None;
+                            self.scroll_sessions_list_by(delta);
+                        } else {
+                            self.scroll_by(delta);
+                        }
+                    }
                     _ if split_conversation => {
                         self.sheet_click = None;
                         if self.task_inspector.hit.in_list(cell.0, cell.1) {
-                            self.overlay_move(delta.signum());
+                            self.scroll_tasks_list_by(delta);
                         } else {
                             self.inspector_scroll_by(delta);
                         }
@@ -394,6 +432,22 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.drag_scroll = None;
+                if self.sessions_sidebar_visible() && self.click_sessions_sidebar_chrome(cell) {
+                    self.press = None;
+                    self.selection = None;
+                    return true;
+                }
+                if self.sessions_sidebar_visible()
+                    && self
+                        .sessions_sidebar
+                        .as_ref()
+                        .is_some_and(|sb| sb.hit.in_detail(cell.0, cell.1))
+                    && let Some(sb) = &mut self.sessions_sidebar
+                {
+                    sb.focus = TaskFocus::Detail;
+                    sb.detail_open = true;
+                    self.sheet_click = None;
+                }
                 if let Some((start, len)) = self.scrollbar_thumb(cell) {
                     let at = (cell.1 - self.layout.viewport.origin.1) as usize;
                     // A press on the track jumps the thumb's centre there.
@@ -1081,6 +1135,17 @@ impl App {
                 }
                 false
             }
+            Overlay::Delegations { .. } => {
+                if let Some(session) = self.inspected_session_mut()
+                    && let Some(interaction) = session.interaction.as_mut()
+                    && !interaction.submitted
+                {
+                    let last = interaction.options().len().saturating_sub(1);
+                    interaction.selected = index.min(last);
+                    return true;
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -1180,8 +1245,13 @@ impl App {
                     self.jump_to_inbox_target(target);
                 }
             }
-            Overlay::None => {
-                let answer = self.resident.current().and_then(|session| {
+            Overlay::None | Overlay::Delegations { .. } => {
+                let target_session = if matches!(self.overlay, Overlay::Delegations { .. }) {
+                    self.inspected_session()
+                } else {
+                    self.resident.current()
+                };
+                let answer = target_session.and_then(|session| {
                     let interaction = session.interaction.as_ref()?;
                     if interaction.submitted || now < session.armed_at {
                         return None;
@@ -1255,43 +1325,126 @@ impl App {
         false
     }
 
-    /// Handles left clicks in Sessions and Tasks: list rows, header actions,
+    fn scroll_sessions_list_by(&mut self, delta: isize) {
+        let Some(sb) = &self.sessions_sidebar else {
+            return;
+        };
+        let total = self
+            .picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter)
+            .len();
+        let list_h = usize::from(
+            sb.hit
+                .list_area
+                .height
+                .saturating_sub(sb.hit.list_header_rows),
+        );
+        let slots = (list_h / sb.hit.item_height.max(1)).max(1);
+        let max_first = total.saturating_sub(slots);
+        if let Some(sb) = &mut self.sessions_sidebar {
+            sb.list_scroll = sb.list_scroll.saturating_add_signed(delta).min(max_first);
+            sb.list_free_scroll = true;
+        }
+    }
+
+    fn scroll_tasks_list_by(&mut self, delta: isize) {
+        let Overlay::Delegations { filter, .. } = &self.overlay else {
+            return;
+        };
+        let all = async_tasks(self);
+        let total = matching_async_tasks(self, &all, filter).len();
+        let hit = &self.task_inspector.hit;
+        let header_rows = if hit.list_header_rows == 0 {
+            2
+        } else {
+            hit.list_header_rows
+        };
+        let list_h = usize::from(hit.list_area.height.saturating_sub(header_rows));
+        let slots = (list_h / hit.item_height.max(1)).max(1);
+        let max_first = total.saturating_sub(slots);
+        self.task_inspector.list_scroll = self
+            .task_inspector
+            .list_scroll
+            .saturating_add_signed(delta)
+            .min(max_first);
+        self.task_inspector.list_free_scroll = true;
+    }
+
+    /// Handles left clicks on `/sessions` sidebar chrome (scope tabs, list items,
+    /// and header `Tasks` / `Inbox` badges). Returns `false` for right-pane
+    /// transcript body clicks so main `Ctrl+E` transcript selection/folding handles them.
+    fn click_sessions_sidebar_chrome(&mut self, (column, row): (u16, u16)) -> bool {
+        let pos = ratatui::layout::Position::new(column, row);
+        let Some(sb) = &self.sessions_sidebar else {
+            return false;
+        };
+        if let Some((_, scope)) = sb
+            .tab_hits
+            .iter()
+            .find(|(hit, _)| hit.contains(pos))
+            .copied()
+        {
+            self.sheet_click = None;
+            self.select_sessions_scope(scope);
+            return true;
+        }
+        if sb.tasks_hit.is_some_and(|hit| hit.contains(pos)) {
+            self.sheet_click = None;
+            self.open_tasks_for_selected_session();
+            return true;
+        }
+        if sb.inbox_hit.is_some_and(|hit| hit.contains(pos)) {
+            self.sheet_click = None;
+            self.open_inbox_for_selected_session();
+            return true;
+        }
+        if !sb.hit.in_list(column, row) {
+            return false;
+        }
+        let shown_targets: Vec<minicore_host_protocol::SessionRef> = self
+            .picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter)
+            .into_iter()
+            .map(session_target)
+            .collect();
+        let picked = sb
+            .hit
+            .list_item_at(column, row, shown_targets.len())
+            .map(|idx| (idx, shown_targets[idx].clone()));
+        let prev_target = sb.selected_target.clone();
+        if let Some(sb) = &mut self.sessions_sidebar {
+            sb.focus = TaskFocus::List;
+        }
+        let Some((idx, target)) = picked else {
+            self.sheet_click = None;
+            return true;
+        };
+        let now = tokio::time::Instant::now();
+        let confirmed = prev_target.as_ref() == Some(&target)
+            && self
+                .sheet_click
+                .is_some_and(|(prev, at)| prev == idx && now - at <= DOUBLE_CLICK);
+        self.sheet_click = (!confirmed).then_some((idx, now));
+        if let Some(sb) = &mut self.sessions_sidebar {
+            sb.selected = idx;
+            sb.selected_target = Some(target.clone());
+            sb.list_free_scroll = false;
+        }
+        self.activate_sidebar_session(target);
+        if confirmed {
+            self.open_selected_session_full_view();
+        }
+        true
+    }
+
+    /// Handles left clicks in `Ctrl+B` Tasks: list rows, header actions,
     /// focusing the right conversation, jumping to tail, or toggling folds.
     /// Plain text returns false so successive clicks can select a word or row.
     fn click_task_inspector(&mut self, (column, row): (u16, u16)) -> bool {
         let pos = ratatui::layout::Position::new(column, row);
-        let sessions = matches!(self.overlay, Overlay::Sessions { .. });
-        if sessions {
-            if let Some((_, scope)) = self
-                .task_inspector
-                .tab_hits
-                .iter()
-                .find(|(hit, _)| hit.contains(pos))
-                .copied()
-            {
-                self.sheet_click = None;
-                self.select_sessions_scope(scope);
-                return true;
-            }
-            if self
-                .task_inspector
-                .tasks_hit
-                .is_some_and(|hit| hit.contains(pos))
-            {
-                self.sheet_click = None;
-                self.open_tasks_for_selected_session();
-                return true;
-            }
-        }
         if let Some(hit) = self.task_inspector.inbox_hit
             && hit.contains(pos)
         {
             self.sheet_click = None;
-            if sessions {
-                self.open_inbox_for_selected_session();
-            } else {
-                self.open_inbox_for_selected_task();
-            }
+            self.open_inbox_for_selected_task();
             return true;
         }
         if self.task_inspector.hit.in_list(column, row) {
@@ -1342,25 +1495,16 @@ impl App {
     }
 
     fn click_inspector_list(&mut self, column: u16, row: u16) {
-        let at = |len| self.task_inspector.hit.list_item_at(column, row, len);
-        let picked = match &self.overlay {
-            Overlay::Sessions {
-                rows,
-                scope,
-                filter,
-                ..
-            } => {
-                let shown = self.picker_sessions_scoped(rows, *scope, filter);
-                at(shown.len()).map(|idx| (idx, Some(session_target(shown[idx]))))
-            }
-            Overlay::Delegations { filter, .. } => {
-                let all = async_tasks(self);
-                let shown = matching_async_tasks(self, &all, filter);
-                at(shown.len()).map(|idx| (idx, shown[idx].open_target().map(|(child, _)| child)))
-            }
-            _ => return,
+        let Overlay::Delegations { filter, .. } = &self.overlay else {
+            return;
         };
-        let sessions = matches!(self.overlay, Overlay::Sessions { .. });
+        let all = async_tasks(self);
+        let shown = matching_async_tasks(self, &all, filter);
+        let picked = self
+            .task_inspector
+            .hit
+            .list_item_at(column, row, shown.len())
+            .map(|idx| (idx, shown[idx].open_target().map(|(child, _)| child)));
         if let Some((focus, _)) = self.overlay.split_focus_mut() {
             *focus = TaskFocus::List;
         }
@@ -1374,18 +1518,13 @@ impl App {
                 .sheet_click
                 .is_some_and(|(prev, at)| prev == idx && now - at <= DOUBLE_CLICK);
         self.sheet_click = (!confirmed).then_some((idx, now));
-        if let Overlay::Sessions { selected, .. } | Overlay::Delegations { selected, .. } =
-            &mut self.overlay
-        {
+        if let Overlay::Delegations { selected, .. } = &mut self.overlay {
             *selected = idx;
         }
+        self.task_inspector.list_free_scroll = false;
         self.ensure_inspector_session();
         if confirmed {
-            if sessions {
-                self.open_selected_session_full_view();
-            } else {
-                self.open_selected_delegation();
-            }
+            self.open_selected_delegation();
         }
     }
 

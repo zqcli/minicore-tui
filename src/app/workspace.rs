@@ -594,7 +594,7 @@ impl App {
         }
 
         match code {
-            KeyCode::Esc => self.overlay = Overlay::None,
+            KeyCode::Esc => self.close_overlay(),
             KeyCode::Up => self.overlay_move(-1),
             KeyCode::Down => self.overlay_move(1),
             KeyCode::PageUp => self.overlay_move(-8),

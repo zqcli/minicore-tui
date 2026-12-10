@@ -72,16 +72,28 @@ impl App {
             Overlay::Delegations {
                 focus: super::TaskFocus::Composer,
                 ..
+            } => {
+                if let Some(session) = self.inspected_session()
+                    && session
+                        .interaction
+                        .as_ref()
+                        .is_some_and(|pending| pending.is_text() && !pending.submitted)
+                {
+                    return Some(PasteTarget::TextInteraction {
+                        session: session.address(),
+                        version: session.interaction_editor.version(),
+                        cursor: session.interaction_editor.cursor(),
+                        selection: session.interaction_editor.selection(),
+                    });
+                }
+                self.inspected_can_send()
+                    .then(|| PasteTarget::TaskComposer {
+                        target: self.task_inspector.target.clone(),
+                        version: self.task_inspector.composer.version(),
+                        cursor: self.task_inspector.composer.cursor(),
+                        selection: self.task_inspector.composer.selection(),
+                    })
             }
-            | Overlay::Sessions {
-                focus: super::TaskFocus::Composer,
-                ..
-            } if self.inspected_can_send() => Some(PasteTarget::TaskComposer {
-                target: self.task_inspector.target.clone(),
-                version: self.task_inspector.composer.version(),
-                cursor: self.task_inspector.composer.cursor(),
-                selection: self.task_inspector.composer.selection(),
-            }),
             Overlay::Files { browser, .. } => Some(PasteTarget::Files {
                 id: browser.id,
                 filter: browser.filter.clone(),

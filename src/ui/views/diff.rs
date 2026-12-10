@@ -163,7 +163,7 @@ pub fn render_selected(
                 ("type", "filter"),
                 ("↑↓", "file"),
                 ("→/enter", "hunks"),
-                ("ctrl+r", "refresh"),
+                ("f5", "refresh"),
                 ("ctrl+y", "copy"),
             ];
             if !diff.filter.is_empty() {

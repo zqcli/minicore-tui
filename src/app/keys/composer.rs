@@ -89,7 +89,23 @@ impl App {
             KeyCode::Esc if self.inbox_edit.is_some() => {
                 self.cancel_inbox_edit();
             }
+            KeyCode::Esc if self.sessions_sidebar_visible() => {
+                if let Some(sb) = &mut self.sessions_sidebar {
+                    sb.focus = crate::app::TaskFocus::List;
+                    sb.detail_open = false;
+                }
+            }
             KeyCode::Esc => self.escape(),
+            KeyCode::Tab
+                if self.sessions_sidebar_visible()
+                    && self.composer.is_empty()
+                    && key.modifiers.is_empty() =>
+            {
+                if let Some(sb) = &mut self.sessions_sidebar {
+                    sb.focus = crate::app::TaskFocus::List;
+                    sb.detail_open = false;
+                }
+            }
             KeyCode::Char('c') if ctrl && self.composer.selection().is_some() => {
                 self.copy_draft_selection(false);
                 self.quit_armed = None;
@@ -212,6 +228,9 @@ impl App {
             return;
         }
         if self.overlay.is_none()
+            && self.sessions_sidebar.as_ref().is_none_or(|sb| {
+                sb.renaming.is_none() && sb.focus == crate::app::TaskFocus::Composer
+            })
             && self.fatal.is_none()
             && let Some(session) = self.resident.current_mut()
             && session
@@ -360,7 +379,7 @@ impl App {
         Some(Action::Submit { follow: false })
     }
 
-    fn page_rows(&self) -> isize {
+    pub(super) fn page_rows(&self) -> isize {
         self.viewport_rows().saturating_sub(4).max(1) as isize
     }
 

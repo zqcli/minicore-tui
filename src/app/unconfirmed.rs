@@ -364,8 +364,8 @@ impl App {
         let code = super::keys::ascii_key(key.code);
         match mode {
             ReviewMode::List => match code {
-                KeyCode::Esc => self.overlay = Overlay::None,
-                KeyCode::Char('q') if plain => self.overlay = Overlay::None,
+                KeyCode::Esc => self.close_overlay(),
+                KeyCode::Char('q') if plain => self.close_overlay(),
                 KeyCode::Up => self.move_local_input(-1),
                 KeyCode::Down | KeyCode::Tab => self.move_local_input(1),
                 KeyCode::Enter => {

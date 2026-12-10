@@ -787,8 +787,8 @@ impl App {
         }
         let page = tree.area.height.max(1) as isize;
         match code {
-            KeyCode::Esc => self.overlay = Overlay::None,
-            KeyCode::Char('q') if plain => self.overlay = Overlay::None,
+            KeyCode::Esc => self.close_overlay(),
+            KeyCode::Char('q') if plain => self.close_overlay(),
             KeyCode::Up | KeyCode::Char('k') if plain => self.move_tree(-1),
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_tree(1),
             KeyCode::PageUp => self.move_tree(-page),

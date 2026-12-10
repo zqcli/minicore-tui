@@ -1,30 +1,30 @@
  ← Sessions · 5 sessions · 2 running
  ────────────────────────────────────────────────────────────────────────────────────────────────────────────
- / filter by title, preview, or id…     │ Cache the parser · ○ idle · Session 000000
- All (5)  Running (2)                   │ ───────────────────────────────────────────────────────────────────
- ○ ◆ Cache the parser               now │ Agent Coder
-   Coder · 000000                       │ Model gpt-6-luna · Reasoning max
-   idle                                 │ Workspace /work/minicore-tui
- ● Port the lexer                   now │ Storage memory · loaded
-   Coder · 000000                       │ Context · —
-   running 0m                           │ Loading tokens…
- ● Clean the build                  now │ Tasks · 0 tasks · ctrl+b
-   Coder · 000000                       │ No messages yet
-   needs approval                       │
- ● Write the docs                   now │
-   Coder · 000000                       │
-   new                                  │
- ○ Review the parser                now │
-   Reviewer · 000000                    │
-   unloaded                             │
-                                        │
-                                        │
- type filter  ↑↓ select  ⇧tab scope  enter message  ctrl+e full view  ctrl+b tasks  ctrl+n rename
-
-   ↳ Session 000000 · press ente…  ctrl+b tasks  ctrl+i inbox  ctrl+e full view  ctrl+esc interrupt  esc back
-
- ▎
- ▎ enter or click here to message this agent…
- ▎
- ▎
+ / filter by title, preview,… │ Cache the parser · ○ idle · #000000
+ [All (5)] Running (2)        │ Coder · gpt-6-luna (max) · /work/minicore-tui · mem
+ ──────────────────────────── │ Loading… · Tasks 0 tasks · ctrl+b
+ ▎○ ◆ Cache the parser    now │ ─────────────────────────────────────────────────────────────────────────────
+ ▎  Coder · 000000            │ No messages yet
+  ● Port the lexer        now │
+    Coder · 000000 · run 0m   │
+  ● Clean the build       now │
+    Coder · 000000 · input    │
+  ● Write the docs        now │
+    Coder · 000000            │
+  ○ Review the parser     now │
+    Reviewer · 000000         │
+                              │
+                              │
+                              │
+                              │
+                              │
+                              │
+                              │
+                              │
+                              │
+                              │    ctrl+n rename  ⇧tab scope  ctrl+b tasks  ctrl+e full  enter msg  esc close
+                              │ ▎
+                              │ ▎ Message… (enter or click)
+                              │ ▎
+                              │ ▎
  ◆ minicore-tui · gpt-6-luna/max · ask · Cache the parser · 1 running · 1 needs input

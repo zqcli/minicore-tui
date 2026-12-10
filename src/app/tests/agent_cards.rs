@@ -718,9 +718,9 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         let screen = h.render_text(110, 24);
         assert!(
             screen.contains(&format!(
-                "Message to agent · Session {}",
+                "○ [agent] {} · idle · messaging",
                 &a.session_id.as_str()[..6]
-            )),
+            )) && !screen.contains("Working"),
             "the selected child's dock must not change to the running sibling:\n{screen}"
         );
         assert_eq!(h.app.task_inspector.composer.text(), "Continue alpha only");
@@ -978,14 +978,10 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     );
 
     let selected = h.app.inspected_session().unwrap();
-    let expected_model = format!("Model {}", selected.info.config.model);
-    let expected_reasoning = format!(
-        "Reasoning {}",
+    let expected_model = format!(
+        "{} ({})",
+        selected.info.config.model,
         crate::ui::sheets::reasoning_label(selected.info.config.reasoning)
-    );
-    let expected_mode = format!(
-        "Storage {}",
-        crate::ui::sheets::storage_label(selected.state.data.mode)
     );
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 24)).unwrap();
     for (width, focus) in [(110, TaskFocus::List), (62, TaskFocus::Detail)] {
@@ -1009,14 +1005,15 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             .position(|line| line.contains(&expected_model))
             .unwrap();
         assert!(
-            facts > 0 && lines[facts - 1].contains("Agent ") && lines[facts - 1].contains("Role "),
-            "expected Agent/Role row above Model:\n{}",
+            lines[facts].contains("Native terminal fixture"),
+            "expected compact identity & model row:\n{}",
             lines.join("\n")
         );
-        assert!(lines[facts].contains(&expected_reasoning));
-        assert!(lines[facts + 1].contains(&expected_mode));
-        assert!(lines[facts + 2].contains("Tokens · In 12.3k · Out 880"));
-        assert!(lines[facts + 2].contains("Cache 640"));
+        if width >= 110 {
+            assert!(lines[facts].contains("mem"));
+        }
+        assert!(lines[facts + 1].contains("In 12.3k · Out 880"));
+        assert!(lines[facts + 1].contains("Cache 640"));
         let row = lines
             .iter()
             .position(|line| line.contains("Found 3 API"))
@@ -2294,23 +2291,27 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
 
     // Open /sessions; child `sub` is hidden from top-level list while `root_addr` shows `1 task`.
     h.ctrl(KeyCode::Char('r'));
-    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    assert!(h.app.sessions_sidebar_visible());
     let initial_screen = h.render_text(120, 26);
     assert!(
         initial_screen.contains("All (2)"),
         "delegated child must stay hidden from top-level /sessions:\n{initial_screen}"
     );
+    assert_eq!(
+        h.app.composer_area.height, 4,
+        "unfocused split composer must keep standard 4-row height"
+    );
+    assert!(
+        !initial_screen.contains("↳ "),
+        "redundant ↳ title prefix above split editor must be absent:\n{initial_screen}"
+    );
     h.type_text(root_addr.session_id.as_str());
     h.until(|app| {
-        app.inspected_session()
+        app.resident
+            .current()
             .is_some_and(|s| s.address() == root_addr)
     })
     .await;
-    assert_eq!(
-        h.app.resident.current().map(|s| s.address()),
-        Some(other.clone()),
-        "browsing /sessions must not switch foreground session"
-    );
     let screen = h.render_text(120, 26);
     assert!(screen.contains("1 task"), "expected child badge:\n{screen}");
     assert!(
@@ -2318,15 +2319,9 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
         "expected live transcript in right pane:\n{screen}"
     );
 
-    // Enter focuses the split composer and sends directly to `root_addr` while keeping `other` draft intact.
+    // Enter focuses the right-pane Ctrl+E composer and sends directly to `root_addr` while keeping `other`'s draft saved on `other`.
     h.press(KeyCode::Enter);
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions {
-            focus: TaskFocus::Composer,
-            ..
-        }
-    ));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
     h.type_text("Quick ping in split view");
     h.press(KeyCode::Enter);
     let ping_call = h.next_call().await;
@@ -2339,7 +2334,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     ping_call.text("Pong from primary");
     ping_call.finish();
     h.until(|app| {
-        app.inspected_session().is_some_and(|s| {
+        app.resident.current().is_some_and(|s| {
             !s.is_busy()
                 && s.transcript
                     .last_answer()
@@ -2347,17 +2342,37 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
         })
     })
     .await;
-    assert_eq!(h.app.composer.text(), "Keep other draft");
+    assert_eq!(
+        h.app.resident.find(&other).and_then(|s| s.draft.as_deref()),
+        Some("Keep other draft")
+    );
 
-    // Esc returns from Composer to List; Ctrl+B drills into `root_addr`'s /tasks.
+    // Full Ctrl+E command parity inside /sessions composer: `/usage` opens full-screen Usage
+    // and `Esc` returns straight back to the `/sessions` split view!
+    h.type_text("/usage");
+    h.press(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Overlay::Usage(_)));
     h.press(KeyCode::Esc);
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions {
-            focus: TaskFocus::List,
-            ..
-        }
-    ));
+    assert!(h.app.sessions_sidebar_visible());
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
+
+    // Interactive bottom sheets (`/model`) dock inside the right column while keeping the left `/sessions` sidebar visible.
+    h.type_text("/model");
+    h.press(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Overlay::Models { .. }));
+    assert!(h.app.sessions_sidebar_visible());
+    let model_split_screen = h.render_text(120, 26);
+    assert!(
+        model_split_screen.contains("Sessions · 2 sessions")
+            && model_split_screen.contains("Models"),
+        "expected left Sessions sidebar beside right-column Models sheet:\n{model_split_screen}"
+    );
+    h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+    assert!(h.app.sessions_sidebar_visible());
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
+
+    // Ctrl+B works globally even while focused in /sessions Composer!
     h.ctrl(KeyCode::Char('b'));
     h.until(|app| {
         matches!(app.overlay, Overlay::Delegations { .. })
@@ -2368,7 +2383,9 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     // Ctrl+E enters `sub` full-screen; Esc returns to /tasks; Esc returns to /sessions.
     h.ctrl(KeyCode::Char('e'));
     h.until(|app| {
-        app.overlay.is_none() && app.resident.current().is_some_and(|s| s.address() == sub)
+        app.overlay.is_none()
+            && !app.sessions_sidebar_visible()
+            && app.resident.current().is_some_and(|s| s.address() == sub)
     })
     .await;
     assert_eq!(h.app.return_hint_label(), Some("↰ esc tasks"));
@@ -2383,30 +2400,20 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     })
     .await;
 
+    // Inside /tasks, Ctrl+R switches globally back to /sessions, and Ctrl+B toggles back to /tasks;
+    // Esc in /tasks returns to /sessions; Esc in /sessions List closes sidebar staying on `root_addr`.
     h.press(KeyCode::Esc);
-    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    assert!(h.app.sessions_sidebar_visible());
     assert_eq!(
         h.app
             .selected_session()
             .map(crate::app::overlay::session_target),
         Some(root_addr.clone())
     );
-
-    // Ctrl+E on `root_addr` opens it full-screen; Esc returns to /sessions; Esc closes /sessions.
-    h.ctrl(KeyCode::Char('e'));
-    h.until(|app| {
-        app.overlay.is_none()
-            && app
-                .resident
-                .current()
-                .is_some_and(|s| s.address() == root_addr)
-    })
-    .await;
-    assert_eq!(h.app.return_hint_label(), Some("↰ esc sessions"));
-
     h.press(KeyCode::Esc);
-    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
     h.press(KeyCode::Esc);
+    assert!(!h.app.sessions_sidebar_visible());
     assert!(h.app.overlay.is_none());
     assert_eq!(
         h.app.resident.current().map(|s| s.address()),
@@ -2458,9 +2465,9 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
     let third = h.next_call().await;
     h.until(active_turn).await;
     h.app.open_panel(Panel::Sessions);
-    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    assert!(h.app.sessions_sidebar_visible());
     h.press(KeyCode::Esc);
-    assert!(h.app.overlay.is_none());
+    assert!(!h.app.sessions_sidebar_visible());
     assert!(!third.context.cancellation.is_cancelled());
 
     h.app.open_panel(Panel::Sessions);
@@ -2468,6 +2475,7 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
     h.until(|app| !app.is_busy()).await;
     assert!(third.context.cancellation.is_cancelled());
     drop(third);
+    let _ = Overlay::None;
     h.finish().await;
 }
 
@@ -2506,11 +2514,12 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
         .await;
 
     // Inspect B in /sessions, open B's Inbox, then press Ctrl+Esc:
-    // must interrupt B (the inspected target), never foreground A!
+    // must interrupt B (the selected session), never A!
     h.ctrl(KeyCode::Char('r'));
     h.type_text(session_b.session_id.as_str());
     h.until(|app| {
-        app.inspected_session()
+        app.resident
+            .current()
             .is_some_and(|s| s.address() == session_b)
     })
     .await;
@@ -2535,25 +2544,48 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
     assert!(call_b.context.cancellation.is_cancelled());
     assert!(
         !call_a.context.cancellation.is_cancelled(),
-        "Ctrl+Esc inside B's Inbox must not cancel foreground A"
+        "Ctrl+Esc inside B's Inbox must not cancel session A"
     );
     drop(call_b);
 
     // Returning from Inbox to /sessions must pick up session_c in rows immediately.
     h.press(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
     assert!(matches!(
-        &h.app.overlay,
-        Overlay::Sessions { rows, .. } if rows.contains(&session_c)
+        &h.app.sessions_sidebar,
+        Some(crate::app::overlay::SessionsSidebar { rows, .. }) if rows.contains(&session_c)
     ));
     h.ctrl(KeyCode::Char('u'));
+
+    // Mouse wheel over the left sidebar scrolls `list_scroll` viewport ONLY without changing selection!
+    let _ = h.render_text(120, 12);
+    let wide_list = h.app.sessions_sidebar.as_ref().unwrap().hit.list_area;
+    let selected_before_wheel = h
+        .app
+        .selected_session()
+        .map(crate::app::overlay::session_target);
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: wide_list.x + 2,
+        row: wide_list.y + 3,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(
+        h.app
+            .selected_session()
+            .map(crate::app::overlay::session_target),
+        selected_before_wheel,
+        "mouse wheel on left sidebar must scroll viewport without switching selected session"
+    );
+    assert!(h.app.sessions_sidebar.as_ref().unwrap().list_free_scroll);
 
     // On an 80-col narrow terminal, clicking a row once selects without hiding the list,
     // and clicking the same row again after a redraw confirms full-view open.
     let _ = h.render_text(80, 24);
-    let list_area = h.app.task_inspector.hit.list_area;
+    let list_area = h.app.sessions_sidebar.as_ref().unwrap().hit.list_area;
     assert!(!list_area.is_empty());
     let click_x = list_area.x + 2;
-    let click_y = list_area.y + 3; // second 3-line card
+    let click_y = list_area.y + 3;
     assert!(h.app.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: click_x,
@@ -2561,22 +2593,30 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
         modifiers: KeyModifiers::NONE,
     }));
     assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions {
+        h.app.sessions_sidebar,
+        Some(crate::app::overlay::SessionsSidebar {
             focus: TaskFocus::List,
             detail_open: false,
             ..
-        }
+        })
     ));
     let _ = h.render_text(80, 24);
-    assert!(!h.app.task_inspector.hit.list_area.is_empty());
+    assert!(
+        !h.app
+            .sessions_sidebar
+            .as_ref()
+            .unwrap()
+            .hit
+            .list_area
+            .is_empty()
+    );
     assert!(h.app.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: click_x,
         row: click_y,
         modifiers: KeyModifiers::NONE,
     }));
-    assert!(h.app.overlay.is_none());
+    assert!(!h.app.sessions_sidebar_visible());
 
     call_a.text("A finished cleanly");
     call_a.finish();
@@ -2625,50 +2665,36 @@ async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions()
     // Open /sessions -> Running scope -> select A -> Enter Composer -> type draft for A.
     h.ctrl(KeyCode::Char('r'));
     h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
-    if h.app.task_inspector.target.as_ref() != Some(&session_a) {
+    if h.app.resident.current().map(|s| s.address()) != Some(session_a.clone()) {
         h.press(KeyCode::Down);
     }
-    assert_eq!(h.app.task_inspector.target.as_ref(), Some(&session_a));
+    h.until(|app| app.resident.current().map(|s| s.address()) == Some(session_a.clone()))
+        .await;
     h.press(KeyCode::Enter);
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions {
-            focus: TaskFocus::Composer,
-            ..
-        }
-    ));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
     h.type_text("Draft only for A");
-    assert_eq!(h.app.task_inspector.composer.text(), "Draft only for A");
+    assert_eq!(h.app.composer.text(), "Draft only for A");
 
     // Finish A: A immediately exits Running scope; draft must be saved under A,
     // composer cleared for B, and focus demoted to List.
     call_a.text("A done");
     call_a.finish();
-    h.until(|app| app.task_inspector.target.as_ref() == Some(&session_b))
+    h.until(|app| app.resident.current().map(|s| s.address()) == Some(session_b.clone()))
         .await;
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions {
-            focus: TaskFocus::List,
-            ..
-        }
-    ));
-    assert!(
-        h.app.task_inspector.composer.is_empty(),
-        "B must never inherit A's draft"
-    );
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
+    assert!(h.app.composer.is_empty(), "B must never inherit A's draft");
 
     // Returning to All scope and selecting A restores A's exact draft.
     h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
     h.type_text(session_a.session_id.as_str());
-    assert_eq!(h.app.task_inspector.target.as_ref(), Some(&session_a));
-    assert_eq!(h.app.task_inspector.composer.text(), "Draft only for A");
+    h.until(|app| app.resident.current().map(|s| s.address()) == Some(session_a.clone()))
+        .await;
+    assert_eq!(h.app.composer.text(), "Draft only for A");
 
-    // Simulated open failure on Ctrl+E must reinstate /sessions with its filter intact.
+    // Simulated open failure on an unloaded ghost target keeps /sessions open with its filter intact.
     h.ctrl(KeyCode::Char('u'));
     h.type_text(session_b.session_id.as_str());
     let evicted = session_b.clone();
-    // Simulate failed open of an unloaded target from /sessions.
     let ghost = SessionRef {
         agent_id: evicted.agent_id.clone(),
         session_id: "99999999999999999999".parse().unwrap(),
@@ -2678,15 +2704,15 @@ async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions()
     ghost_summary.residency = minicore_host_protocol::Residency::Unloaded;
     h.app.agents[0].sessions.push(ghost_summary);
     h.ctrl(KeyCode::Char('u'));
-    if let Overlay::Sessions { rows, .. } = &mut h.app.overlay {
-        rows.push(ghost.clone());
+    if let Some(sb) = &mut h.app.sessions_sidebar {
+        sb.rows.push(ghost.clone());
     }
     h.type_text(ghost.session_id.as_str());
-    h.ctrl(KeyCode::Char('e'));
     h.until(|app| {
         matches!(
-            &app.overlay,
-            Overlay::Sessions { filter, .. } if filter == ghost.session_id.as_str()
+            &app.sessions_sidebar,
+            Some(crate::app::overlay::SessionsSidebar { filter, .. })
+                if filter == ghost.session_id.as_str()
         ) && app
             .notices
             .iter()
@@ -2694,7 +2720,100 @@ async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions()
     })
     .await;
 
+    let _ = Overlay::None;
     call_b.text("B done");
     call_b.finish();
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
+    use crate::app::{Overlay, Panel, overlay::TaskFocus};
+    use crossterm::event::KeyCode;
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+
+    // Spawn a child subagent so /tasks has an active row.
+    h.app.composer.set_text("Dispatch child");
+    h.app.on_action(Action::Submit { follow: false });
+    let root_call = h.next_call().await;
+    let root_loop = root_call.context.loop_id;
+    root_call.tool(
+        "spawn-sub",
+        json!({
+            "action": "create",
+            "resource": "session",
+            "member": "auditor",
+            "text": "Audit module"
+        }),
+    );
+    let first = h.next_call().await;
+    let second = h.next_call().await;
+    let (root_parent, sub_call) = if first.context.loop_id == root_loop {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    h.until(|app| card(app, "spawn-sub").is_some()).await;
+    sub_call.text("Audit complete");
+    sub_call.finish();
+    root_parent.text("Parent complete");
+    root_parent.finish();
+    settle(&mut h).await;
+
+    // 1. From /diff, Ctrl+R switches straight to /sessions; Ctrl+B switches straight to /tasks.
+    h.app.open_panel(Panel::Diff);
+    assert!(matches!(h.app.overlay, Overlay::Diff(_)));
+    h.ctrl(KeyCode::Char('r'));
+    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.overlay.is_none());
+
+    // Focus /sessions Composer -> Ctrl+R closes /sessions cleanly!
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
+    h.ctrl(KeyCode::Char('r'));
+    assert!(!h.app.sessions_sidebar_visible());
+    assert!(h.app.overlay.is_none());
+
+    // 2. From /help, Ctrl+B opens /tasks; focusing /tasks Composer keeps 4-row editor height,
+    //    Ctrl+R switches from /tasks Composer straight to /sessions, and Ctrl+B switches back to /tasks!
+    h.app.open_panel(Panel::Help);
+    assert!(matches!(h.app.overlay, Overlay::Help { .. }));
+    h.ctrl(KeyCode::Char('b'));
+    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+    let tasks_unfocused = h.render_text(120, 26);
+    assert_eq!(
+        h.app.composer_area.height, 4,
+        "unfocused /tasks composer must keep standard 4-row height"
+    );
+    assert!(
+        !tasks_unfocused.contains("↳ "),
+        "redundant ↳ member label must not appear above /tasks composer:\n{tasks_unfocused}"
+    );
+    h.until(|app| app.inspected_session().is_some()).await;
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.overlay.split_focus(), Some(TaskFocus::Composer));
+
+    // Inside /tasks Composer, `/usage` opens Usage and `Esc` returns back to /tasks!
+    h.type_text("/usage");
+    h.press(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Overlay::Usage(_)));
+    h.press(KeyCode::Esc);
+    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+
+    // Inside /tasks Composer, Ctrl+R switches directly to /sessions; Ctrl+B switches back to /tasks;
+    // pressing Ctrl+B once more toggles /tasks closed!
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.overlay.split_focus(), Some(TaskFocus::Composer));
+    h.ctrl(KeyCode::Char('r'));
+    assert!(h.app.sessions_sidebar_visible());
+    h.ctrl(KeyCode::Char('b'));
+    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+    h.ctrl(KeyCode::Char('b'));
+    assert!(h.app.sessions_sidebar_visible());
+    h.ctrl(KeyCode::Char('r'));
+    assert!(!h.app.sessions_sidebar_visible());
+    assert!(h.app.overlay.is_none());
+
     h.finish().await;
 }

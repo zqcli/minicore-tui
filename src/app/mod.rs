@@ -77,7 +77,11 @@ pub struct TaskInspector {
     /// Unsent drafts keyed by child SessionRef so switching tasks never leaks text.
     pub drafts: HashMap<SessionRef, composer::Entry>,
     pub hit: crate::ui::views::split::SplitHitAreas,
-    /// Clickable `Inbox · ... · ctrl+i` row inside the detail facts header.
+    /// Persistent first visible item index in the left list pane so scrolling
+    /// stays smooth instead of jumping to the bottom on every render.
+    pub list_scroll: usize,
+    pub list_free_scroll: bool,
+    /// Clickable `Inbox · ... · ctrl+i` badge inside the detail facts header.
     pub inbox_hit: Option<ratatui::layout::Rect>,
     pub tasks_hit: Option<ratatui::layout::Rect>,
     pub tab_hits: Vec<(ratatui::layout::Rect, overlay::SessionScope)>,
@@ -103,6 +107,8 @@ impl Default for TaskInspector {
             composer: composer::Composer::new(),
             drafts: HashMap::new(),
             hit: crate::ui::views::split::SplitHitAreas::default(),
+            list_scroll: 0,
+            list_free_scroll: false,
             inbox_hit: None,
             tasks_hit: None,
             tab_hits: Vec::new(),
@@ -347,6 +353,8 @@ pub struct App {
     pub op_seq: u64,
     pub theme: ThemeKind,
     pub overlay: Overlay,
+    pub overlay_return: Option<Box<Overlay>>,
+    pub sessions_sidebar: Option<overlay::SessionsSidebar>,
     pub styles: Styles,
     pub selection: Option<selection::Drag>,
     pub drag_scroll: Option<selection::EdgeScroll>,
@@ -438,6 +446,8 @@ impl App {
             op_seq: 0,
             theme: ThemeKind::Dark,
             overlay: Overlay::None,
+            overlay_return: None,
+            sessions_sidebar: None,
             styles: Styles::of(Palette::dark()),
             selection: None,
             drag_scroll: None,
@@ -542,6 +552,9 @@ impl App {
                 match result {
                     Ok(opened) => {
                         self.adopt(*opened);
+                        if self.sessions_sidebar.is_some() {
+                            self.resident.evict_idle_except(Some(&target), 8);
+                        }
                         if let Some((expected, restore)) = restore
                             && expected == target
                         {
@@ -826,13 +839,14 @@ impl App {
         for snapshot in observed {
             self.project_catalog_state(&snapshot);
         }
-        if matches!(self.overlay, Overlay::Sessions { .. }) {
+        if self.sessions_sidebar.is_some() {
             let order = self.session_rows();
-            if let Overlay::Sessions { rows, .. } = &mut self.overlay {
-                *rows = order;
+            if let Some(sb) = &mut self.sessions_sidebar {
+                sb.rows = order;
             }
-            self.reconcile_sessions_inspector();
-        } else if let Overlay::Agents { filter, selected } = &mut self.overlay {
+            self.reconcile_sessions_sidebar();
+        }
+        if let Overlay::Agents { filter, selected } = &mut self.overlay {
             let visible = overlay::matching_agents(&self.agents, filter).len();
             *selected = (*selected).min(visible.saturating_sub(1));
         }
@@ -995,6 +1009,14 @@ impl App {
             return &self.unconfirmed_editor;
         }
         if self.overlay.is_split_conversation() {
+            if let Some(session) = self.inspected_session()
+                && session
+                    .interaction
+                    .as_ref()
+                    .is_some_and(|pending| pending.is_text())
+            {
+                return &session.interaction_editor;
+            }
             return &self.task_inspector.composer;
         }
         if self.overlay.is_none()
@@ -1020,6 +1042,20 @@ impl App {
             return &mut self.unconfirmed_editor;
         }
         if self.overlay.is_split_conversation() {
+            let text_target = self
+                .inspected_target()
+                .and_then(|(target, unavailable)| (!unavailable).then_some(target))
+                .filter(|target| {
+                    self.resident
+                        .find(target)
+                        .and_then(|s| s.interaction.as_ref())
+                        .is_some_and(|pending| pending.is_text())
+                });
+            if let Some(target) = text_target
+                && let Some(session) = self.resident.find_mut(&target)
+            {
+                return &mut session.interaction_editor;
+            }
             return &mut self.task_inspector.composer;
         }
         if self.overlay.is_none()
@@ -1048,14 +1084,13 @@ impl App {
         (!matched.is_empty()).then(|| selected.min(matched.len() - 1))
     }
 
-    pub(crate) fn session_inspector_index(
+    pub(crate) fn session_sidebar_index(
         &self,
         shown: &[&minicore_host_core::SessionSummary],
         selected: usize,
+        target: Option<&SessionRef>,
     ) -> Option<usize> {
-        self.task_inspector
-            .target
-            .as_ref()
+        target
             .and_then(|target| {
                 shown.iter().position(|info| {
                     info.agent_id == target.agent_id && info.id == target.session_id
@@ -1069,16 +1104,6 @@ impl App {
     }
 
     pub(super) fn sync_inspector_selection(&mut self) {
-        if let Overlay::Sessions {
-            rows,
-            scope: overlay::SessionScope::Workspace,
-            ..
-        } = &self.overlay
-            && !self.sessions_scope_counts(rows).has_multi_workspace
-            && let Overlay::Sessions { scope, .. } = &mut self.overlay
-        {
-            *scope = overlay::SessionScope::All;
-        }
         let next = match &self.overlay {
             Overlay::Delegations {
                 filter, selected, ..
@@ -1087,35 +1112,17 @@ impl App {
                 let matched = overlay::matching_async_tasks(self, &all, filter);
                 self.inspector_index(&matched, *selected)
             }
-            Overlay::Sessions {
-                filter,
-                selected,
-                rows,
-                scope,
-                ..
-            } => {
-                let shown = self.picker_sessions_scoped(rows, *scope, filter);
-                self.session_inspector_index(&shown, *selected)
-            }
             _ => None,
         };
-        if let Some(next) = next {
-            match &mut self.overlay {
-                Overlay::Delegations { selected, .. } | Overlay::Sessions { selected, .. } => {
-                    *selected = next;
-                }
-                _ => {}
-            }
+        if let Some(next) = next
+            && let Overlay::Delegations { selected, .. } = &mut self.overlay
+        {
+            *selected = next;
         }
     }
 
-    /// The selected split conversation, and whether its history is unavailable.
+    /// The selected `Ctrl+B` task conversation, and whether its history is unavailable.
     pub fn inspected_target(&self) -> Option<(SessionRef, bool)> {
-        if matches!(self.overlay, Overlay::Sessions { .. }) {
-            return self
-                .selected_session()
-                .map(|info| (overlay::session_target(info), false));
-        }
         let Overlay::Delegations {
             filter, selected, ..
         } = &self.overlay
@@ -1183,18 +1190,6 @@ impl App {
                     .get((*selected).min(matched.len().saturating_sub(1)))
                     .and_then(|item| item.open_target())
             }
-            Overlay::Sessions {
-                filter,
-                selected,
-                rows,
-                scope,
-                ..
-            } => {
-                let shown = self.picker_sessions_scoped(rows, *scope, filter);
-                shown
-                    .get((*selected).min(shown.len().saturating_sub(1)))
-                    .map(|info| (overlay::session_target(info), false))
-            }
             _ => None,
         };
         self.set_inspector_target(selection.as_ref().map(|(target, _)| target.clone()));
@@ -1260,42 +1255,66 @@ impl App {
         self.drag_scroll = None;
     }
 
-    pub(super) fn restore_tasks_parent_overlay(&mut self, parent: Option<Box<Overlay>>) {
-        if matches!(parent.as_deref(), Some(Overlay::Sessions { .. })) {
-            self.set_inspector_target(self.resident.current().map(Session::address));
+    pub(crate) fn close_overlay(&mut self) {
+        if let Some(parent) = self.overlay_return.take() {
+            self.restore_parent_overlay(Some(parent));
+        } else {
+            self.restore_parent_overlay(None);
         }
+    }
+
+    pub(super) fn restore_tasks_parent_overlay(&mut self, parent: Option<Box<Overlay>>) {
         self.restore_parent_overlay(parent);
     }
 
     pub(super) fn restore_parent_overlay(&mut self, parent: Option<Box<Overlay>>) {
         self.overlay = parent.map_or(Overlay::None, |parent| *parent);
-        if matches!(self.overlay, Overlay::Sessions { .. }) {
+        if self.overlay.is_none() && self.sessions_sidebar.is_some() {
             let order = self.session_rows();
-            if let Overlay::Sessions { rows, .. } = &mut self.overlay {
-                *rows = order;
+            if let Some(sb) = &mut self.sessions_sidebar {
+                sb.rows = order;
             }
+            self.reconcile_sessions_sidebar();
         }
         self.sync_inspector_selection();
         self.ensure_inspector_session();
     }
 
-    pub(crate) fn reconcile_sessions_inspector(&mut self) {
-        if !matches!(self.overlay, Overlay::Sessions { .. }) {
+    pub(crate) fn reconcile_sessions_sidebar(&mut self) {
+        let Some(sb) = &self.sessions_sidebar else {
             return;
+        };
+        if sb.scope == overlay::SessionScope::Workspace
+            && !self.sessions_scope_counts(&sb.rows).has_multi_workspace
+            && let Some(sb) = &mut self.sessions_sidebar
+        {
+            sb.scope = overlay::SessionScope::All;
         }
-        let prev_target = self.task_inspector.target.clone();
-        self.sync_inspector_selection();
-        let next_target = self.selected_session().map(overlay::session_target);
-        if next_target != prev_target {
-            if let Overlay::Sessions {
-                focus, detail_open, ..
-            } = &mut self.overlay
-                && *focus == overlay::TaskFocus::Composer
-            {
-                *focus = overlay::TaskFocus::List;
-                *detail_open = false;
+        let Some(sb) = &self.sessions_sidebar else {
+            return;
+        };
+        let prev_target = sb.selected_target.clone();
+        let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter);
+        let next_index =
+            self.session_sidebar_index(&shown, sb.selected, sb.selected_target.as_ref());
+        let next_target = next_index.map(|idx| overlay::session_target(shown[idx]));
+        if let Some(sb) = &mut self.sessions_sidebar {
+            sb.selected = next_index.unwrap_or(0);
+            if next_target.is_some() {
+                sb.selected_target.clone_from(&next_target);
             }
-            self.ensure_inspector_session();
+            if next_target.is_some()
+                && next_target != prev_target
+                && sb.focus == overlay::TaskFocus::Composer
+            {
+                sb.focus = overlay::TaskFocus::List;
+                sb.detail_open = false;
+            }
+        }
+        if let Some(target) = next_target
+            && Some(&target) != prev_target.as_ref()
+        {
+            self.activate_sidebar_session(target);
         }
     }
 
@@ -1385,22 +1404,9 @@ impl App {
         self.task_inspector.held = true;
     }
 
-    /// Sends the split composer text to the selected session, or runs a scoped slash command.
+    /// Sends the `Ctrl+B` Tasks composer text to the selected child session, or runs a scoped slash command.
     pub fn submit_inspector_composer(&mut self, follow: bool) {
         if !self.ready || !self.overlay.is_split_conversation() {
-            return;
-        }
-        // A live Sessions scope can lose its selected row between keypresses.
-        // Save the old row's draft before accepting any input for the fallback.
-        if matches!(self.overlay, Overlay::Sessions { .. })
-            && self.inspected_target().map(|(target, _)| target) != self.task_inspector.target
-        {
-            self.sync_inspector_selection();
-            self.ensure_inspector_session();
-            self.notice(
-                NoticeLevel::Info,
-                "Session selection changed; check the selected session",
-            );
             return;
         }
         let trimmed = self.task_inspector.composer.text().trim();
@@ -1498,7 +1504,7 @@ impl App {
         }
     }
 
-    /// Executes a slash command from a split conversation's composer.
+    /// Executes a slash command from the `Ctrl+B` Tasks composer.
     pub(super) fn execute_task_command(&mut self, name: &str, arg: &str) {
         let prefill = |app: &mut Self, text: &str| {
             app.task_inspector.composer.clear();
@@ -1507,8 +1513,15 @@ impl App {
             app.task_inspector.slash_dismissed = false;
         };
 
-        let sessions = matches!(self.overlay, Overlay::Sessions { .. });
-        // Global UI / navigation commands that do not require an open session.
+        let open_subview = |app: &mut Self, panel: Panel| {
+            let parent = std::mem::replace(&mut app.overlay, Overlay::None);
+            if !parent.is_none() {
+                app.overlay_return = Some(Box::new(parent));
+            }
+            app.open_panel(panel);
+        };
+
+        // Global UI / navigation commands that do not require an open child session.
         match name {
             "theme" => {
                 match arg {
@@ -1520,31 +1533,55 @@ impl App {
                 return;
             }
             "help" => {
-                self.open_panel(Panel::Help);
+                open_subview(self, Panel::Help);
                 return;
             }
             "error" => {
-                self.open_panel(Panel::Error);
+                open_subview(self, Panel::Error);
                 return;
             }
-            "copy" if sessions => {
-                self.copy_selected_session();
+            "usage" => {
+                let target = self.inspected_target().map(|(t, _)| t);
+                let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+                if !parent.is_none() {
+                    self.overlay_return = Some(Box::new(parent));
+                }
+                match arg {
+                    "" | "session" => {
+                        self.open_usage_with_target(crate::usage::UsageTab::Session, target);
+                    }
+                    "overall" | "all" => self.open_usage(crate::usage::UsageTab::Overall),
+                    _ => {
+                        self.close_overlay();
+                        self.notice(NoticeLevel::Usage, "Usage: /usage [session|overall]");
+                    }
+                }
+                return;
+            }
+            "context" => {
+                if let Some(epoch) = self.inspected_session().map(|s| s.epoch) {
+                    self.refresh_context_for(epoch);
+                }
+                open_subview(self, Panel::Context);
+                return;
+            }
+            "session" => {
+                if let Some(epoch) = self.inspected_session().map(|s| s.epoch) {
+                    self.refresh_context_for(epoch);
+                }
+                open_subview(self, Panel::SessionInfo);
+                return;
+            }
+            "diff" => {
+                open_subview(self, Panel::Diff);
                 return;
             }
             "copy" => {
                 self.copy_selected_delegation();
                 return;
             }
-            "open" if sessions => {
-                self.open_selected_session_full_view();
-                return;
-            }
             "open" => {
                 self.open_selected_delegation();
-                return;
-            }
-            "tasks" if sessions => {
-                self.open_tasks_for_selected_session();
                 return;
             }
             "tasks" => {
@@ -1560,7 +1597,6 @@ impl App {
             }
             "inbox" => {
                 match arg {
-                    "" | "all" if sessions => self.open_inbox_for_selected_session(),
                     "" | "all" => self.open_inbox_for_selected_task(),
                     "agent" => {
                         let parent = std::mem::replace(&mut self.overlay, Overlay::None);
@@ -1773,6 +1809,24 @@ impl App {
             .is_some_and(|session| session.interaction.is_some())
     }
 
+    pub fn inspected_has_interaction(&self) -> bool {
+        self.inspected_session()
+            .is_some_and(|session| session.interaction.is_some())
+    }
+
+    /// Target session inspected by `/context` and `/session` (supports opening from `/tasks`).
+    pub fn view_target_session(&self) -> Option<&Session> {
+        if matches!(
+            self.overlay_return.as_deref(),
+            Some(Overlay::Delegations { .. })
+        ) && let Some(target) = &self.task_inspector.target
+            && let Some(session) = self.resident.find(target)
+        {
+            return Some(session);
+        }
+        self.resident.current()
+    }
+
     pub fn compacting(&self) -> bool {
         self.resident.current().is_some_and(Session::compacting)
     }
@@ -1928,7 +1982,7 @@ impl App {
             Overlay::Diff(diff) => diff::text(diff),
             Overlay::Error { text, .. } => crate::wrap::sanitize(text).into_owned(),
             _ => {
-                let session = self.resident.current();
+                let session = self.view_target_session();
                 let declared_window = session.and_then(|s| self.declared_context_window(s));
                 views::context::text(session, declared_window, self.styles)
             }

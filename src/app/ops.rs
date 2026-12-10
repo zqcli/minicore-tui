@@ -445,7 +445,19 @@ impl App {
             }
             SessionOp::Recalled { removed, error } => {
                 for record in removed {
-                    if self.resident.is_current(epoch) {
+                    if matches!(self.overlay, super::Overlay::Delegations { .. })
+                        && self
+                            .inspected_session()
+                            .is_some_and(|session| session.epoch == epoch)
+                    {
+                        let composer = &mut self.task_inspector.composer;
+                        composer.place_cursor(composer.text().len(), false);
+                        if composer.is_empty() {
+                            composer.insert(&record.input.text);
+                        } else {
+                            composer.insert(&format!("\n\n{}", record.input.text));
+                        }
+                    } else if self.resident.is_current(epoch) {
                         self.restore_to_composer(&record.input.text);
                     } else {
                         self.session_mut(epoch).returned.push(record.input.text);

@@ -71,6 +71,8 @@ impl Sessions {
                     && keep.is_none_or(|target| &session.address() != target)
                     && !session.is_busy()
                     && session.interaction.is_none()
+                    && session.draft.is_none()
+                    && session.returned.is_empty()
             });
             let Some(index) = candidate else {
                 break;

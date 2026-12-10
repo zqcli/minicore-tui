@@ -18,6 +18,7 @@ pub struct FileBrowser {
     pub error: Option<String>,
     draft_version: u64,
     cursor: usize,
+    pub for_task_inspector: bool,
 }
 
 impl FileBrowser {
@@ -91,6 +92,15 @@ impl App {
             })
     }
 
+    fn task_reference_workspace(&self) -> &Path {
+        self.inspected_session()
+            .and_then(|session| session.info.config.workspace.as_ref())
+            .map_or_else(
+                || self.reference_workspace(),
+                |workspace| Path::new(&workspace.path),
+            )
+    }
+
     pub(super) fn open_files(&mut self) {
         self.composer.place_cursor(self.composer.cursor(), false);
         let directory = self.reference_workspace().to_string_lossy().into_owned();
@@ -102,6 +112,34 @@ impl App {
                 directory: directory.clone(),
                 draft_version: self.composer.version(),
                 cursor: self.composer.cursor(),
+                for_task_inspector: false,
+                ..FileBrowser::default()
+            }),
+        };
+        self.browse_files(directory);
+    }
+
+    pub(super) fn open_files_for_task(&mut self) {
+        self.task_inspector
+            .composer
+            .place_cursor(self.task_inspector.composer.cursor(), false);
+        let directory = self
+            .task_reference_workspace()
+            .to_string_lossy()
+            .into_owned();
+        let id = self.next_operation();
+        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+        if !parent.is_none() {
+            self.overlay_return = Some(Box::new(parent));
+        }
+        self.overlay = Overlay::Files {
+            selected: 0,
+            browser: Box::new(FileBrowser {
+                id,
+                directory: directory.clone(),
+                draft_version: self.task_inspector.composer.version(),
+                cursor: self.task_inspector.composer.cursor(),
+                for_task_inspector: true,
                 ..FileBrowser::default()
             }),
         };
@@ -116,7 +154,14 @@ impl App {
         browser.pending = Some((request, browser.filter.clone()));
         browser.error = None;
         let client = self.client.clone();
-        let workspace_session = self.resident.current().map(Session::address);
+        let workspace_session = if browser.for_task_inspector {
+            self.task_inspector
+                .target
+                .clone()
+                .or_else(|| self.resident.current().map(Session::address))
+        } else {
+            self.resident.current().map(Session::address)
+        };
         self.spawn_msg(async move {
             let result = async {
                 let mut entries = Vec::new();
@@ -210,7 +255,7 @@ impl App {
         let alt = super::keys::is_alt(key);
         let code = super::keys::ascii_key(key.code);
         match code {
-            KeyCode::Esc => self.overlay = Overlay::None,
+            KeyCode::Esc => self.close_overlay(),
             KeyCode::Up => self.overlay_move(-1),
             KeyCode::Down => self.overlay_move(1),
             KeyCode::PageUp => self.overlay_move(-8),
@@ -269,6 +314,37 @@ impl App {
         else {
             return;
         };
+        self.close_overlay();
+        if browser.for_task_inspector {
+            if self.task_inspector.composer.version() != browser.draft_version
+                || self.task_inspector.composer.cursor() != browser.cursor
+            {
+                return;
+            }
+            if self.task_inspector.composer.text()[..self.task_inspector.composer.cursor()]
+                .ends_with('@')
+            {
+                self.task_inspector
+                    .composer
+                    .extend_selection(|composer| composer.move_left());
+            }
+            let mut text = path_reference(Path::new(&path), self.task_reference_workspace());
+            let start = self
+                .task_inspector
+                .composer
+                .selection()
+                .map_or(self.task_inspector.composer.cursor(), |range| range.start);
+            if self.task_inspector.composer.text()[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| !ch.is_whitespace())
+            {
+                text.insert(0, ' ');
+            }
+            text.push(' ');
+            self.task_inspector.composer.insert(&text);
+            return;
+        }
         if self.composer.version() != browser.draft_version
             || self.composer.cursor() != browser.cursor
         {

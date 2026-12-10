@@ -441,9 +441,9 @@ impl App {
             .filter(|title| !title.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("#{}", short_session_id(row.id.as_str())));
-        self.sync_inspector_selection();
         let parent = std::mem::replace(&mut self.overlay, Overlay::None);
-        self.open_inbox(InboxTab::Target { session, label }, Some(Box::new(parent)));
+        let return_to = (!parent.is_none()).then(|| Box::new(parent));
+        self.open_inbox(InboxTab::Target { session, label }, return_to);
     }
 
     /// Opens the unified bottom `Inbox` sheet on `tab`, optionally remembering

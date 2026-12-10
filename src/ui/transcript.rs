@@ -284,6 +284,98 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
     );
 }
 
+/// Draws the foreground `Ctrl+E` transcript inside the `/sessions` right detail
+/// pane (already inside `ui::gutter`), omitting the redundant welcome card
+/// below the 4-row detail header while keeping Find highlights, fold state,
+/// selection, and scrollbar identical to `Ctrl+E`.
+pub fn draw_in_pane(
+    frame: &mut Frame,
+    mut area: Rect,
+    app: &mut App,
+    styles: Styles,
+    empty_label: &str,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let Some(session) = app.resident.current() else {
+        let status = if !app.ready {
+            "Starting MiniCore Host…"
+        } else if app.creating_session() {
+            "Creating the session…"
+        } else if app.loading_session {
+            "Loading conversation…"
+        } else {
+            empty_label
+        };
+        frame.buffer_mut().set_line(
+            area.x,
+            area.y,
+            &super::chrome::styled(status, styles.dim()),
+            area.width,
+        );
+        return;
+    };
+    let earlier = if session.loading_older {
+        Some("↑ Loading earlier history…".to_owned())
+    } else {
+        let hidden = session.hidden_items();
+        (hidden > 0).then(|| format!("↑ {hidden} earlier items · scroll up or press Home to load"))
+    };
+    if let Some(note) = earlier
+        && area.height > 1
+    {
+        frame.buffer_mut().set_line(
+            area.x,
+            area.y,
+            &super::chrome::styled(&note, styles.meta()),
+            area.width,
+        );
+        area.y += 1;
+        area.height -= 1;
+    }
+    if session.transcript.blocks().is_empty() {
+        app.layout.clear();
+        frame.buffer_mut().set_line(
+            area.x,
+            area.y,
+            &super::chrome::styled(empty_label, styles.dim()),
+            area.width,
+        );
+        return;
+    }
+    let scrollbar_x = area.right().saturating_sub(1);
+    let scrollbar = app.scrollbar_glyph(app.scrollbar_grab.is_some());
+    let find = match &app.overlay {
+        Overlay::Find { query, .. } => Some(query.as_str()),
+        _ => None,
+    };
+    Pane {
+        transcript: &session.transcript,
+        layout: &mut app.layout,
+        scroll: &mut app.scroll,
+        selection: &mut app.selection,
+        held: app.held,
+        fold: Fold {
+            expanded: app.tools_expanded,
+            groups_expanded: app.groups_expanded,
+            show_reasoning: app.show_reasoning,
+        },
+        elapsed: app.started.elapsed(),
+    }
+    .draw(
+        frame,
+        area,
+        styles,
+        PaneChrome {
+            welcome: None,
+            find,
+            scrollbar,
+            scrollbar_x,
+        },
+    );
+}
+
 struct PaneChrome<'a> {
     welcome: Option<&'a dyn Fn() -> Vec<Line<'static>>>,
     find: Option<&'a str>,

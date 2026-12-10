@@ -32,12 +32,61 @@ pub(crate) struct SessionScopeCounts {
     pub has_multi_workspace: bool,
 }
 
-/// Active keyboard focus inside the `Ctrl+B` Async Tasks Inspector.
+/// Active keyboard focus inside a two-pane conversation workspace (`/sessions`, `/tasks`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskFocus {
     List,
     Detail,
     Composer,
+}
+
+/// Persistent `/sessions` (`Ctrl+R`) left sidebar shell that coexists with the
+/// foreground `Ctrl+E` conversation engine, bottom sheets, and sub-views.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionsSidebar {
+    pub filter: String,
+    pub selected: usize,
+    pub selected_target: Option<SessionRef>,
+    /// Display order, refreshed on open and catalog updates.
+    pub rows: Vec<SessionRef>,
+    /// Scope filter tab (`All` / `Running` / `Workspace`).
+    pub scope: SessionScope,
+    pub focus: TaskFocus,
+    pub detail_open: bool,
+    /// Inline rename draft `(target, draft_title)` in the left pane header.
+    pub renaming: Option<(SessionRef, String)>,
+    pub list_scroll: usize,
+    pub list_free_scroll: bool,
+    pub hit: crate::ui::views::split::SplitHitAreas,
+    pub tab_hits: Vec<(ratatui::layout::Rect, SessionScope)>,
+    pub tasks_hit: Option<ratatui::layout::Rect>,
+    pub inbox_hit: Option<ratatui::layout::Rect>,
+}
+
+impl SessionsSidebar {
+    pub fn new(rows: Vec<SessionRef>, current: Option<SessionRef>) -> Self {
+        let selected = current
+            .as_ref()
+            .and_then(|cur| rows.iter().position(|r| r == cur))
+            .unwrap_or(0);
+        let selected_target = rows.get(selected).cloned().or(current);
+        Self {
+            filter: String::new(),
+            selected,
+            selected_target,
+            rows,
+            scope: SessionScope::All,
+            focus: TaskFocus::List,
+            detail_open: false,
+            renaming: None,
+            list_scroll: 0,
+            list_free_scroll: false,
+            hit: crate::ui::views::split::SplitHitAreas::default(),
+            tab_hits: Vec::new(),
+            tasks_hit: None,
+            inbox_hit: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -58,18 +107,6 @@ pub enum Overlay {
     /// The inline command list; its filter is the composer's `/name`.
     Palette {
         selected: usize,
-    },
-    Sessions {
-        filter: String,
-        selected: usize,
-        /// Display order, fixed when the picker opens.
-        rows: Vec<SessionRef>,
-        /// Workspace filter tab (`All` vs current workspace when multiple exist).
-        scope: SessionScope,
-        focus: TaskFocus,
-        detail_open: bool,
-        /// The new title being typed for the selected session.
-        renaming: Option<(SessionRef, String)>,
     },
     Agents {
         filter: String,
@@ -172,7 +209,6 @@ impl Overlay {
             Self::Diff(_)
                 | Self::Mermaid(_)
                 | Self::Delegations { .. }
-                | Self::Sessions { .. }
                 | Self::Help { .. }
                 | Self::Error { .. }
                 | Self::Context { .. }
@@ -183,12 +219,12 @@ impl Overlay {
     }
 
     pub fn is_split_conversation(&self) -> bool {
-        matches!(self, Self::Delegations { .. } | Self::Sessions { .. })
+        matches!(self, Self::Delegations { .. })
     }
 
     pub fn split_focus(&self) -> Option<TaskFocus> {
         match self {
-            Self::Delegations { focus, .. } | Self::Sessions { focus, .. } => Some(*focus),
+            Self::Delegations { focus, .. } => Some(*focus),
             _ => None,
         }
     }
@@ -196,9 +232,6 @@ impl Overlay {
     pub fn split_focus_mut(&mut self) -> Option<(&mut TaskFocus, &mut bool)> {
         match self {
             Self::Delegations {
-                focus, detail_open, ..
-            }
-            | Self::Sessions {
                 focus, detail_open, ..
             } => Some((focus, detail_open)),
             _ => None,
@@ -485,30 +518,7 @@ impl<'a> AsyncTaskItem<'a> {
         self.effective_status(app) == Some(minicore_host_protocol::SessionStatus::Compacting)
     }
 
-    /// Concise owner/identity metadata for row 2 of the 3-line Tasks card.
-    pub fn meta_line(
-        &self,
-        app: &App,
-        root: Option<&SessionRef>,
-        names: &HashMap<String, String>,
-    ) -> String {
-        let mut parts = Vec::new();
-        let agent = self.agent_name(app);
-        let role = self.role_name(app);
-        match (agent.as_deref(), role.as_deref()) {
-            (Some(a), Some(r)) if !a.eq_ignore_ascii_case(r) => parts.push(format!("{a}/{r}")),
-            (Some(a), _) => parts.push(a.to_owned()),
-            (None, Some(r)) => parts.push(r.to_owned()),
-            (None, None) => {}
-        }
-        parts.push(format!("#{}", self.short_id()));
-        if let Some(by) = self.dispatched_by(root, names) {
-            parts.push(by);
-        }
-        parts.join(" · ")
-    }
-
-    /// Concise live status / tool rounds / inbox indicator for row 3 of the 3-line Tasks card.
+    /// Concise live status / tool rounds / inbox indicator for row 2 of the 2-line Tasks card.
     pub fn status_line(&self, app: &App) -> String {
         match self {
             Self::Agent(card) => {
@@ -832,26 +842,6 @@ pub fn async_tasks(app: &App) -> Vec<AsyncTaskItem<'_>> {
     let mut items = task_items(app);
     items.sort_by_key(|item| item.priority(app));
     items
-}
-
-/// Resolve the dock's inspected child without sorting or parsing unrelated tasks.
-pub(crate) fn selected_async_task(app: &App) -> Option<AsyncTaskItem<'_>> {
-    let Overlay::Delegations {
-        filter, selected, ..
-    } = &app.overlay
-    else {
-        return None;
-    };
-    if let Some(target) = &app.task_inspector.target {
-        let item = AsyncTaskItem::Agent(task_card(&app.resident, &app.agent_cards, target)?);
-        return item.matches_filter(filter, app).then_some(item);
-    }
-    // Only unanchored selection needs display order (including read-only receipts).
-    async_tasks(app)
-        .into_iter()
-        .filter(|item| item.matches_filter(filter, app))
-        .take(selected.saturating_add(1))
-        .last()
 }
 
 pub fn matching_async_tasks<'a>(
@@ -1236,25 +1226,41 @@ impl App {
         }
     }
 
-    /// The row the open sessions picker has selected.
-    pub(super) fn selected_session(&self) -> Option<&SessionSummary> {
-        let Overlay::Sessions {
-            rows,
-            scope,
-            filter,
-            selected,
-            ..
-        } = &self.overlay
-        else {
-            return None;
-        };
-        let shown = self.picker_sessions_scoped(rows, *scope, filter);
-        let index = self.session_inspector_index(&shown, *selected)?;
+    /// Whether the `/sessions` left sidebar split workspace is currently visible.
+    pub fn sessions_sidebar_visible(&self) -> bool {
+        self.sessions_sidebar.is_some() && !self.overlay.is_view()
+    }
+
+    /// Whether either two-pane conversation workspace (`/sessions` or `/tasks`) owns the layout.
+    pub fn is_split_view_visible(&self) -> bool {
+        self.sessions_sidebar_visible() || self.overlay.is_split_conversation()
+    }
+
+    /// Active pane focus when `/sessions` or `/tasks` is visible.
+    pub fn active_split_focus(&self) -> Option<TaskFocus> {
+        if let Some(focus) = self.overlay.split_focus() {
+            Some(focus)
+        } else if self.sessions_sidebar_visible() {
+            self.sessions_sidebar.as_ref().map(|sb| sb.focus)
+        } else {
+            None
+        }
+    }
+
+    /// The row the open `/sessions` sidebar currently has selected.
+    pub(crate) fn selected_session(&self) -> Option<&SessionSummary> {
+        let sb = self.sessions_sidebar.as_ref()?;
+        let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter);
+        let index = self.session_sidebar_index(&shown, sb.selected, sb.selected_target.as_ref())?;
         shown.get(index).copied()
     }
 
     /// Opens a picker or view, seeding it from the current state.
     pub fn open_panel(&mut self, panel: Panel) {
+        if panel == Panel::Sessions {
+            self.open_sessions_sidebar();
+            return;
+        }
         if panel == Panel::AgentDelete {
             if let Some(id) = self.current_agent_id().cloned() {
                 self.confirm_agent_delete(id);
@@ -1298,24 +1304,7 @@ impl App {
                 detail_open: false,
                 return_to: None,
             },
-            Panel::Sessions => {
-                let rows = self.session_rows();
-                let selected = self
-                    .resident
-                    .current()
-                    .map(super::Session::address)
-                    .and_then(|cur| rows.iter().position(|r| r == &cur))
-                    .unwrap_or(0);
-                Overlay::Sessions {
-                    filter: String::new(),
-                    selected,
-                    rows,
-                    scope: SessionScope::All,
-                    focus: TaskFocus::List,
-                    detail_open: false,
-                    renaming: None,
-                }
-            }
+            Panel::Sessions => unreachable!("handled by open_sessions_sidebar"),
             Panel::Agents => Overlay::Agents {
                 filter: String::new(),
                 selected: self
@@ -1717,9 +1706,7 @@ impl App {
 
     fn matching_task_commands(&self, query: &str) -> Vec<commands::Command<'static>> {
         let mut rows = commands::filter_task(query);
-        if !matches!(self.overlay, Overlay::Sessions { .. }) {
-            rows.retain(|command| command.name != "tasks");
-        }
+        rows.retain(|command| command.name != "tasks");
         rows
     }
 
@@ -1869,35 +1856,35 @@ impl App {
         }
     }
 
-    /// Ctrl+N in the sessions picker: edits the selected session's title.
+    /// Ctrl+N in the sessions sidebar: edits the selected session's title.
     pub(super) fn start_rename(&mut self) {
         let Some(info) = self.selected_session() else {
             return;
         };
         let title = info.title.clone().unwrap_or_default();
         let target = session_target(info);
-        if let Overlay::Sessions { renaming, .. } = &mut self.overlay {
-            *renaming = Some((target, title));
+        if let Some(sb) = &mut self.sessions_sidebar {
+            sb.renaming = Some((target, title));
         }
     }
 
-    /// Keys while a title is being typed in the sessions picker.
+    /// Keys while a title is being typed in the sessions sidebar.
     pub(super) fn on_rename_key(&mut self, key: KeyEvent) -> Option<Action> {
-        let Overlay::Sessions {
-            renaming: Some((target, title)),
-            ..
-        } = &mut self.overlay
-        else {
+        let Some(sb) = &mut self.sessions_sidebar else {
+            return None;
+        };
+        let Some((target, title)) = &mut sb.renaming else {
             return None;
         };
         match key.code {
             KeyCode::Enter => {
                 let title = std::mem::take(title);
                 let target = target.clone();
-                if let Overlay::Sessions { renaming, .. } = &mut self.overlay {
-                    *renaming = None;
-                }
+                sb.renaming = None;
                 return Some(Action::RenameSession { target, title });
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                title.clear();
             }
             KeyCode::Backspace => {
                 title.pop();
@@ -1906,9 +1893,7 @@ impl App {
                 title.push(character);
             }
             KeyCode::Esc => {
-                if let Overlay::Sessions { renaming, .. } = &mut self.overlay {
-                    *renaming = None;
-                }
+                sb.renaming = None;
             }
             _ => {}
         }

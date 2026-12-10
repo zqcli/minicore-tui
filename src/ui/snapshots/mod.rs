@@ -1943,17 +1943,14 @@ fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
     };
     assert_footer_flash(app, "Copied!");
 
-    let rows = app.session_rows();
-    app.overlay = Overlay::Sessions {
-        filter: String::new(),
-        selected: 0,
-        rows,
-        scope: crate::app::overlay::SessionScope::All,
-        focus: crate::app::TaskFocus::List,
-        detail_open: false,
-        renaming: None,
-    };
+    app.overlay = Overlay::None;
+    let current = app.resident.current().map(crate::app::Session::address);
+    app.sessions_sidebar = Some(crate::app::overlay::SessionsSidebar::new(
+        app.session_rows(),
+        current,
+    ));
     assert_footer_flash(app, "Copied!");
+    app.sessions_sidebar = None;
 
     app.overlay = Overlay::SessionInfo { scroll: 0 };
     assert_footer_flash(app, "Session ID copied");

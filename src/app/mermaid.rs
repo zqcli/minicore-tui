@@ -134,7 +134,7 @@ impl App {
         let code = super::keys::ascii_key(key.code);
         let plain = super::keys::is_plain(key);
         match code {
-            KeyCode::Esc => self.overlay = Overlay::None,
+            KeyCode::Esc => self.close_overlay(),
             KeyCode::Char('c') if plain => {
                 let source = view.source.clone();
                 self.copy(source);

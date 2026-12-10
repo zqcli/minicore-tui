@@ -55,13 +55,45 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     // composer so the entire viewport above the footer belongs to the view.
     // Inline completion popups (`/` and `@`) float right above the pinned
     // composer while keeping the Activity Line visible above them.
-    let read_only_view = app.overlay.is_view() && !app.overlay.is_split_conversation();
-    let room = area.height.saturating_sub(2);
-    let sheet = sheets::sheet(app, styles).filter(|_| !app.overlay.is_view());
+    let is_tasks_split = app.overlay.is_split_conversation();
+    let is_split_conv = app.is_split_view_visible();
+    let read_only_view = app.overlay.is_view() && !is_tasks_split;
+    let footer = area.height.min(1);
+    let full_above_footer = Rect {
+        height: area.height.saturating_sub(footer),
+        ..area
+    };
+    let inner = gutter(area);
+    let inner_width = inner.width;
+    let split_top = views::top_chrome_rows(full_above_footer.height);
+    let split_body_h = full_above_footer.height.saturating_sub(split_top);
+    let split_dock = is_split_conv && views::split::is_split(inner_width, split_body_h);
+    let (dock_x, dock_width) = if split_dock {
+        let list_w =
+            views::tasks::list_column_width(inner_width).min(inner_width.saturating_sub(24));
+        (
+            inner.x.saturating_add(list_w + 3),
+            inner_width.saturating_sub(list_w + 3),
+        )
+    } else {
+        (inner.x, inner_width)
+    };
+    let room = if split_dock {
+        split_body_h.saturating_sub(5)
+    } else {
+        area.height.saturating_sub(2)
+    };
+    let sheet = sheets::sheet(app, styles).filter(|_| !read_only_view);
     let completion = sheets::completion_sheet(app, styles);
-    let inner_width = gutter(area).width;
     let show_editor = sheet.is_none() && !matches!(app.overlay, Overlay::Tree(_));
-    let dock = status::dock(app, styles, inner_width, area.height, show_editor);
+    let dock = status::dock_with_footer(
+        app,
+        styles,
+        dock_width,
+        inner_width,
+        area.height,
+        show_editor,
+    );
     let slot = if read_only_view {
         0
     } else if let Overlay::Tree(tree) = &app.overlay {
@@ -85,36 +117,60 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     } else {
         (dock.above.len() as u16).min(room.saturating_sub(slot + popup))
     };
-    let footer = area.height.min(1);
-    let main = Rect {
-        height: area.height - above - popup - slot - footer,
-        ..area
-    };
-    let above_area = Rect {
-        y: main.bottom(),
-        height: above,
-        ..area
-    };
-    let popup_area = Rect {
-        y: above_area.bottom(),
-        height: popup,
-        ..area
-    };
-    let slot_area = Rect {
-        y: popup_area.bottom(),
-        height: slot,
-        ..area
-    };
     let footer_area = Rect {
-        y: slot_area.bottom(),
+        y: full_above_footer.bottom(),
         height: footer,
         ..area
     };
-    if !views::draw(frame, main, app, styles) {
-        transcript::draw(frame, main, app, styles);
-    }
+    let (above_band, popup_band, slot_band) = if split_dock {
+        let reserve = above + popup + slot;
+        views::draw_with_reserve(frame, full_above_footer, app, styles, reserve);
+        let dock_top = full_above_footer.bottom().saturating_sub(reserve);
+        let above_band = Rect {
+            x: dock_x,
+            y: dock_top,
+            width: dock_width,
+            height: above,
+        };
+        let popup_band = Rect {
+            x: dock_x,
+            y: above_band.bottom(),
+            width: dock_width,
+            height: popup,
+        };
+        let slot_band = Rect {
+            x: dock_x,
+            y: popup_band.bottom(),
+            width: dock_width,
+            height: slot,
+        };
+        (above_band, popup_band, slot_band)
+    } else {
+        let main = Rect {
+            height: area.height - above - popup - slot - footer,
+            ..area
+        };
+        let above_area = Rect {
+            y: main.bottom(),
+            height: above,
+            ..area
+        };
+        let popup_area = Rect {
+            y: above_area.bottom(),
+            height: popup,
+            ..area
+        };
+        let slot_area = Rect {
+            y: popup_area.bottom(),
+            height: slot,
+            ..area
+        };
+        if !views::draw_with_reserve(frame, main, app, styles, 0) {
+            transcript::draw(frame, main, app, styles);
+        }
+        (gutter(above_area), gutter(popup_area), gutter(slot_area))
+    };
     let skip = dock.above.len() - usize::from(above);
-    let above_band = gutter(above_area);
     draw_rows(frame, above_band, &dock.above[skip..]);
     if let Some(row_idx) = dock.user_queue_row
         && row_idx >= skip
@@ -145,7 +201,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
         }
     }
     if let Some(popup_sheet) = completion {
-        app.sheet_hit = panel::render_hit(frame, gutter(popup_area), styles, &popup_sheet);
+        app.sheet_hit = panel::render_hit(frame, popup_band, styles, &popup_sheet);
     }
     let footer_band = gutter(footer_area);
     draw_rows(frame, footer_band, std::slice::from_ref(&dock.footer));
@@ -162,7 +218,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
             height: 1,
         };
     }
-    let slot_area = gutter(slot_area);
+    let slot_area = slot_band;
     if let Some(sheet) = sheet {
         app.sheet_hit = panel::render_hit(frame, slot_area, styles, &sheet);
         return None;
@@ -174,7 +230,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     draw_rows(frame, slot_area, &dock.editor);
     // The command list edits the composer; the file browser has its own filter.
     // Split conversation views can focus their own reply box.
-    if (app.overlay.is_split_conversation()
+    if (is_tasks_split
         || matches!(
             app.overlay,
             Overlay::None
@@ -191,9 +247,26 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
             height: slot_area.height.min(dock.editor_rows),
             ..slot_area
         };
-        let show_caret = !app.overlay.is_split_conversation()
-            || (app.overlay.split_focus() == Some(crate::app::TaskFocus::Composer)
-                && app.inspected_can_send());
+        let show_caret = if is_tasks_split {
+            app.overlay.split_focus() == Some(crate::app::TaskFocus::Composer)
+                && (app.inspected_can_send()
+                    || app.inspected_session().is_some_and(|s| {
+                        s.interaction
+                            .as_ref()
+                            .is_some_and(|p| p.is_text() && !p.submitted)
+                    }))
+        } else if app.sessions_sidebar_visible() {
+            app.active_split_focus() == Some(crate::app::TaskFocus::Composer)
+                || matches!(
+                    app.overlay,
+                    Overlay::Unconfirmed {
+                        mode: crate::app::unconfirmed::ReviewMode::Edit(_),
+                        ..
+                    }
+                )
+        } else {
+            true
+        };
         if show_caret {
             return Some(Position {
                 x: (slot_area.x + dock.cursor.1).min(area.right().saturating_sub(1)),

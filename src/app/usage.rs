@@ -201,12 +201,22 @@ impl Drop for UsageCache {
 
 impl App {
     pub fn open_usage(&mut self, requested: UsageTab) {
+        self.open_usage_with_target(requested, None);
+    }
+
+    pub fn open_usage_with_target(&mut self, requested: UsageTab, subagent: Option<SessionRef>) {
         let tab = if requested == UsageTab::Session && self.resident.current().is_none() {
             UsageTab::Overall
         } else {
             requested
         };
-        self.overlay = Overlay::Usage(UsageOverlay::new(tab));
+        let mut usage = UsageOverlay::new(tab);
+        if tab == UsageTab::Session
+            && let Some(target) = subagent
+        {
+            usage.selected_target = UsageTargetKey::Session(target);
+        }
+        self.overlay = Overlay::Usage(usage);
         self.refresh_context();
         match tab {
             UsageTab::Session => self.start_session_usage_scan(),
@@ -219,7 +229,7 @@ impl App {
         self.usage_cache.layout.clear();
         self.usage_cache.target_hits.clear();
         if matches!(self.overlay, Overlay::Usage(_)) {
-            self.overlay = Overlay::None;
+            self.close_overlay();
         }
     }
 
@@ -642,8 +652,12 @@ impl App {
     }
 
     pub(super) fn refresh_usage_for(&mut self, target: &SessionRef) {
-        let visible = self.overlay.is_split_conversation()
-            && self.task_inspector.target.as_ref() == Some(target)
+        let visible = (self.overlay.is_split_conversation()
+            && self.task_inspector.target.as_ref() == Some(target))
+            || (self.sessions_sidebar_visible()
+                && self
+                    .selected_session()
+                    .is_some_and(|s| super::overlay::session_target(s) == *target))
             || matches!(&self.overlay, Overlay::Usage(u) if u.tab == UsageTab::Session && match &u.selected_target {
                 UsageTargetKey::Main => self.resident.current().is_some_and(|s| s.address() == *target),
                 UsageTargetKey::Session(selected) => selected == target,

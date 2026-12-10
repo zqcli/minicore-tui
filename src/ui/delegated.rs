@@ -17,6 +17,8 @@ use super::theme::Styles;
 use crate::transcript::EXPANDED_ROWS;
 use crate::wrap;
 
+const XML_OPEN_PREFIX: &str = "<delegation-result ";
+const XML_CLOSE_TAG: &str = "</delegation-result>";
 const COMPACT_PREFIX: &str = "[delegation result] ";
 
 #[derive(Deserialize)]
@@ -65,16 +67,104 @@ fn parse_legacy(text: &str) -> Option<LegacyNotification> {
         .flatten()
 }
 
-/// Parses Host's compact unescaped `[delegation result]` notification format:
-///
-/// ```text
-/// [delegation result] member=<m> outcome=<o> session=<sid>
-/// fault: ...
-/// persistence_fault: ...
-/// discarded_inputs: ...
-///
-/// <raw unescaped final assistant reply text>
-/// ```
+/// Parses Host's `<delegation-result ...>...</delegation-result>` XML envelope.
+fn parse_xml(text: &str) -> Option<Summary> {
+    let trimmed = text.trim_end();
+    let without_close = trimmed.strip_suffix(XML_CLOSE_TAG)?;
+    let (first_line, rest_raw) = match without_close.split_once('\n') {
+        Some((first, rest)) => (first.strip_suffix('\r').unwrap_or(first), rest),
+        None => (
+            without_close.strip_suffix('\r').unwrap_or(without_close),
+            "",
+        ),
+    };
+    let attrs_str = first_line
+        .strip_prefix(XML_OPEN_PREFIX)?
+        .strip_suffix('>')?
+        .trim();
+    let mut member: Option<String> = None;
+    let mut outcome: Option<String> = None;
+    let mut session_id: Option<String> = None;
+    let mut cursor = attrs_str;
+    while !cursor.is_empty() {
+        cursor = cursor.trim_start();
+        if cursor.is_empty() {
+            break;
+        }
+        let (key, after_eq) = cursor.split_once("=\"")?;
+        let (val, rest) = after_eq.split_once('"')?;
+        match key.trim() {
+            "member" if !val.trim().is_empty() => member = Some(val.trim().to_owned()),
+            "outcome" if !val.trim().is_empty() => outcome = Some(val.trim().to_owned()),
+            "status" if !val.trim().is_empty() => {
+                let label = match val.trim() {
+                    "not_executed" => "not executed",
+                    other => other,
+                };
+                outcome = Some(label.to_owned());
+            }
+            "session" if !val.trim().is_empty() => session_id = Some(val.trim().to_owned()),
+            _ => {}
+        }
+        cursor = rest;
+    }
+    let session_id = session_id?;
+    let outcome = outcome?;
+    let inner = rest_raw
+        .strip_suffix("\r\n")
+        .or_else(|| rest_raw.strip_suffix('\n'))
+        .unwrap_or(rest_raw);
+    let (fault, answer) = parse_meta_and_body(inner);
+    Some(Summary {
+        member,
+        session_id,
+        task_message_id: None,
+        outcome,
+        fault,
+        answer,
+    })
+}
+
+fn parse_meta_and_body(after_header: &str) -> (Option<String>, Option<String>) {
+    let mut fault: Option<String> = None;
+    let mut cursor = after_header;
+    let mut body: Option<&str> = None;
+    while !cursor.is_empty() {
+        let (line, rest) = match cursor.split_once('\n') {
+            Some((line, rest)) => (line.strip_suffix('\r').unwrap_or(line), rest),
+            None => (cursor.strip_suffix('\r').unwrap_or(cursor), ""),
+        };
+        if line.is_empty() {
+            body = Some(rest);
+            break;
+        }
+        if let Some(msg) = line.strip_prefix("fault: ") {
+            let trimmed = msg.trim();
+            if !trimmed.is_empty() {
+                fault = Some(trimmed.to_owned());
+            }
+            cursor = rest;
+        } else if let Some(msg) = line.strip_prefix("persistence_fault: ") {
+            let trimmed = msg.trim();
+            if fault.is_none() && !trimmed.is_empty() {
+                fault = Some(trimmed.to_owned());
+            }
+            cursor = rest;
+        } else if line.starts_with("discarded_inputs:") {
+            cursor = rest;
+        } else {
+            body = Some(cursor);
+            break;
+        }
+    }
+    let answer = body
+        .filter(|text| !text.trim().is_empty())
+        .map(ToOwned::to_owned);
+    (fault, answer)
+}
+
+/// Parses Host's legacy compact `[delegation result]` notification format for
+/// read-only compatibility with older persisted histories.
 fn parse_compact(text: &str) -> Option<Summary> {
     let first_line = text.lines().next()?;
     let rest = first_line.strip_prefix(COMPACT_PREFIX)?.trim();
@@ -122,40 +212,7 @@ fn parse_compact(text: &str) -> Option<Summary> {
                 .or_else(|| tail.strip_prefix('\n'))
         })
         .unwrap_or("");
-    let mut fault: Option<String> = None;
-    let mut cursor = after_header;
-    let mut body: Option<&str> = None;
-    while !cursor.is_empty() {
-        let (line, rest) = match cursor.split_once('\n') {
-            Some((line, rest)) => (line.strip_suffix('\r').unwrap_or(line), rest),
-            None => (cursor.strip_suffix('\r').unwrap_or(cursor), ""),
-        };
-        if line.is_empty() {
-            body = Some(rest);
-            break;
-        }
-        if let Some(msg) = line.strip_prefix("fault: ") {
-            let trimmed = msg.trim();
-            if !trimmed.is_empty() {
-                fault = Some(trimmed.to_owned());
-            }
-            cursor = rest;
-        } else if let Some(msg) = line.strip_prefix("persistence_fault: ") {
-            let trimmed = msg.trim();
-            if fault.is_none() && !trimmed.is_empty() {
-                fault = Some(trimmed.to_owned());
-            }
-            cursor = rest;
-        } else if line.starts_with("discarded_inputs:") {
-            cursor = rest;
-        } else {
-            body = Some(cursor);
-            break;
-        }
-    }
-    let answer = body
-        .filter(|text| !text.trim().is_empty())
-        .map(ToOwned::to_owned);
+    let (fault, answer) = parse_meta_and_body(after_header);
     Some(Summary {
         member,
         session_id: session_raw.to_owned(),
@@ -168,7 +225,7 @@ fn parse_compact(text: &str) -> Option<Summary> {
 
 /// Whether an Agent-sourced input is a delegation result notification.
 pub fn is_result(text: &str) -> bool {
-    parse_compact(text).is_some() || parse_legacy(text).is_some()
+    parse_xml(text).is_some() || parse_compact(text).is_some() || parse_legacy(text).is_some()
 }
 
 /// What a result notification says, for the Agent card it belongs to.
@@ -183,6 +240,9 @@ pub struct Summary {
 }
 
 pub fn summary(text: &str) -> Option<Summary> {
+    if let Some(xml) = parse_xml(text) {
+        return Some(xml);
+    }
     if let Some(compact) = parse_compact(text) {
         return Some(compact);
     }
@@ -617,5 +677,45 @@ mod tests {
         assert!(parsed.answer.is_none());
 
         assert!(!is_result("[delegation result] missing fields"));
+    }
+
+    #[test]
+    fn xml_delegation_result_parses_completed_failed_and_not_executed() {
+        let completed = "<delegation-result member=\"auth-api\" outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\n已新增 docs/API.md。\n\n检查结果：23 项通过。\n</delegation-result>";
+        assert!(is_result(completed));
+        let parsed = summary(completed).unwrap();
+        assert_eq!(parsed.member.as_deref(), Some("auth-api"));
+        assert_eq!(parsed.session_id, "js4v6g27e0es9cmaksxk");
+        assert_eq!(parsed.outcome, "completed");
+        assert!(parsed.fault.is_none());
+        assert_eq!(
+            parsed.answer.as_deref(),
+            Some("已新增 docs/API.md。\n\n检查结果：23 项通过。")
+        );
+        let styles = Styles::of(super::super::theme::Palette::dark());
+        let rows = text(&render(completed, None, styles, 80, false).unwrap());
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].contains("✓ ← From auth-api [final]"), "{:?}", rows);
+        assert!(rows[0].contains("已新增 docs/API.md。"), "{:?}", rows);
+
+        let failed = "<delegation-result outcome=\"failed\" session=\"s123456\">\nfault: upstream timeout\n\npartial info\n</delegation-result>";
+        let parsed = summary(failed).unwrap();
+        assert!(parsed.member.is_none());
+        assert_eq!(parsed.session_id, "s123456");
+        assert_eq!(parsed.outcome, "failed");
+        assert_eq!(parsed.fault.as_deref(), Some("upstream timeout"));
+        assert_eq!(parsed.answer.as_deref(), Some("partial info"));
+
+        let not_executed = "<delegation-result member=\"worker-2\" status=\"not_executed\" session=\"s999\">\ndiscarded_inputs: msg1, msg2\n</delegation-result>";
+        let parsed = summary(not_executed).unwrap();
+        assert_eq!(parsed.member.as_deref(), Some("worker-2"));
+        assert_eq!(parsed.session_id, "s999");
+        assert_eq!(parsed.outcome, "not executed");
+        assert!(parsed.fault.is_none());
+        assert!(parsed.answer.is_none());
+
+        assert!(!is_result(
+            "<delegation-result missing=\"fields\">\n</delegation-result>"
+        ));
     }
 }

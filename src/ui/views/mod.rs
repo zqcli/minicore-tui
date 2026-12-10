@@ -116,16 +116,9 @@ pub(super) fn draw_bottom_bar(
         .set_line(area.x, area.bottom() - 1, &Line::from(spans), area.width);
 }
 
-/// The title row with its context in meta colour, a subtle divider rule below
-/// it when room allows, and the bottom key hints + transient feedback badge.
-pub(super) fn chrome(
-    frame: &mut Frame,
-    area: Rect,
-    styles: Styles,
-    title: &str,
-    hints: &[(&str, &str)],
-    feedback: Option<&ViewFeedback>,
-) {
+/// Paints only the top title row and subtle divider rule (used by split
+/// conversation views whose unified status + key hints live in the dock).
+pub(super) fn top_chrome(frame: &mut Frame, area: Rect, styles: Styles, title: &str) {
     let (name, context) = title.split_once(" · ").unwrap_or((title, ""));
     let mut spans = vec![
         Span::styled("← ", styles.meta()),
@@ -139,16 +132,42 @@ pub(super) fn chrome(
     if area.height >= 4 {
         ui_chrome::draw_rule(buffer, area.x, area.y + 1, area.width, false, styles);
     }
+}
+
+/// The title row with its context in meta colour, a subtle divider rule below
+/// it when room allows, and the bottom key hints + transient feedback badge.
+pub(super) fn chrome(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    title: &str,
+    hints: &[(&str, &str)],
+    feedback: Option<&ViewFeedback>,
+) {
+    top_chrome(frame, area, styles, title);
     draw_bottom_bar(frame, area, hints, feedback, styles);
 }
 
 /// Number of header chrome rows painted at the top of a full-screen view.
-pub(super) fn top_chrome_rows(height: u16) -> u16 {
+pub(crate) fn top_chrome_rows(height: u16) -> u16 {
     if height >= 4 { 2 } else { 1 }
 }
 
 /// Draws whichever view owns the transcript area; false when none is open.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> bool {
+    draw_with_reserve(frame, area, app, styles, 0)
+}
+
+/// Like [`draw`], reserving `detail_bottom_reserve` rows at the bottom of the
+/// right detail column in wide split conversation views (`/sessions`, `/tasks`)
+/// so the left sidebar extends full height while the dock lives in the right pane.
+pub fn draw_with_reserve(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    styles: Styles,
+    detail_bottom_reserve: u16,
+) -> bool {
     let area = super::gutter(area);
     let fb = feedback(app, styles);
     if let Overlay::SessionInfo { scroll } = app.overlay {
@@ -201,10 +220,29 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
         return true;
     }
     let selection = app.selection;
-    let declared_window = app
-        .resident
-        .current()
-        .and_then(|s| app.declared_context_window(s));
+    let target_session = app.view_target_session();
+    let declared_window = target_session.and_then(|s| app.declared_context_window(s));
+    if matches!(app.overlay, Overlay::Context { .. }) {
+        let mut scroll = match app.overlay {
+            Overlay::Context { scroll } => scroll,
+            _ => 0,
+        };
+        let surface = context::render(
+            frame,
+            area,
+            styles,
+            target_session,
+            declared_window,
+            &mut scroll,
+            selection,
+            fb.as_ref(),
+        );
+        if let Overlay::Context { scroll: dst } = &mut app.overlay {
+            *dst = scroll;
+        }
+        app.view_surface = Some(surface);
+        return true;
+    }
     match &mut app.overlay {
         Overlay::Mermaid(view) => {
             mermaid::render(frame, area, styles, view, fb.as_ref());
@@ -226,8 +264,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
                 fb.as_ref(),
             ));
         }
-        Overlay::Delegations { .. } => tasks::render(frame, area, styles, app),
-        Overlay::Sessions { .. } => sessions::render(frame, area, styles, app),
+        Overlay::Delegations { .. } => {
+            tasks::render_with_reserve(frame, area, styles, app, detail_bottom_reserve)
+        }
         Overlay::Error {
             text,
             scroll,
@@ -244,28 +283,22 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, styles: Styles) -> boo
                 fb.as_ref(),
             ));
         }
-        Overlay::Context { scroll } => {
-            app.view_surface = Some(context::render(
-                frame,
-                area,
-                styles,
-                app.resident.current(),
-                declared_window,
-                scroll,
-                selection,
-                fb.as_ref(),
-            ));
-        }
         Overlay::Usage(_) => {
             app.draw_usage_view(frame, area, styles);
         }
-        _ => return false,
+        _ => {
+            if app.sessions_sidebar_visible() {
+                sessions::render_with_reserve(frame, area, styles, app, detail_bottom_reserve);
+                return true;
+            }
+            return false;
+        }
     }
     true
 }
 
 fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'static>> {
-    let Some(session) = app.resident.current() else {
+    let Some(session) = app.view_target_session() else {
         return vec![styled("No session is open", styles.dim())];
     };
     let info = &session.info;

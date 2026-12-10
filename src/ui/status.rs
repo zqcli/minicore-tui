@@ -14,8 +14,7 @@ use crate::app::{App, Notice, NoticeLevel, Overlay, Session, TaskFocus};
 use crate::wrap;
 use minicore_host_core::InteractionRequestData;
 use minicore_host_protocol::{
-    CompactionState, InputQueue, MessageSource, QueuedInputRecord, SessionStatus, TurnPhase,
-    TurnState,
+    CompactionState, InputQueue, MessageSource, QueuedInputRecord, TurnPhase, TurnState,
 };
 use minicore_host_runtime::tools::ToolInputAnswerKind;
 
@@ -39,16 +38,38 @@ pub struct Dock {
 
 /// The dock for a band `width` cells wide on a terminal `height` rows tall.
 pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: bool) -> Dock {
-    let (footer, workspace_cols) = footer(app, styles, width);
-    if app.overlay.is_view() && !app.overlay.is_split_conversation() {
+    dock_with_footer(app, styles, width, width, height, show_editor)
+}
+
+/// Like [`dock`], sizing the activity/editor rows for `width` (which may be
+/// the right detail column in wide split views) while keeping the global
+/// bottom footer full-width (`footer_width`).
+pub fn dock_with_footer(
+    app: &App,
+    styles: Styles,
+    width: u16,
+    footer_width: u16,
+    height: u16,
+    show_editor: bool,
+) -> Dock {
+    let (footer, workspace_cols) = footer(app, styles, footer_width);
+    let is_tasks_split = app.overlay.is_split_conversation();
+    let is_split_conv = app.is_split_view_visible();
+    if app.overlay.is_view() && !is_tasks_split {
         return Dock {
             footer,
             workspace_cols,
             ..Dock::default()
         };
     }
-    // One blank row parts the transcript from the dock.
-    let mut above = vec![Line::default()];
+    // One blank row parts the foreground transcript from the dock. Split
+    // conversation views skip outer blank spacers so the single activity +
+    // shortcut bar stays compact above the right-column composer.
+    let mut above = if is_split_conv {
+        Vec::new()
+    } else {
+        vec![Line::default()]
+    };
     let unresolved = app
         .local_inputs
         .iter()
@@ -58,13 +79,17 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
         above.push(padded(&format!("{unresolved} retained local inputs · F8 review · unconfirmed may already be accepted"),width,styles.failure()));
     }
 
-    let text_input = app.resident.current().filter(|session| {
-            !app.overlay.is_split_conversation()
-                && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
-                && session.interaction.as_ref().is_some_and(|pending| {
-                    matches!(pending.request(), InteractionRequestData::ToolInput { request } if request.answer_kind == ToolInputAnswerKind::Text)
-                })
-        });
+    let target_session = if is_tasks_split {
+        app.inspected_session()
+    } else {
+        app.resident.current()
+    };
+    let text_input = target_session.filter(|session| {
+        !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
+            && session.interaction.as_ref().is_some_and(|pending| {
+                matches!(pending.request(), InteractionRequestData::ToolInput { request } if request.answer_kind == ToolInputAnswerKind::Text)
+            })
+    });
     if let Some(session) = text_input {
         let pending = session.interaction.as_ref().unwrap();
         above.push(padded(
@@ -120,11 +145,7 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
             styles.accent(),
         ));
     }
-    if let Some(session) = if app.overlay.is_split_conversation() {
-        app.inspected_session()
-    } else {
-        app.resident.current()
-    } {
+    if let Some(session) = target_session {
         if let Some(reason) = &session.state.data.block_reason {
             above.push(padded(
                 &format!("{} · {}", reason.message, reason.resolution),
@@ -136,7 +157,7 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
             above.push(padded(error, width, styles.failure()));
         }
     }
-    if !app.overlay.is_split_conversation()
+    if !is_tasks_split
         && working_line(app, styles).is_some()
         && let Some(err_notice) = app
             .notices
@@ -155,13 +176,7 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
     let (activity, badge_cols) = activity_line(app, styles, width);
     let mut user_queue_row = None;
     let mut inbox_badge_hit = None;
-    let user_bar = (!app.overlay.is_split_conversation())
-        .then(|| {
-            app.resident
-                .current()
-                .and_then(|s| queued_user_bar(s, styles, width))
-        })
-        .flatten();
+    let user_bar = target_session.and_then(|s| queued_user_bar(s, styles, width));
     let has_activity = spans_width(&activity.spans) > 0;
     if has_activity || user_bar.is_some() {
         if has_activity {
@@ -175,8 +190,11 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
             user_queue_row = Some(above.len());
             above.push(bar);
         }
-        // Status is not part of the draft: a blank row keeps it off the editor.
-        above.push(Line::default());
+        // Status is not part of the draft: a blank row keeps it off the
+        // foreground editor. Split views omit the blank spacer to save rows.
+        if !is_split_conv {
+            above.push(Line::default());
+        }
     }
     if !show_editor {
         return Dock {
@@ -188,38 +206,46 @@ pub fn dock(app: &App, styles: Styles, width: u16, height: u16, show_editor: boo
             ..Dock::default()
         };
     }
-    let editor_mode = match app.overlay.split_focus() {
-        Some(focus) => {
-            if !app.inspected_can_send() {
-                Editor::Closed
-            } else if focus == TaskFocus::Composer {
-                Editor::Live
-            } else {
-                Editor::TaskInactive
-            }
-        }
-        _ if app.resident.current().is_some_and(|session| {
+    let live_mode_for = |session: Option<&Session>| {
+        if session.is_some_and(|session| {
             session.state.data.lifecycle != minicore_host_protocol::SessionLifecycle::Open
-        }) =>
-        {
+        }) {
             Editor::Closed
-        }
-        _ if app.resident.current().is_some_and(Session::paused) => Editor::LivePaused,
-        _ if app
-            .resident
-            .current()
-            .is_some_and(|session| session.waiting_on_tasks().is_some()) =>
-        {
+        } else if session.is_some_and(Session::paused) {
+            Editor::LivePaused
+        } else if session.is_some_and(|session| session.waiting_on_tasks().is_some()) {
             Editor::LiveWaiting
-        }
-        _ if app
-            .resident
-            .current()
-            .is_some_and(|session| session.is_busy() || session.compacting()) =>
-        {
+        } else if session.is_some_and(|session| session.is_busy() || session.compacting()) {
             Editor::LiveBusy
+        } else {
+            Editor::Live
         }
-        _ => Editor::Live,
+    };
+    let editor_mode = if is_tasks_split {
+        if !app.inspected_can_send() {
+            Editor::Closed
+        } else if app.overlay.split_focus() == Some(TaskFocus::Composer) {
+            live_mode_for(app.inspected_session())
+        } else {
+            Editor::TaskInactive
+        }
+    } else if let Some(sb) = app
+        .sessions_sidebar
+        .as_ref()
+        .filter(|_| app.sessions_sidebar_visible())
+    {
+        let selected_closed = app
+            .selected_session()
+            .is_some_and(|info| info.lifecycle != minicore_host_protocol::SessionLifecycle::Open);
+        if selected_closed {
+            Editor::Closed
+        } else if sb.focus == TaskFocus::Composer {
+            live_mode_for(app.resident.current())
+        } else {
+            Editor::TaskInactive
+        }
+    } else {
+        live_mode_for(app.resident.current())
     };
     let (editor, cursor) = composer::render(
         app.active_editor(),
@@ -344,48 +370,109 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
     let plain = |text: std::borrow::Cow<'static, str>| {
         (RightKeyKind::Plain, vec![Span::styled(text, faint)])
     };
-    if let Overlay::Sessions {
-        renaming: Some(_), ..
-    } = &app.overlay
+    let key_pair = |key: &'static str, action: &'static str| {
+        (
+            RightKeyKind::Plain,
+            super::chrome::key_hints(&[(key, action)], styles),
+        )
+    };
+    if app.sessions_sidebar_visible()
+        && let Some(sb) = &app.sessions_sidebar
     {
-        return vec![plain("enter save".into()), plain("esc cancel".into())];
+        if sb.renaming.is_some() {
+            return vec![key_pair("enter", "save"), key_pair("esc", "cancel")];
+        }
+        let can_send = app.selected_session().is_some_and(|info| {
+            info.status.can_send()
+                && app
+                    .resident
+                    .current()
+                    .is_some_and(|s| s.address() == crate::app::overlay::session_target(info))
+        });
+        match sb.focus {
+            TaskFocus::Detail => {
+                keys.push(key_pair("ctrl+f", "find"));
+                keys.push(key_pair("ctrl+o", "fold"));
+                keys.push(key_pair("ctrl+i", "inbox"));
+                keys.push(key_pair("ctrl+b", "tasks"));
+                keys.push(key_pair("ctrl+e", "full"));
+                keys.push(key_pair("↑↓/jk", "scroll"));
+                if can_send {
+                    keys.push(key_pair("enter", "msg"));
+                }
+                keys.push(key_pair("←/esc", "list"));
+                return keys;
+            }
+            TaskFocus::List => {
+                if !sb.filter.is_empty() {
+                    keys.push(key_pair("ctrl+u", "clear"));
+                }
+                keys.push(key_pair("type", "filter"));
+                keys.push(key_pair("ctrl+d", "del"));
+                keys.push(key_pair("ctrl+n", "rename"));
+                keys.push(key_pair("⇧tab", "scope"));
+                keys.push(key_pair("ctrl+b", "tasks"));
+                keys.push(key_pair("ctrl+e", "full"));
+                if can_send {
+                    keys.push(key_pair("enter", "msg"));
+                }
+                keys.push(key_pair("esc", "close"));
+                return keys;
+            }
+            TaskFocus::Composer => {
+                // Fall through to standard Ctrl+E right_keys so /sessions Composer
+                // shows identical mode/task/inbox hints, plus `esc list` at the end.
+            }
+        }
     }
     if let Some(focus) = app.overlay.split_focus() {
-        let sessions = matches!(app.overlay, Overlay::Sessions { .. });
-        if focus == TaskFocus::Composer {
-            if app.inspected_can_send() {
-                keys.push(plain(
-                    "enter send · / commands · alt+enter follow-up".into(),
-                ));
+        let filtered =
+            matches!(&app.overlay, Overlay::Delegations { filter, .. } if !filter.is_empty());
+        // Earlier entries are dropped first when the right pane is narrow, so
+        // keep secondary hints up front and high-priority actions at the right.
+        match focus {
+            TaskFocus::Composer => {
+                if app.inspected_has_interaction() {
+                    return keys;
+                }
+                keys.push(key_pair("ctrl+o", "fold"));
+                keys.push(key_pair("pgup/dn", "scroll"));
+                if app.inspected_can_send() {
+                    keys.push(key_pair("alt+enter", "follow-up"));
+                    keys.push(key_pair("@", "file"));
+                    keys.push(key_pair("/", "cmd"));
+                    keys.push(key_pair("enter", "send"));
+                }
+                keys.push(key_pair("esc", "list"));
             }
-            keys.push(plain("esc list".into()));
-            return keys;
-        }
-        if app.inspected_can_send() {
-            keys.push(plain("enter message".into()));
-        }
-        keys.push(plain(
-            match focus {
-                TaskFocus::Detail => "↑↓/jk scroll",
-                TaskFocus::List if sessions => "⇧tab scope",
-                _ => "→/tab scroll",
+            TaskFocus::Detail => {
+                keys.push(key_pair("ctrl+y", "copy"));
+                keys.push(key_pair("ctrl+esc", "stop"));
+                keys.push(key_pair("ctrl+o", "fold"));
+                keys.push(key_pair("ctrl+i", "inbox"));
+                keys.push(key_pair("ctrl+e", "full"));
+                keys.push(key_pair("↑↓/jk", "scroll"));
+                if app.inspected_can_send() {
+                    keys.push(key_pair("enter", "msg"));
+                }
+                keys.push(key_pair("←/esc", "list"));
             }
-            .into(),
-        ));
-        if sessions {
-            keys.push(plain("ctrl+b tasks".into()));
-        }
-        keys.push(plain("ctrl+i inbox".into()));
-        keys.push(plain("ctrl+e full view".into()));
-        keys.push(plain("ctrl+esc interrupt".into()));
-        keys.push(plain(
-            if focus == TaskFocus::Detail {
-                "←/esc list"
-            } else {
-                "esc back"
+            TaskFocus::List => {
+                if filtered {
+                    keys.push(key_pair("ctrl+u", "clear"));
+                }
+                keys.push(key_pair("type", "filter"));
+                keys.push(key_pair("ctrl+y", "copy"));
+                keys.push(key_pair("ctrl+g", "goto"));
+                keys.push(key_pair("ctrl+i", "inbox"));
+                keys.push(key_pair("→/tab", "scroll"));
+                keys.push(key_pair("ctrl+e", "full"));
+                if app.inspected_can_send() {
+                    keys.push(key_pair("enter", "msg"));
+                }
+                keys.push(key_pair("esc", "back"));
             }
-            .into(),
-        ));
+        }
         return keys;
     }
     if let Some(label) = app.return_hint_label()
@@ -496,6 +583,14 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
         push_part(&mut group, "ctrl+b".into(), faint);
         keys.push((RightKeyKind::Plain, group));
     }
+    if app.sessions_sidebar_visible()
+        && app
+            .sessions_sidebar
+            .as_ref()
+            .is_some_and(|sb| sb.focus == TaskFocus::Composer)
+    {
+        keys.push(key_pair("esc", "list"));
+    }
     keys
 }
 
@@ -518,7 +613,7 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
             left_error_notice = Some(notice);
             Some(notice_spans(notice, styles))
         } else {
-            inspector_activity_left(app, styles).or_else(|| {
+            working_line_for(app.inspected_session(), app.started.elapsed(), styles).or_else(|| {
                 app.notices
                     .back()
                     .map(|notice| notice_spans(notice, styles))
@@ -587,91 +682,6 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
     (Line::from(spans), badge_cols)
 }
 
-/// The selected conversation's activity or message destination.
-fn inspector_activity_left(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
-    let focus = app.overlay.split_focus()?;
-    let inspected = app.inspected_session();
-    let (short_id, kind, needs_input) = match &app.overlay {
-        Overlay::Sessions { .. } => {
-            let (target, unavailable) = app.inspected_target()?;
-            if unavailable {
-                return None;
-            }
-            let needs_input = inspected
-                .map(Session::status)
-                .or_else(|| app.session_summary(&target).map(|info| info.status))
-                == Some(SessionStatus::WaitingInput);
-            (
-                sheets::short_session_id(target.session_id.as_str()).to_owned(),
-                "Session",
-                needs_input,
-            )
-        }
-        Overlay::Delegations { .. } => {
-            let item = crate::app::overlay::selected_async_task(app)?;
-            (item.short_id().to_owned(), "Child", item.needs_input(app))
-        }
-        _ => return None,
-    };
-    if needs_input {
-        return Some(vec![
-            Span::raw("  "),
-            Span::styled(
-                format!("⚠ {kind} {short_id} needs input · ctrl+e to respond"),
-                styles.warning(),
-            ),
-        ]);
-    }
-    if let Some(session) = inspected
-        && (session.is_busy() || session.compacting())
-    {
-        let glyph = spinner(app.started.elapsed());
-        let compaction = compaction_label(session);
-        let mut text = format!("{kind} {short_id} · {}", compaction.unwrap_or("Working"));
-        if let Some(live) = session.live.as_ref().filter(|_| compaction.is_none()) {
-            if let Some(tool) = &live.running_tool {
-                text.push_str(&format!(" · running {tool}"));
-            } else if let Some(search) = &live.running_search {
-                text.push_str(&format!(" · {search}"));
-            } else if let Some(phase) = live.state.phase {
-                let label = match phase {
-                    TurnPhase::Model => "Model request",
-                    TurnPhase::Tools => "Running tools",
-                    TurnPhase::WaitingForInput => "Waiting for input",
-                    TurnPhase::Finalizing => "Finalizing",
-                };
-                text.push_str(&format!(" · {label}"));
-            }
-        }
-        return Some(vec![
-            Span::styled(format!("{glyph} "), styles.accent()),
-            Span::styled(text, styles.dim()),
-        ]);
-    }
-    if !app.inspected_can_send() {
-        return Some(vec![
-            Span::raw("  "),
-            Span::styled(format!("{kind} {short_id} · read-only"), styles.meta()),
-        ]);
-    }
-    let prompt = match (kind, focus) {
-        ("Session", TaskFocus::Composer) => format!("↳ Message to session · {short_id}"),
-        (_, TaskFocus::Composer) => format!("↳ Message to agent · Session {short_id}"),
-        _ => format!("↳ {kind} {short_id} · press enter or click editor to message"),
-    };
-    Some(vec![
-        Span::raw("  "),
-        Span::styled(
-            prompt,
-            if focus == TaskFocus::Composer {
-                styles.accent()
-            } else {
-                styles.dim()
-            },
-        ),
-    ])
-}
-
 fn compaction_label(session: &Session) -> Option<&'static str> {
     let activity = session.state.data.compaction.as_ref()?;
     Some(match activity.state {
@@ -686,17 +696,33 @@ fn compaction_label(session: &Session) -> Option<&'static str> {
 /// `⠋ Working · running bash … · request 3` while
 /// something is in flight.
 fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
-    let session = app.resident.current();
+    if app.sessions_sidebar_visible()
+        && let Some(selected) = app.selected_session()
+        && app
+            .resident
+            .current()
+            .is_none_or(|cur| cur.address() != crate::app::overlay::session_target(selected))
+    {
+        return None;
+    }
+    working_line_for(app.resident.current(), app.started.elapsed(), styles)
+}
+
+fn working_line_for(
+    session: Option<&Session>,
+    started_elapsed: Duration,
+    styles: Styles,
+) -> Option<Vec<Span<'static>>> {
     let live = session.and_then(|session| session.live.as_ref());
+    let has_interaction = session.is_some_and(|s| s.interaction.is_some());
+    let compacting = session.is_some_and(Session::compacting);
     let interrupting =
         live.is_some_and(|live| live.interrupting || live.state.state == TurnState::Cancelling);
     let compaction = session.and_then(compaction_label);
     let text = if let Some(label) = &compaction {
         *label
-    } else if app.has_interaction() {
-        if app
-            .resident
-            .current()
+    } else if has_interaction {
+        if session
             .and_then(|session| session.interaction.as_ref())
             .is_some_and(|pending| {
                 matches!(pending.request(), InteractionRequestData::ToolInput { .. })
@@ -758,7 +784,7 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
     };
     let mut extras = Vec::new();
     if let Some(live) = live {
-        let quiet = interrupting || app.has_interaction() || app.compacting();
+        let quiet = interrupting || has_interaction || compacting;
         match live.running_tool.as_ref().filter(|_| !quiet) {
             Some(tool) => extras.push(format!("running {tool}")),
             None if !quiet => {
@@ -787,7 +813,7 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
     }
     // The spinner in the glyph column, its text in the content column.
     let mut spans = vec![
-        Span::styled(spinner(app.started.elapsed()), styles.accent()),
+        Span::styled(spinner(started_elapsed), styles.accent()),
         Span::raw(" "),
         Span::styled(text.to_owned(), styles.dim()),
     ];

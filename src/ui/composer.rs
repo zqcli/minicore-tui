@@ -11,7 +11,7 @@ use super::theme::Styles;
 use crate::app::composer::Composer;
 use crate::wrap;
 
-/// The editor body is never shorter than this many rows.
+/// The editor body is never shorter than this many rows when active.
 pub const MIN_ROWS: usize = 4;
 
 /// The editor body is never taller than this many rows; completions come on top.
@@ -46,7 +46,7 @@ impl Editor {
             Self::LiveBusy => "Steer… · alt+enter follow-up",
             Self::LiveWaiting => "Message… (wakes main) · alt+enter follow-up",
             Self::LivePaused => "Session paused · /continue resumes or type to queue",
-            Self::TaskInactive => "enter or click here to message this agent…",
+            Self::TaskInactive => "Message… (enter or click)",
             Self::Closed => "session closed · /new starts a new one",
         }
     }

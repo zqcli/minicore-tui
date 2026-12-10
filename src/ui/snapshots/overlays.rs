@@ -108,8 +108,9 @@ fn pending_and_submitted_interactions_allow_session_navigation_without_losing_th
                 app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
                     .is_none()
             );
-            assert!(matches!(app.overlay, Overlay::Sessions { .. }));
+            assert!(app.sessions_sidebar_visible());
             app.on_key(KeyEvent::from(KeyCode::Esc));
+            assert!(!app.sessions_sidebar_visible());
             let session = app.resident.current().unwrap();
             let pending = session.interaction.as_ref().unwrap();
             assert_eq!(session.address(), original);
@@ -287,8 +288,8 @@ fn session_picker_keeps_ids_for_duplicate_and_renamed_titles() {
             .contains("SAME_NAME_CONTROL")
     );
 
-    if let Overlay::Sessions { filter, .. } = &mut app.overlay {
-        *filter = "RENAMED_SESSION".into();
+    if let Some(sb) = &mut app.sessions_sidebar {
+        sb.filter = "RENAMED_SESSION".into();
     }
     let filtered = render(app, 110, 24);
     assert!(
@@ -417,7 +418,7 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(confirmed(app), original);
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert!(matches!(app.overlay, Overlay::Sessions { .. }));
+    assert!(app.sessions_sidebar_visible());
     app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(
@@ -437,8 +438,8 @@ fn session_rename_keeps_its_target_when_the_catalog_reorders() {
     app.agents[0].sessions.push(other);
     app.open_panel(crate::app::Panel::Sessions);
     app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
-    if let Overlay::Sessions { rows, .. } = &mut app.overlay {
-        rows.reverse();
+    if let Some(sb) = &mut app.sessions_sidebar {
+        sb.rows.reverse();
     }
     app.on_key(KeyEvent::from(KeyCode::Char('!')));
     assert_eq!(
@@ -486,6 +487,7 @@ fn busy_child_session_shows_cancel_hint_alongside_esc_back() {
             selected_child: child_target,
             detail_open: false,
             parent_return: None,
+            restore_sessions: None,
         },
     });
     running_bash(&mut app);
@@ -673,12 +675,12 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
     // Tab focuses the right-pane transcript detail; Esc returns focus to the list.
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(
-        app.overlay.split_focus(),
+        app.active_split_focus(),
         Some(crate::app::overlay::TaskFocus::Detail)
     );
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(
-        app.overlay.split_focus(),
+        app.active_split_focus(),
         Some(crate::app::overlay::TaskFocus::List)
     );
 }

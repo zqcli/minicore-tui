@@ -88,12 +88,8 @@ async fn tasks_shows_agent_and_role_and_supports_structured_and_multiword_filter
     h.until(|app| app.resident.find(&child_ref).is_some()).await;
     let wide = h.render_text(120, 24);
     assert!(
-        wide.contains(&format!("Agent {agent_name}")),
-        "expected Agent in detail facts:\n{wide}"
-    );
-    assert!(
-        wide.contains(&format!("Role {role_name}")),
-        "expected Role in detail facts:\n{wide}"
+        wide.contains(&format!("{agent_name} ({role_name})")),
+        "expected Agent (Role) in compact detail header:\n{wide}"
     );
 
     // Structured prefix filters: agent:, role:, status:, plus multi-word AND.
@@ -393,14 +389,14 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
     ));
     h.press(KeyCode::Esc);
 
-    // From Ctrl+B Tasks, Detail shows `Inbox · 2 steer · 1 follow-up ... · ctrl+i`,
+    // From Ctrl+B Tasks, Detail shows inline `⚠ 2⇥ 1↳ ... · ctrl+i`,
     // and pressing Ctrl+I opens Inbox scoped to Target, with Esc returning to Tasks!
     h.app.open_panel(Panel::Delegations);
     h.until(|app| app.resident.find(&child_ref).is_some()).await;
     let tasks_screen = h.render_text(120, 24);
     assert!(
-        tasks_screen.contains("Inbox · 2 steer · 1 follow-up") && tasks_screen.contains("ctrl+i"),
-        "expected Inbox summary row in Tasks detail:\n{tasks_screen}"
+        tasks_screen.contains("⚠ 2⇥ 1↳") && tasks_screen.contains("ctrl+i"),
+        "expected inline Inbox badge in Tasks detail:\n{tasks_screen}"
     );
     h.key(KeyCode::Char('i'), KeyModifiers::CONTROL);
     assert!(matches!(

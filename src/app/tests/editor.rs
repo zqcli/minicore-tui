@@ -126,12 +126,12 @@ async fn hidden_drafts_keep_their_viewport_until_the_editor_returns() {
         );
         assert!(h.app.composer_area.is_empty());
     }
-    h.app.open_panel(Panel::Sessions);
+    h.app.open_panel(Panel::Delegations);
     h.screen(110, 20);
     assert_eq!(
         h.app.composer.view_top.get(),
         top,
-        "main draft viewport must stay intact behind /sessions"
+        "main draft viewport must stay intact behind /tasks"
     );
     assert!(!h.app.composer_area.is_empty());
     h.app.overlay = Overlay::None;
@@ -329,8 +329,9 @@ async fn follow_up_alias_preserves_newlines_paste_and_focused_editors() {
     for panel in [Panel::Help, Panel::Sessions, Panel::Find, Panel::Files] {
         h.app.open_panel(panel);
         assert!(h.app.on_key(legacy).is_none());
-        assert!(!h.app.overlay.is_none());
+        assert!(!h.app.overlay.is_none() || h.app.sessions_sidebar_visible());
         assert_eq!(h.app.composer.text(), "retained draft");
+        h.app.close_sessions_sidebar();
     }
     h.app.overlay = Overlay::Unconfirmed {
         selected: 0,
@@ -345,14 +346,17 @@ async fn follow_up_alias_preserves_newlines_paste_and_focused_editors() {
     h.finish().await;
 }
 
-fn query_state(overlay: &Overlay) -> (&str, usize) {
-    match overlay {
+fn query_state(app: &crate::App) -> (&str, usize) {
+    if app.overlay.is_none()
+        && let Some(sb) = &app.sessions_sidebar
+    {
+        return (&sb.filter, sb.selected);
+    }
+    match &app.overlay {
         Overlay::Find { query, current, .. } => (query, *current),
-        Overlay::Sessions {
-            filter, selected, ..
+        Overlay::Models { filter, selected } | Overlay::Agents { filter, selected } => {
+            (filter, *selected)
         }
-        | Overlay::Models { filter, selected }
-        | Overlay::Agents { filter, selected } => (filter, *selected),
         _ => panic!("query overlay closed unexpectedly"),
     }
 }
@@ -376,7 +380,7 @@ async fn query_paste_normalizes_text_and_preserves_the_draft_across_surfaces() {
         h.app.open_panel(panel);
         h.type_text("prefix");
         h.app.on_paste(input);
-        assert_eq!(query_state(&h.app.overlay), (query, 0));
+        assert_eq!(query_state(&h.app), (query, 0));
         h.press(KeyCode::Esc);
         assert_eq!(h.app.composer.text(), "retained 中文 draft");
         assert_eq!(h.app.composer.cursor(), cursor);
@@ -406,56 +410,57 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     // Only y deletes; n leaves the session in place and returns to Sessions.
     h.press(KeyCode::Char('n'));
     assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions { selected: 1, .. }
+        h.app.sessions_sidebar,
+        Some(crate::app::overlay::SessionsSidebar { selected: 1, .. })
     ));
     h.app.on_paste("\u{1b}[2J\u{feff}");
-    assert_eq!(query_state(&h.app.overlay).0, "");
+    assert_eq!(query_state(&h.app).0, "");
 
     let id = target.session_id.as_str();
     h.app.on_paste(&id[..6]);
-    assert_eq!(query_state(&h.app.overlay), (&id[..6], 0));
+    assert_eq!(query_state(&h.app), (&id[..6], 0));
     h.app.on_paste(&id[6..]);
-    assert_eq!(query_state(&h.app.overlay), (id, 0));
+    assert_eq!(query_state(&h.app), (id, 0));
     assert_eq!(
         crate::app::overlay::session_target(h.app.selected_session().unwrap()),
         target
     );
-    assert_eq!(h.app.resident.current().unwrap().address(), h.native.target);
+    h.until(|app| app.resident.current().map(|s| s.address()) == Some(target.clone()))
+        .await;
 
+    // Esc closes the sidebar while staying on the selected session; switching back
+    // to the original session restores its saved draft intact.
     h.press(KeyCode::Esc);
+    assert!(!h.app.sessions_sidebar_visible());
+    assert_eq!(h.app.resident.current().unwrap().address(), target);
+    h.open(&h.native.target.clone()).await;
     assert_eq!(h.app.composer.text(), "keep this draft");
+
     h.ctrl(KeyCode::Char('r'));
     h.type_text(id);
-    assert_eq!(query_state(&h.app.overlay), (id, 0));
-    // Enter aligns with /tasks: focuses the right-pane composer without leaving Sessions.
+    assert_eq!(query_state(&h.app), (id, 0));
+    h.until(|app| app.resident.current().map(|s| s.address()) == Some(target.clone()))
+        .await;
+    // Enter focuses the right-pane Ctrl+E composer without leaving Sessions.
     let action = h
         .app
         .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(action.is_none());
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions {
-            focus: crate::app::TaskFocus::Composer,
-            ..
-        }
-    ));
-    h.press(KeyCode::Esc);
-    // Ctrl+E enters the full-screen single-agent view for the selected session,
-    // and Esc (with empty draft) returns to /sessions with filter & selection preserved.
-    h.ctrl(KeyCode::Char('e'));
-    assert!(h.app.overlay.is_none());
-    h.until(|app| app.resident.current().map(|s| s.address()) == Some(target.clone()))
-        .await;
-    assert_eq!(h.app.return_hint_label(), Some("↰ esc sessions"));
-    h.press(KeyCode::Esc);
-    assert!(matches!(
-        &h.app.overlay,
-        Overlay::Sessions { filter, .. } if filter == id
-    ));
     assert_eq!(
-        crate::app::overlay::session_target(h.app.selected_session().unwrap()),
-        target
+        h.app.active_split_focus(),
+        Some(crate::app::TaskFocus::Composer)
+    );
+    h.press(KeyCode::Esc);
+    assert_eq!(
+        h.app.active_split_focus(),
+        Some(crate::app::TaskFocus::List)
+    );
+    // Ctrl+E closes the sidebar into the full-width Ctrl+E view on the selected session.
+    h.ctrl(KeyCode::Char('e'));
+    assert!(!h.app.sessions_sidebar_visible());
+    assert_eq!(
+        h.app.resident.current().map(|s| s.address()),
+        Some(target.clone())
     );
     h.native
         .client
@@ -495,7 +500,7 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
     h.app.open_panel(Panel::Agents);
     h.app.on_paste("Paste ");
     h.app.on_paste("中文");
-    assert_eq!(query_state(&h.app.overlay), ("Paste 中文", 0));
+    assert_eq!(query_state(&h.app), ("Paste 中文", 0));
     let action = h
         .app
         .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -518,12 +523,12 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
         .collect();
     h.app.open_panel(Panel::Models);
     h.press(KeyCode::Down);
-    assert_eq!(query_state(&h.app.overlay), ("", 1));
+    assert_eq!(query_state(&h.app), ("", 1));
     h.app.on_paste("\u{1b}]0;ignored\u{7}\u{feff}");
-    assert_eq!(query_state(&h.app.overlay), ("", 1));
+    assert_eq!(query_state(&h.app), ("", 1));
     h.app.on_paste("fixture/");
     h.app.on_paste("chat-alt");
-    assert_eq!(query_state(&h.app.overlay), ("fixture/chat-alt", 0));
+    assert_eq!(query_state(&h.app), ("fixture/chat-alt", 0));
     let action = h
         .app
         .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -557,13 +562,13 @@ async fn find_query_paste_appends_and_recomputes_actual_transcript_matches() {
         matches!(&h.app.overlay, Overlay::Find { matches, current: 0, .. } if matches.len() == 3)
     );
     h.press(KeyCode::Enter);
-    assert_eq!(query_state(&h.app.overlay), ("Search ", 1));
+    assert_eq!(query_state(&h.app), ("Search ", 1));
     let scroll = h.app.scroll;
     h.app.on_paste("\u{1b}[0m\u{feff}");
-    assert_eq!(query_state(&h.app.overlay), ("Search ", 1));
+    assert_eq!(query_state(&h.app), ("Search ", 1));
     assert_eq!(h.app.scroll, scroll);
     h.app.on_paste("中文 token");
-    assert_eq!(query_state(&h.app.overlay), ("Search 中文 token", 0));
+    assert_eq!(query_state(&h.app), ("Search 中文 token", 0));
     let Overlay::Find { matches, .. } = &h.app.overlay else {
         unreachable!()
     };
@@ -633,26 +638,30 @@ async fn query_paste_dispatch_preserves_other_editors_and_read_only_boundaries()
     }
     h.app.open_panel(Panel::Sessions);
     h.ctrl(KeyCode::Char('n'));
-    let Overlay::Sessions {
-        renaming: Some((target, title)),
-        ..
-    } = &h.app.overlay
+    let Some((target, title)) = h
+        .app
+        .sessions_sidebar
+        .as_ref()
+        .and_then(|sb| sb.renaming.clone())
     else {
         unreachable!()
     };
     let expected_title = format!("{title} pasted title");
-    let expected = (target.clone(), expected_title);
+    let expected = (target, expected_title);
     h.app.on_paste(" pasted title");
-    assert!(
-        matches!(&h.app.overlay, Overlay::Sessions { filter, renaming: Some(value), .. } if filter.is_empty() && *value == expected)
-    );
+    assert!(matches!(
+        &h.app.sessions_sidebar,
+        Some(crate::app::overlay::SessionsSidebar { filter, renaming: Some(value), .. })
+            if filter.is_empty() && *value == expected
+    ));
     assert_eq!(h.app.composer.text(), "@");
+    h.app.close_sessions_sidebar();
     h.app.open_panel(Panel::Find);
     h.app.fatal = Some(crate::app::Fatal {
         reason: "terminal fixture failure".into(),
     });
     h.app.on_paste("blocked query");
-    assert_eq!(query_state(&h.app.overlay), ("", 0));
+    assert_eq!(query_state(&h.app), ("", 0));
     assert_eq!(h.app.composer.text(), "@");
     assert!(h.native.calls.try_recv().is_err());
     h.finish().await;
@@ -709,7 +718,7 @@ async fn paste_and_follow_up_alias_keep_native_interaction_focus() {
     h.ctrl(KeyCode::Char('r'));
     h.app.on_paste(h.native.target.session_id.as_str());
     assert_eq!(
-        query_state(&h.app.overlay),
+        query_state(&h.app),
         (h.native.target.session_id.as_str(), 0)
     );
     assert_eq!(
@@ -1008,18 +1017,18 @@ async fn confirm_and_delete_dialogs_return_to_their_parent_list_or_view() {
     assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
     h.press(KeyCode::Char('y'));
     assert!(
-        matches!(h.app.overlay, Overlay::Sessions { .. }),
+        h.app.sessions_sidebar_visible(),
         "confirming session deletion must return to Sessions list, got {:?}",
         h.app.overlay
     );
     h.until(|app| app.sessions().count() == 1).await;
     assert!(matches!(
-        h.app.overlay,
-        Overlay::Sessions {
+        h.app.sessions_sidebar,
+        Some(crate::app::overlay::SessionsSidebar {
             selected: 0,
             ref rows,
             ..
-        } if rows.len() == 1
+        }) if rows.len() == 1
     ));
 
     // 2. Agents picker: Ctrl+D -> n/Esc returns to Agents list without closing it.
@@ -1100,9 +1109,9 @@ async fn case_insensitive_shortcuts_and_audit_fixes() {
 
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::CONTROL));
-    assert!(matches!(h.app.overlay, Overlay::Sessions { .. }));
+    assert!(h.app.sessions_sidebar_visible());
     h.press(KeyCode::Esc);
-    assert!(h.app.overlay.is_none());
+    assert!(!h.app.sessions_sidebar_visible());
 
     // 4. Literal uppercase typing in composer stays case-preserving.
     h.app

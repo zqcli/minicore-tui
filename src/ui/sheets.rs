@@ -133,7 +133,17 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             };
             sheet.footer(footer)
         }
-        Overlay::None => return interaction_sheet(app, styles),
+        Overlay::None => {
+            return app
+                .resident
+                .current()
+                .and_then(|session| interaction_sheet_for(session, styles));
+        }
+        Overlay::Delegations { .. } => {
+            return app
+                .inspected_session()
+                .and_then(|session| interaction_sheet_for(session, styles));
+        }
         Overlay::Models { filter, selected } => models_sheet(app, filter, *selected, styles),
         Overlay::Network { filter, selected } => network_sheet(app, filter, *selected, styles),
         Overlay::Agents { filter, selected } => agents_sheet(app, filter, *selected, styles),
@@ -209,8 +219,6 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
         // Inline completion popups float above the composer; full-screen views own main area.
         Overlay::Palette { .. }
         | Overlay::Files { .. }
-        | Overlay::Delegations { .. }
-        | Overlay::Sessions { .. }
         | Overlay::Context { .. }
         | Overlay::SessionInfo { .. }
         | Overlay::Help { .. }
@@ -1138,8 +1146,7 @@ fn workspace_sheet(
         .selected((total > 0).then_some(selected))
 }
 
-fn interaction_sheet(app: &App, styles: Styles) -> Option<Sheet> {
-    let session = app.resident.current()?;
+fn interaction_sheet_for(session: &crate::app::Session, styles: Styles) -> Option<Sheet> {
     let interaction = session.interaction.as_ref()?;
     let (prompt, options, approval) = match interaction.request() {
         InteractionRequestData::Approval { prompt, .. } => (

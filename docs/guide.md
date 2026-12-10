@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.16.4` · **Updated**: `2026-12-09`
+> - **Baseline**: `0.16.8` · **Updated**: `2026-12-10`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -258,7 +258,7 @@ not trigger `c` or `s`.
   an empty editor without sending.
 - **Diff (`/diff`)**: top `[Git]  Session` tabs switch between live Git worktree
   changes and the current Session's retained tool-write snapshots via `Tab` or
-  mouse click. Type to filter paths, `→`/`Enter` enters hunks, `Ctrl+R`/`r`
+  mouse click. Type to filter paths, `→`/`Enter` enters hunks, `F5`/`r`
   refreshes, `Ctrl+Y`/`c` copies. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
 - **Interactive `Ctrl+B` / `/tasks` workspace**: searchable two-pane split
@@ -274,11 +274,13 @@ not trigger `c` or `s`.
   list and detail, and child slash commands including `/close`. Press `Ctrl+I`
   (or click the Detail `Inbox` row)
   to inspect that task's pending queue in the unified bottom `Inbox` sheet (`Esc`
-  returns to Tasks), or use the isolated bottom composer to `Steer`/`FollowUp`
-  directly or run child-scoped `/` commands (`/pause`, `/continue`, `/stop`,
-  `/compact`, `/model`, `/reasoning`, `/search`, `/approval`, `/inbox`,
+  returns to Tasks), answer child tool approvals or `ask_user` prompts inline,
+  or use the standard 4-row bottom composer (`@` file browser, `Alt+↑` recall,
+  `↑/↓` history) to `Steer`/`FollowUp` directly or run child-scoped `/` commands
+  (`/pause`, `/continue`, `/stop`, `/compact`, `/model`, `/reasoning`,
+  `/search`, `/approval`, `/inbox`, `/usage`, `/context`, `/diff`, `/session`,
   `/rename`, `/copy`, `/export`, `/open`, `/theme`, `/help`, `/error`) with the
-  floating autocomplete popup. `Ctrl+E` opens the full child Session (`Esc`
+  floating autocomplete popup (`Esc` returns from sub-views to Tasks). `Ctrl+E` opens the full child Session (`Esc`
   returns to Tasks), `Ctrl+G` jumps to origin, and `Ctrl+Y` copies the result.
 - **Usage telemetry (`/usage [overall]`)**: full-screen `Session` and
   Host-backed `Overall` tabs (`Tab` switches tabs). On the `Session` tab, `Main`
@@ -309,38 +311,39 @@ not trigger `c` or `s`.
 - **Approvals & tool questions**: 250 ms arming guard for approval (`y` allow
   once / `n` or `Esc` deny) and single-choice (`↑↓` + `Enter`, `Esc` cancels
   Turn); text questions use a separate answer editor preserving the main draft.
-  `Ctrl+R` remains available during pending interactions.
+  `Ctrl+R` and `Ctrl+B` remain available globally from any view, focus, or pending interaction.
 
 ## Sessions workspace
 
-Open `/sessions` or press `Ctrl+R`. The left column shows sessions with status,
-relative age, Agent, short ID, workspace when different, and child task badges.
-The right column shows the selected live conversation, its configuration,
-context and token usage, and links to its Tasks and Inbox. Sessions waiting for
-approval or input show a warning; open the full conversation to answer. Below
-96 columns or 12 body rows, use the same keys to switch between list and detail.
+Open `/sessions` or press `Ctrl+R` from any view. The left sidebar shows top-level
+sessions with status, relative age, Agent, short ID, workspace when different,
+and child task badges (mouse wheel scrolls the sidebar viewport without changing
+selection). Selecting a session activates it directly in the right column, which
+reuses the full `Ctrl+E` conversation engine (all `/` commands, `@` file
+browser, inline tool approvals & questions, bottom picker sheets docked in the
+right column, and full-screen sub-views returning to `/sessions` on `Esc`)
+beneath a compact 4-row session header. Below 96 columns or 12 body rows, use
+the same keys to switch between list and detail.
 
 | Focus | Key or gesture | Action |
 |---|---|---|
+| Global (any view or focus) | `Ctrl+R`, `Ctrl+B` | Toggle `/sessions` sidebar or switch between `/sessions`, `/tasks`, and other views at any time |
 | List | Type or paste, `Backspace`, `Ctrl+U` | Filter by title, prompt preview or ID; remove the last filter character or clear the filter |
-| List | `↑`/`↓`, click a row | Select a session |
-| List or detail | `Shift+Tab`, click scope tab | Cycle `All`, `Running`, and the current workspace when multiple workspaces are present |
-| List | `→`, `Tab` | Focus the selected session’s transcript |
-| List or detail | `Enter` (also `Tab` in detail) | Focus the bottom composer when the session can receive messages; from the list, open detail for read-only sessions |
+| List | `↑`/`↓`, click a row | Switch active session (saving per-session drafts); double-click closes sidebar into full view |
+| List | `Shift+Tab`, click scope tab | Cycle `All`, `Running`, and the current workspace when multiple workspaces are present |
+| List | `→`, `Tab` | Focus the selected session’s transcript (`Detail`) |
+| List or detail | `Enter` (also `Tab` in detail) | Focus the right-pane `Ctrl+E` composer (or answer pending approval/input inline) |
 | Detail | `↑`/`↓`, `j`/`k`, wheel | Scroll the transcript |
 | List, detail or composer | `PgUp`/`PgDn` | Page through the transcript |
 | List or detail | `Home`/`End` | Load earlier history or jump to the latest message |
-| List or detail | `Ctrl+O`, `Ctrl+T`, `Ctrl+Y` | Fold transcript details, toggle thinking, or copy the latest answer |
-| List or detail | `Ctrl+E` | Open the selected session in full view; `Esc` returns to Sessions |
-| List or detail | `Ctrl+B`, `Ctrl+I` | Open the selected session’s Tasks or Inbox; click the corresponding detail row or press `Esc` inside to return to Sessions |
-| List or detail | `Ctrl+N` | Rename inline; `Enter` saves and `Esc` cancels |
-| List or detail | `Ctrl+D` | Review deletion; `y` confirms and `Esc` cancels |
-| Composer | `Enter`, `Alt+Enter`/`Ctrl+Enter` | Steer or send a follow-up to the selected session; the original draft stays separate |
-| Composer | `/`, `Ctrl+O` | Open scoped command completion or fold the transcript |
-| Composer | `Esc`, `Tab` with an empty draft | Close completion first, then return to list |
-| List or detail | `Ctrl+R` | Close Sessions |
-| Detail or list | `←`/`Esc` in detail; `Esc` in list | Return to list or close Sessions |
-| Any | `Ctrl+Esc` | Interrupt the selected session’s Turn or compaction; use `/stop` on terminals without CSI u |
+| List or detail | `Ctrl+O`, `Ctrl+T`, `Ctrl+Y`, `Ctrl+F` | Fold transcript details, toggle thinking, copy latest answer, or search transcript |
+| List or detail | `Ctrl+E` | Close the left sidebar into full-width view on the selected session |
+| Any | `Ctrl+B`, `Ctrl+I` | Open the selected session’s Tasks or Inbox (`Esc` returns to Sessions) |
+| List or detail | `Ctrl+N`, `Ctrl+D` | Rename inline (`Enter` saves, `Esc` cancels) or review deletion (`y` confirms, `Esc` cancels) |
+| Composer | All `Ctrl+E` keys & `/` commands | Full `Ctrl+E` parity (`/usage`, `/model`, `/context`, `/diff`, `/tree`, `@` files, `Ctrl+L`/`P`/`F`/`G`, `Shift+Tab`, `Alt+↑`, `↑/↓` history) |
+| Composer | `Esc`, `Tab` with an empty draft | Close any open sheet/popup first, then return focus to the left list |
+| Detail or list | `←`/`Esc` in detail; `Esc` in list | Return to list or close the sidebar staying on the selected session |
+| Any | `Ctrl+Esc` | Interrupt the active session’s Turn or compaction; use `/stop` on terminals without CSI u |
 
 ## Slash commands
 

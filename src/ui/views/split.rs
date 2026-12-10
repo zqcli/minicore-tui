@@ -30,14 +30,20 @@ pub struct SplitHitAreas {
     pub detail_area: Rect,
     pub list_first: usize,
     pub item_height: usize,
+    pub list_header_rows: u16,
 }
 
 impl SplitHitAreas {
     pub fn reset(&mut self, item_height: usize) {
+        self.reset_with_header(item_height, 2);
+    }
+
+    pub fn reset_with_header(&mut self, item_height: usize, list_header_rows: u16) {
         self.list_area = Rect::default();
         self.detail_area = Rect::default();
         self.list_first = 0;
         self.item_height = item_height.max(1);
+        self.list_header_rows = list_header_rows;
     }
 
     pub fn in_list(&self, col: u16, row: u16) -> bool {
@@ -48,13 +54,18 @@ impl SplitHitAreas {
         self.detail_area.contains(Position::new(col, row))
     }
 
-    /// Maps a click inside the left pane's list rows (below the 2-row filter
-    /// header) to its matched item index, if any.
+    /// Maps a click inside the left pane's list rows (below its header rows)
+    /// to its matched item index, if any.
     pub fn list_item_at(&self, col: u16, row: u16, matched_len: usize) -> Option<usize> {
         if !self.in_list(col, row) || matched_len == 0 {
             return None;
         }
-        let list_y = self.list_area.y.saturating_add(2);
+        let header_rows = if self.list_header_rows == 0 {
+            2
+        } else {
+            self.list_header_rows
+        };
+        let list_y = self.list_area.y.saturating_add(header_rows);
         if row < list_y {
             return None;
         }
@@ -85,6 +96,29 @@ pub fn layout_panes(
     detail_focused: bool,
     styles: Styles,
 ) -> SplitRegions {
+    layout_panes_with_detail_bottom(
+        frame,
+        body,
+        list_width,
+        detail_open,
+        detail_focused,
+        0,
+        styles,
+    )
+}
+
+/// Like [`layout_panes`], reserving `detail_bottom_reserve` rows at the bottom
+/// of the right detail pane in wide split mode (for a right-column composer
+/// dock) while keeping the left list and vertical `│` divider full height.
+pub fn layout_panes_with_detail_bottom(
+    frame: &mut Frame,
+    body: Rect,
+    list_width: u16,
+    detail_open: bool,
+    detail_focused: bool,
+    detail_bottom_reserve: u16,
+    styles: Styles,
+) -> SplitRegions {
     if body.is_empty() {
         return SplitRegions {
             list: None,
@@ -101,6 +135,7 @@ pub fn layout_panes(
         let detail_area = Rect {
             x: sep_x + 2,
             width: body.width.saturating_sub(list_w + 3),
+            height: body.height.saturating_sub(detail_bottom_reserve),
             ..body
         };
         let sep_style = if detail_focused {
@@ -172,5 +207,29 @@ pub fn list_window(
     let slots = (list_height / item_height.max(1)).max(1);
     let clamped = selected.min(total.saturating_sub(1));
     let first = clamped.saturating_sub(slots.saturating_sub(1));
+    (first, slots)
+}
+
+/// Computes `(first_index, visible_slots)` preserving `current_first` whenever
+/// `selected` already falls within the visible window, avoiding jump-to-bottom.
+pub fn list_window_scrolled(
+    selected: usize,
+    total: usize,
+    list_height: usize,
+    item_height: usize,
+    current_first: usize,
+) -> (usize, usize) {
+    let slots = (list_height / item_height.max(1)).max(1);
+    if total == 0 {
+        return (0, slots);
+    }
+    let clamped = selected.min(total - 1);
+    let max_first = total.saturating_sub(slots);
+    let mut first = current_first.min(max_first);
+    if clamped < first {
+        first = clamped;
+    } else if clamped >= first + slots {
+        first = clamped + 1 - slots;
+    }
     (first, slots)
 }

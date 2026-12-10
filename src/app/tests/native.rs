@@ -482,13 +482,9 @@ async fn session_picker_names_stay_stable_after_opening_history() {
             .unwrap()
     };
     let rename_buffer = |app: &App| -> Option<String> {
-        match &app.overlay {
-            crate::app::Overlay::Sessions {
-                renaming: Some((_, buf)),
-                ..
-            } => Some(buf.clone()),
-            _ => None,
-        }
+        app.sessions_sidebar
+            .as_ref()
+            .and_then(|sb| sb.renaming.as_ref().map(|(_, buf)| buf.clone()))
     };
     let id = target.session_id.as_str();
     assert!(h.app.live(&target).is_none());
@@ -515,10 +511,7 @@ async fn session_picker_names_stay_stable_after_opening_history() {
         crate::app::Overlay::Confirm { lines, .. } if lines[0].starts_with(PROMPT)
     ));
     h.press(KeyCode::Char('n'));
-    assert!(matches!(
-        &h.app.overlay,
-        crate::app::Overlay::Sessions { .. }
-    ));
+    assert!(h.app.sessions_sidebar_visible());
     h.ctrl(KeyCode::Char('n'));
     assert!(h.render_text(110, 24).contains(PROMPT));
     assert_eq!(rename_buffer(&h.app).as_deref(), Some(""));

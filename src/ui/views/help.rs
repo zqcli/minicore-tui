@@ -214,23 +214,23 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Navigation & Views",
-        keys: "diff: tab · ctrl+←/→",
-        action: "in /diff, switch Git/Session tab; in Session tab filter All/Inside/Outside; →/enter enters hunks",
+        keys: "diff: tab · r / f5",
+        action: "in /diff, switch Git/Session tab; in Session tab filter All/Inside/Outside (ctrl+←/→); →/enter enters hunks; r or f5 refreshes",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "ctrl+r, /sessions",
-        action: "full-screen session catalog beside the selected live conversation; narrow screens show one pane at a time",
+        action: "toggle the sessions sidebar from any view; right pane runs the full Ctrl+E conversation engine",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "sessions: type · ↑↓ · ⇧tab",
-        action: "filter by title, preview or ID (ctrl+u clears) · select · cycle scope; →/tab focuses transcript",
+        action: "filter by title, preview or ID (ctrl+u clears) · switch active session · cycle scope; →/tab focuses transcript",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "sessions: enter · ctrl+e",
-        action: "message the selected session · open full view (esc returns); ctrl+b tasks · ctrl+i inbox",
+        action: "focus right composer (all /commands, @files, approvals & shortcuts) · close sidebar staying on selected session; ctrl+b tasks · ctrl+i inbox",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
@@ -260,7 +260,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "ctrl+b, /tasks",
-        action: "searchable async tasks workspace: type to filter, →/tab scroll real Working/Worked conversation, enter message or run child /commands, ctrl+i inbox, ctrl+e full view (esc returns to Tasks), ctrl+g goto, ctrl+y copy",
+        action: "toggle async tasks workspace from any view: type to filter, →/tab scroll conversation, enter message or approve, run /commands (@files, /usage, /context, /diff), ctrl+i inbox, ctrl+e full view (esc returns), ctrl+g goto, ctrl+y copy",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",

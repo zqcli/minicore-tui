@@ -62,7 +62,7 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
 
     std::fs::write(dir.path().join("a"), "a changed\n").unwrap();
     std::fs::write(dir.path().join("c"), "c refreshed\nsecond added line\n").unwrap();
-    h.ctrl(KeyCode::Char('r'));
+    h.press(KeyCode::F(5));
     h.press(KeyCode::Up);
     assert!(matches!(&h.app.overlay, Overlay::Diff(d)
         if d.current().is_some_and(|f| f.path == "b")
@@ -87,7 +87,7 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
     assert_eq!(diff.current().unwrap().lines, Some((2, 1)));
 
     std::fs::write(dir.path().join("c"), "c baseline\n").unwrap();
-    h.ctrl(KeyCode::Char('r'));
+    h.press(KeyCode::F(5));
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2))
         .await;
     let Overlay::Diff(diff) = &h.app.overlay else {
@@ -298,9 +298,9 @@ async fn diff_tab_switch_and_file_navigation_use_in_memory_cache_until_refresh_o
     assert_eq!(diff.mode, DiffMode::Session);
     assert_eq!(diff.status, "No recorded Session changes");
 
-    // Switching back to Git and pressing Ctrl+R clears the current tab cache and reloads disk edits.
+    // Switching back to Git and pressing F5 clears the current tab cache and reloads disk edits.
     h.press(KeyCode::Tab);
-    h.ctrl(KeyCode::Char('r'));
+    h.press(KeyCode::F(5));
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+b edited later")))
         .await;
 

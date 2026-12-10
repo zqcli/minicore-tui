@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.16.4` · **Updated**: `2026-12-09`
+> - **Baseline**: `0.16.8` · **Updated**: `2026-12-10`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -143,9 +143,16 @@ place and the title the name's.
 Pickers replace the dock and editor as a bottom sheet. Read-only full-screen
 views (Help, Diff, Error details, Context, Session, Remote, Usage) expand across
 the full height above the footer and hide the inactive composer. Sessions and
-Async Tasks retain the bottom composer for messaging the selected session. Every full-screen view shares the same `← Title` top chrome, subtle
-top divider rule, scrollable body with tracked scrollbar, uppercase section
-headers and bottom key hints (bold-dim key, faint verb, two spaces between pairs).
+Async Tasks retain the composer only when the selected conversation accepts
+input (hiding it on closed/read-only sessions); in wide split mode (`≥96×12`),
+the single unified status/shortcut row, inline completion popup, and reply
+composer sit inside the right detail column while the left sidebar spans full
+height down to the footer, and an unfocused empty split composer compacts to 2
+rows (expanding to 4–12 rows when focused or drafting). Every full-screen view
+shares the same `← Title` top chrome and subtle top divider rule; read-only
+full-screen views render bottom key hints, while split conversation views
+consolidate all focus-aware shortcuts into their single dock status bar (no
+duplicate hint row).
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
 tiles (distinct shades for no-date/future, quiet dates and 4 active levels).
 On the `/usage` `Session` tab, the main session is shown by default; whenever
@@ -184,25 +191,38 @@ recent Sessions (Ctrl+R does).
 ### Sessions workspace
 
 `/sessions` (`Ctrl+R`) places the searchable session catalog beside the
-selected session’s live transcript. The left list has a filter or inline
-rename field, then clickable `All (N)` and `Running (M)` tabs plus the current
-workspace when multiple workspaces are present (`Shift+Tab` cycles scopes).
-Each three-line entry shows the tree prefix, state glyph, display title, `◆`
-for the current session, relative age, Agent, six-character ID, other workspace,
-and child task counts when known. Entries active within the last 8 hours or
-currently running use `accent` for title and relative age. Forks remain
-under their `tree_parent` in subtree-ranked DFS order. The display title falls
-back from explicit nonblank title to Host’s first user prompt preview to the
-short ID. The catalog provides the preview without reading every session’s
-history; rename edits the real title and can clear it. Filters match the title,
-preview and Session ID.
+selected session’s live transcript. The left sidebar uses an adaptive compact
+width (`28..=36` columns, ~24% of viewport) spanning full height to the footer
+with a filter or inline rename field, unified clickable `[All (N)]` /
+`Running (M)` tabs (plus the current workspace when multiple workspaces are
+present; `Shift+Tab` cycles scopes), a focus-aware divider rule, stateful
+smooth scrolling, and a right-edge scrollbar when overflowing. Each two-line
+entry (`ITEM_HEIGHT = 2`) carries a `▎` selection rail on Row 1 alongside the
+tree prefix, state glyph, `◆` for the current session, display title, and
+relative age, and on Row 2 shows Agent, `#short_id`, other workspace, and
+child task counts or non-idle status. Entries active within the last 8 hours or
+currently running use `accent` for title and relative age. Forks remain under
+their `tree_parent` in subtree-ranked DFS order. The display title falls back
+from explicit nonblank title to Host’s first user prompt preview to the short
+ID. The catalog provides the preview without reading every session’s history;
+rename edits the real title and can clear it. Filters match the title, preview
+and Session ID.
 
-The detail pane shares the live transcript renderer with Async Tasks. It shows
-session facts, context occupancy, exact session usage when available, clickable
-`Tasks` / `Inbox` actions where applicable, and a prominent warning when the
-session needs approval or input. `Ctrl+E` opens the selected session in full
-view; `Esc` returns to Sessions. `Ctrl+B` opens the selected session’s Tasks,
-and `Esc` returns to Sessions. See the [Sessions shortcut table](docs/guide.md#sessions-workspace).
+The right detail pane runs the full `Ctrl+E` foreground conversation engine
+(preserving standard `MIN_ROWS = 4..=12` composer geometry regardless of focus,
+all `/` slash commands, `@` file browser, inline tool approvals and questions,
+queued user bar, bottom picker sheets docked in the right column, and sub-views
+returning to `/sessions` on `Esc`) beneath a compact 4-row header: Row 1 shows
+the title, state badge, `#short_id`, and focus badge (`· scrolling` /
+`· messaging`); Row 2 shows `Agent · Model (reasoning) · Workspace` (plus
+non-default `mem` / `unloaded` tags only when relevant); Row 3 shows context
+occupancy, session token usage, and inline clickable `Tasks … · ctrl+b` /
+`⚠ … · ctrl+i` badges; Row 4 draws a focus-colored divider rule separating
+metadata from the live transcript (highlighted whenever focus is in `Detail` or
+`Composer`). Selecting a session in the left list activates it immediately
+(saving per-session drafts); `Esc`, `Ctrl+E`, or `Ctrl+R` closes the sidebar on
+the selected session. `Ctrl+R` and `Ctrl+B` switch or toggle globally from any
+view or focus state. See the [Sessions shortcut table](docs/guide.md#sessions-workspace).
 
 ### Activity line
 
@@ -215,7 +235,7 @@ One row directly above the editor, present only with content.
   rounds here. Otherwise the latest notice (errors add ` · /error`), in the
   content column.
 - **Right, keys that work now**, separated by two spaces, in this order:
-  `↰ esc tasks`, `↰ esc sessions` or `↰ esc back` when a return destination is
+  `↰ esc tasks` or `↰ esc back` when a return destination is
   available; `paused · /continue resumes` or `enter steer · alt+enter follow-up`
   when applicable; `ctrl+esc interrupt` while working or compacting; clickable
   Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
@@ -403,37 +423,47 @@ buried in earlier collapsed runs when the user steers or starts later turns:
   two-pane view (`≥96` columns; single-pane list ↔ child conversation on
   narrower terminals) ordered by urgency (`needs input` → `running` → `failed`
   → completed):
-  - **Left pane (List focus):** adaptive width (`38` cols on `96..119`, `38..=46`
-    on `≥120`) with 3-line cards (`ITEM_HEIGHT = 3`): Row 1 carries the status
-    glyph, full member/task name (no fixed `[agent]` prefix), and right-aligned
-    elapsed time; Row 2 carries `Agent/Role · #short_id · dispatch source`; Row 3
-    carries semantic live status (`paused (parent)` when cascaded from parent,
-    `compacting` while compacting), tool rounds, and inbox badges. Type or paste to filter across task text, kind,
-    Agent name, Session ID and status (`Ctrl+U` clears); `↑↓` selects a task;
-    `→`/`Tab` focuses the right conversation pane; `Enter` focuses the bottom
+  - **Left pane (List focus):** adaptive compact width (`28..=36` cols, ~24% of
+    viewport) spanning full height to the footer in wide split mode, with
+    stateful smooth scrolling, a right-edge scrollbar when overflowing, and
+    2-line cards (`ITEM_HEIGHT = 2`): Row 1 carries the `▎` selection rail,
+    status glyph, member/task name, and right-aligned elapsed time; Row 2
+    carries Agent/Role alongside semantic live status (`paused (parent)` when
+    cascaded from parent, `compacting` while compacting), tool rounds, and
+    inbox badges. Type or paste to filter across task text, kind, Agent name,
+    Session ID and status (`Ctrl+U` clears); `↑↓` selects a task; `→`/`Tab`
+    focuses the right conversation pane; `Enter` focuses the right-column
     message composer for that child; `Ctrl+E` opens the full-screen child
     Session and `Esc` returns to Tasks; `Ctrl+Esc` interrupts the selected
     child’s active Turn or compaction; `Ctrl+G` jumps to the origin dispatch;
     `Ctrl+Y` copies the answer.
   - **Right pane (Detail focus):** loads the selected child `Session` in the
-    background without switching away from the parent. A pinned header shows the
-    selected child's model, reasoning level, storage mode and residency. It
-    totals reported input, output (including reasoning), and cache-read
-    tokens for the selected Session, not across children. Older pages are counted in the
-    background without adding rows to the viewport. Incomplete history is
-    labeled observed; a plus marks a count omitted by some responses. Missing
-    facts are not shown as zero. The pane renders the child's real
-    conversation through the same `Working`/`Worked` transcript renderer
-    (collapsible work groups, live thinking spinners, indented tool cards,
-    Markdown, scrollbar and `Jump to latest message · End`). Scroll with
-    `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`, mouse wheel, or hovering, clicking
-    and dragging the right-edge scrollbar (auto-hides after 1 s of idle just
-    like the main transcript; `┃` thickens to `█` while grabbed); click
-    `Working`, `Worked`, tool or thinking rows (or press `Ctrl+O`) to toggle
-    folds in place; `←`/`Esc` returns to the task list.
-  - **Bottom composer (Composer focus):** directly sends `Steer` (`Enter`) or
-    `FollowUp` (`Alt+Enter`) messages to the selected child `Session` using an
-    isolated draft buffer so the parent's draft is never disturbed (`Esc`
+    background without switching away from the parent. A compact 4-row pinned
+    header above the transcript shows: Row 1 member/task title, `#short_id`,
+    status, and focus badge (`· scrolling` / `· messaging`); Row 2 `Agent (Role)
+    · Model (reasoning) · dispatch source` (plus non-default `mem`/`unloaded`);
+    Row 3 input/output/cache token totals for the selected Session (not across
+    children; incomplete history is labeled observed with `+` on partial
+    counts; missing facts are not shown as zero) and inline clickable
+    `⚠ … · ctrl+i` inbox badge when queued messages exist; Row 4 a
+    focus-colored divider rule below metadata (highlighted in both `Detail` and
+    `Composer` focus). Older pages are counted in the background without adding
+    rows to the viewport. The pane renders the child's real conversation
+    through the same `Working`/`Worked` transcript renderer (collapsible work
+    groups, live thinking spinners, indented tool cards, Markdown, scrollbar
+    and `Jump to latest message · End`). Scroll with `↑↓`/`j`/`k`/`PgUp`/
+    `PgDn`/`Home`/`End`, mouse wheel, or hovering, clicking and dragging the
+    right-edge scrollbar (auto-hides after 1 s of idle just like the main
+    transcript; `┃` thickens to `█` while grabbed); click `Working`, `Worked`,
+    tool or thinking rows (or press `Ctrl+O`) to toggle folds in place;
+    `←`/`Esc` returns to the task list.
+  - **Right-column composer (Composer focus):** lives inside the right detail
+    column in wide split mode (full-width on narrow screens) directly beneath
+    the single unified status + shortcut row, compacts to 2 rows when unfocused
+    and empty (expanding to 4–12 rows on focus or draft input), and hides
+    completely on closed/read-only children. Directly sends `Steer` (`Enter`)
+    or `FollowUp` (`Alt+Enter`) messages to the selected child `Session` using
+    an isolated draft buffer so the parent's draft is never disturbed (`Esc`
     returns to the task list). Leading `/` commands target the inspected child
     session (`/pause`, `/continue`, `/stop`, `/compact`, `/model`,
     `/reasoning`, `/search`, `/approval`, `/inbox`, `/rename`, `/copy`,
@@ -582,8 +612,9 @@ with `← Title`: the arrow says Esc goes back.
   searchable list and detail), live `/ ` filtering (`Ctrl+U` clears),
   `List ↔ Detail` focus (scroll detail with `↑↓`/`jk`/`PgUp`/`PgDn`, `←`/`Esc`
   back to list), and dual-pane mouse
-  click/wheel behavior. `/diff` uses compact 1-line file rows (`▎ M path +a −r`),
-  supports live refresh (`Ctrl+R` in list, `r` in detail), and exposes top
+  click/wheel behavior (mouse wheel over the left sidebar scrolls the list
+  viewport independently without switching selection). `/diff` uses compact 1-line file rows (`▎ M path +a −r`),
+  supports live refresh (`F5` in list or detail, `r` in detail), and exposes top
   `[Git]  Session` tabs (`Tab` or click): **Git** shows the live Git worktree
   view, and **Session** shows the current Session's retained tool changes grouped
   by actual file (snapshot count `N×` instead of Git status, `All`/`Inside`/`Outside`

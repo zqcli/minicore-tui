@@ -12,12 +12,7 @@ pub enum ReturnOverlay {
         selected_child: SessionRef,
         detail_open: bool,
         parent_return: Option<Box<Overlay>>,
-    },
-    Sessions {
-        filter: String,
-        scope: overlay::SessionScope,
-        selected_session: SessionRef,
-        detail_open: bool,
+        restore_sessions: Option<Box<overlay::SessionsSidebar>>,
     },
 }
 
@@ -140,6 +135,8 @@ impl App {
         self.composer.set_text(&text);
         self.layout.clear();
         self.overlay = Overlay::None;
+        self.overlay_return = None;
+        self.sync_sidebar_to_current_session();
         self.ensure_inspector_session();
         self.selection = None;
         self.drag_scroll = None;
@@ -208,51 +205,149 @@ impl App {
         self.open_session_keeping_stack(child);
     }
 
-    pub(crate) fn open_session_from_workspace(
-        &mut self,
-        target: SessionRef,
-        restore: ReturnOverlay,
-    ) {
-        self.return_stack.push(ReturnEntry {
-            active: target.clone(),
-            host_session: target.clone(),
-            restore,
+    pub(crate) fn sync_sidebar_to_current_session(&mut self) {
+        let Some(cur) = self.current_ref() else {
+            return;
+        };
+        if self.sessions_sidebar.is_none() {
+            return;
+        }
+        let is_delegated = self
+            .resident
+            .find(&cur)
+            .is_some_and(|s| s.info.delegated_by.is_some())
+            || self
+                .session_summary(&cur)
+                .is_some_and(|s| s.delegated_by.is_some());
+        if is_delegated {
+            return;
+        }
+        if let Some(sb) = &mut self.sessions_sidebar {
+            if !sb.rows.contains(&cur) {
+                sb.rows.insert(0, cur.clone());
+            }
+            sb.selected_target = Some(cur.clone());
+        }
+        let idx = self.sessions_sidebar.as_ref().and_then(|sb| {
+            let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter);
+            shown
+                .iter()
+                .position(|info| info.agent_id == cur.agent_id && info.id == cur.session_id)
         });
-        self.open_session_keeping_stack(target);
+        if let Some(idx) = idx
+            && let Some(sb) = &mut self.sessions_sidebar
+        {
+            sb.selected = idx;
+        }
+        self.load_session_usage(cur, false);
+    }
+
+    pub(crate) fn open_sessions_sidebar(&mut self) {
+        self.overlay = Overlay::None;
+        self.overlay_return = None;
+        let rows = self.session_rows();
+        let current = self.current_ref();
+        let seed = match current.as_ref() {
+            Some(cur) if rows.contains(cur) => Some(cur.clone()),
+            Some(cur) => self
+                .return_target()
+                .cloned()
+                .filter(|host| rows.contains(host))
+                .or_else(|| {
+                    self.resident
+                        .find(cur)
+                        .and_then(|s| {
+                            s.info
+                                .delegation_root
+                                .clone()
+                                .or_else(|| s.info.delegated_by.clone())
+                        })
+                        .filter(|root| rows.contains(root))
+                })
+                .or_else(|| rows.first().cloned()),
+            None => rows.first().cloned(),
+        };
+        let sb = overlay::SessionsSidebar::new(rows, seed);
+        let target = sb.selected_target.clone();
+        self.sessions_sidebar = Some(sb);
+        if let Some(target) = target {
+            if self.current_ref().as_ref() != Some(&target) {
+                self.clear_return_stack();
+                self.activate_sidebar_session(target);
+            } else {
+                self.load_session_usage(target, false);
+            }
+        }
+    }
+
+    pub(crate) fn close_sessions_sidebar(&mut self) {
+        self.sessions_sidebar = None;
+        if !self.overlay.is_view() {
+            self.overlay = Overlay::None;
+            self.overlay_return = None;
+        }
+    }
+
+    pub(crate) fn toggle_sessions_global(&mut self) {
+        if self.sessions_sidebar_visible() {
+            self.close_sessions_sidebar();
+        } else {
+            self.open_sessions_sidebar();
+        }
+    }
+
+    pub(crate) fn toggle_tasks_global(&mut self) {
+        if matches!(self.overlay, Overlay::Delegations { .. }) {
+            let Overlay::Delegations { return_to, .. } =
+                std::mem::replace(&mut self.overlay, Overlay::None)
+            else {
+                unreachable!()
+            };
+            self.restore_tasks_parent_overlay(return_to);
+        } else if self.sessions_sidebar_visible() {
+            self.overlay = Overlay::None;
+            self.overlay_return = None;
+            if let Some(sb) = &mut self.sessions_sidebar {
+                sb.renaming = None;
+            }
+            self.open_tasks_for_selected_session();
+        } else {
+            self.overlay_return = None;
+            self.open_panel(super::Panel::Delegations);
+        }
+    }
+
+    pub(crate) fn activate_sidebar_session(&mut self, target: SessionRef) {
+        self.clear_return_stack();
+        if self.current_ref().as_ref() == Some(&target) {
+            self.cancel_navigation();
+            self.load_session_usage(target, false);
+            return;
+        }
+        self.open_session_keeping_stack(target.clone());
+        if self.resident.find(&target).is_some() {
+            self.load_session_usage(target, false);
+        }
     }
 
     pub(crate) fn open_selected_session_full_view(&mut self) {
-        let Some(target) = self.selected_session().map(overlay::session_target) else {
-            return;
-        };
-        let Overlay::Sessions {
-            filter,
-            scope,
-            detail_open,
-            ..
-        } = std::mem::replace(&mut self.overlay, Overlay::None)
-        else {
-            unreachable!("selected session belongs to Sessions");
-        };
-        self.ensure_inspector_session();
-        self.open_session_from_workspace(
-            target.clone(),
-            ReturnOverlay::Sessions {
-                filter,
-                scope,
-                selected_session: target,
-                detail_open,
-            },
-        );
+        if let Some(target) = self.selected_session().map(overlay::session_target) {
+            self.activate_sidebar_session(target);
+        }
+        self.close_sessions_sidebar();
     }
 
     pub(crate) fn open_tasks_for_selected_session(&mut self) {
-        let Some(target) = self.selected_session().map(overlay::session_target) else {
+        let Some(target) = self
+            .selected_session()
+            .map(overlay::session_target)
+            .or_else(|| self.current_ref())
+        else {
             return;
         };
-        self.sync_inspector_selection();
-        let parent = std::mem::replace(&mut self.overlay, Overlay::None);
-        self.ensure_inspector_session();
+        if let Some(sb) = &mut self.sessions_sidebar {
+            sb.renaming = None;
+        }
         self.restore_overlay_at(
             target.clone(),
             ReturnOverlay::Tasks {
@@ -261,7 +356,8 @@ impl App {
                 // host itself cannot match a child, so the list uses row zero.
                 selected_child: target,
                 detail_open: false,
-                parent_return: Some(Box::new(parent)),
+                parent_return: None,
+                restore_sessions: None,
             },
         );
     }
@@ -328,7 +424,6 @@ impl App {
         Some(match self.active_return_entry()?.restore {
             ReturnOverlay::Conversation => "↰ esc back",
             ReturnOverlay::Tasks { .. } => "↰ esc tasks",
-            ReturnOverlay::Sessions { .. } => "↰ esc sessions",
         })
     }
 
@@ -353,7 +448,11 @@ impl App {
                 selected_child,
                 detail_open,
                 parent_return,
+                restore_sessions,
             } => {
+                if let Some(sb) = restore_sessions {
+                    self.sessions_sidebar = Some(*sb);
+                }
                 self.overlay = Overlay::Delegations {
                     filter,
                     selected: 0,
@@ -362,23 +461,6 @@ impl App {
                     return_to: parent_return,
                 };
                 Some(selected_child)
-            }
-            ReturnOverlay::Sessions {
-                filter,
-                scope,
-                selected_session,
-                detail_open,
-            } => {
-                self.overlay = Overlay::Sessions {
-                    filter,
-                    selected: 0,
-                    rows: self.session_rows(),
-                    scope,
-                    focus: TaskFocus::List,
-                    detail_open,
-                    renaming: None,
-                };
-                Some(selected_session)
             }
         };
         self.set_inspector_target(target);

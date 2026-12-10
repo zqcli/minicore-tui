@@ -213,12 +213,14 @@ async fn embedded_host_probe() {
             .iter()
             .filter(|message| message["role"] == "system")
             .collect();
-        for (message, expected) in system[..2]
-            .iter()
-            .zip([HOST_PROMPT, "Native Role fixture\n\nNative Agent fixture"])
-        {
-            assert_eq!(message["content"], expected);
-        }
+        assert!(system[0]["content"].as_str().is_some_and(|s| {
+            s.starts_with(&format!("<host_instructions>\n{HOST_PROMPT}\n"))
+                && s.ends_with("\n</host_instructions>")
+        }));
+        assert_eq!(
+            system[1]["content"],
+            "<role_instructions>\nNative Role fixture\n</role_instructions>\n\n<agent_instructions>\nNative Agent fixture\n</agent_instructions>"
+        );
     }
     if api == ProviderApi::Responses {
         assert_eq!(request["store"], false);

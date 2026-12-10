@@ -63,6 +63,14 @@ impl App {
             self.open_unconfirmed();
             return None;
         }
+        if ascii_key(key.code) == KeyCode::Char('r') && is_ctrl(key) {
+            self.toggle_sessions_global();
+            return None;
+        }
+        if ascii_key(key.code) == KeyCode::Char('b') && is_ctrl(key) {
+            self.toggle_tasks_global();
+            return None;
+        }
         if matches!(self.overlay, super::Overlay::Unconfirmed { .. }) {
             self.on_unconfirmed_key(key);
             return None;
@@ -70,9 +78,8 @@ impl App {
         if !self.overlay.is_none() {
             return self.on_overlay_key(key);
         }
-        if ascii_key(key.code) == KeyCode::Char('r') && is_ctrl(key) {
-            self.open_panel(super::Panel::Sessions);
-            return None;
+        if self.sessions_sidebar.is_some() {
+            return self.on_sessions_sidebar_key(key);
         }
         if self.has_interaction() {
             return self.on_interaction_key(key);
@@ -82,17 +89,67 @@ impl App {
 
     /// Approval prompts own the keyboard until answered; other keys are
     /// swallowed rather than reaching the draft behind the prompt.
-    fn on_interaction_key(&mut self, key: KeyEvent) -> Option<Action> {
-        if self
-            .resident
-            .current()
-            .and_then(|session| session.interaction.as_ref())
-            .is_some_and(|pending| pending.is_text())
-        {
+    pub(super) fn on_interaction_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let in_tasks = matches!(self.overlay, super::Overlay::Delegations { .. });
+        let is_text = if in_tasks {
+            self.inspected_session()
+                .and_then(|session| session.interaction.as_ref())
+                .is_some_and(|pending| pending.is_text())
+        } else {
+            self.resident
+                .current()
+                .and_then(|session| session.interaction.as_ref())
+                .is_some_and(|pending| pending.is_text())
+        };
+        if is_text {
             return self.on_text_interaction_key(key);
         }
         let now = tokio::time::Instant::now();
-        let session = self.resident.current_mut()?;
+        let ctrl = is_ctrl(key);
+        let plain = is_plain(key);
+        let code = ascii_key(key.code);
+        if in_tasks {
+            let page = self
+                .task_inspector
+                .layout
+                .viewport
+                .height
+                .saturating_sub(2)
+                .max(1) as isize;
+            match code {
+                KeyCode::Esc if self.overlay.split_focus() == Some(super::TaskFocus::Composer) => {
+                    return Some(Action::Answer(Answer::Deny));
+                }
+                KeyCode::PageUp if key.modifiers.is_empty() => {
+                    self.inspector_scroll_by(-page);
+                    return None;
+                }
+                KeyCode::PageDown if key.modifiers.is_empty() => {
+                    self.inspector_scroll_by(page);
+                    return None;
+                }
+                KeyCode::End if key.modifiers.is_empty() => {
+                    self.inspector_scroll_by(isize::MAX);
+                    return None;
+                }
+                KeyCode::Char('o') if ctrl => {
+                    self.cycle_conversation_details();
+                    self.inspector_pin_view();
+                    return None;
+                }
+                KeyCode::Char('t') if ctrl => {
+                    self.show_reasoning = !self.show_reasoning;
+                    self.inspector_pin_view();
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        let session = if in_tasks {
+            self.inspected_session_mut()?
+        } else {
+            self.resident.current_mut()?
+        };
         // Answer keys wait for the arming, so typing under way cannot answer.
         let armed = now >= session.armed_at;
         let interaction = session.interaction.as_mut()?;
@@ -103,9 +160,7 @@ impl App {
             interaction.request(),
             InteractionRequestData::Approval { .. }
         );
-        let ctrl = is_ctrl(key);
-        let plain = is_plain(key);
-        let answer = match ascii_key(key.code) {
+        let answer = match code {
             KeyCode::Char('y') if plain && approval => Answer::Allow,
             KeyCode::Char('n') if plain && approval => Answer::Deny,
             KeyCode::Enter if approval => {
@@ -118,11 +173,13 @@ impl App {
             KeyCode::Enter => Answer::Choice(interaction.selected),
             KeyCode::Esc => return Some(Action::Answer(Answer::Deny)),
             // Reading the transcript before answering.
-            KeyCode::Up | KeyCode::Down if ctrl => return self.on_composer_key(key),
-            KeyCode::PageUp | KeyCode::PageDown | KeyCode::End if key.modifiers.is_empty() => {
+            KeyCode::Up | KeyCode::Down if ctrl && !in_tasks => return self.on_composer_key(key),
+            KeyCode::PageUp | KeyCode::PageDown | KeyCode::End
+                if key.modifiers.is_empty() && !in_tasks =>
+            {
                 return self.on_composer_key(key);
             }
-            KeyCode::Char('o' | 't') if ctrl => return self.on_composer_key(key),
+            KeyCode::Char('o' | 't') if ctrl && !in_tasks => return self.on_composer_key(key),
             KeyCode::Up => {
                 interaction.selected = interaction.selected.saturating_sub(1);
                 return None;
@@ -143,20 +200,56 @@ impl App {
     }
 
     fn on_text_interaction_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let in_tasks = matches!(self.overlay, super::Overlay::Delegations { .. });
         let ctrl = is_ctrl(key);
         let alt = is_alt(key);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let code = ascii_key(key.code);
-        if matches!(code, KeyCode::PageUp | KeyCode::PageDown)
-            || (ctrl && matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Char('o' | 't')))
+        if !in_tasks
+            && (matches!(code, KeyCode::PageUp | KeyCode::PageDown)
+                || (ctrl && matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Char('o' | 't'))))
         {
             return self.on_composer_key(key);
+        }
+        if in_tasks {
+            let page = self
+                .task_inspector
+                .layout
+                .viewport
+                .height
+                .saturating_sub(2)
+                .max(1) as isize;
+            match code {
+                KeyCode::PageUp => {
+                    self.inspector_scroll_by(-page);
+                    return None;
+                }
+                KeyCode::PageDown => {
+                    self.inspector_scroll_by(page);
+                    return None;
+                }
+                KeyCode::Char('o') if ctrl => {
+                    self.cycle_conversation_details();
+                    self.inspector_pin_view();
+                    return None;
+                }
+                KeyCode::Char('t') if ctrl => {
+                    self.show_reasoning = !self.show_reasoning;
+                    self.inspector_pin_view();
+                    return None;
+                }
+                _ => {}
+            }
         }
         if (ctrl || alt) && code == KeyCode::Char('v') {
             self.paste_clipboard();
             return None;
         }
-        let session = self.resident.current_mut()?;
+        let session = if in_tasks {
+            self.inspected_session_mut()?
+        } else {
+            self.resident.current_mut()?
+        };
         if session
             .interaction
             .as_ref()

@@ -705,9 +705,7 @@ impl App {
 
     fn interrupt_target_session(&self) -> Option<&super::Session> {
         match &self.overlay {
-            super::Overlay::Delegations { .. } | super::Overlay::Sessions { .. } => {
-                self.inspected_session()
-            }
+            super::Overlay::Delegations { .. } => self.inspected_session(),
             super::Overlay::Inbox {
                 target_scope: Some((target, _)),
                 ..
@@ -911,7 +909,11 @@ impl App {
         if !self.require_control() {
             return;
         }
-        let Some(session) = self.resident.current_mut() else {
+        let Some(session) = (if matches!(self.overlay, super::Overlay::Delegations { .. }) {
+            self.inspected_session_mut()
+        } else {
+            self.resident.current_mut()
+        }) else {
             return;
         };
         let Some(pending) = session.interaction.as_mut() else {
@@ -1037,14 +1039,24 @@ impl App {
         if !self.require_control() {
             return;
         }
-        if !self.composer.is_empty() {
+        let in_tasks = matches!(self.overlay, super::Overlay::Delegations { .. });
+        let draft_non_empty = if in_tasks {
+            !self.task_inspector.composer.is_empty()
+        } else {
+            !self.composer.is_empty()
+        };
+        if draft_non_empty {
             self.notice(
                 NoticeLevel::Info,
                 "Clear the draft before recalling queued input",
             );
             return;
         }
-        let Some(session) = self.resident.current() else {
+        let Some(session) = (if in_tasks {
+            self.inspected_session()
+        } else {
+            self.resident.current()
+        }) else {
             return;
         };
         let epoch = session.epoch;
