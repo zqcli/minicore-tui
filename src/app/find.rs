@@ -286,21 +286,26 @@ impl App {
             return;
         };
         let grouping = session.transcript.grouping(found.block);
-        let width = self.layout.viewport.width.max(blocks::INSET as u16 + 1);
+        let width = self
+            .view
+            .layout
+            .viewport
+            .width
+            .max(blocks::INSET as u16 + 1);
         let fold = Fold {
-            expanded: self.tools_expanded,
-            groups_expanded: self.groups_expanded,
-            show_reasoning: self.show_reasoning,
+            expanded: self.view.tools_expanded,
+            groups_expanded: self.view.groups_expanded,
+            show_reasoning: self.view.show_reasoning,
         };
-        let lines = blocks::render_with(block, grouping, self.styles, width, fold);
+        let lines = blocks::render_with(block, grouping, self.view.styles, width, fold);
         // A block sits behind a separator row, or behind the welcome header.
         let lead = match found.block {
-            0 => self.layout.state.header_rows,
+            0 => self.view.layout.state.header_rows,
             _ => 1,
         };
         let row = match_row(&lines, &query, found.ordinal).map_or(0, |row| lead + row);
-        self.held = false;
-        self.scroll = Scroll::Anchor {
+        self.view.held = false;
+        self.view.scroll = Scroll::Anchor {
             block: found.block,
             offset: row.saturating_sub(2).try_into().unwrap_or(u16::MAX),
         };
@@ -308,7 +313,7 @@ impl App {
 
     /// Opens any closed work group and folded thinking or tool output a match sits in.
     fn reveal(&mut self, found: FindMatch) {
-        let all = self.tools_expanded;
+        let all = self.view.tools_expanded;
         let Some(session) = self.resident.current_mut() else {
             return;
         };
@@ -319,7 +324,7 @@ impl App {
         if needs_group {
             session
                 .transcript
-                .open_group(found.block, self.groups_expanded);
+                .open_group(found.block, self.view.groups_expanded);
         }
         let folded = match (found.field, session.transcript.blocks().get(found.block)) {
             (Field::Thinking, Some(Block::Assistant { expanded, .. })) => !expanded.unwrap_or(all),
@@ -404,7 +409,7 @@ mod tests {
         let mut call = crate::transcript::ToolCall::new(
             minicore_host_protocol::ToolCallRef {
                 turn_id: "00000000000000000001".parse().unwrap(),
-                tool_call_id: minicore_host_protocol::ToolCallId("c".into()),
+                tool_call_id: "c".parse().unwrap(),
             },
             "bash",
         );
@@ -474,7 +479,7 @@ mod tests {
 
         let origin = ToolCallRef {
             turn_id: "00000000000000000001".parse().unwrap(),
-            tool_call_id: "start".to_owned().into(),
+            tool_call_id: "start".parse().unwrap(),
         };
         let parent = SessionRef {
             agent_id: "00000000000000000002".parse().unwrap(),
@@ -492,10 +497,8 @@ mod tests {
             origin: origin.clone(),
             child,
             name: None,
-            accepted_message_ids: vec![task_message_id.clone()],
             task_message_id,
-            inputs: Vec::new(),
-            completion: None,
+            outcome: None,
         };
         let mut card = AgentCard::new("00000000000000000006".parse().unwrap(), association);
         card.agent_name = Some("tokyo-agent".into());
@@ -503,7 +506,7 @@ mod tests {
         let mut call = crate::transcript::ToolCall::new(origin, "agent");
         call.agent_card = Some(Box::new(card));
         let result = Block::User {
-            text: r#"{"source":{"agent_id":"00000000000000000002","session_id":"00000000000000000004"},"task_message_id":"00000000000000000005","status":"ended","results":[{"outcome":"completed","output":["Sunny 18C in Shibuya"]}]}"#.into(),
+            text: "<delegation-result outcome=\"completed\" session=\"00000000000000000004\">\nSunny 18C in Shibuya\n</delegation-result>".into(),
             kind: UserKind::Delegated,
             at: None,
             expanded: None,
@@ -511,7 +514,7 @@ mod tests {
         let mut control = crate::transcript::ToolCall::new(
             ToolCallRef {
                 turn_id: "00000000000000000001".parse().unwrap(),
-                tool_call_id: "control".to_owned().into(),
+                tool_call_id: "control".parse().unwrap(),
             },
             "agent",
         );

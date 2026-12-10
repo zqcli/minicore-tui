@@ -1,7 +1,19 @@
 //! Install results only into their captured resident Session.
 
-use super::{App, Session, SessionOp, tasks};
+use super::{App, NoticeLevel, Session, SessionOp, tasks};
+use minicore_host_core::CompactionSource;
 use minicore_host_protocol::*;
+
+fn compaction_key(source: &CompactionSource) -> String {
+    match source {
+        CompactionSource::Manual { operation_id } => format!("m:{operation_id}"),
+        CompactionSource::Automatic {
+            turn_id,
+            load_id,
+            response_index,
+        } => format!("a:{turn_id}:{load_id}:{response_index}"),
+    }
+}
 
 impl App {
     pub(super) fn adopt(&mut self, opened: tasks::Opened) {
@@ -18,20 +30,24 @@ impl App {
             }
             return epoch;
         }
-        self.epoch += 1;
-        let epoch = self.epoch;
+        let epoch = self.nav.next_epoch();
         let mut session = Session::new(
             opened.info,
             opened.state,
             epoch,
-            self.client.session(target.clone()),
+            self.host.client.session(target.clone()),
         );
         session.history_upper_bound = opened.history.upper_bound;
         session.queue = Some(opened.inputs);
+        if let Some(activity) = opened.context.data.compaction.as_ref()
+            && matches!(activity.state, CompactionState::Finished { .. })
+        {
+            session.reported_compaction = Some(compaction_key(&activity.source));
+        }
         session.context = Some(opened.context);
         let records = std::mem::take(&mut opened.history.items);
         session.history = Some(opened.history);
-        if let Some(newer) = self.pending_states.remove(&target) {
+        if let Some(newer) = self.nav.pending_states.remove(&target) {
             session.apply_state(newer);
         }
         self.resident.insert(session);
@@ -138,7 +154,7 @@ impl App {
                             && self.resident.is_current(epoch)
                             && let Some(path) = new_workspace
                         {
-                            self.workspace = path;
+                            self.nav.workspace = path;
                         }
                     }
                 }
@@ -182,9 +198,49 @@ impl App {
                         {
                             let info_stale =
                                 context.data.config_revision > session.info.config_revision;
+                            let finished_compaction = context.data.compaction.as_ref().and_then(
+                                |activity| match &activity.state {
+                                    CompactionState::Finished { result } => {
+                                        let key = compaction_key(&activity.source);
+                                        if session.reported_compaction.as_deref() == Some(&key) {
+                                            None
+                                        } else {
+                                            session.reported_compaction = Some(key);
+                                            Some((
+                                                session.address(),
+                                                matches!(
+                                                    result,
+                                                    CompactionOutcome::Compacted { .. }
+                                                ),
+                                                match result {
+                                                    CompactionOutcome::Failed { fault } => {
+                                                        Some(fault.clone())
+                                                    }
+                                                    _ => None,
+                                                },
+                                            ))
+                                        }
+                                    }
+                                    _ => None,
+                                },
+                            );
                             session.context = Some(context);
                             if info_stale {
                                 self.refresh_session_info_for(epoch);
+                            }
+                            if let Some((target, compacted, failed)) = finished_compaction {
+                                if compacted {
+                                    self.refresh_usage_for(&target);
+                                }
+                                self.refresh_history(epoch);
+                                if let Some(fault) = failed {
+                                    self.with_notice_for(&target, |app| {
+                                        app.notice(
+                                            NoticeLevel::Error,
+                                            format!("Compaction failed: {fault}"),
+                                        );
+                                    });
+                                }
                             }
                         }
                     }
@@ -276,7 +332,7 @@ impl App {
                     }
                     Err(error) => {
                         self.session_mut(epoch).jump_to_top = false;
-                        self.agent_location = None;
+                        self.agent_cards.location = None;
                         self.error(error);
                     }
                 }
@@ -358,20 +414,19 @@ impl App {
                 } else {
                     match label.as_str() {
                         "pause" => {
-                            let is_current = self
-                                .resident
-                                .current()
-                                .is_some_and(|session| session.epoch == epoch);
-                            let busy = self.session_mut(epoch).is_busy();
-                            let active_children = if is_current {
-                                super::overlay::async_tasks(self)
-                                    .iter()
-                                    .filter(|item| item.is_running(self))
-                                    .count()
-                            } else {
-                                0
+                            let (addr, is_child, busy) = {
+                                let session = self.session_mut(epoch);
+                                (
+                                    session.address(),
+                                    session.info.delegated_by.is_some(),
+                                    session.is_busy(),
+                                )
                             };
-                            let message = if !is_current {
+                            let active_children = super::overlay::async_tasks_for(self, &addr)
+                                .iter()
+                                .filter(|item| item.is_running(self))
+                                .count();
+                            let message = if is_child {
                                 if busy {
                                     "Child session paused (pauses before next step)".to_owned()
                                 } else {
@@ -395,14 +450,11 @@ impl App {
                             self.flash_text(message);
                         }
                         "resume" => {
-                            let is_current = self
-                                .resident
-                                .current()
-                                .is_some_and(|session| session.epoch == epoch);
-                            self.flash_text(if is_current {
-                                "Session resumed"
-                            } else {
+                            let is_child = self.session_mut(epoch).info.delegated_by.is_some();
+                            self.flash_text(if is_child {
                                 "Child session resumed"
+                            } else {
+                                "Session resumed"
                             });
                         }
                         _ => {}
@@ -445,19 +497,7 @@ impl App {
             }
             SessionOp::Recalled { removed, error } => {
                 for record in removed {
-                    if matches!(self.overlay, super::Overlay::Delegations { .. })
-                        && self
-                            .inspected_session()
-                            .is_some_and(|session| session.epoch == epoch)
-                    {
-                        let composer = &mut self.task_inspector.composer;
-                        composer.place_cursor(composer.text().len(), false);
-                        if composer.is_empty() {
-                            composer.insert(&record.input.text);
-                        } else {
-                            composer.insert(&format!("\n\n{}", record.input.text));
-                        }
-                    } else if self.resident.is_current(epoch) {
+                    if self.resident.is_current(epoch) {
                         self.restore_to_composer(&record.input.text);
                     } else {
                         self.session_mut(epoch).returned.push(record.input.text);

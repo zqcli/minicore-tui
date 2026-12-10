@@ -11,13 +11,12 @@ use crate::app::{Action, App, Msg, Scroll, agent_cards::Read, tasks};
 use crate::testing::{ModelCall, NativeHost, real_bounded};
 use crate::transcript::{Block, ToolState, agent_card::AgentCard};
 
-fn target(child: &SessionRef) -> Value {
-    json!({"kind":"session","agent_id":child.agent_id,"session_id":child.session_id})
-}
-
 fn card<'a>(app: &'a App, id: &str) -> Option<&'a AgentCard> {
-    app.resident
-        .current()?
+    let session = app
+        .tasks_sidebar()
+        .and_then(|tb| app.resident.find(&tb.root))
+        .or_else(|| app.resident.current())?;
+    session
         .transcript
         .tool_calls()
         .find(|call| call.key.tool_call_id().as_str() == id)?
@@ -64,14 +63,40 @@ fn assert_delegated_input(call: &ModelCall, expected: &str, parent: &SessionRef)
 async fn launch(
     h: &mut Harness,
     parent: ModelCall,
-    child: &SessionRef,
     id: &str,
+    text: &str,
+) -> (ModelCall, ModelCall, SessionRef) {
+    let parent_loop = parent.context.loop_id;
+    parent.tool(id, json!({"action":"create","member":id,"text":text}));
+    let first = h.next_call().await;
+    let second = h.next_call().await;
+    let (parent, child) = if first.context.loop_id == parent_loop {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(parent.context.loop_id, parent_loop);
+    assert_ne!(child.context.loop_id, parent_loop);
+    assert_delegated_input(&child, text, &h.native.target);
+    let receipt = parent.tool_result().unwrap();
+    let child_ref = SessionRef {
+        agent_id: serde_json::from_value(receipt["agent_id"].clone()).unwrap(),
+        session_id: serde_json::from_value(receipt["session_id"].clone()).unwrap(),
+    };
+    (parent, child, child_ref)
+}
+
+async fn relaunch(
+    h: &mut Harness,
+    parent: ModelCall,
+    id: &str,
+    member: &str,
     text: &str,
 ) -> (ModelCall, ModelCall) {
     let parent_loop = parent.context.loop_id;
     parent.tool(
         id,
-        json!({"action":"send","target":target(child),"text":text,"delegate":true}),
+        json!({"action":"send","member":member,"mode":"follow_up","text":text}),
     );
     let first = h.next_call().await;
     let second = h.next_call().await;
@@ -99,7 +124,7 @@ async fn settle(h: &mut Harness) {
                 && parent.state.data.next_turn.is_empty()
                 && parent.state.data.agent_next_step.is_empty()
                 && parent.state.data.agent_next_turn.is_empty()
-                && parent.transcript.tool_calls().filter_map(|tool| tool.agent_card.as_ref()).all(|card| card.association.completion.is_some())
+                && parent.transcript.tool_calls().filter_map(|tool| tool.agent_card.as_ref()).all(|card| card.outcome().is_some())
             { break; }
             tokio::select! {
                 Some(message) = h.messages.recv() => { h.app.on_msg(message); },
@@ -112,21 +137,20 @@ async fn settle(h: &mut Harness) {
 #[tokio::test]
 async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_finish() {
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let first = h.another_session().await;
-    let second = h.another_session().await;
     let parent_target = h.native.target.clone();
     h.app
         .composer
         .set_text("Coordinate two independent child Sessions");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, a) = launch(&mut h, root, &first, "start-a", "Task alpha").await;
-    let (parent, b) = launch(&mut h, parent, &second, "start-b", "Task beta").await;
+    let (parent, a, first) = launch(&mut h, root, "task-alpha", "Task alpha").await;
+    let (parent, b, second) = launch(&mut h, parent, "task-beta", "Task beta").await;
     a.reasoning("First thought\nSecond thought");
     a.text("alpha one\nalpha two");
     b.text("beta one");
     h.until(|app| {
-        answer(app, "start-a").contains("alpha two") && answer(app, "start-b").contains("beta one")
+        answer(app, "task-alpha").contains("alpha two")
+            && answer(app, "task-beta").contains("beta one")
     })
     .await;
     let cards: Vec<_> = h
@@ -179,8 +203,8 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
         .clone();
     let active_load = h.app.resident.current().unwrap().state.data.load_id.clone();
     assert_ne!(active_load, original_load);
-    let index = h.app.resident.current().unwrap().transcript.blocks().iter().position(|block| matches!(block, Block::Tool(call) if call.key.tool_call_id().as_str() == "start-a")).unwrap();
-    h.app.scroll = Scroll::Anchor {
+    let index = h.app.resident.current().unwrap().transcript.blocks().iter().position(|block| matches!(block, Block::Tool(call) if call.key.tool_call_id().as_str() == "task-alpha")).unwrap();
+    h.app.view.scroll = Scroll::Anchor {
         block: index,
         offset: 0,
     };
@@ -197,10 +221,12 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     let row = (0..22)
         .find(|row| {
             h.app
+                .view
                 .layout
                 .hit(3, *row)
                 .is_some_and(|(block, _)| block == index)
                 && h.app
+                    .view
                     .layout
                     .row_text(*row)
                     .is_some_and(|text| text.trim_start().starts_with("✓ agent"))
@@ -217,14 +243,11 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
             modifiers: KeyModifiers::NONE,
         });
     }
-    assert!(matches!(
-        h.app.overlay,
-        crate::app::Overlay::Delegations { .. }
-    ));
+    assert!(h.app.is_tasks_sidebar_visible());
     let inspector_wide = h.render_text(120, 24);
     assert!(inspector_wide.contains("Async Tasks"), "{inspector_wide}");
-    assert!(inspector_wide.contains("Task alpha"), "{inspector_wide}");
-    assert!(inspector_wide.contains("Task beta"), "{inspector_wide}");
+    assert!(inspector_wide.contains("task-alpha"), "{inspector_wide}");
+    assert!(inspector_wide.contains("task-beta"), "{inspector_wide}");
     // Typing filters the Ctrl+B task list immediately; Ctrl+U clears it.
     for ch in "beta".chars() {
         h.app.on_key(crossterm::event::KeyEvent::new(
@@ -234,14 +257,14 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     }
     let filtered_screen = h.render_text(120, 24);
     assert!(filtered_screen.contains("showing 1/2"), "{filtered_screen}");
-    assert!(filtered_screen.contains("Task beta"), "{filtered_screen}");
-    assert!(!filtered_screen.contains("Task alpha"), "{filtered_screen}");
+    assert!(filtered_screen.contains("task-beta"), "{filtered_screen}");
+    assert!(!filtered_screen.contains("task-alpha"), "{filtered_screen}");
     h.app.on_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('u'),
         KeyModifiers::CONTROL,
     ));
     let cleared_screen = h.render_text(120, 24);
-    assert!(cleared_screen.contains("Task alpha"), "{cleared_screen}");
+    assert!(cleared_screen.contains("task-alpha"), "{cleared_screen}");
     // Esc closes the inspector back to the main transcript.
     h.app.on_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Esc,
@@ -252,17 +275,17 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     h.app.composer.set_text("Parent draft 日本語");
     // Anchor at the top of the transcript (above the tail) so the reader stays
     // detached while children continue streaming in the background.
-    h.app.scroll = Scroll::Anchor {
+    h.app.view.scroll = Scroll::Anchor {
         block: 0,
         offset: 0,
     };
     h.screen(80, 22);
-    h.app.selection = Some(crate::app::selection::Drag {
+    h.app.view.selection = Some(crate::app::selection::Drag {
         from: crate::app::selection::Point { col: 3, row: 3 },
         to: crate::app::selection::Point { col: 8, row: 3 },
     });
-    let selection = h.app.selection;
-    let scroll = h.app.scroll;
+    let selection = h.app.view.selection;
+    let scroll = h.app.view.scroll;
     let dispatch_revisions = |app: &crate::app::App| {
         let transcript = &app.resident.current().unwrap().transcript;
         transcript
@@ -279,14 +302,14 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     a.text("\nalpha final line");
     b.text("\nbeta partial retained");
     h.until(|app| {
-        answer(app, "start-a").contains("final line")
-            && answer(app, "start-b").contains("partial retained")
+        answer(app, "task-alpha").contains("final line")
+            && answer(app, "task-beta").contains("partial retained")
     })
     .await;
     h.screen(80, 22);
     assert_eq!(h.app.composer.text(), "Parent draft 日本語");
-    assert_eq!(h.app.scroll, scroll);
-    assert_eq!(h.app.selection, selection);
+    assert_eq!(h.app.view.scroll, scroll);
+    assert_eq!(h.app.view.selection, selection);
     assert_eq!(
         dispatch_revisions(&h.app),
         parent_revisions,
@@ -295,8 +318,9 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     a.finish();
     b.fail("Controlled child provider failure");
     h.until(|app| {
-        card(app, "start-a").is_some_and(|card| card.outcome() == Some(TurnOutcome::Completed))
-            && card(app, "start-b").is_some_and(|card| card.outcome() == Some(TurnOutcome::Failed))
+        card(app, "task-alpha").is_some_and(|card| card.outcome() == Some(TurnOutcome::Completed))
+            && card(app, "task-beta")
+                .is_some_and(|card| card.outcome() == Some(TurnOutcome::Failed))
     })
     .await;
     assert_eq!(
@@ -308,12 +332,12 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
         active_load
     );
     assert_eq!(
-        answer(&h.app, "start-a"),
+        answer(&h.app, "task-alpha"),
         "alpha one\nalpha two\nalpha final line"
     );
-    assert!(answer(&h.app, "start-b").contains("beta partial retained"));
+    assert!(answer(&h.app, "task-beta").contains("beta partial retained"));
     assert!(
-        card(&h.app, "start-b")
+        card(&h.app, "task-beta")
             .unwrap()
             .fault()
             .unwrap()
@@ -324,7 +348,7 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     h.open(&first).await;
     h.open(&parent_target).await;
     assert_eq!(h.app.composer.text(), "Parent draft 日本語");
-    assert_eq!(h.app.scroll, scroll);
+    assert_eq!(h.app.view.scroll, scroll);
     later_parent.text("Parent continues independently");
     later_parent.finish();
     settle(&mut h).await;
@@ -334,41 +358,30 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
 #[tokio::test]
 async fn followups_keep_one_card_and_a_reused_session_gets_a_new_frozen_boundary() {
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child = h.another_session().await;
     h.app
         .composer
         .set_text("Delegate, add a follow-up, then reuse the child");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, first) = launch(&mut h, root, &child, "original", "first task").await;
-    parent.tool("supplement", json!({"action":"send","target":target(&child),"text":"follow-up detail","mode":"follow_up"}));
+    let (parent, first, _child) = launch(&mut h, root, "original", "first task").await;
+    parent.tool(
+        "supplement",
+        json!({"action":"send","member":"original","text":"follow-up detail","mode":"follow_up"}),
+    );
     let parent = h.next_call().await;
-    assert!(parent.tool_result().is_some());
+    assert_eq!(
+        parent.tool_result().unwrap()["result"]["delivery"],
+        "accepted"
+    );
     h.until(|app| {
         app.resident
             .current()
             .unwrap()
             .transcript
             .tool_calls()
-            .any(|call| {
-                call.key.tool_call_id().as_str() == "supplement" && !call.delegations.is_empty()
-            })
+            .any(|call| call.key.tool_call_id().as_str() == "supplement" && call.has_result())
     })
     .await;
-    let receipt = h
-        .app
-        .resident
-        .current()
-        .unwrap()
-        .transcript
-        .tool_calls()
-        .find(|call| call.key.tool_call_id().as_str() == "supplement")
-        .unwrap();
-    assert!(receipt.is_delegation_receipt());
-    assert_eq!(
-        receipt.delegations[0].origin.tool_call_id.as_str(),
-        "original"
-    );
     first.text("first answer");
     first.finish();
     let followup = h.next_call().await;
@@ -376,31 +389,25 @@ async fn followups_keep_one_card_and_a_reused_session_gets_a_new_frozen_boundary
     followup.text("follow-up answer");
     followup.finish();
     h.until(|app| {
-        card(app, "original").is_some_and(|card| card.outcome() == Some(TurnOutcome::Completed))
+        card(app, "original").is_some_and(|card| {
+            card.outcome() == Some(TurnOutcome::Completed)
+                && card
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.data.delegation.is_none() && s.data.active_turn_id.is_none())
+        }) && answer(app, "original") == "follow-up answer"
+            && !app.agent_cards.is_reading()
     })
     .await;
     let original = card(&h.app, "original").unwrap();
-    assert_eq!(original.association.accepted_message_ids.len(), 2);
-    let inputs = &original.association.inputs;
-    assert_eq!(inputs.len(), 2);
-    assert_ne!(inputs[0].turn, inputs[1].turn);
-    for (range, message_id) in inputs
-        .iter()
-        .zip(&original.association.accepted_message_ids)
-    {
-        assert_eq!(
-            range.delegated_message_ids.as_slice(),
-            std::slice::from_ref(message_id)
-        );
-    }
     assert!(card(&h.app, "supplement").is_none());
     let old_key = original.key.clone();
     let old_answer = answer(&h.app, "original");
-    let (parent, second) = launch(
+    let (parent, second) = relaunch(
         &mut h,
         parent,
-        &child,
         "new-delegation",
+        "original",
         "unrelated new task",
     )
     .await;
@@ -445,7 +452,7 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
         .unwrap();
     let key = ToolCallRef {
         turn_id,
-        tool_call_id: "memory-start".to_owned().into(),
+        tool_call_id: "memory-start".parse().unwrap(),
     };
     let mut events = tasks::native_session_subscription(&h.native.client, parent_target.clone())
         .await
@@ -476,7 +483,7 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     real_bounded(async {
         loop {
             if let Some(ObservationNotification::Event(push)) = events.recv().await.unwrap()
-                && matches!(push.event, ObservationEvent::Activity(ActivityEvent::MessageAccepted { data, .. }) if data.delegations.iter().any(|association| association.origin == key && association.completion.is_some()))
+                && matches!(push.event, ObservationEvent::Activity(ActivityEvent::MessageAccepted { data, .. }) if data.delegations.iter().any(|association| association.origin == key && association.outcome.is_some()))
             { break; }
         }
     }).await;
@@ -486,13 +493,7 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     h.native
         .client
         .session(child_target.clone())
-        .delete(
-            minicore_host_protocol::SessionDeleteRequest {
-                operation_id: tasks::operation_id().unwrap(),
-                close: true,
-            },
-            tasks::options(),
-        )
+        .delete(tasks::operation_id().unwrap(), true, tasks::options())
         .await
         .unwrap();
     real_bounded(async {
@@ -525,6 +526,33 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     parent.text("Observed memory child result");
     parent.finish();
     settle(&mut h).await;
+
+    // Opening Ctrl+B on the evicted memory child renders its retained read-only
+    // AgentCard transcript preview without showing a composer or touching the parent draft.
+    h.app
+        .composer
+        .set_text("Parent draft untouched by evicted child");
+    h.app.open_panel(crate::app::Panel::Delegations);
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert!(h.app.tasks_fallback_active());
+    let evicted_screen = h.render_text(120, 24);
+    assert!(
+        evicted_screen.contains("retained before failure")
+            && evicted_screen.contains("last real bytes"),
+        "expected retained read-only preview for evicted memory child:\n{evicted_screen}"
+    );
+    assert!(
+        h.app.hits.composer_area.is_empty(),
+        "evicted memory child fallback must hide the composer"
+    );
+    h.press(crossterm::event::KeyCode::Esc);
+    assert!(!h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
+    assert_eq!(
+        h.app.composer.text(),
+        "Parent draft untouched by evicted child"
+    );
+
     drop(events);
     h.finish().await;
 }
@@ -532,18 +560,17 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
 #[tokio::test]
 async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffers() {
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child = h.another_session().await;
     h.app
         .composer
         .set_text("Delegate a long child conversation");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (mut parent, mut working) = launch(&mut h, root, &child, "long-child", "long task").await;
+    let (mut parent, mut working, child) = launch(&mut h, root, "long-child", "long task").await;
     for index in 0..40 {
         working.text(&format!("Intermediate child response {index}"));
         working.tool(
             &format!("inspect-{index}"),
-            json!({"action":"inspect","target":target(&child)}),
+            json!({"action":"inspect","target":"team"}),
         );
         working = h.next_call().await;
         assert!(working.tool_result().is_some());
@@ -582,7 +609,7 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
         let input = format!("Continue the delegated task {index}");
         parent.tool(
             &format!("continue-{index}"),
-            json!({"action":"send","target":target(&child),"text":&input,"mode":"follow_up"}),
+            json!({"action":"send","member":"long-child","text":&input,"mode":"follow_up"}),
         );
         parent = h.next_call().await;
         assert!(parent.tool_result().is_some());
@@ -597,7 +624,13 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
     }
     working.finish();
     h.until(|app| {
-        card(app, "long-child").is_some_and(|card| card.outcome() == Some(TurnOutcome::Completed))
+        card(app, "long-child").is_some_and(|card| {
+            card.outcome() == Some(TurnOutcome::Completed)
+                && card
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.data.delegation.is_none() && s.data.active_turn_id.is_none())
+        }) && answer(app, "long-child") == final_answer
             && !app.agent_cards.is_reading()
     })
     .await;
@@ -641,7 +674,14 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
 
     // A short task on this same long Session needs only its tail page, not a
     // full walk of unrelated older history to fill the 24-record preview.
-    let (parent, next) = launch(&mut h, parent, &child, "short-reuse", "New short task").await;
+    let (parent, next) = relaunch(
+        &mut h,
+        parent,
+        "short-reuse",
+        "long-child",
+        "New short task",
+    )
+    .await;
     next.text("Short task answer");
     next.finish();
     h.until(|app| {
@@ -649,24 +689,22 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
     })
     .await;
     let association = &card(&h.app, "short-reuse").unwrap().association;
-    let [range] = association.inputs.as_slice() else {
-        panic!("expected a single Turn for the short delegation");
-    };
     let client = h.native.client.session(child);
-    let preview = crate::app::agent_cards::preview_history(
-        &client,
-        std::slice::from_ref(&range.turn.turn_id),
-        range.message_ids.first(),
-    )
-    .await
-    .unwrap();
+    let preview = crate::app::agent_cards::preview_history(&client, &association.task_message_id)
+        .await
+        .unwrap();
     assert!(preview.has_more(), "unrelated history must remain unread");
     assert_eq!(preview.upper_bound - preview.lower_bound, 60);
+    let short_turn = preview
+        .items
+        .first()
+        .and_then(|row| row.turn_id.as_ref())
+        .unwrap();
     assert!(
         preview
             .items
             .iter()
-            .all(|row| row.turn_id.as_ref() == Some(&range.turn.turn_id))
+            .all(|row| row.turn_id.as_ref() == Some(short_turn))
     );
     assert!(preview.items.iter().any(|row| matches!(
         &row.item,
@@ -681,29 +719,34 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
 
 #[tokio::test]
 async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
-    use crate::app::{Overlay, overlay::TaskFocus};
+    use crate::app::overlay::TaskFocus;
     use crossterm::event::KeyCode;
     use minicore_host_protocol::MessageMode;
 
     for follow in [false, true] {
         let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-        let a = h.another_session().await;
-        let b = h.another_session().await;
         h.app.composer.set_text("Coordinate two tasks");
         h.app.on_action(Action::Submit { follow: false });
         let root = h.next_call().await;
-        let (parent, working_b) = launch(&mut h, root, &b, "draft-b", "Task beta").await;
-        let (parent, working_a) = launch(&mut h, parent, &a, "draft-a", "Task alpha").await;
+        let (parent, working_b, b) = launch(&mut h, root, "draft-b", "Task beta").await;
+        let (parent, working_a, a) = launch(&mut h, parent, "draft-a", "Task alpha").await;
         h.until(|app| card(app, "draft-a").is_some()).await;
 
         // Preload both children so receipt delivery, not loading, controls this test.
         h.app.open_delegation_for(b.session_id.as_str());
-        h.until(|app| app.resident.find(&b).is_some()).await;
+        h.until(|app| app.resident.current().is_some_and(|s| s.address() == b))
+            .await;
         h.app.open_delegation_for(a.session_id.as_str());
-        h.until(|app| app.resident.find(&a).is_some()).await;
+        h.until(|app| app.resident.current().is_some_and(|s| s.address() == a))
+            .await;
         h.press(KeyCode::Enter);
         h.type_text("Continue alpha only");
-        assert_eq!(h.app.task_inspector.target.as_ref(), Some(&a));
+        assert_eq!(
+            h.app
+                .tasks_sidebar()
+                .and_then(|tb| tb.selected_target.as_ref()),
+            Some(&a)
+        );
 
         // A finishes while the draft is open: running B now sorts above completed A.
         working_a.text("Alpha completed");
@@ -713,17 +756,17 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
                 && crate::app::overlay::async_tasks(app)[0].session_id() == b.session_id.as_str()
         })
         .await;
-        assert_eq!(h.app.inspected_target(), Some((a.clone(), false)));
-        assert_eq!(h.app.inspected_session().unwrap().address(), a);
+        assert_eq!(h.app.tasks_selected_live_target(), Some(a.clone()));
+        assert_eq!(h.app.resident.current().unwrap().address(), a);
         let screen = h.render_text(110, 24);
         assert!(
             screen.contains(&format!(
-                "○ [agent] {} · idle · messaging",
+                "○ [agent] draft-a #{} · idle · messaging",
                 &a.session_id.as_str()[..6]
             )) && !screen.contains("Working"),
             "the selected child's dock must not change to the running sibling:\n{screen}"
         );
-        assert_eq!(h.app.task_inspector.composer.text(), "Continue alpha only");
+        assert_eq!(h.app.composer.text(), "Continue alpha only");
         h.key(
             KeyCode::Enter,
             if follow {
@@ -732,7 +775,7 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
                 KeyModifiers::NONE
             },
         );
-        let pending = h.app.local_inputs.back().unwrap();
+        let pending = h.app.dock.local_inputs.back().unwrap();
         assert_eq!(pending.target.session, a);
         assert_eq!(
             pending.mode,
@@ -747,14 +790,11 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         h.type_text("Next alpha draft");
         h.press(KeyCode::Esc);
         h.app.open_delegation_for(b.session_id.as_str());
+        h.until(|app| app.resident.current().is_some_and(|s| s.address() == b))
+            .await;
         h.press(KeyCode::Enter);
-        assert!(matches!(
-            h.app.overlay,
-            Overlay::Delegations {
-                focus: TaskFocus::Composer,
-                ..
-            }
-        ));
+        assert!(h.app.is_tasks_sidebar_visible());
+        assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
         h.type_text("Beta draft");
         let next_a = h.next_call().await;
         assert!(
@@ -775,14 +815,19 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
                 .iter()
                 .any(|text| text.ends_with("Task beta"))
         );
-        h.until(|app| app.local_inputs.is_empty()).await;
-        assert_eq!(h.app.task_inspector.target.as_ref(), Some(&b));
-        assert_eq!(h.app.task_inspector.composer.text(), "Beta draft");
-        h.app.open_delegation_for(a.session_id.as_str());
-        assert_eq!(h.app.task_inspector.composer.text(), "Next alpha draft");
+        h.until(|app| app.dock.local_inputs.is_empty()).await;
         assert_eq!(
-            h.app.task_inspector.drafts.get(&b).unwrap().text(),
-            "Beta draft"
+            h.app
+                .tasks_sidebar()
+                .and_then(|tb| tb.selected_target.as_ref()),
+            Some(&b)
+        );
+        assert_eq!(h.app.composer.text(), "Beta draft");
+        h.app.open_delegation_for(a.session_id.as_str());
+        assert_eq!(h.app.composer.text(), "Next alpha draft");
+        assert_eq!(
+            h.app.resident.find(&b).and_then(|s| s.draft.as_deref()),
+            Some("Beta draft")
         );
 
         next_a.text("Alpha follow-up completed");
@@ -791,6 +836,7 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         working_b.finish();
         parent.text("Tasks recorded");
         parent.finish();
+        h.ctrl(KeyCode::Char('b'));
         settle(&mut h).await;
         h.finish().await;
     }
@@ -799,19 +845,19 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
 #[tokio::test]
 async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_child() {
     use crossterm::event::KeyCode;
-    use minicore_host_protocol::{CallOptions, OperationId, SessionCloseRequest, SessionLifecycle};
+    use minicore_host_protocol::{CallOptions, OperationId, SessionLifecycle};
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let a = h.another_session().await;
-    let b = h.another_session().await;
+    let parent_target = h.native.target.clone();
     h.app.composer.set_text("Coordinate two tasks");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, working_b) = launch(&mut h, root, &b, "draft-b", "Task beta").await;
-    let (parent, working_a) = launch(&mut h, parent, &a, "draft-a", "Task alpha").await;
+    let (parent, working_b, _b) = launch(&mut h, root, "draft-b", "Task beta").await;
+    let (parent, working_a, a) = launch(&mut h, parent, "draft-a", "Task alpha").await;
     h.until(|app| card(app, "draft-a").is_some()).await;
     h.app.open_delegation_for(a.session_id.as_str());
-    h.until(|app| app.resident.find(&a).is_some()).await;
+    h.until(|app| app.resident.current().is_some_and(|s| s.address() == a))
+        .await;
     h.press(KeyCode::Enter);
     h.type_text("Keep alpha draft");
     working_a.text("Alpha completed");
@@ -823,12 +869,7 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     h.native
         .client
         .session(a.clone())
-        .close(
-            SessionCloseRequest {
-                operation_id: OperationId::new().unwrap(),
-            },
-            CallOptions::default(),
-        )
+        .close(OperationId::new().unwrap(), CallOptions::default())
         .await
         .unwrap();
     h.until(|app| {
@@ -838,48 +879,53 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     })
     .await;
     h.press(KeyCode::Enter);
-    assert!(h.app.local_inputs.is_empty());
-    assert_eq!(h.app.task_inspector.composer.text(), "Keep alpha draft");
+    assert!(h.app.dock.local_inputs.is_empty());
+    assert_eq!(h.app.composer.text(), "Keep alpha draft");
 
     // Losing the observed task must not make its numeric row refer to B.
-    let transcript = &mut h.app.resident.current_mut().unwrap().transcript;
-    let index = transcript.blocks().iter().position(|block| {
-        matches!(block, Block::Tool(call) if call.key.tool_call_id().as_str() == "draft-a")
-    }).unwrap();
+    let transcript = &mut h.app.resident.find_mut(&parent_target).unwrap().transcript;
+    let index = transcript
+        .blocks()
+        .iter()
+        .position(|block| {
+            matches!(block, Block::Tool(call) if call.key.tool_call_id().as_str() == "draft-a")
+        })
+        .unwrap();
     let Block::Tool(call) = transcript.block_mut(index).unwrap() else {
         unreachable!()
     };
     call.agent_card = None;
-    assert_eq!(h.app.inspected_target(), Some((a.clone(), true)));
+    assert_eq!(h.app.tasks_selected_live_target(), None);
+    assert!(h.app.tasks_fallback_active());
     assert!(
         h.render_text(110, 24)
             .contains("Selected child is unavailable")
     );
     h.key(KeyCode::Enter, KeyModifiers::ALT);
-    assert!(h.app.local_inputs.is_empty());
-    assert_eq!(h.app.task_inspector.composer.text(), "Keep alpha draft");
+    assert!(h.app.dock.local_inputs.is_empty());
+    assert_eq!(h.app.composer.text(), "Keep alpha draft");
 
     working_b.text("Beta completed");
     working_b.finish();
     parent.text("Tasks recorded");
     parent.finish();
+    h.ctrl(KeyCode::Char('b'));
     settle(&mut h).await;
     h.finish().await;
 }
 
 #[tokio::test]
 async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_messages_directly() {
-    use crate::app::{Overlay, Panel, overlay::TaskFocus};
+    use crate::app::{Panel, overlay::TaskFocus};
     use crossterm::event::{KeyCode, KeyEvent};
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child = h.another_session().await;
     let parent_target = h.native.target.clone();
 
     h.app.composer.set_text("Delegate a check to child");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, working) = launch(&mut h, root, &child, "start-1", "Check API routes").await;
+    let (parent, working, child) = launch(&mut h, root, "start-1", "Check API routes").await;
     working.text("Found 3 API routes in src/routes.rs");
     working.usage(
         minicore_host_runtime::model::Usage::from_optional(Some(12300), Some(850), Some(30))
@@ -948,28 +994,35 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         );
     }
 
-    // 2. Keep a draft in parent composer to verify complete isolation.
+    // 2. Keep a draft in parent composer to verify complete per-session isolation.
     h.app.composer.set_text("Parent draft stays intact");
 
-    // 3. Open Ctrl+B; child session loads in background without switching parent.
+    // 3. Open Ctrl+B; child session loads directly into the shared Ctrl+E foreground
+    //    engine while parent stays pinned in `resident` with its saved draft.
     h.app.open_panel(Panel::Delegations);
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Delegations {
-            focus: TaskFocus::List,
-            ..
-        }
-    ));
-    h.until(|app| app.resident.find(&child).is_some() && app.usage_complete(&child))
-        .await;
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
+    h.until(|app| {
+        app.resident.current().is_some_and(|s| s.address() == child) && app.usage_complete(&child)
+    })
+    .await;
     assert_eq!(
-        h.app.resident.current().unwrap().address(),
-        parent_target,
-        "opening Ctrl+B must not switch away from the parent session"
+        h.app.tasks_sidebar().map(|tb| &tb.root),
+        Some(&parent_target),
+        "TasksSidebar must stay anchored to parent root"
+    );
+    assert_eq!(
+        h.app
+            .resident
+            .find(&parent_target)
+            .and_then(|s| s.draft.as_deref()),
+        Some("Parent draft stays intact"),
+        "parent draft must be saved on root while browsing child in Ctrl+B"
     );
     assert!(
         h.app
-            .inspected_session()
+            .resident
+            .current()
             .unwrap()
             .transcript
             .last_answer()
@@ -977,7 +1030,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             .contains("Found 3 API routes")
     );
 
-    let selected = h.app.inspected_session().unwrap();
+    let selected = h.app.resident.current().unwrap();
     let expected_model = format!(
         "{} ({})",
         selected.info.config.model,
@@ -986,8 +1039,8 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 24)).unwrap();
     for (width, focus) in [(110, TaskFocus::List), (62, TaskFocus::Detail)] {
         terminal.backend_mut().resize(width, 24);
-        if let Overlay::Delegations { focus: current, .. } = &mut h.app.overlay {
-            *current = focus;
+        if let Some(tb) = h.app.tasks_sidebar_mut() {
+            tb.focus = focus;
         }
         terminal
             .draw(|frame| {
@@ -1033,7 +1086,9 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             }));
         }
         assert_eq!(
-            h.app.selected_text(h.app.selection.unwrap()).as_deref(),
+            h.app
+                .selected_text(h.app.view.selection.unwrap())
+                .as_deref(),
             Some("Found")
         );
         terminal
@@ -1053,12 +1108,20 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             modifiers: KeyModifiers::NONE,
         }));
         assert_eq!(
-            h.app.selected_text(h.app.selection.unwrap()).as_deref(),
+            h.app
+                .selected_text(h.app.view.selection.unwrap())
+                .as_deref(),
             Some("Found")
         );
-        assert_eq!(h.app.composer.text(), "Parent draft stays intact");
-        h.app.selection = None;
-        h.app.press = None;
+        assert_eq!(
+            h.app
+                .resident
+                .find(&parent_target)
+                .and_then(|s| s.draft.as_deref()),
+            Some("Parent draft stays intact")
+        );
+        h.app.view.selection = None;
+        h.app.view.press = None;
         for clicks in 1..=3 {
             for kind in [
                 MouseEventKind::Down(MouseButton::Left),
@@ -1072,23 +1135,25 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
                 }));
             }
             match clicks {
-                1 => assert!(h.app.selection.is_none()),
+                1 => assert!(h.app.view.selection.is_none()),
                 2 => assert_eq!(
-                    h.app.selected_text(h.app.selection.unwrap()).as_deref(),
+                    h.app
+                        .selected_text(h.app.view.selection.unwrap())
+                        .as_deref(),
                     Some("Found")
                 ),
                 _ => assert!(
                     h.app
-                        .selected_text(h.app.selection.unwrap())
+                        .selected_text(h.app.view.selection.unwrap())
                         .is_some_and(|text| text.contains("Found 3 API"))
                 ),
             }
         }
-        h.app.selection = None;
-        h.app.press = None;
+        h.app.view.selection = None;
+        h.app.view.press = None;
         if width == 62 {
             // The narrow list must not hit-test the cached, now hidden transcript.
-            let (column, row) = h.app.task_inspector.layout.viewport.origin;
+            let (column, row) = h.app.view.layout.viewport.origin;
             h.app
                 .on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
             terminal
@@ -1096,26 +1161,20 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
                     crate::ui::draw(frame, &mut h.app);
                 })
                 .unwrap();
-            assert!(h.app.task_inspector.hit.detail_area.is_empty());
-            assert!(h.app.task_inspector.hit.in_list(column, row));
+            assert!(h.app.tasks_sidebar().unwrap().hit.detail_area.is_empty());
+            assert!(h.app.tasks_sidebar().unwrap().hit.in_list(column, row));
             assert!(h.app.on_mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column,
                 row,
                 modifiers: KeyModifiers::NONE,
             }));
-            assert!(matches!(
-                h.app.overlay,
-                Overlay::Delegations {
-                    focus: TaskFocus::List,
-                    ..
-                }
-            ));
-            assert!(h.app.press.is_none());
+            assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
+            assert!(h.app.view.press.is_none());
         }
     }
-    if let Overlay::Delegations { focus, .. } = &mut h.app.overlay {
-        *focus = TaskFocus::List;
+    if let Some(tb) = h.app.tasks_sidebar_mut() {
+        tb.focus = TaskFocus::List;
     }
 
     // 4. Filter by typing in List, then clear with Ctrl+U.
@@ -1123,56 +1182,43 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         h.app
             .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     }
-    assert!(matches!(
-        &h.app.overlay,
-        Overlay::Delegations { filter, .. } if filter == "routes"
-    ));
+    assert_eq!(
+        h.app.tasks_sidebar().map(|tb| tb.list.filter.as_str()),
+        Some("routes")
+    );
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-    assert!(matches!(
-        &h.app.overlay,
-        Overlay::Delegations { filter, .. } if filter.is_empty()
-    ));
+    assert_eq!(
+        h.app.tasks_sidebar().map(|tb| tb.list.filter.as_str()),
+        Some("")
+    );
 
     // 5. Right focuses Detail; Esc returns to List; Enter focuses Composer.
     h.app
         .on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Delegations {
-            focus: TaskFocus::Detail,
-            ..
-        }
-    ));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Detail));
     h.app
         .on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Delegations {
-            focus: TaskFocus::List,
-            ..
-        }
-    ));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
     h.app
         .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Delegations {
-            focus: TaskFocus::Composer,
-            ..
-        }
-    ));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
 
     // 6. Send a direct follow-up message from Ctrl+B bottom composer to child.
     for ch in "Check auth too".chars() {
         h.app
             .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     }
-    assert_eq!(h.app.task_inspector.composer.text(), "Check auth too");
-    assert_eq!(h.app.composer.text(), "Parent draft stays intact");
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(h.app.task_inspector.composer.is_empty());
+    assert_eq!(h.app.composer.text(), "Check auth too");
+    assert_eq!(
+        h.app
+            .resident
+            .find(&parent_target)
+            .and_then(|s| s.draft.as_deref()),
+        Some("Parent draft stays intact")
+    );
+    h.press(KeyCode::Enter);
+    assert!(h.app.composer.is_empty());
 
     let child_followup = h.next_call().await;
     assert!(
@@ -1191,8 +1237,9 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     child_followup.finish();
     let counts = [(Some(13000), false), (Some(930), true), (Some(700), false)];
     h.until(|app| {
-        app.inspected_session().is_some_and(|session| {
-            !session.is_busy()
+        app.resident.current().is_some_and(|session| {
+            session.address() == child
+                && !session.is_busy()
                 && session.transcript.token_totals().counts() == counts
                 && session
                     .transcript
@@ -1203,13 +1250,17 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     })
     .await;
     assert_eq!(
-        h.app.composer.text(),
-        "Parent draft stays intact",
+        h.app
+            .resident
+            .find(&parent_target)
+            .and_then(|s| s.draft.as_deref()),
+        Some("Parent draft stays intact"),
         "parent draft must remain untouched after messaging child from Ctrl+B"
     );
     assert_eq!(
         h.app
-            .inspected_session()
+            .resident
+            .current()
             .unwrap()
             .transcript
             .token_totals()
@@ -1224,23 +1275,34 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         .await
         .unwrap();
     let records = std::mem::take(&mut window.items);
-    let session = h.app.inspected_session_mut().unwrap();
+    let session = h.app.resident.current_mut().unwrap();
     session.transcript = crate::transcript::Transcript::default();
     session.transcript.install_history_records(&records);
     let lower_bound = window.lower_bound;
     session.history = Some(window);
     h.app.usage_cache.sessions.remove(&child);
-    h.app.ensure_inspector_session();
+    h.app.load_session_usage(child.clone(), true);
     h.until(|app| app.usage_complete(&child)).await;
-    let session = h.app.inspected_session().unwrap();
+    let session = h.app.resident.current().unwrap();
     let usage = h.app.session_usage_result(&child).unwrap();
     assert_eq!(usage.tokens.input, Some(13_000));
     assert_eq!(usage.tokens.cache_read, Some(700));
     assert_eq!(
-        usage.tokens.generated_output, None,
-        "second response did not report complete output"
+        usage.tokens.generated_output,
+        Some(930),
+        "Host 0.17 generated_tokens counts output when reasoning is absent"
     );
     assert_eq!(session.history.as_ref().unwrap().lower_bound, lower_bound);
+
+    // 7. Closing Ctrl+B returns foreground to parent root AND restores parent's saved draft!
+    h.ctrl(KeyCode::Char('b'));
+    assert!(!h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
+    assert_eq!(
+        h.app.composer.text(),
+        "Parent draft stays intact",
+        "closing Ctrl+B must restore parent's saved draft verbatim"
+    );
     h.finish().await;
 }
 
@@ -1262,7 +1324,6 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
         "create-l1",
         json!({
             "action": "create",
-            "resource": "session",
             "member": "worker-a",
             "allow_delegation": true,
             "text": "Inspect repo and spawn helper"
@@ -1288,7 +1349,6 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
         "create-l2",
         json!({
             "action": "create",
-            "resource": "session",
             "member": "helper-b",
             "text": "Check git log"
         }),
@@ -1382,13 +1442,15 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
         panic!("expected native L2 card");
     };
     let l2_key = l2_card.key.clone();
+    let l1_addr = minicore_host_protocol::SessionRef {
+        agent_id: root_addr.agent_id.clone(),
+        session_id: l1_session_id.clone(),
+    };
     h.app.open_delegation_for(l1_session_id.as_str());
     h.until(|app| {
         app.resident
-            .find(&minicore_host_protocol::SessionRef {
-                agent_id: root_addr.agent_id.clone(),
-                session_id: l1_session_id.clone(),
-            })
+            .current()
+            .filter(|session| session.address() == l1_addr)
             .is_some_and(|session| {
                 session.transcript.tool_calls().any(|call| {
                     call.agent_card
@@ -1398,7 +1460,8 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
             })
     })
     .await;
-    assert_eq!(h.app.resident.current().unwrap().address(), root_addr);
+    assert_eq!(h.app.resident.current().unwrap().address(), l1_addr);
+    assert_eq!(h.app.tasks_sidebar().map(|tb| &tb.root), Some(&root_addr));
     let tasks = async_tasks(&h.app);
     assert_eq!(tasks.len(), 2);
     assert_eq!(
@@ -1424,7 +1487,7 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
                 && matches!(
                     item,
                     crate::app::overlay::AsyncTaskItem::Agent(card)
-                        if card.association.completion.is_some()
+                        if card.outcome().is_some()
                 )
         })
     })
@@ -1445,7 +1508,7 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
             let tasks = async_tasks(&h.app);
             let all_done = tasks
                 .iter()
-                .all(|item| matches!(item, crate::app::overlay::AsyncTaskItem::Agent(card) if card.association.completion.is_some()));
+                .all(|item| matches!(item, crate::app::overlay::AsyncTaskItem::Agent(card) if card.outcome().is_some()));
             if !parent.is_busy()
                 && parent.state.data.next_step.is_empty()
                 && parent.state.data.next_turn.is_empty()
@@ -1470,37 +1533,38 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
 
 #[tokio::test]
 async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
-    use crate::app::{Overlay, Panel, overlay::TaskFocus};
+    use crate::app::{Panel, overlay::TaskFocus};
     use crossterm::event::{KeyCode, KeyEvent};
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child = h.another_session().await;
+    let parent_target = h.native.target.clone();
     h.app.composer.set_text("Coordinate a child");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, _working) = launch(&mut h, root, &child, "stop-child", "Check routes").await;
+    let (parent, _working, child) = launch(&mut h, root, "stop-child", "Check routes").await;
     h.until(|app| card(app, "stop-child").is_some()).await;
     h.app.open_panel(Panel::Delegations);
-    h.until(|app| app.inspected_session().is_some_and(|s| s.is_busy()))
-        .await;
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.address() == child && s.is_busy())
+    })
+    .await;
 
     h.app
         .on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Delegations {
-            focus: TaskFocus::Detail,
-            ..
-        }
-    ));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Detail));
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
     h.until(|app| {
         card(app, "stop-child").and_then(AgentCard::outcome) == Some(TurnOutcome::Cancelled)
     })
     .await;
-    assert!(h.app.resident.current().unwrap().is_busy());
+    assert!(h.app.resident.find(&parent_target).unwrap().is_busy());
     let parent_turn = card(&h.app, "stop-child").unwrap().origin().turn_id.clone();
+    // Return to parent root and verify parent finishes normally.
+    h.ctrl(KeyCode::Char('b'));
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     parent.text("Parent continues after child cancellation");
     parent.finish();
     settle(&mut h).await;
@@ -1561,7 +1625,7 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
     let session = h.app.resident.current().unwrap();
     assert!(!session.jump_to_top);
     assert_eq!(
-        h.app.scroll,
+        h.app.view.scroll,
         Scroll::Anchor {
             block: 0,
             offset: 0
@@ -1577,16 +1641,15 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
 
 #[tokio::test]
 async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
-    use crate::app::{Overlay, Panel, Scroll, overlay::TaskFocus};
+    use crate::app::{Panel, Scroll, overlay::TaskFocus};
     use crossterm::event::{KeyCode, KeyEvent};
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child = h.another_session().await;
 
     h.app.composer.set_text("Delegate paged child check");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, working) = launch(&mut h, root, &child, "paged-child", "Initial child task").await;
+    let (parent, working, child) = launch(&mut h, root, "paged-child", "Initial child task").await;
     working.text("Initial child reply");
     working.finish();
     parent.text("Parent finished launch.");
@@ -1618,7 +1681,8 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     .await;
 
     h.app.open_panel(Panel::Delegations);
-    h.until(|app| app.inspected_session().is_some()).await;
+    h.until(|app| app.resident.current().is_some_and(|s| s.address() == child))
+        .await;
 
     let child_client = h.native.client.session(child.clone());
     let mut window = crate::history::HistoryWindow::tail(&child_client, 1)
@@ -1626,7 +1690,7 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
         .unwrap();
     assert!(window.has_more());
     let records = std::mem::take(&mut window.items);
-    let session = h.app.inspected_session_mut().unwrap();
+    let session = h.app.resident.current_mut().unwrap();
     session.transcript = crate::transcript::Transcript::default();
     session.transcript.install_history_records(&records);
     session.history = Some(window);
@@ -1638,14 +1702,15 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
         "expected child earlier-history banner:\n{before}"
     );
 
-    if let Overlay::Delegations { focus, .. } = &mut h.app.overlay {
-        *focus = TaskFocus::Detail;
+    if let Some(tb) = h.app.tasks_sidebar_mut() {
+        tb.focus = TaskFocus::Detail;
     }
     h.app
         .on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
     h.until(|app| {
-        app.inspected_session().is_some_and(|s| {
-            !s.loading_older
+        app.resident.current().is_some_and(|s| {
+            s.address() == child
+                && !s.loading_older
                 && s.history
                     .as_ref()
                     .is_some_and(|history| !history.has_more())
@@ -1653,10 +1718,10 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     })
     .await;
 
-    let session = h.app.inspected_session().unwrap();
+    let session = h.app.resident.current().unwrap();
     assert!(!session.jump_to_top);
     assert_eq!(
-        h.app.task_inspector.scroll,
+        h.app.view.scroll,
         Scroll::Anchor {
             block: 0,
             offset: 0
@@ -1678,7 +1743,6 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
     use crate::app::Panel;
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child = h.another_session().await;
     let long_reply = (1..=60)
         .map(|i| format!("Line {i:02}: detailed child verification output for scrollbar drag test"))
         .collect::<Vec<_>>()
@@ -1687,8 +1751,8 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
     h.app.composer.set_text("Delegate long output child");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, working) =
-        launch(&mut h, root, &child, "scroll-child", "Produce long report").await;
+    let (parent, working, child) =
+        launch(&mut h, root, "scroll-child", "Produce long report").await;
     working.text(&long_reply);
     working.finish();
     parent.text("Parent launched long child.");
@@ -1720,15 +1784,16 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
     .await;
 
     h.app.open_panel(Panel::Delegations);
-    h.until(|app| app.inspected_session().is_some()).await;
+    h.until(|app| app.resident.current().is_some_and(|s| s.address() == child))
+        .await;
 
     let initial = h.render_text(130, 24);
     assert!(
         !initial.contains("┃") && !initial.contains("█"),
         "idle Tasks right scrollbar must stay hidden until scroll/hover:\n{initial}"
     );
-    let viewport = h.app.task_inspector.layout.viewport;
-    let total = h.app.task_inspector.layout.total_rows();
+    let viewport = h.app.view.layout.viewport;
+    let total = h.app.view.layout.total_rows();
     assert!(
         total > viewport.height,
         "child transcript must overflow viewport (total={total}, height={})",
@@ -1763,13 +1828,13 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
         modifiers: KeyModifiers::NONE,
     });
     assert!(handled);
-    assert!(h.app.task_inspector.scrollbar_grab.is_some());
+    assert!(h.app.view.scrollbar_grab.is_some());
     let grabbed_frame = h.render_text(130, 24);
     assert!(
         grabbed_frame.contains("█"),
         "grabbed Tasks scrollbar thumb must thicken to █:\n{grabbed_frame}"
     );
-    let after_top_click = h.app.task_inspector.layout.viewport.top;
+    let after_top_click = h.app.view.layout.viewport.top;
     assert!(
         after_top_click < bottom_top,
         "clicking top of Tasks scrollbar must scroll up (before={bottom_top}, after={after_top_click})"
@@ -1784,7 +1849,7 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
         modifiers: KeyModifiers::NONE,
     }));
     let _ = h.render_text(130, 24);
-    let after_mid_drag = h.app.task_inspector.layout.viewport.top;
+    let after_mid_drag = h.app.view.layout.viewport.top;
     assert!(
         after_mid_drag > after_top_click,
         "dragging Tasks scrollbar downward must advance scroll top (top={after_top_click}, mid={after_mid_drag})"
@@ -1797,7 +1862,7 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
         row: mid_y,
         modifiers: KeyModifiers::NONE,
     }));
-    assert!(h.app.task_inspector.scrollbar_grab.is_none());
+    assert!(h.app.view.scrollbar_grab.is_none());
     let after_release = h.render_text(130, 24);
     assert!(
         after_release.contains("┃"),
@@ -1805,7 +1870,7 @@ async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
     );
 
     // Once idle TTL elapses and tick runs, scrollbar hides again cleanly.
-    h.app.scrolled_at = None;
+    h.app.view.scrolled_at = None;
     h.app.tick();
     let idle_again = h.render_text(130, 24);
     assert!(
@@ -1822,16 +1887,14 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     use minicore_host_protocol::{PauseReason, Scheduling, SessionStatus};
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child_ref = h.another_session().await;
 
     h.app.composer.set_text("Audit the routes in parallel");
     h.app.on_action(Action::Submit { follow: false });
 
     let root = h.next_call().await;
-    let (parent, working) = launch(
+    let (parent, working, child_ref) = launch(
         &mut h,
         root,
-        &child_ref,
         "edge_audit_worker",
         "Inspect HTTP routes and verify edge handling",
     )
@@ -1862,47 +1925,51 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     })
     .await;
 
+    let parent_target = h.native.target.clone();
+
     // Open Ctrl+B Tasks and wait for child resident open.
     h.app.open_panel(Panel::Delegations);
-    h.until(|app| app.resident.find(&child_ref).is_some()).await;
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.address() == child_ref)
+    })
+    .await;
 
-    // 1. 3-line left list preserves full task text/name without `[agent]` prefix eating row 1.
+    // 1. 2-line left list preserves full task text/name without `[agent]` prefix eating row 1.
     let list_screen = h.render_text(124, 26);
     assert!(
-        list_screen.contains("Inspect HTTP routes"),
-        "expected full task title on 3-line Tasks list:\n{list_screen}"
+        list_screen.contains("edge_audit_worker"),
+        "expected full task title on Tasks list:\n{list_screen}"
     );
     assert!(
-        !list_screen.contains("[agent] Inspect HTTP"),
-        "row 1 must not prefix [agent] before task title:\n{list_screen}"
+        list_screen.lines().any(|line| {
+            let left = line.split('│').next().unwrap_or("");
+            left.contains("edge_audit_worker") && !left.contains("[agent]")
+        }),
+        "row 1 in the left list must not prefix [agent] before task title:\n{list_screen}"
     );
 
-    // 2. Enter focuses composer; typing `/` opens unified Task Commands completion sheet.
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(matches!(
-        h.app.overlay,
-        Overlay::Delegations {
-            focus: TaskFocus::Composer,
-            ..
-        }
-    ));
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
-    assert!(h.app.task_palette_open());
+    // 2. Enter focuses composer; typing `/` opens the unified Ctrl+E Commands completion sheet.
+    h.press(KeyCode::Enter);
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
+    h.press(KeyCode::Char('/'));
+    assert!(matches!(h.app.overlay, Overlay::Palette { .. }));
     let palette_screen = h.render_text(124, 28);
     assert!(
-        palette_screen.contains("Task Commands") && palette_screen.contains("/pause"),
-        "expected Task Commands completion sheet:\n{palette_screen}"
+        palette_screen.contains("Commands") && palette_screen.contains("/sessions"),
+        "expected unified Commands completion sheet:\n{palette_screen}"
     );
 
-    // 3. `/pause` pauses the inspected child session directly (never sent to child LLM).
-    for ch in "pause".chars() {
-        h.app
-            .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    // 3. `/pause` pauses the active child session directly (never sent to child LLM).
+    h.type_text("pause");
+    let pause_palette = h.render_text(124, 28);
+    assert!(
+        pause_palette.contains("/pause"),
+        "expected /pause match in unified Commands sheet:\n{pause_palette}"
+    );
+    h.press(KeyCode::Enter);
     h.until(|app| {
         app.resident.find(&child_ref).is_some_and(|s| {
             s.state.data.scheduling == Scheduling::Paused
@@ -1911,13 +1978,9 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     })
     .await;
 
-    // 4. `/continue` resumes the inspected child session.
-    for ch in "/continue".chars() {
-        h.app
-            .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    // 4. `/continue` resumes the active child session.
+    h.type_text("/continue");
+    h.press(KeyCode::Enter);
     h.until(|app| {
         app.resident
             .find(&child_ref)
@@ -1925,24 +1988,16 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     })
     .await;
 
-    // 5. Main-view-only command `/sessions` is cleanly blocked with a notice (never sent as chat).
-    for ch in "/sessions".chars() {
-        h.app
-            .on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(
-        h.app
-            .notices
-            .back()
-            .is_some_and(|n| n.text.contains("only available in the main view")),
-        "expected main-view-only notice, got: {:?}",
-        h.app.notices.back().map(|n| &n.text)
-    );
+    // 5. Full Ctrl+E command parity: `/sessions` works directly from Ctrl+B Composer,
+    //    swapping seamlessly to `/sessions` on the root session, and Ctrl+B swaps right back!
+    h.type_text("/sessions");
+    h.press(KeyCode::Enter);
+    assert!(h.app.is_sessions_sidebar_visible());
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
 
     // 6. Parent `/pause` cascades `PauseReason::ParentPaused` to the child and displays `paused (parent)`.
     h.app.on_action(Action::Pause);
+    h.ctrl(KeyCode::Char('b'));
     h.until(|app| {
         app.resident.find(&child_ref).is_some_and(|s| {
             s.state.data.scheduling == Scheduling::Paused
@@ -1960,26 +2015,28 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     );
 
     // Parent `/continue` clears `ParentPaused` on the child.
+    h.ctrl(KeyCode::Char('b'));
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     h.app.on_action(Action::Resume);
+    h.ctrl(KeyCode::Char('b'));
     h.until(|app| {
-        app.resident
-            .find(&child_ref)
-            .is_some_and(|s| s.state.data.scheduling == Scheduling::Auto)
+        app.resident.current().is_some_and(|s| {
+            s.address() == child_ref && s.state.data.scheduling == Scheduling::Auto
+        })
     })
     .await;
 
-    // 7. Active compaction on the inspected child surfaces `compacting` in the 3-line Tasks list.
+    // 7. Active compaction on the inspected child surfaces `compacting` in the Tasks list.
     let child_state = &mut h.app.resident.find_mut(&child_ref).unwrap().state.data;
     let previous_status = child_state.status;
     child_state.status = SessionStatus::Compacting;
-    child_state.compaction = Some(Box::new(minicore_host_core::CompactionActivity {
+    child_state.owned_work.compaction = Some(minicore_host_core::OwnedCompactionWork {
         source: minicore_host_core::CompactionSource::Manual {
             operation_id: "00000000000000000099".parse().unwrap(),
         },
         state: minicore_host_protocol::CompactionState::Summarizing {},
         cancellation_requested: false,
-        utility_usage: Vec::new(),
-    }));
+    });
     let compacting_screen = h.render_text(124, 26);
     assert!(
         compacting_screen.contains("compacting"),
@@ -1990,34 +2047,36 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     //    (sendable), main session reports `Idle` + `last_outcome: Some(Completed)`,
     //    and `/close` in Ctrl+B confirms via `Y` and transitions child to `closed` (read-only).
     let child_state = &mut h.app.resident.find_mut(&child_ref).unwrap().state.data;
-    child_state.compaction = None;
+    child_state.owned_work.compaction = None;
     child_state.status = previous_status;
-    let main_session = h.app.resident.current().unwrap();
+    let main_session = h.app.resident.find(&parent_target).unwrap();
     assert_eq!(main_session.status(), SessionStatus::Idle);
     assert_eq!(main_session.last_outcome(), Some(TurnOutcome::Completed));
-    assert!(h.app.inspected_can_send());
+    assert!(h.app.active_session_can_send());
     let idle_screen = h.render_text(124, 26);
     assert!(
         idle_screen.contains("idle"),
         "expected unified `idle` status in Tasks list:\n{idle_screen}"
     );
 
-    h.app.task_inspector.composer.set_text("/close");
-    h.app.submit_inspector_composer(false);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
+    h.type_text("/close");
+    h.press(KeyCode::Enter);
     assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
     let confirm_act = h
         .app
         .on_key(KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT))
         .expect("uppercase Y confirms child close");
     h.app.on_action(confirm_act);
-    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+    assert!(h.app.is_tasks_sidebar_visible());
     h.until(|app| {
         app.resident
             .find(&child_ref)
             .is_some_and(|s| s.status() == SessionStatus::Closed)
     })
     .await;
-    assert!(!h.app.inspected_can_send());
+    assert!(!h.app.active_session_can_send());
     let closed_screen = h.render_text(124, 26);
     assert!(
         closed_screen.contains("closed"),
@@ -2032,21 +2091,22 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
     use minicore_host_protocol::ReasoningPreference;
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let child = h.another_session().await;
+    let parent_target = h.native.target.clone();
     h.app.composer.set_text("Check the child configuration");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, working) = launch(&mut h, root, &child, "child-settings", "Review parser").await;
+    let (parent, working, child) = launch(&mut h, root, "child-settings", "Review parser").await;
     working.text("Review complete");
     working.finish();
     parent.text("Recorded review");
     parent.finish();
     settle(&mut h).await;
+    let root_model = h.app.model_id().unwrap().to_owned();
     h.app.open_delegation_for(child.session_id.as_str());
-    h.until(|app| app.resident.find(&child).is_some()).await;
+    h.until(|app| app.resident.current().is_some_and(|s| s.address() == child))
+        .await;
     h.press(KeyCode::Enter);
 
-    let root_model = h.app.model_id().unwrap().to_owned();
     let describe = |model: &str, levels: Value, default: &str| -> ModelDescription {
         serde_json::from_value(json!({
             "model":model,"provider":"fixture","context_window":128000,
@@ -2055,27 +2115,35 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
         }))
         .unwrap()
     };
-    h.app.models = vec![
+    h.app.catalog.models = vec![
         describe(&root_model, json!(["auto", "max"]), "max"),
         describe("fixture/child", json!(["low", "medium"]), "medium"),
         describe("fixture/disabled", json!(["disabled"]), "disabled"),
     ];
-    h.app
-        .task_inspector
-        .composer
-        .set_text("/model fixture/child");
-    h.app.submit_inspector_composer(false);
+    h.type_text("/model fixture/child");
+    h.press(KeyCode::Enter);
     h.until(|app| {
-        app.inspected_session().is_some_and(|session| {
-            session.info.config.model.as_str() == "fixture/child"
+        app.resident.current().is_some_and(|session| {
+            session.address() == child
+                && session.info.config.model.as_str() == "fixture/child"
                 && session.info.config.reasoning == ReasoningPreference::Medium
         })
     })
     .await;
-    assert_eq!(h.app.model_id(), Some(root_model.as_str()));
+    assert_eq!(
+        h.app
+            .resident
+            .find(&parent_target)
+            .unwrap()
+            .info
+            .config
+            .model
+            .as_str(),
+        root_model.as_str()
+    );
 
-    h.app.task_inspector.composer.set_text("/reasoning ");
-    let sheet = crate::ui::sheets::completion_sheet(&h.app, h.app.styles).unwrap();
+    h.type_text("/reasoning ");
+    let sheet = crate::ui::sheets::completion_sheet(&h.app, h.app.view.styles).unwrap();
     let options: Vec<_> = sheet
         .rows
         .iter()
@@ -2083,11 +2151,12 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
         .collect();
     assert_eq!(options, [("low", Some(false)), ("medium", Some(true))]);
 
-    h.app.task_inspector.composer.set_text("/reasoning low");
-    h.app.submit_inspector_composer(false);
+    h.type_text("low");
+    h.press(KeyCode::Enter);
     h.until(|app| {
-        app.inspected_session()
-            .is_some_and(|session| session.info.config.reasoning == ReasoningPreference::Low)
+        app.resident.current().is_some_and(|session| {
+            session.address() == child && session.info.config.reasoning == ReasoningPreference::Low
+        })
     })
     .await;
     assert_eq!(
@@ -2098,43 +2167,50 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
         "reselecting the same child model must preserve its explicit reasoning"
     );
 
-    h.app
-        .task_inspector
-        .composer
-        .set_text("/model fixture/disabled");
-    h.app.submit_inspector_composer(false);
+    h.type_text("/model fixture/disabled");
+    h.press(KeyCode::Enter);
     h.until(|app| {
-        app.inspected_session()
-            .is_some_and(|session| session.info.config.reasoning == ReasoningPreference::Disabled)
+        app.resident.current().is_some_and(|session| {
+            session.address() == child
+                && session.info.config.reasoning == ReasoningPreference::Disabled
+        })
     })
     .await;
-    h.app.task_inspector.composer.set_text("/reasoning ");
-    let rows = h.app.task_palette_rows();
+    h.type_text("/reasoning ");
+    let rows = h.app.palette_rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, "disabled");
-    assert_eq!(h.app.model_id(), Some(root_model.as_str()));
+    assert_eq!(
+        h.app
+            .resident
+            .find(&parent_target)
+            .unwrap()
+            .info
+            .config
+            .model
+            .as_str(),
+        root_model.as_str()
+    );
     h.finish().await;
 }
 
 #[tokio::test]
 async fn tasks_window_keeps_global_selection_and_mouse_identity() {
-    use crate::app::{Overlay, overlay::TaskFocus};
     let mut h = Harness::opened().await;
+    let root = h.app.resident.current().unwrap().address();
     for index in 0..80 {
         h.app.resident.current_mut().unwrap().transcript.push(Block::User {
             kind: crate::transcript::UserKind::Delegated,
-            text: format!("[delegation result] member=member-{index:02} outcome=completed session={index:020}\n\nCompleted task {index}"),
+            text: format!(
+                "<delegation-result member=\"member-{index:02}\" outcome=\"completed\" session=\"{index:020}\">\nCompleted task {index}\n</delegation-result>"
+            ),
             at: None,
             expanded: None,
         });
     }
-    h.app.overlay = Overlay::Delegations {
-        filter: String::new(),
-        selected: 63,
-        focus: TaskFocus::List,
-        detail_open: false,
-        return_to: None,
-    };
+    let mut tb = crate::app::overlay::TasksSidebar::new(root);
+    tb.list.selected = 63;
+    h.app.sidebar = Some(crate::app::Sidebar::Tasks(tb));
     let text = h.render_text(110, 24);
     assert!(
         text.contains("member-16"),
@@ -2144,42 +2220,37 @@ async fn tasks_window_keeps_global_selection_and_mouse_identity() {
         !text.contains("member-79"),
         "offscreen first row is not drawn"
     );
-    let hit = &h.app.task_inspector.hit;
+    let hit = h.app.tasks_sidebar().unwrap().hit;
     assert!(hit.list_first > 0);
     assert_eq!(
         hit.list_item_at(hit.list_area.x, hit.list_area.y + 2, 80),
         Some(hit.list_first)
     );
-    if let Overlay::Delegations {
-        filter, selected, ..
-    } = &mut h.app.overlay
-    {
-        *filter = "member-16".into();
-        *selected = 0;
+    if let Some(tb) = h.app.tasks_sidebar_mut() {
+        tb.list.filter = "member-16".into();
+        tb.list.selected = 0;
     }
     let text = h.render_text(62, 24);
     assert!(text.contains("member-16"));
-    assert_eq!(h.app.task_inspector.hit.list_first, 0);
+    assert_eq!(h.app.tasks_sidebar().unwrap().hit.list_first, 0);
     h.finish().await;
 }
 
 #[tokio::test]
 async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() {
-    use crate::app::{Overlay, Panel};
+    use crate::app::Panel;
     use crossterm::event::KeyCode;
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
     let root_addr = h.native.target.clone();
-    let alpha = h.another_session().await;
-    let beta = h.another_session().await;
 
     h.app.composer.set_text("Launch two workers");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, alpha_call) = launch(&mut h, root, &alpha, "alpha-worker", "Audit auth").await;
+    let (parent, alpha_call, _alpha) = launch(&mut h, root, "alpha-worker", "Audit auth").await;
     alpha_call.text("Alpha done");
     alpha_call.finish();
-    let (parent, beta_call) = launch(&mut h, parent, &beta, "beta-worker", "Audit billing").await;
+    let (parent, beta_call, beta) = launch(&mut h, parent, "beta-worker", "Audit billing").await;
     beta_call.text("Beta done");
     beta_call.finish();
     parent.text("Both workers settled");
@@ -2188,42 +2259,38 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
 
     // Open /tasks, filter down to beta's task ("Audit billing"), then Ctrl+E into full-screen child view.
     h.app.open_panel(Panel::Delegations);
-    h.until(|app| app.inspected_session().is_some()).await;
+    h.until(|app| app.is_tasks_sidebar_visible() && !app.tasks_fallback_active())
+        .await;
     h.type_text("billing");
-    assert!(matches!(
-        &h.app.overlay,
-        Overlay::Delegations { filter, .. } if filter == "billing"
-    ));
-    h.until(|app| app.inspected_session().is_some_and(|s| s.address() == beta))
+    assert_eq!(
+        h.app.tasks_sidebar().map(|tb| tb.list.filter.as_str()),
+        Some("billing")
+    );
+    h.until(|app| app.resident.current().is_some_and(|s| s.address() == beta))
         .await;
 
     h.ctrl(KeyCode::Char('e'));
     h.until(|app| {
-        app.overlay.is_none() && app.resident.current().is_some_and(|s| s.address() == beta)
+        app.overlay.is_none()
+            && !app.is_tasks_sidebar_visible()
+            && app.resident.current().is_some_and(|s| s.address() == beta)
     })
     .await;
     assert_eq!(h.app.return_hint_label(), Some("↰ esc tasks"));
 
-    // First Esc returns to /tasks on the parent session with filter and selection intact.
+    // First Esc returns to /tasks with filter and beta selection intact.
     h.press(KeyCode::Esc);
     h.until(|app| {
-        matches!(
-            &app.overlay,
-            Overlay::Delegations { filter, .. } if filter == "billing"
-        ) && app
-            .resident
-            .current()
-            .is_some_and(|s| s.address() == root_addr)
+        app.tasks_sidebar()
+            .is_some_and(|tb| tb.root == root_addr && tb.list.filter == "billing")
+            && app.resident.current().is_some_and(|s| s.address() == beta)
     })
     .await;
-    assert_eq!(
-        h.app.inspected_session().map(|s| s.address()),
-        Some(beta.clone())
-    );
 
     // Second Esc exits /tasks back to the parent conversation.
     h.press(KeyCode::Esc);
     assert!(h.app.overlay.is_none());
+    assert!(!h.app.is_tasks_sidebar_visible());
     assert_eq!(
         h.app.resident.current().map(|s| s.address()),
         Some(root_addr)
@@ -2250,7 +2317,6 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
         "create-sub",
         json!({
             "action": "create",
-            "resource": "session",
             "member": "sub-worker",
             "text": "Verify checkout"
         }),
@@ -2298,7 +2364,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
         "delegated child must stay hidden from top-level /sessions:\n{initial_screen}"
     );
     assert_eq!(
-        h.app.composer_area.height, 4,
+        h.app.hits.composer_area.height, 4,
         "unfocused split composer must keep standard 4-row height"
     );
     assert!(
@@ -2359,7 +2425,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     // Interactive bottom sheets (`/model`) dock inside the right column while keeping the left `/sessions` sidebar visible.
     h.type_text("/model");
     h.press(KeyCode::Enter);
-    assert!(matches!(h.app.overlay, Overlay::Models { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Models(_)));
     assert!(h.app.sessions_sidebar_visible());
     let model_split_screen = h.render_text(120, 26);
     assert!(
@@ -2372,19 +2438,20 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     assert!(h.app.sessions_sidebar_visible());
     assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
 
-    // Ctrl+B works globally even while focused in /sessions Composer!
+    // Ctrl+B swaps directly from /sessions Composer to /tasks anchored on `root_addr`!
     h.ctrl(KeyCode::Char('b'));
     h.until(|app| {
-        matches!(app.overlay, Overlay::Delegations { .. })
-            && app.inspected_session().is_some_and(|s| s.address() == sub)
+        app.is_tasks_sidebar_visible()
+            && app.tasks_sidebar().is_some_and(|tb| tb.root == root_addr)
+            && app.resident.current().is_some_and(|s| s.address() == sub)
     })
     .await;
 
-    // Ctrl+E enters `sub` full-screen; Esc returns to /tasks; Esc returns to /sessions.
+    // Ctrl+E enters `sub` full-screen; Esc returns to /tasks; Ctrl+R swaps back to /sessions on `root_addr`.
     h.ctrl(KeyCode::Char('e'));
     h.until(|app| {
         app.overlay.is_none()
-            && !app.sessions_sidebar_visible()
+            && !app.is_sidebar_visible()
             && app.resident.current().is_some_and(|s| s.address() == sub)
     })
     .await;
@@ -2392,17 +2459,15 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
 
     h.press(KeyCode::Esc);
     h.until(|app| {
-        matches!(app.overlay, Overlay::Delegations { .. })
-            && app
-                .resident
-                .current()
-                .is_some_and(|s| s.address() == root_addr)
+        app.is_tasks_sidebar_visible()
+            && app.tasks_sidebar().is_some_and(|tb| tb.root == root_addr)
+            && app.resident.current().is_some_and(|s| s.address() == sub)
     })
     .await;
 
-    // Inside /tasks, Ctrl+R switches globally back to /sessions, and Ctrl+B toggles back to /tasks;
-    // Esc in /tasks returns to /sessions; Esc in /sessions List closes sidebar staying on `root_addr`.
-    h.press(KeyCode::Esc);
+    // Inside /tasks, Ctrl+R switches globally back to /sessions anchored on `root_addr`,
+    // and Esc closes /sessions staying on `root_addr`.
+    h.ctrl(KeyCode::Char('r'));
     assert!(h.app.sessions_sidebar_visible());
     assert_eq!(
         h.app
@@ -2410,7 +2475,6 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
             .map(crate::app::overlay::session_target),
         Some(root_addr.clone())
     );
-    h.press(KeyCode::Esc);
     assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
     h.press(KeyCode::Esc);
     assert!(!h.app.sessions_sidebar_visible());
@@ -2552,14 +2616,14 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
     h.press(KeyCode::Esc);
     assert!(h.app.overlay.is_none());
     assert!(matches!(
-        &h.app.sessions_sidebar,
+        h.app.sessions_sidebar(),
         Some(crate::app::overlay::SessionsSidebar { rows, .. }) if rows.contains(&session_c)
     ));
     h.ctrl(KeyCode::Char('u'));
 
     // Mouse wheel over the left sidebar scrolls `list_scroll` viewport ONLY without changing selection!
     let _ = h.render_text(120, 12);
-    let wide_list = h.app.sessions_sidebar.as_ref().unwrap().hit.list_area;
+    let wide_list = h.app.sessions_sidebar().unwrap().hit.list_area;
     let selected_before_wheel = h
         .app
         .selected_session()
@@ -2577,12 +2641,12 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
         selected_before_wheel,
         "mouse wheel on left sidebar must scroll viewport without switching selected session"
     );
-    assert!(h.app.sessions_sidebar.as_ref().unwrap().list_free_scroll);
+    assert!(h.app.sessions_sidebar().unwrap().list.free_scroll);
 
     // On an 80-col narrow terminal, clicking a row once selects without hiding the list,
     // and clicking the same row again after a redraw confirms full-view open.
     let _ = h.render_text(80, 24);
-    let list_area = h.app.sessions_sidebar.as_ref().unwrap().hit.list_area;
+    let list_area = h.app.sessions_sidebar().unwrap().hit.list_area;
     assert!(!list_area.is_empty());
     let click_x = list_area.x + 2;
     let click_y = list_area.y + 3;
@@ -2593,7 +2657,7 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
         modifiers: KeyModifiers::NONE,
     }));
     assert!(matches!(
-        h.app.sessions_sidebar,
+        h.app.sessions_sidebar(),
         Some(crate::app::overlay::SessionsSidebar {
             focus: TaskFocus::List,
             detail_open: false,
@@ -2601,15 +2665,7 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
         })
     ));
     let _ = h.render_text(80, 24);
-    assert!(
-        !h.app
-            .sessions_sidebar
-            .as_ref()
-            .unwrap()
-            .hit
-            .list_area
-            .is_empty()
-    );
+    assert!(!h.app.sessions_sidebar().unwrap().hit.list_area.is_empty());
     assert!(h.app.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: click_x,
@@ -2699,21 +2755,21 @@ async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions()
         agent_id: evicted.agent_id.clone(),
         session_id: "99999999999999999999".parse().unwrap(),
     };
-    let mut ghost_summary = h.app.agents[0].sessions[0].clone();
+    let mut ghost_summary = h.app.catalog.agents[0].sessions[0].clone();
     ghost_summary.id = ghost.session_id.clone();
     ghost_summary.residency = minicore_host_protocol::Residency::Unloaded;
-    h.app.agents[0].sessions.push(ghost_summary);
+    h.app.catalog.agents[0].sessions.push(ghost_summary);
     h.ctrl(KeyCode::Char('u'));
-    if let Some(sb) = &mut h.app.sessions_sidebar {
+    if let Some(sb) = h.app.sessions_sidebar_mut() {
         sb.rows.push(ghost.clone());
     }
     h.type_text(ghost.session_id.as_str());
     h.until(|app| {
         matches!(
-            &app.sessions_sidebar,
-            Some(crate::app::overlay::SessionsSidebar { filter, .. })
-                if filter == ghost.session_id.as_str()
+            app.sessions_sidebar(),
+            Some(sb) if sb.list.filter == ghost.session_id.as_str()
         ) && app
+            .feedback
             .notices
             .iter()
             .any(|n| n.level == crate::app::NoticeLevel::Error)
@@ -2742,7 +2798,6 @@ async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
         "spawn-sub",
         json!({
             "action": "create",
-            "resource": "session",
             "member": "auditor",
             "text": "Audit module"
         }),
@@ -2775,45 +2830,68 @@ async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
     assert!(!h.app.sessions_sidebar_visible());
     assert!(h.app.overlay.is_none());
 
+    let parent_target = h.native.target.clone();
+
     // 2. From /help, Ctrl+B opens /tasks; focusing /tasks Composer keeps 4-row editor height,
-    //    Ctrl+R switches from /tasks Composer straight to /sessions, and Ctrl+B switches back to /tasks!
+    //    reuses /usage, /diff, and @ file picker directly, and Ctrl+R <-> Ctrl+B swap seamlessly!
     h.app.open_panel(Panel::Help);
-    assert!(matches!(h.app.overlay, Overlay::Help { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Help(_)));
     h.ctrl(KeyCode::Char('b'));
-    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+    assert!(h.app.is_tasks_sidebar_visible());
+    h.until(|app| !app.tasks_fallback_active()).await;
     let tasks_unfocused = h.render_text(120, 26);
     assert_eq!(
-        h.app.composer_area.height, 4,
+        h.app.hits.composer_area.height, 4,
         "unfocused /tasks composer must keep standard 4-row height"
     );
     assert!(
         !tasks_unfocused.contains("↳ "),
         "redundant ↳ member label must not appear above /tasks composer:\n{tasks_unfocused}"
     );
-    h.until(|app| app.inspected_session().is_some()).await;
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.overlay.split_focus(), Some(TaskFocus::Composer));
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
 
-    // Inside /tasks Composer, `/usage` opens Usage and `Esc` returns back to /tasks!
+    // Inside /tasks Composer, `/usage`, `/diff`, and `@` file picker all reuse the Ctrl+E engine!
     h.type_text("/usage");
     h.press(KeyCode::Enter);
     assert!(matches!(h.app.overlay, Overlay::Usage(_)));
     h.press(KeyCode::Esc);
-    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
 
-    // Inside /tasks Composer, Ctrl+R switches directly to /sessions; Ctrl+B switches back to /tasks;
-    // pressing Ctrl+B once more toggles /tasks closed!
+    h.type_text("/diff");
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.overlay.split_focus(), Some(TaskFocus::Composer));
-    h.ctrl(KeyCode::Char('r'));
-    assert!(h.app.sessions_sidebar_visible());
-    h.ctrl(KeyCode::Char('b'));
-    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
-    h.ctrl(KeyCode::Char('b'));
-    assert!(h.app.sessions_sidebar_visible());
-    h.ctrl(KeyCode::Char('r'));
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(matches!(h.app.overlay, Overlay::Diff(_)));
+    h.press(KeyCode::Esc);
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
+
+    h.press(KeyCode::Char('@'));
+    assert!(matches!(h.app.overlay, Overlay::Files(_)));
+    h.press(KeyCode::Esc);
     assert!(h.app.overlay.is_none());
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
+    h.ctrl(KeyCode::Char('u'));
+
+    // Inside /tasks Composer, Ctrl+R swaps directly to /sessions on `parent_target`,
+    // Ctrl+B swaps right back to /tasks, and pressing Ctrl+B once more toggles /tasks closed
+    // returning foreground to `parent_target`!
+    h.ctrl(KeyCode::Char('r'));
+    assert!(h.app.sessions_sidebar_visible());
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
+    assert_eq!(
+        h.app
+            .selected_session()
+            .map(crate::app::overlay::session_target),
+        Some(parent_target.clone())
+    );
+    h.ctrl(KeyCode::Char('b'));
+    assert!(h.app.is_tasks_sidebar_visible());
+    h.ctrl(KeyCode::Char('b'));
+    assert!(!h.app.is_sidebar_visible());
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
 
     h.finish().await;
 }

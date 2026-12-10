@@ -1,6 +1,6 @@
 //! Dispatch cards and fallback task summaries; child transcripts use the shared viewport.
 
-use minicore_host_core::{InteractionRequestData, SessionStateData};
+use minicore_host_core::SessionStateData;
 use minicore_host_protocol::{
     PauseReason, Scheduling, SessionStatus, TurnOutcome, TurnPhase, TurnState,
 };
@@ -197,14 +197,7 @@ pub(crate) fn detail_lines(card: &AgentCard, styles: Styles, width: usize) -> Ve
             styles.warning(),
         )]));
         for pending in &state.data.pending_interactions {
-            let summary = format!(
-                "{} · {}",
-                pending.name,
-                match &pending.request {
-                    InteractionRequestData::Approval { .. } => "approval",
-                    InteractionRequestData::ToolInput { .. } => "input",
-                }
-            );
+            let summary = format!("{} · approval", pending.name);
             for wrapped in wrap::wrapped(
                 &wrap::sanitize(&summary),
                 width.saturating_sub(2),
@@ -510,16 +503,7 @@ pub(crate) fn status_with_state(
         Some(SessionStatus::Closed) => return "closed".into(),
         Some(SessionStatus::Closing) => return "closing".into(),
         Some(SessionStatus::Blocked) => return "blocked · open child Session".into(),
-        Some(SessionStatus::WaitingInput) => {
-            if let Some(pending) = state_data.and_then(|d| d.pending_interactions.first()) {
-                return match pending.request {
-                    InteractionRequestData::Approval { .. } => "approval required",
-                    InteractionRequestData::ToolInput { .. } => "input required",
-                }
-                .into();
-            }
-            return "input required".into();
-        }
+        Some(SessionStatus::WaitingInput) => return "approval required".into(),
         Some(SessionStatus::Paused) => {
             if let Some(data) = state_data
                 && data.scheduling == Scheduling::Paused
@@ -550,7 +534,7 @@ pub(crate) fn status_with_state(
         }
         .into();
     }
-    if state_data.is_some_and(|data| data.preparing) {
+    if state_data.is_some_and(|data| data.owned_work.preparing) {
         return "preparing".into();
     }
     if let Some((_, turn)) = &card.turn {
@@ -583,10 +567,7 @@ mod tests {
     use super::*;
     use crate::transcript::Block;
     use crate::ui::theme::Palette;
-    use minicore_host_protocol::{
-        DelegationAssociation, DelegationTerminalData, DelegationTurnOutcome, SessionRef,
-        ToolCallRef, TurnRef,
-    };
+    use minicore_host_protocol::{DelegationAssociation, SessionRef, ToolCallRef};
 
     fn styles() -> Styles {
         Styles::of(Palette::dark())
@@ -595,7 +576,7 @@ mod tests {
     fn call() -> ToolCall {
         let origin = ToolCallRef {
             turn_id: "00000000000000000001".parse().unwrap(),
-            tool_call_id: "start".to_owned().into(),
+            tool_call_id: "start".parse().unwrap(),
         };
         let parent = SessionRef {
             agent_id: "00000000000000000002".parse().unwrap(),
@@ -613,10 +594,8 @@ mod tests {
             origin: origin.clone(),
             child,
             name: None,
-            accepted_message_ids: vec![task_message_id.clone()],
             task_message_id,
-            inputs: Vec::new(),
-            completion: None,
+            outcome: None,
         };
         let mut card = AgentCard::new("00000000000000000006".parse().unwrap(), association);
         card.agent_name = Some("Reader 日本語".into());
@@ -628,17 +607,7 @@ mod tests {
     }
 
     fn completed(card: &mut AgentCard) {
-        card.association.completion = Some(DelegationTerminalData {
-            turns: vec![DelegationTurnOutcome {
-                turn: TurnRef {
-                    session_id: card.key.child.session_id.clone(),
-                    turn_id: "00000000000000000007".parse().unwrap(),
-                },
-                outcome: TurnOutcome::Completed,
-                fault: None,
-            }],
-            discarded_inputs: Vec::new(),
-        });
+        card.association.outcome = Some(TurnOutcome::Completed);
     }
 
     fn text(rows: &[Line<'static>]) -> Vec<String> {
@@ -672,7 +641,7 @@ mod tests {
             let mut tool = ToolCall::new(
                 ToolCallRef {
                     turn_id: "00000000000000000007".parse().unwrap(),
-                    tool_call_id: format!("{name}{}", card.transcript.len()).into(),
+                    tool_call_id: format!("{name}{}", card.transcript.len()).parse().unwrap(),
                 },
                 name,
             );
@@ -739,11 +708,11 @@ mod tests {
         completed(card);
         card.parent.sends = 1;
         card.result = Some(format!(
-            r#"{{"source":{{"agent_id":"a","session_id":"00000000000000000004"}},"status":"ended","results":[{{"outcome":"completed","output":["{}"]}}]}}"#,
+            "<delegation-result outcome=\"completed\" session=\"00000000000000000004\">\n{}\n</delegation-result>",
             (0..40)
                 .map(|i| format!("answer {i}"))
                 .collect::<Vec<_>>()
-                .join("\\n\\n")
+                .join("\n\n")
         ));
         for width in [8, 20, 80] {
             let rows = render(&call, styles(), width, true);
@@ -788,7 +757,7 @@ mod tests {
         let mut send = ToolCall::new(
             ToolCallRef {
                 turn_id: "00000000000000000001".parse().unwrap(),
-                tool_call_id: "send".to_owned().into(),
+                tool_call_id: "send".parse().unwrap(),
             },
             "agent",
         );
@@ -799,7 +768,7 @@ mod tests {
         });
         let result = |session: &str| Block::User {
             text: format!(
-                r#"{{"source":{{"agent_id":"a","session_id":"{session}"}},"task_message_id":"00000000000000000008","status":"ended","results":[{{"outcome":"completed","output":["done"]}}]}}"#
+                "<delegation-result outcome=\"completed\" session=\"{session}\">\ndone\n</delegation-result>"
             ),
             kind: UserKind::Delegated,
             at: None,
@@ -829,7 +798,7 @@ mod tests {
         };
         let card = card.agent_card.as_deref().unwrap();
         assert_eq!(card.parent.sends, 1);
-        assert!(card.result.as_deref().unwrap().contains("\"done\""));
+        assert!(card.result.as_deref().unwrap().contains("done"));
         let before: Vec<u64> = transcript.revisions().collect();
         transcript.link_delegations();
         assert_eq!(
@@ -847,7 +816,7 @@ mod tests {
             let mut call = ToolCall::new(
                 ToolCallRef {
                     turn_id: "00000000000000000001".parse().unwrap(),
-                    tool_call_id: id.to_owned().into(),
+                    tool_call_id: id.parse().unwrap(),
                 },
                 "agent",
             );
@@ -903,17 +872,7 @@ mod tests {
     fn cancelled_task_uses_neutral_surface_and_live_waiting_label() {
         let mut call = call();
         let card = call.agent_card.as_mut().unwrap();
-        card.association.completion = Some(DelegationTerminalData {
-            turns: vec![DelegationTurnOutcome {
-                turn: TurnRef {
-                    session_id: card.key.child.session_id.clone(),
-                    turn_id: "00000000000000000007".parse().unwrap(),
-                },
-                outcome: TurnOutcome::Cancelled,
-                fault: None,
-            }],
-            discarded_inputs: Vec::new(),
-        });
+        card.association.outcome = Some(TurnOutcome::Cancelled);
         card.parent.waiting = true;
         let rendered = render(&call, styles(), 80, true);
         assert_eq!(rendered[1].spans[2].style.bg, styles().card().bg);

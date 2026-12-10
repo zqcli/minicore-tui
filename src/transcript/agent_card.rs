@@ -84,74 +84,45 @@ impl AgentCard {
         if self.association.name.is_none() {
             self.association.name.clone_from(&newer.name);
         }
-        for id in &newer.accepted_message_ids {
-            if !self.association.accepted_message_ids.contains(id) {
-                self.association.accepted_message_ids.push(id.clone());
-            }
-        }
-        for range in &newer.inputs {
-            match self
-                .association
-                .inputs
-                .iter_mut()
-                .find(|known| known.turn == range.turn)
-            {
-                Some(known) => {
-                    for id in &range.message_ids {
-                        if !known.message_ids.contains(id) {
-                            known.message_ids.push(id.clone());
-                        }
-                    }
-                    for id in &range.delegated_message_ids {
-                        if !known.delegated_message_ids.contains(id) {
-                            known.delegated_message_ids.push(id.clone());
-                        }
-                    }
-                }
-                None => self.association.inputs.push(range.clone()),
-            }
-        }
-        if self.association.completion.is_none() {
-            self.association.completion.clone_from(&newer.completion);
+        if self.association.outcome.is_none() {
+            self.association.outcome = newer.outcome;
         }
     }
 
     pub fn contains_turn(&self, source: &TurnIdentity) -> bool {
-        source.session.host_incarnation == self.key.incarnation
-            && source.session.agent_id == self.key.child.agent_id
-            && source.session.session_id == self.key.child.session_id
-            && self
-                .association
-                .inputs
-                .iter()
-                .any(|range| range.turn.turn_id == source.turn_id)
-            && self.state.as_ref().is_none_or(|state| {
-                state.data.active_turn_id.as_ref() != Some(&source.turn_id)
-                    || source.load_id.is_none()
-                    || state.data.load_id == source.load_id
-            })
+        if source.session.host_incarnation != self.key.incarnation
+            || source.session.agent_id != self.key.child.agent_id
+            || source.session.session_id != self.key.child.session_id
+        {
+            return false;
+        }
+        let load_ok = self.state.as_ref().is_none_or(|state| {
+            state.data.active_turn_id.as_ref() != Some(&source.turn_id)
+                || source.load_id.is_none()
+                || state.data.load_id == source.load_id
+        });
+        if !load_ok {
+            return false;
+        }
+        if self
+            .turn
+            .as_ref()
+            .is_some_and(|(turn, _)| turn.turn_id == source.turn_id)
+        {
+            return true;
+        }
+        if let Some(delegation) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.data.delegation.as_deref())
+        {
+            return delegation.task_message_id == self.key.task_message_id;
+        }
+        self.association.outcome.is_none()
     }
 
     pub fn outcome(&self) -> Option<TurnOutcome> {
-        let completion = self.association.completion.as_ref()?;
-        if completion
-            .turns
-            .iter()
-            .any(|turn| turn.outcome == TurnOutcome::Failed)
-        {
-            Some(TurnOutcome::Failed)
-        } else if completion
-            .turns
-            .iter()
-            .any(|turn| turn.outcome == TurnOutcome::Cancelled)
-            || !completion.discarded_inputs.is_empty()
-        {
-            Some(TurnOutcome::Cancelled)
-        } else if !completion.turns.is_empty() {
-            Some(TurnOutcome::Completed)
-        } else {
-            None
-        }
+        self.association.outcome
     }
 
     /// Authoritative unified lifecycle status for this delegated child Session,
@@ -181,11 +152,9 @@ impl AgentCard {
     }
 
     pub fn fault(&self) -> Option<&str> {
-        self.association
-            .completion
+        self.turn
             .as_ref()
-            .and_then(|completion| completion.turns.iter().find_map(|turn| turn.fault.as_ref()))
-            .or_else(|| self.turn.as_ref().and_then(|(_, turn)| turn.fault.as_ref()))
+            .and_then(|(_, turn)| turn.fault.as_ref())
             .map(|fault| fault.message())
     }
 

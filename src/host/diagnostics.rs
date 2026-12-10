@@ -1,8 +1,10 @@
 use std::{io::IsTerminal, path::Path, time::Duration};
 
 use minicore_host_core::{LogLevel, LogOutput, LogSettings};
-use minicore_host_diagnostics::{EventData, EventSpec, Guard, Health, Options, Output, Scope};
 use minicore_host_protocol::{CallError, Fault};
+use minicore_host_runtime::diagnostics::{
+    EventData, EventSpec, Guard, Health, Options, Output, Scope,
+};
 use tracing::Level;
 
 const CLIENT_FATAL: EventSpec = EventSpec {
@@ -142,7 +144,7 @@ impl Diagnostics {
             },
             output,
         };
-        let guard = minicore_host_diagnostics::install(options)
+        let guard = minicore_host_runtime::diagnostics::install(options)
             .map_err(|_| "cannot initialize configured diagnostics")?;
         Ok(Self { guard })
     }
@@ -228,7 +230,7 @@ mod tests {
     fn client_scope_diagnostics_emit_metadata_without_message_body() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("client-diag.jsonl");
-        let (dispatch, guard) = minicore_host_diagnostics::prepare(Options {
+        let (dispatch, guard) = minicore_host_runtime::diagnostics::prepare(Options {
             service: "minicore-tui",
             service_version: Some("test"),
             level: Level::WARN,

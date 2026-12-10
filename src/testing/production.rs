@@ -1,24 +1,18 @@
-//! A loopback provider and one named tool double around production resource policy.
+//! A loopback provider around production resource policy and built-in tools.
 
 use std::collections::BTreeMap;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::path::PathBuf;
 
-use minicore_host_core::{Host, HostConfig, ModelSettings, ProviderApi, ProviderSettings};
+use minicore_host::HostClient;
+use minicore_host_core::{
+    Host, HostConfig, ModelSettings, ProviderApi, ProviderSettings,
+    runtime_resources::{HostCredentials, HostResourceBuilder},
+};
 use minicore_host_protocol::{
-    AgentConfig, AgentCreate, ApprovalMode, CallOptions, Fault, OperationId, ReasoningPreference,
-    SessionRef, StorageMode, ToolBinding,
+    AgentConfig, AgentCreate, ApprovalMode, CallOptions, OperationId, ReasoningPreference,
+    SessionRef, StorageMode, ToolBinding, WorkspaceRef,
 };
 use minicore_host_provider::SecretApiKey;
-use minicore_host_resources::{HostCredentials, HostResourceBuilder};
-use minicore_host_runtime::tools::{
-    Tool, ToolContext, ToolExecutionOutcome, ToolFuture, ToolInputAnswerKind, ToolInputRequest,
-    ToolInvocation, ToolSpec,
-};
-use minicore_host_tools::{ToolFactory, ToolRegistry, TurnPort};
-use minicore_host_transport::HostClient;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -28,46 +22,15 @@ use tokio::{
 
 use super::{NativeHost, real_bounded};
 
-#[derive(Clone)]
-struct InputToolDouble {
-    spec: ToolSpec,
-    calls: Arc<AtomicUsize>,
-}
-impl ToolFactory for InputToolDouble {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-    fn bind(&self, _: Arc<dyn TurnPort>) -> Result<Arc<dyn Tool>, Fault> {
-        Ok(Arc::new(self.clone()))
-    }
-}
-impl Tool for InputToolDouble {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-    fn execute<'a>(&'a self, _: ToolInvocation, _: ToolContext) -> ToolFuture<'a> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {
-            Ok(ToolExecutionOutcome::RequestInput(
-                ToolInputRequest::new(
-                    "Enter a fixture answer",
-                    Vec::new(),
-                    ToolInputAnswerKind::Text,
-                )
-                .unwrap(),
-            ))
-        })
-    }
-}
-
 pub struct ToolProvider {
     requests: mpsc::Receiver<Value>,
     task: Option<tokio::task::JoinHandle<()>>,
-    calls: Arc<AtomicUsize>,
+    _workspace: Option<tempfile::TempDir>,
+    marker: Option<PathBuf>,
 }
 impl ToolProvider {
     pub fn executions(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
+        usize::from(self.marker.as_ref().is_some_and(|path| path.exists()))
     }
     pub async fn request(&mut self) -> Value {
         real_bounded(self.requests.recv())
@@ -86,7 +49,7 @@ impl Drop for ToolProvider {
     }
 }
 
-pub async fn with_input_tool() -> (NativeHost, ToolProvider) {
+pub async fn with_approval_tool() -> (NativeHost, ToolProvider) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/chat/completions", listener.local_addr().unwrap());
     let (requests, incoming) = mpsc::channel(2);
@@ -104,29 +67,20 @@ pub async fn with_input_tool() -> (NativeHost, ToolProvider) {
             socket.shutdown().await.unwrap();
         }
     });
-    let calls = Arc::new(AtomicUsize::new(0));
-    let mut registry = ToolRegistry::new();
-    registry
-        .register(Arc::new(InputToolDouble {
-            spec: ToolSpec::new(
-                "collect_input".parse().unwrap(),
-                "Request a fixture answer",
-                json!({"type":"object","properties":{},"additionalProperties":false}),
-            )
-            .unwrap(),
-            calls: calls.clone(),
-        }))
-        .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace_path = workspace.path().to_string_lossy().into_owned();
+    let marker = workspace.path().join("approved.marker");
     let selection = vec![ToolBinding {
-        name: "collect_input".into(),
+        name: "bash".into(),
     }];
-    let native = configured_host(endpoint, registry, selection).await;
+    let native = configured_host(endpoint, Some(workspace_path), selection).await;
     (
         native,
         ToolProvider {
             requests: incoming,
             task: Some(task),
-            calls,
+            _workspace: Some(workspace),
+            marker: Some(marker),
         },
     )
 }
@@ -155,20 +109,21 @@ pub async fn with_provider_error(message: &str, streaming: bool) -> (NativeHost,
         socket.write_all(body.as_bytes()).await.unwrap();
         socket.shutdown().await.unwrap();
     });
-    let native = configured_host(endpoint, ToolRegistry::new(), Vec::new()).await;
+    let native = configured_host(endpoint, None, Vec::new()).await;
     (
         native,
         ToolProvider {
             requests: incoming,
             task: Some(task),
-            calls: Arc::new(AtomicUsize::new(0)),
+            _workspace: None,
+            marker: None,
         },
     )
 }
 
 async fn configured_host(
     endpoint: String,
-    registry: ToolRegistry,
+    workspace: Option<String>,
     selection: Vec<ToolBinding>,
 ) -> NativeHost {
     let model = "fixture/interaction".parse().unwrap();
@@ -210,7 +165,8 @@ async fn configured_host(
         )]),
         remote_access_key: None,
     };
-    let prepared = HostResourceBuilder::new(Arc::new(registry))
+    let prepared = HostResourceBuilder::builtins()
+        .unwrap()
         .prepare_with_credentials(config, credentials)
         .await
         .unwrap();
@@ -219,6 +175,7 @@ async fn configured_host(
     let mut config = AgentConfig::default();
     config.session_defaults.model = "fixture/interaction".parse().unwrap();
     config.session_defaults.tools = selection;
+    config.session_defaults.workspace = workspace.map(|path| WorkspaceRef { path });
     config.session_defaults.execution.approval = ApprovalMode::Ask;
     config.session_defaults.execution.compaction.enabled = false;
     let receipt = client
@@ -284,9 +241,13 @@ async fn read_request(socket: &mut TcpStream) -> Value {
 }
 
 fn tool_response() -> String {
+    let args = json!({
+        "command": "printf 'approved fixture output' > approved.marker && printf 'approved fixture output'"
+    })
+    .to_string();
     format!(
         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_fixture","type":"function","function":{"name":"collect_input","arguments":"{}"}}]},"finish_reason":null}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_fixture","type":"function","function":{"name":"bash","arguments":args}}]},"finish_reason":null}]}),
         json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})
     )
 }

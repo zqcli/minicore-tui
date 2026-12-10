@@ -2,10 +2,10 @@
 
 use std::time::{Duration, Instant};
 
+use minicore_host_core::local_tools::{CommandResult, CommandStatus, OutputData};
 use minicore_host_core::{
     DelegationAssociation, ToolCallState, ToolCallStateData, ToolInvocationData, ToolResultData,
 };
-use minicore_host_local_tools::{CommandResult, CommandStatus, OutputData};
 use minicore_host_protocol::{Timestamp, ToolCallId, ToolCallRef, TurnId};
 use minicore_host_runtime::tools::ToolResultOutcome;
 use serde_json::Value;
@@ -52,7 +52,6 @@ pub struct ToolCall {
     pub state: ToolState,
     pub delegations: Vec<DelegationAssociation>,
     pub agent_card: Option<Box<super::agent_card::AgentCard>>,
-    pub progress: Option<String>,
     /// A native local-tool operation error, distinct from its execution outcome.
     pub result_error: Option<String>,
     pub recorded_at: Option<Timestamp>,
@@ -119,7 +118,6 @@ impl ToolCall {
             state: ToolState::Pending,
             delegations: Vec::new(),
             agent_card: None,
-            progress: None,
             result_error: None,
             recorded_at: None,
             started_at: None,
@@ -260,10 +258,6 @@ impl ToolCall {
         self.name.clone_from(&state.name);
         self.response_index = Some(state.response_index);
         self.delegations.clone_from(&state.delegations);
-        self.progress = state
-            .progress
-            .as_ref()
-            .and_then(|progress| progress.message.clone());
         if let Some(outcome) = state.outcome {
             self.set_state(ToolState::from_outcome(outcome));
         } else {
@@ -870,7 +864,7 @@ mod tests {
         ToolCall::new(
             ToolCallRef {
                 turn_id: "00000000000000000001".parse().unwrap(),
-                tool_call_id: ToolCallId("call".into()),
+                tool_call_id: "call".parse().unwrap(),
             },
             "bash",
         )
@@ -1015,7 +1009,7 @@ mod tests {
 
     #[test]
     fn native_command_result_supplies_real_streams_and_exit_status() {
-        use minicore_host_local_tools::{CommandFileChanges, CommandStatus, CommandStream};
+        use minicore_host_core::local_tools::{CommandFileChanges, CommandStatus, CommandStream};
         let mut call = card();
         call.set_arguments(&serde_json::json!({"command":"\n  printf actual","cwd":"."}));
         let command = CommandResult {
@@ -1060,7 +1054,7 @@ mod tests {
 
     #[test]
     fn large_native_result_previews_keep_decoded_recent_lines() {
-        use minicore_host_local_tools::{CommandFileChanges, CommandStatus, CommandStream};
+        use minicore_host_core::local_tools::{CommandFileChanges, CommandStatus, CommandStream};
         let text = format!(
             "{}last first\n\nlast second\n",
             "actual output 日本語\n".repeat(600)

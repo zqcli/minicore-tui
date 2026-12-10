@@ -16,7 +16,7 @@ async fn editor_click_drag_shift_replace_and_undo_work_through_real_layout() {
     let mut h = Harness::opened().await;
     h.app.composer.set_text("ab中文cd\nsecond line");
     h.screen(60, 24);
-    let area = h.app.composer_area;
+    let area = h.app.hits.composer_area;
     assert_eq!(area.height, 4);
     let y = area.y + 1;
     let x = area.x + 2; // skip the rail and 1-cell inner pad
@@ -29,10 +29,10 @@ async fn editor_click_drag_shift_replace_and_undo_work_through_real_layout() {
     mouse(&mut h, MouseEventKind::Up(MouseButton::Left), x + 6, y);
     assert_eq!(h.app.composer.selected_text(), Some("中文"));
     assert!(
-        h.app.selection.is_none(),
+        h.app.view.selection.is_none(),
         "editor drag never copies transcript text"
     );
-    assert!(h.app.press.is_none());
+    assert!(h.app.view.press.is_none());
     h.type_text("X");
     assert_eq!(h.app.composer.text(), "abXcd\nsecond line");
     h.ctrl(KeyCode::Char('z'));
@@ -72,7 +72,7 @@ async fn completion_rows_and_fullscreen_sheets_are_not_editing_hit_targets() {
     h.type_text("/di");
     h.screen(80, 24);
     assert!(matches!(h.app.overlay, Overlay::Palette { .. }));
-    let body = h.app.composer_area;
+    let body = h.app.hits.composer_area;
     mouse(
         &mut h,
         MouseEventKind::Down(MouseButton::Left),
@@ -100,7 +100,7 @@ async fn completion_rows_and_fullscreen_sheets_are_not_editing_hit_targets() {
     );
     h.app.open_panel(Panel::Help);
     h.screen(80, 24);
-    assert!(h.app.composer_area.is_empty());
+    assert!(h.app.hits.composer_area.is_empty());
     let before = h.app.composer.text().to_owned();
     h.app.on_paste("not in hidden draft");
     assert_eq!(h.app.composer.text(), before);
@@ -124,20 +124,20 @@ async fn hidden_drafts_keep_their_viewport_until_the_editor_returns() {
             top,
             "hidden editor must not reshape"
         );
-        assert!(h.app.composer_area.is_empty());
+        assert!(h.app.hits.composer_area.is_empty());
     }
     h.app.open_panel(Panel::Delegations);
     h.screen(110, 20);
     assert_eq!(
         h.app.composer.view_top.get(),
         top,
-        "main draft viewport must stay intact behind /tasks"
+        "main draft viewport must stay intact behind empty /tasks"
     );
-    assert!(!h.app.composer_area.is_empty());
-    h.app.overlay = Overlay::None;
+    assert!(h.app.hits.composer_area.is_empty());
+    h.app.close_sidebar();
     h.screen(30, 20);
     assert!(h.app.composer.view_top.get() > top);
-    assert!(!h.app.composer_area.is_empty());
+    assert!(!h.app.hits.composer_area.is_empty());
     h.finish().await;
 }
 
@@ -146,7 +146,7 @@ async fn dragging_outside_editor_scrolls_long_drafts_and_keeps_the_anchor() {
     let mut h = Harness::opened().await;
     h.app.composer.set_text(&"line\n".repeat(20));
     h.screen(60, 24);
-    let area = h.app.composer_area;
+    let area = h.app.hits.composer_area;
     let x = area.x + 1;
     mouse(
         &mut h,
@@ -167,7 +167,7 @@ async fn dragging_outside_editor_scrolls_long_drafts_and_keeps_the_anchor() {
     mouse(&mut h, MouseEventKind::Up(MouseButton::Left), x, area.y - 1);
     assert_eq!(h.app.composer.cursor(), 0);
     assert_eq!(h.app.composer.selection(), Some(0..anchor));
-    assert_eq!(h.app.scroll, crate::app::Scroll::Follow);
+    assert_eq!(h.app.view.scroll, crate::app::Scroll::Follow);
     h.finish().await;
 }
 
@@ -199,7 +199,7 @@ async fn a_multiline_paste_is_draft_text_and_never_runs_a_command() {
         assert_eq!(history.upper_bound, before_history.upper_bound);
         assert!(queue.next_step.is_empty() && queue.next_turn.is_empty());
         assert!(state.data.pending_interactions.is_empty());
-        assert!(h.app.local_inputs.is_empty());
+        assert!(h.app.dock.local_inputs.is_empty());
         assert!(h.native.calls.try_recv().is_err());
         h.finish().await;
     }
@@ -227,20 +227,23 @@ async fn follow_up_keys_start_idle_sessions_and_queue_distinct_running_turns() {
     ] {
         let mut h = Harness::opened().await;
         h.key(code, modifiers);
-        assert!(h.app.local_inputs.is_empty(), "an empty draft never sends");
+        assert!(
+            h.app.dock.local_inputs.is_empty(),
+            "an empty draft never sends"
+        );
         h.app.composer.set_text("idle follow-up");
         h.key(code, modifiers);
-        assert_eq!(h.app.local_inputs[0].mode, MessageMode::FollowUp);
+        assert_eq!(h.app.dock.local_inputs[0].mode, MessageMode::FollowUp);
         let first = h.next_call().await;
         assert_eq!(user_texts(&first), ["idle follow-up"]);
-        h.until(|app| app.is_busy() && app.local_inputs.is_empty())
+        h.until(|app| app.is_busy() && app.dock.local_inputs.is_empty())
             .await;
 
         h.app.composer.set_text("queued follow-up");
         h.key(code, modifiers);
-        let message_id = h.app.local_inputs[0].message_id.clone();
+        let message_id = h.app.dock.local_inputs[0].message_id.clone();
         h.until(|app| {
-            app.local_inputs.is_empty()
+            app.dock.local_inputs.is_empty()
                 && app
                     .resident
                     .current()
@@ -337,26 +340,24 @@ async fn follow_up_alias_preserves_newlines_paste_and_focused_editors() {
         selected: 0,
         mode: crate::app::unconfirmed::ReviewMode::Edit(0),
     };
-    h.app.unconfirmed_editor.set_text("review draft");
+    h.app.dock.unconfirmed_editor.set_text("review draft");
     assert!(h.app.on_key(legacy).is_none());
-    assert_eq!(h.app.unconfirmed_editor.text(), "review draft\n");
+    assert_eq!(h.app.dock.unconfirmed_editor.text(), "review draft\n");
     assert_eq!(h.app.composer.text(), "retained draft");
-    assert!(h.app.local_inputs.is_empty());
+    assert!(h.app.dock.local_inputs.is_empty());
     assert!(h.native.calls.try_recv().is_err());
     h.finish().await;
 }
 
 fn query_state(app: &crate::App) -> (&str, usize) {
     if app.overlay.is_none()
-        && let Some(sb) = &app.sessions_sidebar
+        && let Some(sb) = app.sessions_sidebar()
     {
-        return (&sb.filter, sb.selected);
+        return (&sb.list.filter, sb.list.selected);
     }
     match &app.overlay {
         Overlay::Find { query, current, .. } => (query, *current),
-        Overlay::Models { filter, selected } | Overlay::Agents { filter, selected } => {
-            (filter, *selected)
-        }
+        Overlay::Models(list) | Overlay::Agents(list) => (&list.filter, list.selected),
         _ => panic!("query overlay closed unexpectedly"),
     }
 }
@@ -387,9 +388,9 @@ async fn query_paste_normalizes_text_and_preserves_the_draft_across_surfaces() {
         assert_eq!(h.app.composer.selection(), selection);
         assert_eq!(h.app.composer.version(), version);
     }
-    assert!(h.app.local_inputs.is_empty());
+    assert!(h.app.dock.local_inputs.is_empty());
     assert!(h.native.calls.try_recv().is_err());
-    assert!(!h.app.quit);
+    assert!(!h.app.feedback.quit);
     h.finish().await;
 }
 
@@ -410,8 +411,8 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     // Only y deletes; n leaves the session in place and returns to Sessions.
     h.press(KeyCode::Char('n'));
     assert!(matches!(
-        h.app.sessions_sidebar,
-        Some(crate::app::overlay::SessionsSidebar { selected: 1, .. })
+        h.app.sessions_sidebar(),
+        Some(sb) if sb.list.selected == 1
     ));
     h.app.on_paste("\u{1b}[2J\u{feff}");
     assert_eq!(query_state(&h.app).0, "");
@@ -495,7 +496,7 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
         .unwrap();
     let agent_id = created.agent_id.unwrap();
     h.app.refresh_catalogs();
-    h.until(|app| app.agents.len() == 2).await;
+    h.until(|app| app.catalog.agents.len() == 2).await;
     h.app.composer.set_text("retained draft");
     h.app.open_panel(Panel::Agents);
     h.app.on_paste("Paste ");
@@ -508,7 +509,7 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
     assert_eq!(h.app.current_agent_id(), Some(&h.native.target.agent_id));
 
     // Native catalog values exercise filtering only; no model execution is claimed.
-    h.app.models = ["fixture/base", "fixture/chat-alt"]
+    h.app.catalog.models = ["fixture/base", "fixture/chat-alt"]
         .into_iter()
         .map(|model| ModelDescription {
             model: model.parse().unwrap(),
@@ -563,10 +564,10 @@ async fn find_query_paste_appends_and_recomputes_actual_transcript_matches() {
     );
     h.press(KeyCode::Enter);
     assert_eq!(query_state(&h.app), ("Search ", 1));
-    let scroll = h.app.scroll;
+    let scroll = h.app.view.scroll;
     h.app.on_paste("\u{1b}[0m\u{feff}");
     assert_eq!(query_state(&h.app), ("Search ", 1));
-    assert_eq!(h.app.scroll, scroll);
+    assert_eq!(h.app.view.scroll, scroll);
     h.app.on_paste("中文 token");
     assert_eq!(query_state(&h.app), ("Search 中文 token", 0));
     let Overlay::Find { matches, .. } = &h.app.overlay else {
@@ -578,7 +579,7 @@ async fn find_query_paste_appends_and_recomputes_actual_transcript_matches() {
         .map(|found| (found.block, found.field, found.ordinal))
         .collect();
     assert!(
-        matches!(h.app.scroll, crate::app::Scroll::Anchor { block, .. } if block == matches[0].block)
+        matches!(h.app.view.scroll, crate::app::Scroll::Anchor { block, .. } if block == matches[0].block)
     );
     h.press(KeyCode::Esc);
     assert_eq!(h.app.composer.text(), "keep my draft");
@@ -609,14 +610,13 @@ async fn query_paste_dispatch_preserves_other_editors_and_read_only_boundaries()
     assert_eq!(h.app.composer.text(), "/help");
     assert!(matches!(h.app.overlay, Overlay::Palette { .. }));
     h.app.composer.set_text("@");
-    h.app.overlay = Overlay::Files {
-        selected: 1,
-        browser: Default::default(),
-    };
+    let mut browser = crate::app::files::FileBrowser::default();
+    browser.list.selected = 1;
+    h.app.overlay = Overlay::Files(Box::new(browser));
     h.app.on_paste("src");
     assert_eq!(h.app.composer.text(), "@");
     assert!(
-        matches!(&h.app.overlay, Overlay::Files { selected: 0, browser } if browser.filter == "src")
+        matches!(&h.app.overlay, Overlay::Files(browser) if browser.list.selected == 0 && browser.list.filter == "src")
     );
 
     h.app.overlay = Overlay::Unconfirmed {
@@ -624,7 +624,7 @@ async fn query_paste_dispatch_preserves_other_editors_and_read_only_boundaries()
         mode: crate::app::unconfirmed::ReviewMode::Edit(0),
     };
     h.app.on_paste("line one\r\nline two");
-    assert_eq!(h.app.unconfirmed_editor.text(), "line one\nline two");
+    assert_eq!(h.app.dock.unconfirmed_editor.text(), "line one\nline two");
     assert_eq!(h.app.composer.text(), "@");
     for panel in [
         Panel::Help,
@@ -638,26 +638,20 @@ async fn query_paste_dispatch_preserves_other_editors_and_read_only_boundaries()
     }
     h.app.open_panel(Panel::Sessions);
     h.ctrl(KeyCode::Char('n'));
-    let Some((target, title)) = h
-        .app
-        .sessions_sidebar
-        .as_ref()
-        .and_then(|sb| sb.renaming.clone())
-    else {
+    let Some((target, title)) = h.app.sessions_sidebar().and_then(|sb| sb.renaming.clone()) else {
         unreachable!()
     };
     let expected_title = format!("{title} pasted title");
     let expected = (target, expected_title);
     h.app.on_paste(" pasted title");
     assert!(matches!(
-        &h.app.sessions_sidebar,
-        Some(crate::app::overlay::SessionsSidebar { filter, renaming: Some(value), .. })
-            if filter.is_empty() && *value == expected
+        h.app.sessions_sidebar(),
+        Some(sb) if sb.list.filter.is_empty() && sb.renaming.as_ref() == Some(&expected)
     ));
     assert_eq!(h.app.composer.text(), "@");
     h.app.close_sessions_sidebar();
     h.app.open_panel(Panel::Find);
-    h.app.fatal = Some(crate::app::Fatal {
+    h.app.feedback.fatal = Some(crate::app::Fatal {
         reason: "terminal fixture failure".into(),
     });
     h.app.on_paste("blocked query");
@@ -670,11 +664,11 @@ async fn query_paste_dispatch_preserves_other_editors_and_read_only_boundaries()
 #[tokio::test]
 async fn paste_and_follow_up_alias_keep_native_interaction_focus() {
     use crate::app::Answer;
-    use crate::testing::{production::with_input_tool, real_bounded};
+    use crate::testing::{production::with_approval_tool, real_bounded};
 
-    let (native, mut provider) = real_bounded(with_input_tool()).await;
+    let (native, mut provider) = real_bounded(with_approval_tool()).await;
     let mut h = Harness::from_native(native).await;
-    h.type_text("request interactive fixture tool");
+    h.type_text("request approval fixture tool");
     h.press(KeyCode::Enter);
     h.until(|app| app.has_interaction()).await;
     provider.request().await;
@@ -695,39 +689,24 @@ async fn paste_and_follow_up_alias_keep_native_interaction_focus() {
             .unwrap()
             .submitted
     );
-    h.app.on_action(Action::Answer(Answer::Allow));
-    h.until(|app| {
-        app.resident
-            .current()
-            .unwrap()
-            .interaction
-            .as_ref()
-            .is_some_and(|pending| pending.is_text())
-    })
-    .await;
-    h.app.on_paste("answer\r\n中文");
-    h.key(
-        KeyCode::Char('j'),
-        KeyModifiers::ALT | KeyModifiers::CONTROL,
-    );
-    assert_eq!(
-        h.app.resident.current().unwrap().interaction_editor.text(),
-        "answer\n中文\n"
-    );
-    assert_eq!(h.app.composer.text(), "retained composer");
     h.ctrl(KeyCode::Char('r'));
     h.app.on_paste(h.native.target.session_id.as_str());
     assert_eq!(
         query_state(&h.app),
         (h.native.target.session_id.as_str(), 0)
     );
-    assert_eq!(
-        h.app.resident.current().unwrap().interaction_editor.text(),
-        "answer\n中文\n"
-    );
+    assert_eq!(h.app.composer.text(), "retained composer");
     h.press(KeyCode::Esc);
-    h.app
-        .on_action(Action::Answer(Answer::Text("answer\n中文\n".into())));
+    assert!(
+        h.app
+            .resident
+            .current()
+            .unwrap()
+            .interaction
+            .as_ref()
+            .is_some_and(|pending| !pending.submitted)
+    );
+    h.app.on_action(Action::Answer(Answer::Allow));
     h.until(|app| {
         !app.is_busy()
             && !app.has_interaction()
@@ -744,9 +723,12 @@ async fn paste_and_follow_up_alias_keep_native_interaction_focus() {
         .iter()
         .find(|message| message["role"] == "tool")
         .unwrap();
-    let result: serde_json::Value =
-        serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
-    assert_eq!(result["answer"], "answer\n中文\n");
+    assert!(
+        tool["content"]
+            .as_str()
+            .unwrap()
+            .contains("approved fixture output")
+    );
     assert_eq!(h.app.composer.text(), "retained composer");
     h.finish().await;
     provider.finish().await;
@@ -787,7 +769,7 @@ async fn forward_delete_keys_restore_their_edit_and_discard_only_abandoned_redo(
             h.key(key, modifiers);
             h.ctrl(KeyCode::Char('y'));
             assert_eq!(h.app.composer.text(), "c");
-            assert!(!h.app.quit);
+            assert!(!h.app.feedback.quit);
         }
     }
     h.app.composer.set_text("");
@@ -809,7 +791,7 @@ async fn copying_a_selection_drops_it_so_ctrl_c_quits_again() {
     assert_eq!(h.app.composer.text(), "keep this");
     h.ctrl(KeyCode::Char('c'));
     h.ctrl(KeyCode::Char('c'));
-    assert!(h.app.quit);
+    assert!(h.app.feedback.quit);
     h.finish().await;
 }
 
@@ -832,12 +814,12 @@ async fn a_cut_the_clipboard_would_refuse_keeps_the_text() {
 #[tokio::test(start_paused = true)]
 async fn shift_end_with_no_draft_follows_the_tail_like_end() {
     let mut h = Harness::opened().await;
-    h.app.scroll = crate::app::Scroll::Anchor {
+    h.app.view.scroll = crate::app::Scroll::Anchor {
         block: 0,
         offset: 0,
     };
     h.key(KeyCode::End, KeyModifiers::SHIFT);
-    assert_eq!(h.app.scroll, crate::app::Scroll::Follow);
+    assert_eq!(h.app.view.scroll, crate::app::Scroll::Follow);
     h.finish().await;
 }
 
@@ -846,14 +828,14 @@ async fn a_drag_in_the_editor_copies_on_release_and_stays_selected() {
     let mut h = Harness::opened().await;
     h.app.composer.set_text("copy me");
     h.screen(60, 24);
-    let area = h.app.composer_area;
+    let area = h.app.hits.composer_area;
     let (x, y) = (area.x + 2, area.y + 1);
     mouse(&mut h, MouseEventKind::Down(MouseButton::Left), x, y);
     mouse(&mut h, MouseEventKind::Drag(MouseButton::Left), x + 3, y);
-    assert!(h.app.flash.is_none(), "nothing is copied mid-drag");
+    assert!(h.app.feedback.flash.is_none(), "nothing is copied mid-drag");
     mouse(&mut h, MouseEventKind::Up(MouseButton::Left), x + 3, y);
-    h.until(|app| app.flash.is_some()).await;
-    assert!(h.app.flash.is_some(), "{:?}", h.notices());
+    h.until(|app| app.feedback.flash.is_some()).await;
+    assert!(h.app.feedback.flash.is_some(), "{:?}", h.notices());
     assert_eq!(h.app.composer.selected_text(), Some("cop"));
     h.finish().await;
 }
@@ -862,7 +844,7 @@ async fn a_drag_in_the_editor_copies_on_release_and_stays_selected() {
 async fn template_picker_fills_before_sending_and_namespaces_builtin_collisions() {
     use crate::app::templates::Template;
     let mut h = Harness::opened().await;
-    h.app.templates = vec![
+    h.app.catalog.templates = vec![
         Template::parse("model".into(), "Template for $1"),
         Template::parse("review".into(), "Review $1"),
     ];
@@ -907,7 +889,7 @@ async fn template_picker_fills_before_sending_and_namespaces_builtin_collisions(
 
     h.type_text("/model");
     h.press(KeyCode::Enter);
-    assert!(matches!(h.app.overlay, crate::app::Overlay::Models { .. }));
+    assert!(matches!(h.app.overlay, crate::app::Overlay::Models(_)));
     h.press(KeyCode::Esc);
     h.type_text("/cmd model path");
     h.press(KeyCode::Enter);
@@ -928,7 +910,7 @@ async fn template_picker_fills_before_sending_and_namespaces_builtin_collisions(
 async fn template_completion_preserves_arguments_and_escape_keeps_the_draft() {
     use crate::app::templates::Template;
     let mut h = Harness::opened().await;
-    h.app.templates = vec![Template::parse("review".into(), "Review $1")];
+    h.app.catalog.templates = vec![Template::parse("review".into(), "Review $1")];
 
     h.type_text("/command");
     h.press(KeyCode::Tab);
@@ -981,11 +963,11 @@ async fn template_follow_up_keys_expand_before_sending() {
         ),
     ] {
         let mut h = Harness::opened().await;
-        h.app.templates = vec![Template::parse("review".into(), "Review $1")];
+        h.app.catalog.templates = vec![Template::parse("review".into(), "Review $1")];
         h.type_text(r#"/cmd review "src/main file.rs""#);
         h.key(code, modifiers);
         assert_eq!(
-            h.app.local_inputs[0].mode,
+            h.app.dock.local_inputs[0].mode,
             minicore_host_protocol::MessageMode::FollowUp
         );
         let call = h.next_call().await;
@@ -1023,26 +1005,22 @@ async fn confirm_and_delete_dialogs_return_to_their_parent_list_or_view() {
     );
     h.until(|app| app.sessions().count() == 1).await;
     assert!(matches!(
-        h.app.sessions_sidebar,
-        Some(crate::app::overlay::SessionsSidebar {
-            selected: 0,
-            ref rows,
-            ..
-        }) if rows.len() == 1
+        h.app.sessions_sidebar(),
+        Some(sb) if sb.list.selected == 0 && sb.rows.len() == 1
     ));
 
     // 2. Agents picker: Ctrl+D -> n/Esc returns to Agents list without closing it.
     h.press(KeyCode::Esc);
     h.app.open_panel(crate::app::Panel::Agents);
-    assert!(matches!(h.app.overlay, Overlay::Agents { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Agents(_)));
     h.ctrl(KeyCode::Char('d'));
     assert!(matches!(h.app.overlay, Overlay::AgentDelete { .. }));
     h.press(KeyCode::Char('n'));
-    assert!(matches!(h.app.overlay, Overlay::Agents { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Agents(_)));
     h.ctrl(KeyCode::Char('d'));
     assert!(matches!(h.app.overlay, Overlay::AgentDelete { .. }));
     h.press(KeyCode::Esc);
-    assert!(matches!(h.app.overlay, Overlay::Agents { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Agents(_)));
 
     // 3. /session view: x -> n returns to /session; /close from main composer -> n returns to None.
     h.press(KeyCode::Esc);
@@ -1072,7 +1050,7 @@ async fn case_insensitive_shortcuts_and_audit_fixes() {
         Some(Action::ToggleTheme)
     );
     h.press(KeyCode::F(1));
-    assert!(matches!(h.app.overlay, Overlay::Help { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Help(_)));
     assert_eq!(
         h.app
             .on_key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE)),
@@ -1097,15 +1075,15 @@ async fn case_insensitive_shortcuts_and_audit_fixes() {
         Some(Action::CycleModel { forward: false })
     );
 
-    let before_tools = h.app.tools_expanded;
+    let before_tools = h.app.view.tools_expanded;
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('O'), KeyModifiers::CONTROL));
-    assert_ne!(h.app.tools_expanded, before_tools);
+    assert_ne!(h.app.view.tools_expanded, before_tools);
 
-    let before_thinking = h.app.show_reasoning;
+    let before_thinking = h.app.view.show_reasoning;
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('T'), KeyModifiers::CONTROL));
-    assert_ne!(h.app.show_reasoning, before_thinking);
+    assert_ne!(h.app.view.show_reasoning, before_thinking);
 
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::CONTROL));
@@ -1159,15 +1137,18 @@ async fn case_insensitive_shortcuts_and_audit_fixes() {
         .on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
     assert!(h.app.overlay.is_none());
 
-    // 6. Ctrl+B (Delegations): Ctrl+T toggles thinking in List focus too.
+    // 6. Ctrl+B (Tasks): Ctrl+T toggles thinking in List focus too, and empty task list hides composer.
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('B'), KeyModifiers::CONTROL));
-    assert!(matches!(h.app.overlay, Overlay::Delegations { .. }));
-    let before = h.app.show_reasoning;
+    assert!(h.app.is_tasks_sidebar_visible());
+    let _ = h.render_text(110, 24);
+    assert!(h.app.hits.composer_area.is_empty());
+    let before = h.app.view.show_reasoning;
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('T'), KeyModifiers::CONTROL));
-    assert_ne!(h.app.show_reasoning, before);
+    assert_ne!(h.app.view.show_reasoning, before);
     h.press(KeyCode::Esc);
+    assert!(!h.app.is_tasks_sidebar_visible());
 
     h.finish().await;
 }

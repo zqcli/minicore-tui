@@ -64,11 +64,11 @@ impl Sessions {
         })
     }
     /// Drops oldest idle non-current, non-kept resident sessions when above `limit`.
-    pub fn evict_idle_except(&mut self, keep: Option<&SessionRef>, limit: usize) {
+    pub fn evict_idle_except(&mut self, keep: &[&SessionRef], limit: usize) {
         while self.items.len() > limit {
             let candidate = self.items.iter().rposition(|session| {
                 !self.is_current(session.epoch)
-                    && keep.is_none_or(|target| &session.address() != target)
+                    && !keep.iter().any(|target| &session.address() == *target)
                     && !session.is_busy()
                     && session.interaction.is_none()
                     && session.draft.is_none()

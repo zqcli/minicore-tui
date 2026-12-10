@@ -182,8 +182,7 @@ fn latest_response_speed_matches_host_formula_and_guards() {
 
 fn context_snapshot(scope: UsageScope, valid: bool) -> SessionContextSnapshot {
     use minicore_host_core::{
-        ContextHistory, ContextHistorySave, ContextQueuedInputs, ContextResponseUsage,
-        SessionContextData,
+        ContextHistory, ContextQueuedInputs, ContextResponseUsage, SessionContextData,
     };
     use minicore_host_protocol::{AgentSource, Residency, SessionIdentity};
     use minicore_host_runtime::model::Usage;
@@ -236,11 +235,6 @@ fn context_snapshot(scope: UsageScope, valid: bool) -> SessionContextSnapshot {
                 }),
             }),
             compaction: None,
-            history_save: ContextHistorySave {
-                pending: false,
-                running: false,
-                fault: None,
-            },
             block_reason: None,
         },
     }

@@ -68,7 +68,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
             "Turns {}–{} · {} of {}",
             range_start,
             range_end,
-            tree.selected.min(tree.visible.len() - 1) + 1,
+            tree.list.selected.min(tree.visible.len() - 1) + 1,
             tree.visible.len()
         )
     };
@@ -126,10 +126,10 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
         ));
     }
 
-    let filter_bar = if tree.filtering || !tree.filter.is_empty() {
+    let filter_bar = if tree.filtering || !tree.list.filter.is_empty() {
         FilterBar {
             prefix: "/ Filter this page: ",
-            query: tree.filter.clone(),
+            query: tree.list.filter.clone(),
             placeholder: "type to filter…",
             active: tree.filtering,
         }
@@ -185,7 +185,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
         return;
     }
 
-    let selected = tree.selected.min(tree.visible.len() - 1);
+    let selected = tree.list.selected.min(tree.visible.len() - 1);
     let max_tree_w = usize::from(area.width.saturating_sub(2)) / 3;
     let effective_filter = tree.effective_filter();
 
@@ -382,7 +382,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
 
     let hit = panel::render_hit(frame, area, styles, &sheet);
     tree.area = hit.list_rect();
-    tree.first = hit.first;
+    tree.list.scroll = hit.first;
     sync_tree_tabs(tree, &hit);
 }
 

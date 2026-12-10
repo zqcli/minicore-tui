@@ -7,8 +7,7 @@ use std::sync::LazyLock;
 use jiff::Timestamp as WallTime;
 use jiff::tz::TimeZone;
 use minicore_host_protocol::{
-    AgentMessageKind, AgentMessageRelation, MessageMode, MessageSource, PersistenceState,
-    Timestamp, TurnOutcome,
+    AgentMessageKind, AgentMessageRelation, MessageMode, MessageSource, Timestamp, TurnOutcome,
 };
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -377,12 +376,10 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             outcome,
             reason,
             fault_code,
-            persistence_fault,
             duration,
             requests,
             tool_rounds,
             changes,
-            saving,
             ..
         } => {
             let room = width - INSET;
@@ -390,8 +387,7 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             let next = " · /diff";
             let has_changes = changes.as_ref().is_some_and(|changes| !changes.is_empty());
             let format_line = |reqs, rounds| {
-                let mut base =
-                    turn_end_line(outcome, *duration, reqs, rounds, changes.as_ref(), *saving);
+                let mut base = turn_end_line(outcome, *duration, reqs, rounds, changes.as_ref());
                 if *outcome == TurnOutcome::Failed
                     && let Some(code) = fault_code
                     && let Some(rest) = base.strip_prefix("failed")
@@ -426,14 +422,6 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             let mut lines = vec![chrome(indent(Line::from(spans), INSET))];
             if let Some(reason) = reason.as_deref().filter(|reason| !reason.is_empty()) {
                 lines.extend(quote(reason, styles, width, fold.expanded));
-            }
-            if let Some(save_fault) = persistence_fault.as_deref().filter(|s| !s.is_empty()) {
-                lines.extend(quote(
-                    &format!("Save failed: {save_fault}"),
-                    styles,
-                    width,
-                    fold.expanded,
-                ));
             }
             lines
         }
@@ -1021,7 +1009,6 @@ pub fn turn_end_line(
     requests: u64,
     tool_rounds: u64,
     changes: Option<&crate::transcript::ChangeSummary>,
-    saving: Option<PersistenceState>,
 ) -> String {
     let completed = *outcome == TurnOutcome::Completed;
     let mut parts: Vec<String> = Vec::new();
@@ -1052,13 +1039,6 @@ pub fn turn_end_line(
             Some((added, removed)) => format!("{files} (+{added} −{removed})"),
             None => files,
         });
-    }
-    // Saving is expected; only a save that has not happened is news, and a
-    // reopened history must read the same as the live one did.
-    match saving {
-        Some(PersistenceState::Pending) => parts.push("save pending".into()),
-        Some(PersistenceState::Failed) => parts.push("save failed".into()),
-        Some(PersistenceState::Persisted | PersistenceState::NotApplicable) | None => {}
     }
     wrap::sanitize(&parts.join(" · ")).into_owned()
 }

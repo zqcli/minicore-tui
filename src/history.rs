@@ -2,11 +2,11 @@
 
 use std::io::Write;
 
+use minicore_host::SessionClient;
 use minicore_host_core::{HistoryRecordData, SessionHistorySnapshot};
 use minicore_host_protocol::{
     CallError, CallOptions, HistoryDirection, HistoryReadRequest, SessionIdentity,
 };
-use minicore_host_transport::SessionClient;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
@@ -286,6 +286,7 @@ mod tests {
 
     #[test]
     fn sdk_output_buffer_recovers_unicode_gaps_before_claiming_completion() {
+        use minicore_host::OutputBuffer;
         use minicore_host_core::{
             ActivityEvent, ModelFinishedData, ModelResponseData, ModelTextSnapshot,
             ObservationEvent,
@@ -295,7 +296,6 @@ mod tests {
             TurnIdentity,
         };
         use minicore_host_runtime::model::{ModelFinishReason, Usage};
-        use minicore_host_transport::OutputBuffer;
         let identity = ModelOutputIdentity {
             turn: TurnIdentity {
                 session: source(),
@@ -431,7 +431,7 @@ mod tests {
 
     async fn send_and_finish(
         session: &SessionClient,
-        subscription: &mut minicore_host_transport::ClientSubscription,
+        subscription: &mut minicore_host::ClientSubscription,
         text: &str,
     ) {
         use minicore_host_core::{ActivityEvent, ObservationEvent, ObservationNotification};
@@ -459,13 +459,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn real_in_process_history_window_and_export_use_native_records() {
+        use minicore_host::HostClient;
         use minicore_host_core::Host;
         use minicore_host_protocol::{
             AgentConfig, AgentCreate, EventCategory, OperationId, SessionRef, StorageMode,
             SubscribeRequest, SubscriptionScope,
         };
         use minicore_host_runtime::model::{ModelDescriptor, ReasoningPreference};
-        use minicore_host_transport::HostClient;
         use std::{collections::BTreeSet, sync::Arc};
         // Only the model/resource provider is a named test double; Host and SDK are real.
         let model = ScriptedModel(

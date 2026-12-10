@@ -72,11 +72,13 @@ impl ReviewMode {
 
 impl App {
     pub fn local_input_bytes(&self) -> usize {
-        self.local_inputs
+        self.dock
+            .local_inputs
             .iter()
             .map(|input| input.entry.retained_bytes())
             .sum::<usize>()
             + self
+                .dock
                 .pending_creations
                 .values()
                 .filter_map(|creation| creation.entry.as_ref())
@@ -85,8 +87,9 @@ impl App {
     }
 
     pub(super) fn local_input_room(&self, bytes: usize) -> bool {
-        self.local_inputs.len()
+        self.dock.local_inputs.len()
             + self
+                .dock
                 .pending_creations
                 .values()
                 .filter(|creation| creation.entry.is_some())
@@ -122,16 +125,12 @@ impl App {
             .get(epoch)
             .expect("local input has a resident session");
         let target = session.target();
-        let from_inspector = self.overlay.is_split_conversation()
-            && self.task_inspector.target.as_ref() == Some(&target.session);
         let id = self.next_operation();
         let message_id = match MessageId::new() {
             Ok(message_id) => message_id,
             Err(error) => {
                 if retry_of.is_some() {
-                    self.unconfirmed_editor.restore_submission(entry);
-                } else if from_inspector {
-                    self.task_inspector.composer.restore_submission(entry);
+                    self.dock.unconfirmed_editor.restore_submission(entry);
                 } else {
                     self.composer.restore_submission(entry);
                 }
@@ -145,13 +144,9 @@ impl App {
             text: entry.text().to_owned(),
             in_reply_to: None,
         };
-        let client = self.client.session(target.session.clone());
-        let draft_version = if from_inspector {
-            self.task_inspector.composer.version()
-        } else {
-            self.composer.version()
-        };
-        self.local_inputs.push_back(LocalInput {
+        let client = self.host.client.session(target.session.clone());
+        let draft_version = self.composer.version();
+        self.dock.local_inputs.push_back(LocalInput {
             id,
             target,
             mode,
@@ -168,18 +163,23 @@ impl App {
     }
 
     pub(super) fn on_local_pushed(&mut self, id: u64, result: Result<MessageAccepted, CallError>) {
-        let Some(index) = self.local_inputs.iter().position(|input| input.id == id) else {
+        let Some(index) = self
+            .dock
+            .local_inputs
+            .iter()
+            .position(|input| input.id == id)
+        else {
             return;
         };
-        if self.local_inputs[index].status != Status::Sending {
+        if self.dock.local_inputs[index].status != Status::Sending {
             return;
         }
-        let target = self.local_inputs[index].target.clone();
+        let target = self.dock.local_inputs[index].target.clone();
         let result = result.and_then(|receipt| {
-            if receipt.host_id != self.client.initial_info().host_id
+            if receipt.host_id != self.host.client.initial_info().host_id
                 || receipt.host_incarnation != target.incarnation
                 || receipt.receiver() != target.session
-                || receipt.message_id != self.local_inputs[index].message_id
+                || receipt.message_id != self.dock.local_inputs[index].message_id
             {
                 Err(CallError::Protocol {
                     message:
@@ -192,12 +192,12 @@ impl App {
         });
         match result {
             Ok(receipt) => {
-                let input = self.local_inputs.remove(index).unwrap();
+                let input = self.dock.local_inputs.remove(index).unwrap();
                 if self.composer.remember(input.entry)
-                    && let Some(home) = &self.config_directory
+                    && let Some(home) = &self.host.config_directory
                 {
-                    self.local_files.history(
-                        &self.tx,
+                    self.host.local_files.history(
+                        &self.host.tx,
                         home.history_file(),
                         self.composer.history_records(),
                     );
@@ -223,13 +223,8 @@ impl App {
                 }
             }
             Err(CallError::Business(error)) => {
-                let input = &mut self.local_inputs[index];
+                let input = &mut self.dock.local_inputs[index];
                 input.status = Status::Rejected;
-                let restore_inspector = input.retry_of.is_none()
-                    && self.overlay.is_split_conversation()
-                    && self.task_inspector.target.as_ref() == Some(&target.session)
-                    && self.task_inspector.composer.is_empty()
-                    && self.task_inspector.composer.version() == input.draft_version;
                 let restore_main = input.retry_of.is_none()
                     && self.composer.is_empty()
                     && self.composer.version() == input.draft_version
@@ -237,11 +232,8 @@ impl App {
                         .resident
                         .current()
                         .is_some_and(|session| session.target() == target);
-                if restore_inspector {
-                    let input = self.local_inputs.remove(index).unwrap();
-                    self.task_inspector.composer.restore_submission(input.entry);
-                } else if restore_main {
-                    let input = self.local_inputs.remove(index).unwrap();
+                if restore_main {
+                    let input = self.dock.local_inputs.remove(index).unwrap();
                     self.composer.restore_submission(input.entry);
                 }
                 let summary = crate::fault::summary(&error);
@@ -253,7 +245,7 @@ impl App {
                 self.set_last_error(detail);
             }
             Err(error) => {
-                let input = &mut self.local_inputs[index];
+                let input = &mut self.dock.local_inputs[index];
                 input.status = Status::Unconfirmed;
                 input.entry.discard_rollback();
                 let formatted = crate::fault::call_error(&error);
@@ -263,7 +255,7 @@ impl App {
     }
 
     pub(super) fn open_unconfirmed(&mut self) {
-        self.unconfirmed_editor = Composer::new();
+        self.dock.unconfirmed_editor = Composer::new();
         self.overlay = Overlay::Unconfirmed {
             selected: 0,
             mode: ReviewMode::List,
@@ -275,14 +267,15 @@ impl App {
             return None;
         };
         match mode.operation_id() {
-            Some(id) => self.local_inputs.iter().find(|input| input.id == id),
-            None => self.local_inputs.get(selected),
+            Some(id) => self.dock.local_inputs.iter().find(|input| input.id == id),
+            None => self.dock.local_inputs.get(selected),
         }
     }
 
     fn set_review_mode(&mut self, mode: ReviewMode) {
         let selection = self.selected_local_input().and_then(|input| {
-            self.local_inputs
+            self.dock
+                .local_inputs
                 .iter()
                 .position(|known| known.id == input.id)
         });
@@ -303,7 +296,7 @@ impl App {
         let target = input.target.clone();
         let mode = input.mode;
         let retry_of = input.id;
-        if self.fatal.is_some()
+        if self.feedback.fatal.is_some()
             || !self
                 .resident
                 .get(target.epoch)
@@ -323,13 +316,13 @@ impl App {
             return;
         }
         let entry = if edited {
-            self.unconfirmed_editor.take_submission()
+            self.dock.unconfirmed_editor.take_submission()
         } else {
             input.entry.clone()
         };
         if entry.text().trim_end().is_empty() {
             if edited {
-                self.unconfirmed_editor.restore_submission(entry);
+                self.dock.unconfirmed_editor.restore_submission(entry);
                 self.set_review_mode(ReviewMode::Edit(retry_of));
             }
             self.notice(
@@ -340,7 +333,7 @@ impl App {
         }
         if !self.local_input_room(entry.retained_bytes()) {
             if edited {
-                self.unconfirmed_editor.restore_submission(entry);
+                self.dock.unconfirmed_editor.restore_submission(entry);
             }
             self.notice(
                 NoticeLevel::Error,
@@ -352,7 +345,7 @@ impl App {
             return;
         }
         self.set_review_mode(ReviewMode::List);
-        self.unconfirmed_editor = Composer::new();
+        self.dock.unconfirmed_editor = Composer::new();
     }
 
     pub(super) fn on_unconfirmed_key(&mut self, key: KeyEvent) {
@@ -384,7 +377,7 @@ impl App {
                     }
                     let id = input.id;
                     let text = input.entry.text().to_owned();
-                    self.unconfirmed_editor.set_text(&text);
+                    self.dock.unconfirmed_editor.set_text(&text);
                     self.set_review_mode(ReviewMode::Edit(id));
                 }
                 KeyCode::Char('e') if plain => {
@@ -403,7 +396,7 @@ impl App {
                     }
                     let id = input.id;
                     let text = input.entry.text().to_owned();
-                    self.unconfirmed_editor.set_text(&text);
+                    self.dock.unconfirmed_editor.set_text(&text);
                     self.set_review_mode(ReviewMode::Edit(id));
                 }
                 KeyCode::Char('r') if plain => {
@@ -431,7 +424,7 @@ impl App {
             },
             ReviewMode::Edit(id) => {
                 if key.code == KeyCode::Esc {
-                    self.unconfirmed_editor = Composer::new();
+                    self.dock.unconfirmed_editor = Composer::new();
                     self.set_review_mode(ReviewMode::List);
                     return;
                 }
@@ -451,8 +444,9 @@ impl App {
                     KeyCode::Enter => 1,
                     _ => 0,
                 };
-                if self.unconfirmed_editor.text().len()
+                if self.dock.unconfirmed_editor.text().len()
                     - self
+                        .dock
                         .unconfirmed_editor
                         .selection()
                         .map_or(0, |range| range.len())
@@ -465,7 +459,7 @@ impl App {
                     );
                     return;
                 }
-                super::keys::edit_text(&mut self.unconfirmed_editor, key);
+                super::keys::edit_text(&mut self.dock.unconfirmed_editor, key);
             }
             ReviewMode::Resend(id) | ReviewMode::ResendEdited(id) => match code {
                 KeyCode::Char('y') if plain => {
@@ -489,10 +483,15 @@ impl App {
             },
             ReviewMode::Forget(id) => match code {
                 KeyCode::Char('y') if plain => {
-                    if let Some(index) = self.local_inputs.iter().position(|input| input.id == id) {
-                        self.local_inputs.remove(index);
+                    if let Some(index) = self
+                        .dock
+                        .local_inputs
+                        .iter()
+                        .position(|input| input.id == id)
+                    {
+                        self.dock.local_inputs.remove(index);
                     }
-                    self.unconfirmed_editor = Composer::new();
+                    self.dock.unconfirmed_editor = Composer::new();
                     self.overlay = Overlay::Unconfirmed {
                         selected: 0,
                         mode: ReviewMode::List,
@@ -507,7 +506,7 @@ impl App {
 
     pub fn move_local_input(&mut self, delta: isize) {
         if let Overlay::Unconfirmed { selected, .. } = &mut self.overlay {
-            *selected = super::picker::step(*selected, delta, self.local_inputs.len());
+            *selected = super::picker::step(*selected, delta, self.dock.local_inputs.len());
         }
     }
 }
@@ -515,13 +514,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minicore_host::HostClient;
     use minicore_host_core::{Host, ResourceFuture, ResourceResolver};
     use minicore_host_protocol::{
         AgentConfig, AgentCreate, CallOptions, Fault, FaultKind, HostLifecycle,
-        HostShutdownRequest, HostShutdownStrategy, OperationId, SessionConfig,
-        SessionControlRequest, StorageMode,
+        HostShutdownRequest, HostShutdownStrategy, OperationId, SessionConfig, StorageMode,
     };
-    use minicore_host_transport::HostClient;
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
@@ -568,12 +566,7 @@ mod tests {
             };
             let session = client.session(address);
             session
-                .pause(
-                    SessionControlRequest {
-                        operation_id: OperationId::new().unwrap(),
-                    },
-                    CallOptions::default(),
-                )
+                .pause(OperationId::new().unwrap(), CallOptions::default())
                 .await
                 .unwrap();
             let info = session.info(CallOptions::default()).await.unwrap();
@@ -583,8 +576,8 @@ mod tests {
             app.resident
                 .insert(super::super::Session::new(info, state, 1, session));
             app.resident.select(Some(1));
-            app.epoch = 1;
-            app.ready = true;
+            app.nav.epoch = 1;
+            app.feedback.ready = true;
             Self {
                 host,
                 app,
@@ -598,7 +591,7 @@ mod tests {
                 self.app
                     .push_local_input(1, entry, MessageMode::FollowUp, None)
             );
-            self.app.local_inputs.back().unwrap().id
+            self.app.dock.local_inputs.back().unwrap().id
         }
         async fn reply(&mut self) -> (u64, Result<MessageAccepted, CallError>) {
             crate::testing::real_bounded(async {
@@ -651,14 +644,14 @@ mod tests {
             "fixture startup failure",
         ));
         let other = super::super::tasks::create_session(
-            &fixture.app.client,
+            &fixture.app.host.client,
             original.agent_id.clone(),
             Default::default(),
         )
         .await
         .unwrap();
         let opened = super::super::tasks::open(
-            fixture.app.client.clone(),
+            fixture.app.host.client.clone(),
             other.clone(),
             Default::default(),
         )
@@ -670,6 +663,7 @@ mod tests {
         assert!(
             fixture
                 .app
+                .feedback
                 .last_error
                 .as_ref()
                 .unwrap()
@@ -678,12 +672,13 @@ mod tests {
         assert!(
             !fixture
                 .app
+                .feedback
                 .last_error
                 .as_ref()
                 .unwrap()
                 .contains(other.session_id.as_str())
         );
-        assert!(fixture.app.local_inputs.is_empty());
+        assert!(fixture.app.dock.local_inputs.is_empty());
         assert_eq!(
             fixture.app.composer.history_records()[0].text,
             "  exact draft\n\n"
@@ -691,6 +686,7 @@ mod tests {
         assert!(
             fixture
                 .app
+                .feedback
                 .notices
                 .back()
                 .unwrap()
@@ -706,7 +702,7 @@ mod tests {
         let original = fixture.submit("may already be accepted");
         let (_, receipt) = fixture.reply().await;
         assert!(receipt.is_ok(), "the real Host already accepted this input");
-        let original_message = fixture.app.local_inputs[0].message_id.clone();
+        let original_message = fixture.app.dock.local_inputs[0].message_id.clone();
         fixture
             .app
             .on_local_pushed(original, Err(CallError::WaitTimeout { wait_timeout_ms: 1 }));
@@ -726,24 +722,27 @@ mod tests {
         fixture
             .app
             .on_unconfirmed_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(fixture.app.local_inputs.len(), 1);
+        assert_eq!(fixture.app.dock.local_inputs.len(), 1);
         fixture
             .app
             .on_unconfirmed_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
         fixture
             .app
             .on_unconfirmed_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert_eq!(fixture.app.local_inputs.len(), 2);
-        assert_eq!(fixture.app.local_inputs[0].status, Status::Unconfirmed);
-        assert_ne!(fixture.app.local_inputs[1].message_id, original_message);
+        assert_eq!(fixture.app.dock.local_inputs.len(), 2);
+        assert_eq!(fixture.app.dock.local_inputs[0].status, Status::Unconfirmed);
+        assert_ne!(
+            fixture.app.dock.local_inputs[1].message_id,
+            original_message
+        );
         assert_eq!(
-            fixture.app.local_inputs[1].target,
-            fixture.app.local_inputs[0].target
+            fixture.app.dock.local_inputs[1].target,
+            fixture.app.dock.local_inputs[0].target
         );
         let (retry, result) = fixture.reply().await;
         fixture.app.on_local_pushed(retry, result);
-        assert_eq!(fixture.app.local_inputs.len(), 1);
-        assert_eq!(fixture.app.local_inputs[0].id, original);
+        assert_eq!(fixture.app.dock.local_inputs.len(), 1);
+        assert_eq!(fixture.app.dock.local_inputs[0].id, original);
         assert_eq!(fixture.app.composer.history_records().len(), 1);
         let actual = fixture
             .app
@@ -765,21 +764,21 @@ mod tests {
     #[tokio::test]
     async fn business_rejection_restores_the_draft_but_never_overwrites_newer_text() {
         let mut fixture = Fixture::new().await;
-        fixture.app.client.close();
+        fixture.app.host.client.close();
         fixture.submit("restore this draft");
         let (id, result) = fixture.reply().await;
         assert!(matches!(result, Err(CallError::Business(_))));
         fixture.app.on_local_pushed(id, result);
         assert_eq!(fixture.app.composer.text(), "restore this draft");
-        assert!(fixture.app.local_inputs.is_empty());
+        assert!(fixture.app.dock.local_inputs.is_empty());
         fixture.submit("retain this rejected draft");
         fixture.app.composer.set_text("newer draft");
         let (id, result) = fixture.reply().await;
         fixture.app.on_local_pushed(id, result);
         assert_eq!(fixture.app.composer.text(), "newer draft");
-        assert_eq!(fixture.app.local_inputs[0].status, Status::Rejected);
+        assert_eq!(fixture.app.dock.local_inputs[0].status, Status::Rejected);
         assert_eq!(
-            fixture.app.local_inputs[0].entry.text(),
+            fixture.app.dock.local_inputs[0].entry.text(),
             "retain this rejected draft"
         );
         assert!(fixture.app.composer.history_records().is_empty());
@@ -797,9 +796,9 @@ mod tests {
                 message: "explicit fixture protocol failure".into(),
             }),
         );
-        assert_eq!(fixture.app.local_inputs[0].status, Status::Unconfirmed);
+        assert_eq!(fixture.app.dock.local_inputs[0].status, Status::Unconfirmed);
         assert_eq!(
-            fixture.app.local_inputs[0].entry.text(),
+            fixture.app.dock.local_inputs[0].entry.text(),
             "retain uncertain input"
         );
         assert!(fixture.app.composer.history_records().is_empty());
@@ -824,9 +823,9 @@ mod tests {
         let mut receipt = result.unwrap();
         receipt.host_incarnation = minicore_host_protocol::HostIncarnation::new().unwrap();
         fixture.app.on_local_pushed(id, Ok(receipt));
-        assert_eq!(fixture.app.local_inputs[0].status, Status::Unconfirmed);
+        assert_eq!(fixture.app.dock.local_inputs[0].status, Status::Unconfirmed);
         assert_eq!(
-            fixture.app.local_inputs[0].entry.text(),
+            fixture.app.dock.local_inputs[0].entry.text(),
             "keep original target"
         );
         assert!(fixture.app.composer.history_records().is_empty());

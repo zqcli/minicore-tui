@@ -1,0 +1,396 @@
+//! Cohesive domain state structs composed by [`super::App`].
+
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use minicore_host::HostClient;
+use minicore_host_core::{
+    AgentSummary, HostResourceSummary, HostStateData, ModelDescription, NetworkDescription,
+    ProviderDescription, SessionSnapshot, SessionSummary,
+};
+use minicore_host_protocol::{
+    AgentId, InputList, MessageMode, ModelRef, ReasoningPreference, SessionRef, WebSearchMode,
+};
+use ratatui::layout::Rect;
+
+use crate::config::{ConfigDirectory, Remote, ThemeKind};
+use crate::transcript::layout::Layout;
+use crate::ui::panel::SheetHitArea;
+use crate::ui::theme::{Palette, Styles};
+use crate::ui::transcript::RenderState;
+use crate::ui::views::usage::UsageHitAreas;
+
+use super::{
+    ReturnEntry, ReturnOverlay, Tx, actions, composer, inbox, local_files, selection, tasks,
+    templates, unconfirmed,
+};
+
+pub const NOTICE_TTL: Duration = Duration::from_secs(5);
+pub const FLASH_TTL: Duration = Duration::from_secs(1);
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchSettings {
+    pub model: Option<ModelRef>,
+    pub reasoning: Option<ReasoningPreference>,
+    pub web_search: Option<WebSearchMode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeLevel {
+    Info,
+    /// How to use a command; not an operation error, so not kept for /error.
+    Usage,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub level: NoticeLevel,
+    pub text: String,
+    pub at: tokio::time::Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    Follow,
+    Anchor { block: usize, offset: u16 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Press {
+    pub cell: (u16, u16),
+    pub point: selection::Point,
+    pub at: tokio::time::Instant,
+    pub clicks: u8,
+    pub word: Option<Range<u16>>,
+    pub is_view: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Fatal {
+    pub reason: String,
+}
+
+pub(super) struct PendingCreation {
+    pub entry: Option<composer::Entry>,
+    pub mode: MessageMode,
+}
+
+/// Embedded Host connection, background tasks, config directory, and remote server runtime.
+pub struct HostRuntime {
+    pub client: HostClient,
+    pub host_state: Option<HostStateData>,
+    pub tx: Tx,
+    pub(super) tasks: tasks::Tasks,
+    pub local_files: local_files::LocalFiles,
+    pub config_directory: Option<ConfigDirectory>,
+    pub(super) reloading: bool,
+    pub op_seq: u64,
+    pub remote_config: Remote,
+    pub remote: Option<crate::host::RemoteServer>,
+    pub(super) remote_start: actions::RemoteStartup,
+}
+
+impl HostRuntime {
+    pub fn new(client: HostClient, tx: Tx) -> Self {
+        Self {
+            client,
+            host_state: None,
+            tx,
+            tasks: tasks::Tasks::default(),
+            local_files: local_files::LocalFiles::default(),
+            config_directory: None,
+            reloading: false,
+            op_seq: 0,
+            remote_config: Remote::default(),
+            remote: None,
+            remote_start: actions::RemoteStartup::Idle,
+        }
+    }
+    pub fn can_operate(&self) -> bool {
+        self.client.initial_info().can_operate && self.remote.is_none()
+    }
+    pub(super) fn next_operation(&mut self) -> u64 {
+        self.op_seq = self
+            .op_seq
+            .checked_add(1)
+            .expect("local operation sequence");
+        self.op_seq
+    }
+}
+
+/// Host-authoritative catalogs (agents, models, providers, networks, templates) and launch defaults.
+#[derive(Default)]
+pub struct CatalogState {
+    pub agents: Vec<AgentSummary>,
+    pub selected_agent: Option<AgentId>,
+    pub(super) loading: bool,
+    pub(super) due: bool,
+    pub(super) model_due: bool,
+    pub models: Vec<ModelDescription>,
+    pub providers: Vec<ProviderDescription>,
+    pub networks: Vec<NetworkDescription>,
+    pub host_resources: Option<HostResourceSummary>,
+    pub templates: Vec<templates::Template>,
+    pub launch: LaunchSettings,
+}
+
+impl CatalogState {
+    pub fn sessions(&self) -> impl Iterator<Item = &SessionSummary> {
+        self.agents.iter().flat_map(|agent| &agent.sessions)
+    }
+    pub fn session_summary(&self, target: &SessionRef) -> Option<&SessionSummary> {
+        self.agents
+            .iter()
+            .find(|agent| agent.id == target.agent_id)?
+            .sessions
+            .iter()
+            .find(|session| session.id == target.session_id)
+    }
+    pub fn context_window(&self, model: &ModelRef) -> Option<u64> {
+        self.models
+            .iter()
+            .find(|m| &m.model == model)
+            .map(|m| m.context_window)
+    }
+}
+
+/// Workspace binding, session navigation, return stack, and in-flight open state.
+pub struct NavState {
+    pub workspace: PathBuf,
+    /// `--workspace`, the startup directory, or the user's `/workspace` selection.
+    /// New Sessions use it (`None` = cleared / no workspace); opening another
+    /// Session only changes `workspace`.
+    pub launch_workspace: Option<PathBuf>,
+    pub return_stack: Vec<ReturnEntry>,
+    pub(super) pending_restore: Option<(SessionRef, ReturnOverlay)>,
+    pub loading_session: bool,
+    pub(super) open_generation: u64,
+    pub(super) opening_target: Option<(u64, SessionRef)>,
+    pub epoch: u64,
+    pub(super) pending_states: HashMap<SessionRef, SessionSnapshot>,
+}
+
+impl NavState {
+    pub fn new(workspace: PathBuf) -> Self {
+        Self {
+            launch_workspace: Some(workspace.clone()),
+            workspace,
+            return_stack: Vec::new(),
+            pending_restore: None,
+            loading_session: false,
+            open_generation: 0,
+            opening_target: None,
+            epoch: 0,
+            pending_states: HashMap::new(),
+        }
+    }
+    pub(super) fn cancel_navigation(&mut self) {
+        self.open_generation += 1;
+        self.opening_target = None;
+        self.loading_session = false;
+        self.pending_restore = None;
+    }
+    pub(super) fn clear_return_stack(&mut self) {
+        self.return_stack.clear();
+        self.pending_restore = None;
+    }
+    pub(super) fn next_epoch(&mut self) -> u64 {
+        self.epoch += 1;
+        self.epoch
+    }
+}
+
+/// Draft persistence, unconfirmed send review, inbox queues/edits, and external editor handoff.
+#[derive(Default)]
+pub struct DockState {
+    pub draft_text: String,
+    pub local_inputs: VecDeque<unconfirmed::LocalInput>,
+    pub unconfirmed_editor: composer::Composer,
+    pub(super) pending_creations: HashMap<u64, PendingCreation>,
+    pub inbox_queues: HashMap<SessionRef, InputList>,
+    pub inbox_edit: Option<inbox::InboxEditTarget>,
+    pub edit_request: Option<String>,
+    pub editor: Vec<String>,
+    pub armed_unknown: Option<String>,
+}
+
+/// Transcript viewport, folds, theme/styles, layout cache, and pointer text selection.
+pub struct ViewState {
+    pub scroll: Scroll,
+    /// A fold pinned the view: its anchor holds even past the end, so a
+    /// collapse closes toward the row clicked instead of pulling the view down.
+    /// Scrolling releases it.
+    pub held: bool,
+    pub tools_expanded: bool,
+    pub groups_expanded: bool,
+    pub show_reasoning: bool,
+    pub theme: ThemeKind,
+    pub styles: Styles,
+    pub layout: Layout<RenderState>,
+    pub selection: Option<selection::Drag>,
+    pub drag_scroll: Option<selection::EdgeScroll>,
+    pub view_surface: Option<selection::ViewSurface>,
+    pub press: Option<Press>,
+    pub scrollbar_grab: Option<usize>,
+    pub scrolled_at: Option<tokio::time::Instant>,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            scroll: Scroll::Follow,
+            held: false,
+            tools_expanded: false,
+            groups_expanded: false,
+            show_reasoning: true,
+            theme: ThemeKind::Dark,
+            styles: Styles::of(Palette::dark()),
+            layout: Layout::default(),
+            selection: None,
+            drag_scroll: None,
+            view_surface: None,
+            press: None,
+            scrollbar_grab: None,
+            scrolled_at: None,
+        }
+    }
+}
+
+impl ViewState {
+    pub fn set_theme(&mut self, theme: ThemeKind) {
+        self.theme = theme;
+        self.styles = Styles::of(Palette::for_kind(theme));
+    }
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        self.drag_scroll = None;
+    }
+    pub fn reset_for_session(&mut self) {
+        self.layout.clear();
+        self.held = false;
+        self.scrollbar_grab = None;
+        self.clear_selection();
+    }
+    pub fn mark_scrolled(&mut self) {
+        self.scrolled_at = Some(tokio::time::Instant::now());
+    }
+    pub fn expire(&mut self) {
+        self.scrolled_at = self.scrolled_at.filter(|at| at.elapsed() < FLASH_TTL);
+    }
+}
+
+/// Frame-recorded hit geometry and pointer drag state for dock, sheets, and views.
+pub struct UiHits {
+    pub composer_area: Rect,
+    pub composer_max_rows: usize,
+    pub composer_dragging: bool,
+    pub sheet_hit: SheetHitArea,
+    /// Last clicked row in a bottom sheet or completion popup, for double-click confirm.
+    pub sheet_click: Option<(usize, tokio::time::Instant)>,
+    /// True while dragging the right-edge scrollbar of an open bottom sheet.
+    pub sheet_scrollbar_dragging: bool,
+    pub user_queue_hit: Rect,
+    pub inbox_badge_hit: Rect,
+    pub workspace_hit: Rect,
+    pub usage_hit: UsageHitAreas,
+}
+
+impl Default for UiHits {
+    fn default() -> Self {
+        Self {
+            composer_area: Rect::default(),
+            composer_max_rows: crate::ui::composer::MIN_ROWS,
+            composer_dragging: false,
+            sheet_hit: SheetHitArea::default(),
+            sheet_click: None,
+            sheet_scrollbar_dragging: false,
+            user_queue_hit: Rect::default(),
+            inbox_badge_hit: Rect::default(),
+            workspace_hit: Rect::default(),
+            usage_hit: UsageHitAreas::default(),
+        }
+    }
+}
+
+impl UiHits {
+    /// Clears per-frame rendered hit areas at the start of [`crate::ui::draw`].
+    pub fn reset_frame(&mut self) {
+        self.composer_area = Rect::default();
+        self.sheet_hit = SheetHitArea::default();
+        self.user_queue_hit = Rect::default();
+        self.inbox_badge_hit = Rect::default();
+        self.workspace_hit = Rect::default();
+        self.usage_hit = UsageHitAreas::default();
+    }
+}
+
+/// Global notices, errors, transient flash badges, notifications, and lifecycle flags.
+pub struct FeedbackState {
+    pub notices: VecDeque<Notice>,
+    pub(super) notice_target: Option<SessionRef>,
+    pub last_error: Option<String>,
+    pub flash: Option<(String, tokio::time::Instant)>,
+    pub ring: bool,
+    pub notifier: crate::title::Notifier,
+    pub quit: bool,
+    pub quit_armed: Option<tokio::time::Instant>,
+    pub ready: bool,
+    pub fatal: Option<Fatal>,
+    pub started: Instant,
+}
+
+impl Default for FeedbackState {
+    fn default() -> Self {
+        Self {
+            notices: VecDeque::new(),
+            notice_target: None,
+            last_error: None,
+            flash: None,
+            ring: false,
+            notifier: crate::title::Notifier::default(),
+            quit: false,
+            quit_armed: None,
+            ready: false,
+            fatal: None,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl FeedbackState {
+    pub fn set_flash(&mut self, text: impl Into<String>) {
+        self.flash = Some((text.into(), tokio::time::Instant::now()));
+    }
+    pub fn push_notice(&mut self, level: NoticeLevel, text: String) {
+        self.notices.push_back(Notice {
+            level,
+            text,
+            at: tokio::time::Instant::now(),
+        });
+        while self.notices.len() > 2 {
+            self.notices.pop_front();
+        }
+    }
+    pub fn expire(&mut self) {
+        self.notices.retain(|notice| {
+            notice.level == NoticeLevel::Error || notice.at.elapsed() < NOTICE_TTL
+        });
+        self.flash = self.flash.take().filter(|(_, at)| at.elapsed() < FLASH_TTL);
+    }
+    pub fn next_expiry(
+        &self,
+        scrolled_at: Option<tokio::time::Instant>,
+    ) -> Option<tokio::time::Instant> {
+        self.notices
+            .iter()
+            .filter(|n| n.level == NoticeLevel::Info)
+            .map(|n| n.at + NOTICE_TTL)
+            .chain(self.flash.iter().map(|(_, at)| *at + FLASH_TTL))
+            .chain(scrolled_at.map(|at| at + FLASH_TTL))
+            .min()
+    }
+}

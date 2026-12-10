@@ -4,10 +4,10 @@ mod catalog;
 #[cfg(test)]
 mod tests;
 
+use minicore_host::OutputBuffer;
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 use minicore_host_runtime::model::Usage;
-use minicore_host_transport::OutputBuffer;
 
 use super::{App, LiveTurn, NoticeLevel, Scroll, session::Output, tasks::OutputRead};
 use crate::transcript::{Block, HistorySource, RequestKey, ToolKey, WebSearchKey};
@@ -279,25 +279,17 @@ impl App {
         let session = self.session_mut(epoch);
         let fresh = session.completed.insert(source.turn_id.clone());
         if let Some(outcome) = data.outcome {
-            if fresh && outcome == TurnOutcome::Failed {
+            if fresh
+                && outcome == TurnOutcome::Failed
+                && let Some(fault) = &data.fault
+            {
                 let target = session.address();
-                if let Some(fault) = &data.fault {
-                    self.set_last_error(crate::fault::turn_details(
-                        &target,
-                        &source.turn_id,
-                        fault,
-                        data.persistence_fault.as_ref(),
-                        &data.cleanup_faults,
-                    ));
-                } else if let Some(save_fault) = &data.persistence_fault {
-                    self.set_last_error(crate::fault::turn_details(
-                        &target,
-                        &source.turn_id,
-                        save_fault,
-                        None,
-                        &data.cleanup_faults,
-                    ));
-                }
+                self.set_last_error(crate::fault::turn_details(
+                    &target,
+                    &source.turn_id,
+                    fault,
+                    &data.cleanup_faults,
+                ));
             }
             let record = data
                 .history_position
@@ -480,19 +472,6 @@ impl App {
         self.install_records(epoch, &records);
         if let Some(info) = result.data.info {
             self.apply_turn_state(epoch, result.source, info);
-        } else {
-            let transcript = &mut self.session_mut(epoch).transcript;
-            if let Some(at) = transcript.blocks().iter().position(
-                |block| matches!(block, Block::TurnEnd { turn_id: known, .. } if known == &turn_id),
-            ) && let Some(Block::TurnEnd {
-                saving,
-                persistence_fault,
-                ..
-            }) = transcript.block_mut(at)
-            {
-                *saving = Some(PersistenceState::Persisted);
-                *persistence_fault = None;
-            }
         }
     }
 
@@ -512,15 +491,12 @@ impl App {
             .map(|live| live.started.elapsed());
         let changes = crate::transcript::turn_changes(session.transcript.blocks(), turn_id);
         let fault_code = data.fault.as_ref().map(Fault::code);
-        let persistence_fault = data.persistence_fault.as_ref().map(crate::fault::summary);
         let transcript = &mut session.transcript;
         let at = transcript.blocks().iter().rposition(
             |block| matches!(block, Block::TurnEnd { turn_id: known, .. } if known == turn_id),
         );
         if let Some(Block::TurnEnd {
-            saving,
             fault_code: known_code,
-            persistence_fault: known_persistence_fault,
             duration: known_duration,
             changes: known_changes,
             ..
@@ -528,11 +504,8 @@ impl App {
         {
             let regroup = (known_duration.is_none() && duration.is_some())
                 || (known_changes.is_none() && changes.is_some())
-                || (known_code.is_none() && fault_code.is_some())
-                || (*known_persistence_fault != persistence_fault);
-            *saving = Some(data.persistence);
+                || (known_code.is_none() && fault_code.is_some());
             *known_code = known_code.or(fault_code);
-            *known_persistence_fault = persistence_fault;
             *known_duration = known_duration.or(duration);
             *known_changes = known_changes.or(changes);
             regroup
@@ -542,13 +515,11 @@ impl App {
                 outcome,
                 reason: data.fault.as_ref().map(|fault| fault.message().to_owned()),
                 fault_code,
-                persistence_fault,
                 duration,
                 requests: data.requests,
                 tool_rounds: data.tool_rounds,
                 usage: Usage::default(),
                 changes,
-                saving: Some(data.persistence),
             });
             true
         }

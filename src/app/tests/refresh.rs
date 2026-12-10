@@ -78,7 +78,7 @@ async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() 
     .unwrap();
     let mut newer = opened.state.clone();
     newer.data.controller_revision += 1;
-    app.pending_states.insert(native.target.clone(), newer);
+    app.nav.pending_states.insert(native.target.clone(), newer);
     let epoch = app.install_opened(*opened, false);
     assert!(
         app.resident.get(epoch).unwrap().context_loading,
@@ -117,17 +117,17 @@ async fn unrelated_global_outputs_do_not_request_frames_but_session_events_still
     });
     let before = h.app.resident.current().unwrap().transcript.len();
     h.app.terminal_bytes();
-    h.app.ring = true;
+    h.app.feedback.ring = true;
     for _ in 0..10_000 {
         assert!(!h.app.on_msg(Msg::HostObserved(Box::new(event.clone()))));
     }
     assert_eq!(h.app.resident.current().unwrap().transcript.len(), before);
     // Deferring title/bell output until a frame (or quit) must not eat a bell.
-    assert!(h.app.ring);
-    h.app.quit = true;
+    assert!(h.app.feedback.ring);
+    h.app.feedback.quit = true;
     assert_eq!(h.app.terminal_bytes(), "\x07");
     assert_eq!(h.app.terminal_bytes(), "");
-    h.app.quit = false;
+    h.app.feedback.quit = false;
     let generation = h.app.resident.current().unwrap().subscription_generation;
     assert!(h.app.on_msg(Msg::Session(
         epoch,

@@ -36,14 +36,14 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
     harness
         .app
         .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
-    harness.until(|app| app.remote.is_some()).await;
+    harness.until(|app| app.host.remote.is_some()).await;
 
     assert!(matches!(
         harness.app.overlay,
         Overlay::Remote { show_key: true, .. }
     ));
     assert!(!harness.app.can_operate());
-    let key1 = harness.app.remote.as_ref().unwrap().access_key.clone();
+    let key1 = harness.app.host.remote.as_ref().unwrap().access_key.clone();
     assert_eq!(key1.len(), 24);
 
     // Overlay renders the address, listening mode, and plaintext access key.
@@ -59,12 +59,12 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
     assert!(masked.contains("••••"), "{masked}");
 
     // A remote network peer connects with the generated key and becomes operator.
-    let host = harness.app.client.host().unwrap();
+    let host = harness.app.host.client.host().unwrap();
     let remote_conn = host.connect_network(&key1).unwrap();
     assert!(remote_conn.initial_info().can_operate);
     harness
         .until(|app| {
-            app.remote.as_ref().is_some_and(|r| {
+            app.host.remote.as_ref().is_some_and(|r| {
                 r.status
                     == NetworkStatus {
                         connections: 1,
@@ -78,7 +78,7 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
 
     // Press 'r' to rotate key: generates a fresh key and kicks the old network peer.
     harness.press(KeyCode::Char('r'));
-    let key2 = harness.app.remote.as_ref().unwrap().access_key.clone();
+    let key2 = harness.app.host.remote.as_ref().unwrap().access_key.clone();
     assert_ne!(key1, key2);
     assert!(host.connect_network(&key1).is_err());
     let remote_conn2 = host.connect_network(&key2).unwrap();
@@ -86,7 +86,7 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
 
     // Press Esc to stop remote access, revoke remote peer, and reclaim terminal operator control.
     harness.press(KeyCode::Esc);
-    assert!(harness.app.remote.is_none());
+    assert!(harness.app.host.remote.is_none());
     assert!(harness.app.overlay.is_none());
     assert!(harness.app.can_operate());
     assert!(host.connect_network(&key2).is_err());
@@ -95,17 +95,17 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
 #[tokio::test]
 async fn remote_rejects_mismatched_tls_pair() {
     let mut harness = Harness::opened().await;
-    harness.app.remote_config.tls_cert = Some("/nonexistent/cert.pem".into());
-    harness.app.remote_config.tls_key = None;
+    harness.app.host.remote_config.tls_cert = Some("/nonexistent/cert.pem".into());
+    harness.app.host.remote_config.tls_key = None;
 
     harness
         .app
         .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
     harness
-        .until(|app| app.remote_start == RemoteStartup::Idle)
+        .until(|app| app.host.remote_start == RemoteStartup::Idle)
         .await;
 
-    assert!(harness.app.remote.is_none());
+    assert!(harness.app.host.remote.is_none());
     assert!(harness.app.can_operate());
     assert!(
         harness
@@ -120,10 +120,10 @@ async fn remote_rejects_mismatched_tls_pair() {
 #[tokio::test]
 async fn remote_off_cancels_pending_start_before_handoff_and_key_replacement() {
     let mut h = Harness::opened().await;
-    let host = h.app.client.host().unwrap();
+    let host = h.app.host.client.host().unwrap();
     h.type_text("/remote 127.0.0.1:0");
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.remote_start, RemoteStartup::Pending);
+    assert_eq!(h.app.host.remote_start, RemoteStartup::Pending);
 
     // Hold the completed loopback startup outside the reducer until after /remote off.
     let result = crate::testing::real_bounded(async {
@@ -140,28 +140,28 @@ async fn remote_off_cancels_pending_start_before_handoff_and_key_replacement() {
     let cancelled_key = result.as_ref().unwrap().access_key.clone();
     h.type_text("/remote off");
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.remote_start, RemoteStartup::Cancelling);
-    assert!(h.app.remote.is_none());
+    assert_eq!(h.app.host.remote_start, RemoteStartup::Cancelling);
+    assert!(h.app.host.remote.is_none());
     assert!(h.app.can_operate());
 
     // Do not overlap startups: dropping the old server revokes its Host key override.
     h.type_text("/remote 127.0.0.1:0");
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.remote_start, RemoteStartup::Cancelling);
+    assert_eq!(h.app.host.remote_start, RemoteStartup::Cancelling);
     h.press(KeyCode::F(1));
-    assert!(matches!(h.app.overlay, Overlay::Help { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Help(_)));
     h.app.on_msg(Msg::RemoteStarted(result));
-    assert_eq!(h.app.remote_start, RemoteStartup::Idle);
-    assert!(h.app.remote.is_none());
-    assert!(matches!(h.app.overlay, Overlay::Help { .. }));
+    assert_eq!(h.app.host.remote_start, RemoteStartup::Idle);
+    assert!(h.app.host.remote.is_none());
+    assert!(matches!(h.app.overlay, Overlay::Help(_)));
     assert!(host.connect_network(&cancelled_key).is_err());
     h.another_session().await; // The actual Host still recognizes terminal operation rights.
 
     h.press(KeyCode::Esc);
     h.type_text("/remote 127.0.0.1:0");
     h.press(KeyCode::Enter);
-    h.until(|app| app.remote.is_some()).await;
-    let fresh_key = h.app.remote.as_ref().unwrap().access_key.clone();
+    h.until(|app| app.host.remote.is_some()).await;
+    let fresh_key = h.app.host.remote.as_ref().unwrap().access_key.clone();
     assert_ne!(fresh_key, cancelled_key);
     let connection = host.connect_network(&fresh_key).unwrap();
     assert!(connection.initial_info().can_operate);
@@ -176,15 +176,15 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
     let mut harness = Harness::opened().await;
     // Config specifies ws:// with public_url and TLS cert paths; explicit ws://
     // in config must stay plain WS and display public_url when no CLI override is given.
-    harness.app.remote_config.listen = Some("ws://127.0.0.1:0".into());
-    harness.app.remote_config.public_url = Some("wss://proxy.example.com/".into());
-    harness.app.remote_config.tls_cert = Some("/nonexistent/cert.pem".into());
-    harness.app.remote_config.tls_key = Some("/nonexistent/key.pem".into());
+    harness.app.host.remote_config.listen = Some("ws://127.0.0.1:0".into());
+    harness.app.host.remote_config.public_url = Some("wss://proxy.example.com/".into());
+    harness.app.host.remote_config.tls_cert = Some("/nonexistent/cert.pem".into());
+    harness.app.host.remote_config.tls_key = Some("/nonexistent/key.pem".into());
 
     harness.app.on_action(Action::RemoteStart(None));
-    harness.until(|app| app.remote.is_some()).await;
+    harness.until(|app| app.host.remote.is_some()).await;
     let first_key = {
-        let remote = harness.app.remote.as_ref().unwrap();
+        let remote = harness.app.host.remote.as_ref().unwrap();
         assert!(!remote.tls);
         assert_eq!(remote.display_url, "wss://proxy.example.com/");
         assert!(remote.used_public_url);
@@ -204,7 +204,7 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
         harness.notices()
     );
     assert_eq!(
-        harness.app.remote.as_ref().unwrap().access_key,
+        harness.app.host.remote.as_ref().unwrap().access_key,
         first_key,
         "invalid override must keep existing remote listener intact"
     );
@@ -216,13 +216,14 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
         .on_action(Action::RemoteStart(Some("ws://0.0.0.0:0".into())));
     harness
         .until(|app| {
-            app.remote
+            app.host
+                .remote
                 .as_ref()
                 .is_some_and(|r| r.listen_addr.ip().is_unspecified() && r.listen_addr.is_ipv4())
         })
         .await;
     let second_key = {
-        let remote = harness.app.remote.as_ref().unwrap();
+        let remote = harness.app.host.remote.as_ref().unwrap();
         assert!(!remote.tls);
         assert!(remote.is_external());
         assert!(remote.is_wildcard());
@@ -247,10 +248,15 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
         .app
         .on_action(Action::RemoteStart(Some("ws://[::1]:0".into())));
     harness
-        .until(|app| app.remote.as_ref().is_some_and(|r| r.listen_addr.is_ipv6()))
+        .until(|app| {
+            app.host
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.listen_addr.is_ipv6())
+        })
         .await;
     {
-        let remote = harness.app.remote.as_ref().unwrap();
+        let remote = harness.app.host.remote.as_ref().unwrap();
         assert!(remote.listen_addr.is_ipv6());
         assert!(!remote.is_external());
         assert!(remote.display_url.starts_with("ws://[::1]:"));
@@ -259,16 +265,16 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
 
     // Explicit wss:// without TLS cert/key fails clearly after stopping.
     harness.press(KeyCode::Esc);
-    assert!(harness.app.remote.is_none());
-    harness.app.remote_config.tls_cert = None;
-    harness.app.remote_config.tls_key = None;
+    assert!(harness.app.host.remote.is_none());
+    harness.app.host.remote_config.tls_cert = None;
+    harness.app.host.remote_config.tls_key = None;
     harness
         .app
         .on_action(Action::RemoteStart(Some("wss://[::1]:0".into())));
     harness
-        .until(|app| app.remote_start == RemoteStartup::Idle)
+        .until(|app| app.host.remote_start == RemoteStartup::Idle)
         .await;
-    assert!(harness.app.remote.is_none());
+    assert!(harness.app.host.remote.is_none());
     assert!(harness.app.can_operate());
     assert!(
         harness

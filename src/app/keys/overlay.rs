@@ -3,129 +3,103 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use minicore_host_protocol::MessageSource;
 
+use crate::app::filter_list::sanitize_single_line;
 use crate::app::overlay::{
-    SessionScope, TaskFocus, async_tasks, matching_agents, matching_async_tasks, matching_models,
-    matching_networks, session_label, session_target,
+    SessionScope, Sidebar, TaskFocus, async_tasks_for, matching_agents, matching_async_tasks,
+    matching_models, matching_networks, session_label, session_target,
 };
 use crate::app::picker;
-use crate::app::{Action, App, Overlay, ReturnOverlay, find};
+use crate::app::{Action, App, Overlay, ReturnEntry, ReturnOverlay, find};
 
 impl App {
     pub(super) fn on_overlay_paste(&mut self, text: &str) -> bool {
         if let Overlay::Inbox {
-            filter,
+            list,
             filtering: true,
-            selected,
             ..
         } = &mut self.overlay
         {
-            let flat = text.replace(['\r', '\n'], " ");
-            let clean = crate::wrap::sanitize(&flat);
-            if !clean.is_empty() {
-                filter.push_str(&clean);
-                *selected = 0;
-            }
+            list.paste_single_line(text);
             return true;
         }
         if let Overlay::Tree(tree) = &mut self.overlay {
-            if tree.filtering && !tree.pending {
-                tree.filter
-                    .push_str(&crate::wrap::sanitize(&text.replace(['\r', '\n'], " ")));
+            if tree.filtering && !tree.pending && tree.list.paste_single_line(text) {
                 tree.filter_changed();
             }
             return true;
         }
-        if matches!(self.overlay, Overlay::Files { .. }) {
+        if matches!(self.overlay, Overlay::Files(_)) {
             self.edit_file_filter(text);
             return true;
         }
-        if matches!(self.overlay, Overlay::Workspace { .. }) {
+        if matches!(self.overlay, Overlay::Workspace(_)) {
             self.edit_workspace_filter(text);
             return true;
         }
         if self.overlay.is_none()
-            && let Some(sb) = &mut self.sessions_sidebar
+            && let Some(sidebar) = &mut self.sidebar
         {
-            if let Some((_, title)) = &mut sb.renaming {
-                let single_line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-                title.push_str(&crate::wrap::sanitize(&single_line));
-                return true;
-            }
-            match sb.focus {
-                TaskFocus::List => {
-                    let single_line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-                    let clean = crate::wrap::sanitize(&single_line);
-                    if !clean.is_empty() {
-                        sb.filter.push_str(&clean);
-                        sb.selected = 0;
-                        sb.list_free_scroll = false;
-                        self.reconcile_sessions_sidebar();
+            match sidebar {
+                Sidebar::Sessions(sb) => {
+                    if let Some((_, title)) = &mut sb.renaming {
+                        title.push_str(&sanitize_single_line(text));
+                        return true;
                     }
-                    return true;
-                }
-                TaskFocus::Detail => return true,
-                TaskFocus::Composer => return false,
-            }
-        }
-        if let Some(focus) = self.overlay.split_focus() {
-            match focus {
-                TaskFocus::Composer => {
-                    if self
-                        .inspected_session()
-                        .and_then(|s| s.interaction.as_ref())
-                        .is_some_and(|pending| pending.is_text() && !pending.submitted)
-                    {
-                        if let Some(session) = self.inspected_session_mut() {
-                            session.interaction_editor.insert(text);
+                    match sb.focus {
+                        TaskFocus::List => {
+                            if sb.list.paste_single_line(text) {
+                                self.reconcile_sessions_sidebar();
+                            }
+                            return true;
                         }
-                    } else if self.inspected_can_send() {
-                        self.task_inspector.composer.insert(text);
-                        self.sync_task_palette();
+                        TaskFocus::Detail => return true,
+                        TaskFocus::Composer => return false,
                     }
-                    return true;
                 }
-                TaskFocus::Detail => return true,
-                TaskFocus::List => {}
+                Sidebar::Tasks(tb) => match tb.focus {
+                    TaskFocus::List => {
+                        if tb.list.paste_single_line(text) {
+                            tb.selected_target = None;
+                            tb.fallback.reset();
+                            self.activate_tasks_selection();
+                        }
+                        return true;
+                    }
+                    TaskFocus::Detail => return true,
+                    TaskFocus::Composer => return self.tasks_fallback_active(),
+                },
             }
         }
-        if let Overlay::Diff(diff) = &self.overlay
-            && diff.focus == crate::ui::views::split::PaneFocus::Detail
-        {
-            return true;
-        }
-        if !matches!(
-            self.overlay,
-            Overlay::Find { .. }
-                | Overlay::Models { .. }
-                | Overlay::Network { .. }
-                | Overlay::Agents { .. }
-                | Overlay::Delegations { .. }
-                | Overlay::Diff(_)
-                | Overlay::Help { .. }
-        ) {
-            return false;
-        }
-        let single_line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-        let text = crate::wrap::sanitize(&single_line);
-        if !text.is_empty() {
-            if let Overlay::Help { filter, scroll } = &mut self.overlay {
-                filter.push_str(&text);
-                *scroll = 0;
-                return true;
-            }
-            if let Overlay::Diff(diff) = &mut self.overlay {
-                diff.filter.push_str(&text);
-                diff.refresh_visible();
-                diff.select(0);
-                self.load_selected_diff();
-                return true;
-            }
-            self.edit_overlay_filter(|filter| {
-                filter.push_str(&text);
+        match &mut self.overlay {
+            Overlay::Diff(diff) => {
+                if diff.focus == crate::ui::views::split::PaneFocus::List
+                    && diff.list.paste_single_line(text)
+                {
+                    diff.refresh_visible();
+                    diff.select(0);
+                    self.load_selected_diff();
+                }
                 true
-            });
+            }
+            Overlay::Models(list)
+            | Overlay::Network(list)
+            | Overlay::Agents(list)
+            | Overlay::Help(list) => {
+                list.paste_single_line(text);
+                true
+            }
+            Overlay::Find { .. } => {
+                let clean = sanitize_single_line(text);
+                if !clean.is_empty() {
+                    self.edit_overlay_filter(|query| {
+                        query.push_str(&clean);
+                        true
+                    });
+                }
+                true
+            }
+            _ => false,
         }
-        true
     }
 
     pub(super) fn on_overlay_key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -145,7 +119,7 @@ impl App {
             self.on_inbox_key(key);
             return None;
         }
-        if matches!(self.overlay, Overlay::Workspace { .. }) {
+        if matches!(self.overlay, Overlay::Workspace(_)) {
             self.on_workspace_key(key);
             return None;
         }
@@ -153,30 +127,13 @@ impl App {
         let plain = super::is_plain(key);
         let code = super::ascii_key(key.code);
         // Typing in help narrows it, like every other list that can be searched.
-        if let Overlay::Help { scroll, filter } = &mut self.overlay {
-            match code {
-                KeyCode::F(1) if plain => {
-                    self.overlay = Overlay::None;
-                    return None;
-                }
-                KeyCode::Char('u') if ctrl => {
-                    filter.clear();
-                    *scroll = 0;
-                    return None;
-                }
-                KeyCode::Char(_) if plain => {
-                    if let KeyCode::Char(ch) = key.code {
-                        filter.push(ch);
-                        *scroll = 0;
-                    }
-                    return None;
-                }
-                KeyCode::Backspace if !filter.is_empty() => {
-                    filter.pop();
-                    *scroll = 0;
-                    return None;
-                }
-                _ => {}
+        if let Overlay::Help(list) = &mut self.overlay {
+            if code == KeyCode::F(1) && plain {
+                self.overlay = Overlay::None;
+                return None;
+            }
+            if list.handle_filter_key(key).is_consumed() {
+                return None;
             }
         }
         if matches!(self.overlay, Overlay::Confirm { .. }) {
@@ -232,14 +189,9 @@ impl App {
             }
             return None;
         }
-        if matches!(
-            self.overlay,
-            Overlay::Palette { .. } | Overlay::Files { .. }
-        ) {
+        if matches!(self.overlay, Overlay::Palette { .. } | Overlay::Files(_)) {
             return self.on_completion_key(key);
         }
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let scrolling = matches!(
             self.overlay,
             Overlay::Error { .. } | Overlay::Context { .. } | Overlay::SessionInfo { .. }
@@ -247,19 +199,9 @@ impl App {
         let page = match &self.overlay {
             Overlay::Error { visible_rows, .. } => *visible_rows,
             Overlay::Diff(diff) => diff.visible_rows.saturating_sub(2).max(1),
-            Overlay::Delegations { .. } => self
-                .task_inspector
-                .layout
-                .viewport
-                .height
-                .saturating_sub(2)
-                .max(1),
             _ => self.viewport_rows().saturating_sub(2),
         }
         .max(1) as isize;
-        if matches!(self.overlay, Overlay::Delegations { .. }) {
-            return self.on_delegations_key(key, ctrl, alt, shift, page);
-        }
         if matches!(self.overlay, Overlay::Diff(_)) {
             self.on_diff_key(key, ctrl, page);
             return None;
@@ -336,9 +278,9 @@ impl App {
 
     /// Ctrl+D opens confirmation for the selected agent or session.
     fn delete_confirm(&mut self) {
-        if let Overlay::Agents { filter, selected } = &self.overlay {
-            let id = matching_agents(&self.agents, filter)
-                .get(*selected)
+        if let Overlay::Agents(list) = &self.overlay {
+            let id = matching_agents(&self.catalog.agents, &list.filter)
+                .get(list.selected)
                 .map(|agent| agent.id.clone());
             if let Some(id) = id {
                 self.confirm_agent_delete(id);
@@ -377,64 +319,58 @@ impl App {
 
     /// Moves the selected row of the active overlay by `delta`.
     pub fn overlay_move(&mut self, delta: isize) {
-        if self.overlay.is_split_conversation() {
-            self.sync_inspector_selection();
-        }
         let len = match &self.overlay {
-            Overlay::Palette { .. } | Overlay::Files { .. } => self.completion_len(),
-            Overlay::Workspace { picker, .. } => picker.rows().len(),
-            Overlay::Models { filter, .. } => {
+            Overlay::Palette { .. } | Overlay::Files(_) => self.completion_len(),
+            Overlay::Workspace(picker) => picker.rows().len(),
+            Overlay::Models(list) => {
                 let models = self.selectable_models();
-                matching_models(&models, filter).len()
+                matching_models(&models, &list.filter).len()
             }
-            Overlay::Network { filter, .. } => {
+            Overlay::Network(list) => {
                 let choices = self.network_choices();
-                matching_networks(&choices, filter).len()
+                matching_networks(&choices, &list.filter).len()
             }
-            Overlay::Agents { filter, .. } => matching_agents(&self.agents, filter).len(),
+            Overlay::Agents(list) => matching_agents(&self.catalog.agents, &list.filter).len(),
             Overlay::Reasoning { .. } => self.reasoning_levels().len(),
             Overlay::AgentDelete { sessions, .. } => sessions.len(),
-            Overlay::Delegations { filter, .. } => {
-                let all = async_tasks(self);
-                matching_async_tasks(self, &all, filter).len()
-            }
             Overlay::Inbox {
                 tab,
                 target_scope,
-                filter,
+                list,
                 ..
             } => {
                 let all = crate::app::inbox::collect_items(self, target_scope.as_ref());
-                crate::app::inbox::filter_items(&all, tab, filter).len()
+                crate::app::inbox::filter_items(&all, tab, &list.filter).len()
             }
             Overlay::Diff(diff) => diff.matching_indices().len(),
             _ => 0,
         };
         match &mut self.overlay {
             Overlay::Palette { selected }
-            | Overlay::Models { selected, .. }
-            | Overlay::Network { selected, .. }
-            | Overlay::Agents { selected, .. }
             | Overlay::AgentDelete { selected, .. }
-            | Overlay::Reasoning { selected }
-            | Overlay::Files { selected, .. }
-            | Overlay::Workspace { selected, .. }
-            | Overlay::Inbox { selected, .. } => *selected = picker::step(*selected, delta, len),
-            Overlay::Delegations { selected, .. } => {
-                *selected = picker::step(*selected, delta, len);
-                self.task_inspector.list_free_scroll = false;
-                self.ensure_inspector_session();
+            | Overlay::Reasoning { selected } => *selected = picker::step(*selected, delta, len),
+            Overlay::Models(list)
+            | Overlay::Network(list)
+            | Overlay::Agents(list)
+            | Overlay::Inbox { list, .. } => {
+                list.step(delta, len);
+            }
+            Overlay::Files(browser) => {
+                browser.list.step(delta, len);
+            }
+            Overlay::Workspace(picker) => {
+                picker.list.step(delta, len);
             }
             Overlay::Diff(diff) => {
-                let next = (diff.selected as isize + delta).clamp(0, len.saturating_sub(1) as isize)
-                    as usize;
-                if next != diff.selected {
-                    diff.select(next);
+                if diff.list.step_clamped(delta, len) {
+                    diff.select(diff.list.selected);
                     self.load_selected_diff();
                 }
             }
-            Overlay::Help { scroll, .. }
-            | Overlay::Error { scroll, .. }
+            Overlay::Help(list) => {
+                list.scroll = list.scroll.saturating_add_signed(delta * 3);
+            }
+            Overlay::Error { scroll, .. }
             | Overlay::Context { scroll }
             | Overlay::SessionInfo { scroll }
             | Overlay::Remote { scroll, .. } => *scroll = scroll.saturating_add_signed(delta * 3),
@@ -449,12 +385,11 @@ impl App {
     pub(crate) fn scroll_view(&mut self, delta: isize) {
         match &mut self.overlay {
             Overlay::Diff(diff) => diff.scroll = diff.scroll.saturating_add_signed(delta),
+            Overlay::Help(list) => list.scroll = list.scroll.saturating_add_signed(delta),
             Overlay::Error { scroll, .. }
-            | Overlay::Help { scroll, .. }
             | Overlay::Context { scroll }
             | Overlay::SessionInfo { scroll }
             | Overlay::Remote { scroll, .. } => *scroll = scroll.saturating_add_signed(delta),
-            Overlay::Delegations { .. } => self.inspector_scroll_by(delta),
             Overlay::Usage(u) => u.scroll = u.scroll.saturating_add_signed(delta),
             _ => {}
         }
@@ -509,7 +444,7 @@ impl App {
             },
             PaneFocus::List => match code {
                 KeyCode::Esc => {
-                    let narrow = self.layout.viewport.width < MIN_SPLIT_WIDTH;
+                    let narrow = self.view.layout.viewport.width < MIN_SPLIT_WIDTH;
                     if let Overlay::Diff(diff) = &mut self.overlay
                         && narrow
                         && diff.detail_open
@@ -534,37 +469,16 @@ impl App {
                 KeyCode::PageDown => self.scroll_view(page),
                 KeyCode::Home => self.scroll_view(isize::MIN),
                 KeyCode::End => self.scroll_view(isize::MAX),
-                KeyCode::Char('u') if ctrl => {
-                    if let Overlay::Diff(diff) = &mut self.overlay
-                        && !diff.filter.is_empty()
-                    {
-                        diff.filter.clear();
-                        diff.refresh_visible();
-                        diff.select(0);
-                        self.load_selected_diff();
-                    }
-                }
                 KeyCode::Char('y') if ctrl => self.copy_view(),
-                KeyCode::Backspace => {
+                _ => {
                     if let Overlay::Diff(diff) = &mut self.overlay
-                        && diff.filter.pop().is_some()
+                        && diff.list.apply_filter_key(key).1
                     {
                         diff.refresh_visible();
                         diff.select(0);
                         self.load_selected_diff();
                     }
                 }
-                KeyCode::Char(_) if !ctrl => {
-                    if let KeyCode::Char(ch) = key.code
-                        && let Overlay::Diff(diff) = &mut self.overlay
-                    {
-                        diff.filter.push(ch);
-                        diff.refresh_visible();
-                        diff.select(0);
-                        self.load_selected_diff();
-                    }
-                }
-                _ => {}
             },
         }
     }
@@ -581,33 +495,14 @@ impl App {
     }
 
     fn edit_overlay_filter(&mut self, edit: impl FnOnce(&mut String) -> bool) {
-        let show_reasoning = self.show_reasoning;
+        let show_reasoning = self.view.show_reasoning;
         let transcript = self.resident.current().map(|session| &session.transcript);
-        let mut refresh_inspector = false;
         match &mut self.overlay {
-            Overlay::Models { filter, selected }
-            | Overlay::Network { filter, selected }
-            | Overlay::Agents { filter, selected } => {
-                if !edit(filter) {
+            Overlay::Models(list) | Overlay::Network(list) | Overlay::Agents(list) => {
+                if !edit(&mut list.filter) {
                     return;
                 }
-                *selected = 0;
-            }
-            Overlay::Delegations {
-                filter,
-                selected,
-                focus,
-                detail_open,
-                ..
-            } => {
-                if !edit(filter) {
-                    return;
-                }
-                *selected = 0;
-                *focus = TaskFocus::List;
-                *detail_open = false;
-                self.task_inspector.list_free_scroll = false;
-                refresh_inspector = true;
+                list.reset_selection();
             }
             Overlay::Find {
                 query,
@@ -624,47 +519,25 @@ impl App {
             }
             _ => return,
         }
-        if refresh_inspector {
-            self.ensure_inspector_session();
-        }
         self.show_match();
     }
 
-    fn on_delegations_key(
-        &mut self,
-        key: KeyEvent,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        page: isize,
-    ) -> Option<Action> {
-        let (handled, action) = self.handle_inspector_key(key, ctrl, alt, shift, page);
-        if handled {
-            return action;
-        }
-        if !ctrl {
-            return None;
-        }
-        match super::ascii_key(key.code) {
-            KeyCode::Char('e') => self.open_selected_delegation(),
-            KeyCode::Char('i') => self.open_inbox_for_selected_task(),
-            KeyCode::Char('y') => self.copy_selected_delegation(),
-            KeyCode::Char('g') => self.goto_selected_delegation(),
-            _ => {}
-        }
-        None
-    }
-
-    pub(super) fn on_sessions_sidebar_key(&mut self, key: KeyEvent) -> Option<Action> {
+    pub(super) fn on_sidebar_key(&mut self, key: KeyEvent) -> Option<Action> {
         if self
-            .sessions_sidebar
-            .as_ref()
+            .sessions_sidebar()
             .is_some_and(|sb| sb.renaming.is_some())
         {
             return self.on_rename_key(key);
         }
-        let focus = self.sessions_sidebar.as_ref()?.focus;
+        let is_tasks = matches!(self.sidebar, Some(Sidebar::Tasks(_)));
+        let focus = self.sidebar.as_ref()?.focus();
         if focus == TaskFocus::Composer {
+            if is_tasks && self.tasks_fallback_active() {
+                if let Some(sb) = &mut self.sidebar {
+                    sb.set_focus(TaskFocus::List);
+                }
+                return None;
+            }
             if self.has_interaction() {
                 return self.on_interaction_key(key);
             }
@@ -676,110 +549,181 @@ impl App {
         let code = super::ascii_key(key.code);
         if focus == TaskFocus::List && matches!(code, KeyCode::Up | KeyCode::Down) && !ctrl && !alt
         {
-            self.sessions_sidebar_move(if code == KeyCode::Up { -1 } else { 1 });
+            let delta = if code == KeyCode::Up { -1 } else { 1 };
+            if is_tasks {
+                self.tasks_sidebar_move(delta);
+            } else {
+                self.sessions_sidebar_move(delta);
+            }
             return None;
         }
-        let can_focus_composer = self.selected_session().is_some_and(|info| {
-            let target = session_target(info);
-            self.resident.current().is_some_and(|s| {
-                s.address() == target && (s.status().can_send() || s.interaction.is_some())
+        let has_selection = if is_tasks {
+            self.has_selected_delegation()
+        } else {
+            self.selected_session().is_some()
+        };
+        let can_focus_composer = if is_tasks {
+            !self.tasks_fallback_active()
+                && self
+                    .resident
+                    .current()
+                    .is_some_and(|s| s.status().can_send() || s.interaction.is_some())
+        } else {
+            self.selected_session().is_some_and(|info| {
+                let target = session_target(info);
+                self.resident.current().is_some_and(|s| {
+                    s.address() == target && (s.status().can_send() || s.interaction.is_some())
+                })
             })
-        });
+        };
+        let fallback_active = is_tasks && self.tasks_fallback_active();
+        let page = if fallback_active {
+            self.tasks_sidebar()
+                .map_or(1, |tb| tb.fallback.layout.viewport.height.saturating_sub(2))
+                .max(1) as isize
+        } else {
+            self.page_rows()
+        };
         match code {
             KeyCode::Esc | KeyCode::Left if focus == TaskFocus::Detail && plain => {
-                if let Some(sb) = &mut self.sessions_sidebar {
-                    sb.focus = TaskFocus::List;
-                    sb.detail_open = false;
+                if let Some(sb) = &mut self.sidebar {
+                    sb.set_focus(TaskFocus::List);
+                    sb.set_detail_open(false);
                 }
             }
             KeyCode::Esc if focus == TaskFocus::List => {
-                let narrow = if let Some(sb) = &self.sessions_sidebar {
-                    if !sb.hit.list_area.is_empty() || !sb.hit.detail_area.is_empty() {
-                        sb.hit.list_area.is_empty()
+                let narrow = if let Some(sb) = &self.sidebar {
+                    let hit = sb.hit();
+                    if !hit.list_area.is_empty() || !hit.detail_area.is_empty() {
+                        hit.list_area.is_empty()
                     } else {
-                        self.layout.viewport.width > 0
-                            && self.layout.viewport.width < crate::ui::views::split::MIN_SPLIT_WIDTH
+                        self.view.layout.viewport.width > 0
+                            && self.view.layout.viewport.width
+                                < crate::ui::views::split::MIN_SPLIT_WIDTH
                     }
                 } else {
                     false
                 };
                 if narrow
-                    && let Some(sb) = &mut self.sessions_sidebar
-                    && sb.detail_open
+                    && let Some(sb) = &mut self.sidebar
+                    && sb.detail_open()
                 {
-                    sb.detail_open = false;
+                    sb.set_detail_open(false);
                 } else {
-                    self.close_sessions_sidebar();
+                    self.close_sidebar();
                 }
             }
             KeyCode::Up | KeyCode::Char('k') if focus == TaskFocus::Detail && plain => {
-                self.scroll_by(-3);
+                if fallback_active {
+                    self.tasks_fallback_scroll_by(-3);
+                } else {
+                    self.scroll_by(-3);
+                }
             }
             KeyCode::Down | KeyCode::Char('j') if focus == TaskFocus::Detail && plain => {
-                self.scroll_by(3);
+                if fallback_active {
+                    self.tasks_fallback_scroll_by(3);
+                } else {
+                    self.scroll_by(3);
+                }
             }
-            KeyCode::PageUp => self.scroll_by(-self.page_rows()),
-            KeyCode::PageDown => self.scroll_by(self.page_rows()),
-            KeyCode::Home => self.jump_to_top(),
-            KeyCode::End => self.scroll_by(isize::MAX),
+            KeyCode::PageUp => {
+                if fallback_active {
+                    self.tasks_fallback_scroll_by(-page);
+                } else {
+                    self.scroll_by(-page);
+                }
+            }
+            KeyCode::PageDown => {
+                if fallback_active {
+                    self.tasks_fallback_scroll_by(page);
+                } else {
+                    self.scroll_by(page);
+                }
+            }
+            KeyCode::Home => {
+                if fallback_active {
+                    self.tasks_fallback_jump_to_top();
+                } else {
+                    self.jump_to_top();
+                }
+            }
+            KeyCode::End => {
+                if fallback_active {
+                    self.tasks_fallback_scroll_by(isize::MAX);
+                } else {
+                    self.scroll_by(isize::MAX);
+                }
+            }
             KeyCode::Enter | KeyCode::Tab if focus == TaskFocus::Detail && !ctrl => {
-                if can_focus_composer && let Some(sb) = &mut self.sessions_sidebar {
-                    sb.focus = TaskFocus::Composer;
+                if can_focus_composer && let Some(sb) = &mut self.sidebar {
+                    sb.set_focus(TaskFocus::Composer);
                 }
             }
             KeyCode::Right | KeyCode::Tab if focus == TaskFocus::List && !ctrl => {
-                if self.selected_session().is_some()
-                    && let Some(sb) = &mut self.sessions_sidebar
-                {
-                    sb.focus = TaskFocus::Detail;
-                    sb.detail_open = true;
+                if has_selection && let Some(sb) = &mut self.sidebar {
+                    sb.set_focus(TaskFocus::Detail);
+                    sb.set_detail_open(true);
                 }
             }
             KeyCode::Enter if focus == TaskFocus::List && !ctrl => {
-                if self.selected_session().is_some()
-                    && let Some(sb) = &mut self.sessions_sidebar
-                {
-                    sb.focus = if can_focus_composer {
+                if has_selection && let Some(sb) = &mut self.sidebar {
+                    sb.set_focus(if can_focus_composer {
                         TaskFocus::Composer
                     } else {
                         TaskFocus::Detail
-                    };
-                    sb.detail_open = true;
+                    });
+                    sb.set_detail_open(true);
                 }
             }
-            KeyCode::BackTab if focus == TaskFocus::List && !ctrl => {
+            KeyCode::BackTab if !is_tasks && focus == TaskFocus::List && !ctrl => {
                 self.cycle_sessions_scope();
             }
-            KeyCode::Char('u') if ctrl && focus == TaskFocus::List => {
-                let changed = if let Some(sb) = &mut self.sessions_sidebar {
-                    let had = !sb.filter.is_empty();
-                    sb.filter.clear();
-                    sb.selected = 0;
-                    sb.list_free_scroll = false;
-                    had
+            KeyCode::Char('e') if ctrl => {
+                if is_tasks {
+                    self.open_selected_delegation();
                 } else {
-                    false
-                };
-                if changed {
-                    self.reconcile_sessions_sidebar();
+                    self.open_selected_session_full_view();
                 }
             }
-            KeyCode::Char('e') if ctrl => self.open_selected_session_full_view(),
-            KeyCode::Char('i') if ctrl => self.open_inbox_for_selected_session(),
-            KeyCode::Char('n') if ctrl => self.start_rename(),
-            KeyCode::Char('d') if ctrl => self.delete_confirm(),
-            KeyCode::Char('y') if ctrl => self.copy_selected_session(),
-            KeyCode::Char('f') if ctrl => self.open_panel(crate::app::Panel::Find),
+            KeyCode::Char('i') if ctrl => {
+                if is_tasks {
+                    self.open_inbox_for_selected_task();
+                } else {
+                    self.open_inbox_for_selected_session();
+                }
+            }
+            KeyCode::Char('g') if ctrl && is_tasks => self.goto_selected_delegation(),
+            KeyCode::Char('n') if ctrl && !is_tasks => self.start_rename(),
+            KeyCode::Char('d') if ctrl && !is_tasks => self.delete_confirm(),
+            KeyCode::Char('y') if ctrl => {
+                if is_tasks {
+                    self.copy_selected_delegation();
+                } else {
+                    self.copy_selected_session();
+                }
+            }
+            KeyCode::Char('f') if ctrl && !fallback_active => {
+                self.open_panel(crate::app::Panel::Find);
+            }
             KeyCode::Char('x') if ctrl => self.interrupt_active(),
             KeyCode::Char('o') if ctrl => {
-                self.pin_view();
+                if fallback_active {
+                    self.tasks_fallback_pin_view();
+                } else {
+                    self.pin_view();
+                }
                 let state = self.cycle_conversation_details();
                 self.flash_text(format!("Conversation details: {state}"));
             }
             KeyCode::Char('t') if ctrl => {
-                self.pin_view();
-                self.show_reasoning = !self.show_reasoning;
-                let state = if self.show_reasoning {
+                if fallback_active {
+                    self.tasks_fallback_pin_view();
+                } else {
+                    self.pin_view();
+                }
+                self.view.show_reasoning = !self.view.show_reasoning;
+                let state = if self.view.show_reasoning {
                     "visible"
                 } else {
                     "hidden"
@@ -787,27 +731,19 @@ impl App {
                 self.flash_text(format!("Thinking blocks: {state}"));
             }
             KeyCode::F(1) => self.open_panel(crate::app::Panel::Help),
-            KeyCode::Backspace if focus == TaskFocus::List => {
-                let popped = self.sessions_sidebar.as_mut().is_some_and(|sb| {
-                    let ok = sb.filter.pop().is_some();
-                    if ok {
-                        sb.selected = 0;
-                        sb.list_free_scroll = false;
+            _ if focus == TaskFocus::List => {
+                let changed = self
+                    .sidebar
+                    .as_mut()
+                    .is_some_and(|sidebar| sidebar.list_mut().apply_filter_key(key).1);
+                if changed {
+                    if let Some(tb) = self.tasks_sidebar_mut() {
+                        tb.selected_target = None;
+                        tb.fallback.reset();
+                        self.activate_tasks_selection();
+                    } else {
+                        self.reconcile_sessions_sidebar();
                     }
-                    ok
-                });
-                if popped {
-                    self.reconcile_sessions_sidebar();
-                }
-            }
-            KeyCode::Char(_) if !ctrl && !alt && focus == TaskFocus::List => {
-                if let KeyCode::Char(original) = key.code
-                    && let Some(sb) = &mut self.sessions_sidebar
-                {
-                    sb.filter.push(original);
-                    sb.selected = 0;
-                    sb.list_free_scroll = false;
-                    self.reconcile_sessions_sidebar();
                 }
             }
             _ => {}
@@ -816,149 +752,59 @@ impl App {
     }
 
     pub(crate) fn sessions_sidebar_move(&mut self, delta: isize) {
-        let Some(sb) = &self.sessions_sidebar else {
+        let Some(sb) = self.sessions_sidebar() else {
             return;
         };
-        let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter);
+        let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter);
         if shown.is_empty() {
             return;
         }
         let current = self
-            .session_sidebar_index(&shown, sb.selected, sb.selected_target.as_ref())
+            .session_sidebar_index(&shown, sb.list.selected, sb.selected_target.as_ref())
             .unwrap_or(0);
         let next = picker::step(current, delta, shown.len());
         let target = session_target(shown[next]);
-        if let Some(sb) = &mut self.sessions_sidebar {
-            sb.selected = next;
+        if let Some(sb) = self.sessions_sidebar_mut() {
+            sb.list.select(next);
             sb.selected_target = Some(target.clone());
-            sb.list_free_scroll = false;
         }
         self.activate_sidebar_session(target);
     }
 
-    /// Handles shared split-pane keys for `Ctrl+B` Tasks, leaving view-specific shortcuts to the caller.
-    fn handle_inspector_key(
-        &mut self,
-        key: KeyEvent,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        page: isize,
-    ) -> (bool, Option<Action>) {
-        let Some(focus) = self.overlay.split_focus() else {
-            return (true, None);
-        };
-        if focus == TaskFocus::Composer {
-            if self.inspected_has_interaction() {
-                return (true, self.on_interaction_key(key));
-            }
-            return (
-                true,
-                self.handle_inspector_composer_key(key, ctrl, alt, shift, page),
-            );
-        }
-        let code = super::ascii_key(key.code);
-        if focus == TaskFocus::List && matches!(code, KeyCode::Up | KeyCode::Down) {
-            self.overlay_move(if code == KeyCode::Up { -1 } else { 1 });
-            return (true, None);
-        }
-        self.sync_inspector_selection();
-        let plain = super::is_plain(key);
-        match code {
-            KeyCode::Esc | KeyCode::Left if focus == TaskFocus::Detail && plain => {
-                if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
-                    *focus = TaskFocus::List;
-                    *detail_open = false;
-                }
-            }
-            KeyCode::Esc if focus == TaskFocus::List => self.close_inspector_list(),
-            KeyCode::Up | KeyCode::Char('k') if focus == TaskFocus::Detail && plain => {
-                self.inspector_scroll_by(-3);
-            }
-            KeyCode::Down | KeyCode::Char('j') if focus == TaskFocus::Detail && plain => {
-                self.inspector_scroll_by(3);
-            }
-            KeyCode::PageUp => self.inspector_scroll_by(-page),
-            KeyCode::PageDown => self.inspector_scroll_by(page),
-            KeyCode::Home => self.inspector_jump_to_top(),
-            KeyCode::End => self.inspector_scroll_by(isize::MAX),
-            KeyCode::Enter | KeyCode::Tab if focus == TaskFocus::Detail && !ctrl => {
-                if (self.inspected_can_send() || self.inspected_has_interaction())
-                    && let Some((focus, _)) = self.overlay.split_focus_mut()
-                {
-                    *focus = TaskFocus::Composer;
-                }
-            }
-            KeyCode::Right | KeyCode::Tab if focus == TaskFocus::List && !ctrl => {
-                self.enter_inspector_detail(false);
-            }
-            KeyCode::Enter if focus == TaskFocus::List => self.enter_inspector_detail(true),
-            KeyCode::Char('u') if ctrl && focus == TaskFocus::List => {
-                self.edit_overlay_filter(|filter| {
-                    filter.clear();
-                    true
-                });
-            }
-            KeyCode::Char('x') if ctrl => self.interrupt_active(),
-            KeyCode::Char('o') if ctrl => {
-                self.cycle_conversation_details();
-                self.inspector_pin_view();
-            }
-            KeyCode::Char('t') if ctrl => {
-                self.show_reasoning = !self.show_reasoning;
-                self.inspector_pin_view();
-            }
-            KeyCode::Backspace if focus == TaskFocus::List => self.overlay_filter_push(None),
-            KeyCode::Char(_) if !ctrl && focus == TaskFocus::List => {
-                if let KeyCode::Char(original) = key.code {
-                    self.overlay_filter_push(Some(original));
-                }
-            }
-            _ => return (false, None),
-        }
-        (true, None)
-    }
-
-    fn close_inspector_list(&mut self) {
-        let hit = &self.task_inspector.hit;
-        let narrow = if !hit.list_area.is_empty() || !hit.detail_area.is_empty() {
-            hit.list_area.is_empty()
-        } else {
-            self.layout.viewport.width > 0
-                && self.layout.viewport.width < crate::ui::views::split::MIN_SPLIT_WIDTH
-        };
-        if narrow
-            && let Some((_, detail_open)) = self.overlay.split_focus_mut()
-            && *detail_open
-        {
-            *detail_open = false;
+    pub(crate) fn tasks_sidebar_move(&mut self, delta: isize) {
+        let Some((root, filter, selected, selected_target)) = self.tasks_sidebar().map(|tb| {
+            (
+                tb.root.clone(),
+                tb.list.filter.clone(),
+                tb.list.selected,
+                tb.selected_target.clone(),
+            )
+        }) else {
             return;
+        };
+        let picked = {
+            let all = async_tasks_for(self, &root);
+            let matched = matching_async_tasks(self, &all, &filter);
+            if matched.is_empty() {
+                return;
+            }
+            let current = self
+                .tasks_sidebar_index(&matched, selected, selected_target.as_ref())
+                .unwrap_or(0);
+            let next = picker::step(current, delta, matched.len());
+            let target = matched[next].open_target().map(|(t, _)| t);
+            (next, target)
+        };
+        if let Some(tb) = self.tasks_sidebar_mut() {
+            tb.list.select(picked.0);
+            tb.selected_target = picked.1;
+            tb.fallback.reset();
         }
-        match std::mem::replace(&mut self.overlay, Overlay::None) {
-            Overlay::Delegations { return_to, .. } => self.restore_tasks_parent_overlay(return_to),
-            _ => self.restore_parent_overlay(None),
-        }
-    }
-
-    fn enter_inspector_detail(&mut self, want_composer: bool) {
-        if !self.has_selected_delegation() {
-            return;
-        }
-        let next =
-            if want_composer && (self.inspected_can_send() || self.inspected_has_interaction()) {
-                TaskFocus::Composer
-            } else {
-                TaskFocus::Detail
-            };
-        if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
-            *focus = next;
-            *detail_open = true;
-        }
-        self.ensure_inspector_session();
+        self.activate_tasks_selection();
     }
 
     fn cycle_sessions_scope(&mut self) {
-        let Some(sb) = &self.sessions_sidebar else {
+        let Some(sb) = self.sessions_sidebar() else {
             return;
         };
         let next = match sb.scope {
@@ -972,204 +818,44 @@ impl App {
     }
 
     pub(crate) fn select_sessions_scope(&mut self, next: SessionScope) {
-        if let Some(sb) = &mut self.sessions_sidebar {
+        if let Some(sb) = self.sessions_sidebar_mut() {
             sb.scope = next;
-            sb.selected = 0;
+            sb.list.reset_selection();
             sb.selected_target = None;
-            sb.list_free_scroll = false;
         }
         self.reconcile_sessions_sidebar();
     }
 
-    fn leave_inspector_composer(&mut self) {
-        if let Some((focus, detail_open)) = self.overlay.split_focus_mut() {
-            *focus = TaskFocus::List;
-            *detail_open = false;
-        }
-    }
-
-    fn task_word_start(&self) -> usize {
-        self.task_inspector.composer.text()[..self.task_inspector.composer.cursor()]
-            .char_indices()
-            .rfind(|(_, ch)| ch.is_whitespace())
-            .map_or(0, |(at, ch)| at + ch.len_utf8())
-    }
-
-    fn copy_task_draft_selection(&mut self, cut: bool) {
-        let Some(text) = self
-            .task_inspector
-            .composer
-            .selected_text()
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        if cut {
-            if let Err(error) = crate::clipboard::check(&text) {
-                self.notice(crate::app::NoticeLevel::Error, error);
-                return;
-            }
-            self.task_inspector.composer.delete_selection();
-            self.sync_task_palette();
-        } else {
-            self.task_inspector.composer.clear_selection();
-        }
-        self.copy(text);
-    }
-
-    fn handle_inspector_composer_key(
-        &mut self,
-        key: KeyEvent,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        page: isize,
-    ) -> Option<Action> {
-        let code = super::ascii_key(key.code);
-        if self.task_palette_open() {
-            let count = self.task_palette_rows().len();
-            match code {
-                KeyCode::Up if !ctrl && count > 0 => {
-                    self.task_inspector.slash_selected =
-                        picker::step(self.task_inspector.slash_selected, -1, count);
-                    return None;
-                }
-                KeyCode::Down if !ctrl && count > 0 => {
-                    self.task_inspector.slash_selected =
-                        picker::step(self.task_inspector.slash_selected, 1, count);
-                    return None;
-                }
-                KeyCode::PageUp if count > 0 => {
-                    self.task_inspector.slash_selected =
-                        self.task_inspector.slash_selected.saturating_sub(8);
-                    return None;
-                }
-                KeyCode::PageDown if count > 0 => {
-                    self.task_inspector.slash_selected =
-                        (self.task_inspector.slash_selected + 8).min(count - 1);
-                    return None;
-                }
-                KeyCode::Tab if !ctrl => {
-                    self.accept_task_completion(false);
-                    return None;
-                }
-                KeyCode::Enter if !alt && !ctrl && !shift => {
-                    if count > 0 {
-                        self.accept_task_completion(true);
-                    } else {
-                        self.submit_inspector_composer(false);
-                    }
-                    return None;
-                }
-                KeyCode::Esc => {
-                    self.task_inspector.slash_dismissed = true;
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        if !self.task_inspector.composer.is_empty()
-            && super::select_text(&mut self.task_inspector.composer, key)
-        {
-            return None;
-        }
-        match code {
-            KeyCode::Enter if alt || ctrl => self.submit_inspector_composer(true),
-            KeyCode::Char('j') if alt && ctrl => self.submit_inspector_composer(true),
-            KeyCode::Enter if shift => {
-                self.task_inspector.composer.newline();
-                self.sync_task_palette();
-            }
-            KeyCode::Char('j') if ctrl => {
-                self.task_inspector.composer.newline();
-                self.sync_task_palette();
-            }
-            KeyCode::Enter => self.submit_inspector_composer(false),
-            KeyCode::Esc if self.task_inspector.composer.selection().is_some() => {
-                self.task_inspector.composer.clear_selection();
-            }
-            KeyCode::Esc => self.leave_inspector_composer(),
-            KeyCode::Tab if self.task_inspector.composer.is_empty() => {
-                self.leave_inspector_composer();
-            }
-            KeyCode::PageUp => self.inspector_scroll_by(-page),
-            KeyCode::PageDown => self.inspector_scroll_by(page),
-            KeyCode::Char('c') if ctrl && self.task_inspector.composer.selection().is_some() => {
-                self.copy_task_draft_selection(false);
-            }
-            KeyCode::Char('x') if ctrl && self.task_inspector.composer.selection().is_some() => {
-                self.copy_task_draft_selection(true);
-            }
-            KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
-            KeyCode::Char('o') if ctrl => {
-                self.cycle_conversation_details();
-                self.inspector_pin_view();
-            }
-            KeyCode::Char('t') if ctrl => {
-                self.show_reasoning = !self.show_reasoning;
-                self.inspector_pin_view();
-            }
-            KeyCode::Char('@')
-                if self.inspected_can_send()
-                    && self.task_word_start() == self.task_inspector.composer.cursor() =>
-            {
-                self.task_inspector.composer.type_char('@');
-                self.open_files_for_task();
-            }
-            KeyCode::Up if alt => return Some(Action::RecallQueued),
-            KeyCode::Up if !ctrl && !alt => {
-                if !self.task_inspector.composer.move_up() {
-                    self.task_inspector.composer.history_prev();
-                    self.sync_task_palette();
-                }
-            }
-            KeyCode::Down if !ctrl && !alt => {
-                if !self.task_inspector.composer.move_down() {
-                    self.task_inspector.composer.history_next();
-                    self.sync_task_palette();
-                }
-            }
-            KeyCode::F(1) => {
-                let parent = std::mem::replace(&mut self.overlay, Overlay::None);
-                if !parent.is_none() {
-                    self.overlay_return = Some(Box::new(parent));
-                }
-                self.open_panel(crate::app::Panel::Help);
-            }
-            _ => {
-                if self.inspected_can_send() {
-                    super::edit_text(&mut self.task_inspector.composer, key);
-                    self.sync_task_palette();
-                }
-            }
-        }
-        None
-    }
-
     pub(crate) fn open_inbox_for_selected_task(&mut self) {
-        let Overlay::Delegations {
-            filter, selected, ..
-        } = &self.overlay
+        let Some((root, filter, selected, selected_target, unavailable_target)) =
+            self.tasks_sidebar().map(|tb| {
+                (
+                    tb.root.clone(),
+                    tb.list.filter.clone(),
+                    tb.list.selected,
+                    tb.selected_target.clone(),
+                    tb.fallback.unavailable_target.clone(),
+                )
+            })
         else {
             return;
         };
-        let filter = filter.clone();
-        let selected = *selected;
         let picked = {
-            let all = async_tasks(self);
+            let all = async_tasks_for(self, &root);
             let matched = matching_async_tasks(self, &all, &filter);
-            self.inspector_index(&matched, selected).and_then(|idx| {
-                let item = matched[idx];
-                let (session, unavailable) = item.open_target()?;
-                if unavailable {
-                    return None;
-                }
-                let label = item
-                    .task_name()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("#{}", item.short_id()));
-                Some((session, label))
-            })
+            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
+                .and_then(|idx| {
+                    let item = matched[idx];
+                    let (session, unavailable) = item.open_target()?;
+                    if unavailable || unavailable_target.as_ref() == Some(&session) {
+                        return None;
+                    }
+                    let label = item
+                        .task_name()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("#{}", item.short_id()));
+                    Some((session, label))
+                })
         };
         let Some((session, label)) = picked else {
             self.notice(
@@ -1179,9 +865,10 @@ impl App {
             return;
         };
         let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+        let return_to = (!parent.is_none()).then(|| Box::new(parent));
         self.open_inbox(
             crate::app::inbox::InboxTab::Target { session, label },
-            Some(Box::new(parent)),
+            return_to,
         );
     }
 
@@ -1193,9 +880,8 @@ impl App {
         let Overlay::Inbox {
             tab,
             target_scope,
-            filter,
+            list,
             filtering,
-            selected,
             confirm_delete,
             ..
         } = &self.overlay
@@ -1204,9 +890,9 @@ impl App {
         };
         let tab = tab.clone();
         let target_scope = target_scope.clone();
-        let filter_snapshot = filter.clone();
+        let filter_snapshot = list.filter.clone();
         let filtering = *filtering;
-        let selected_idx = *selected;
+        let selected_idx = list.selected;
         let pending_confirm = confirm_delete.clone();
 
         if let Some(entry_key) = pending_confirm {
@@ -1239,40 +925,16 @@ impl App {
                         *filtering = false;
                     }
                 }
-                KeyCode::Char('u') if ctrl => {
-                    if let Overlay::Inbox {
-                        filter, selected, ..
-                    } = &mut self.overlay
-                    {
-                        filter.clear();
-                        *selected = 0;
-                    }
-                }
-                KeyCode::Backspace => {
-                    if let Overlay::Inbox {
-                        filter, selected, ..
-                    } = &mut self.overlay
-                    {
-                        filter.pop();
-                        *selected = 0;
-                    }
-                }
                 KeyCode::Tab | KeyCode::BackTab => {
                     self.cycle_inbox_tab(key.code == KeyCode::Tab);
                 }
                 KeyCode::Up => self.overlay_move(-1),
                 KeyCode::Down => self.overlay_move(1),
-                KeyCode::Char(_) if !ctrl => {
-                    if let KeyCode::Char(ch) = key.code
-                        && let Overlay::Inbox {
-                            filter, selected, ..
-                        } = &mut self.overlay
-                    {
-                        filter.push(ch);
-                        *selected = 0;
+                _ => {
+                    if let Overlay::Inbox { list, .. } = &mut self.overlay {
+                        list.handle_filter_key(key);
                     }
                 }
-                _ => {}
             }
             return;
         }
@@ -1300,12 +962,8 @@ impl App {
                 }
             }
             KeyCode::Char('u') if ctrl => {
-                if let Overlay::Inbox {
-                    filter, selected, ..
-                } = &mut self.overlay
-                {
-                    filter.clear();
-                    *selected = 0;
+                if let Overlay::Inbox { list, .. } = &mut self.overlay {
+                    list.clear_filter();
                 }
             }
             KeyCode::Up | KeyCode::Char('k') if plain => self.overlay_move(-1),
@@ -1375,13 +1033,13 @@ impl App {
         };
         if let Overlay::Inbox {
             tab,
-            selected,
+            list,
             confirm_delete,
             ..
         } = &mut self.overlay
         {
             *tab = tabs[next].0.clone();
-            *selected = 0;
+            list.reset_selection();
             *confirm_delete = None;
         }
     }
@@ -1395,56 +1053,54 @@ impl App {
     }
 
     fn has_selected_delegation(&self) -> bool {
-        let Overlay::Delegations {
-            filter, selected, ..
-        } = &self.overlay
-        else {
+        let Some(tb) = self.tasks_sidebar() else {
             return false;
         };
-        let all = async_tasks(self);
-        self.inspector_index(&matching_async_tasks(self, &all, filter), *selected)
+        let all = async_tasks_for(self, &tb.root);
+        let matched = matching_async_tasks(self, &all, &tb.list.filter);
+        self.tasks_sidebar_index(&matched, tb.list.selected, tb.selected_target.as_ref())
             .is_some()
     }
 
     pub(crate) fn open_selected_delegation(&mut self) {
-        let Overlay::Delegations {
-            filter, selected, ..
-        } = &self.overlay
+        let Some((root, filter, selected, selected_target, unavailable_target)) =
+            self.tasks_sidebar().map(|tb| {
+                (
+                    tb.root.clone(),
+                    tb.list.filter.clone(),
+                    tb.list.selected,
+                    tb.selected_target.clone(),
+                    tb.fallback.unavailable_target.clone(),
+                )
+            })
         else {
             return;
         };
         let picked = {
-            let all = async_tasks(self);
-            let matched = matching_async_tasks(self, &all, filter);
-            self.inspector_index(&matched, *selected)
+            let all = async_tasks_for(self, &root);
+            let matched = matching_async_tasks(self, &all, &filter);
+            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
                 .and_then(|idx| matched[idx].open_target())
         };
-        let Overlay::Delegations {
-            filter,
-            detail_open,
-            return_to,
-            ..
-        } = std::mem::replace(&mut self.overlay, Overlay::None)
-        else {
-            return;
-        };
         match picked {
-            Some((child, false)) => {
-                self.ensure_inspector_session();
-                let restore_sessions = self.sessions_sidebar.take().map(Box::new);
-                self.open_child_with_return(
-                    child.clone(),
-                    ReturnOverlay::Tasks {
-                        filter,
-                        selected_child: child,
-                        detail_open,
-                        parent_return: return_to,
-                        restore_sessions,
+            Some((child, false)) if unavailable_target.as_ref() != Some(&child) => {
+                let Some(Sidebar::Tasks(tb)) = self.sidebar.take() else {
+                    return;
+                };
+                self.nav.return_stack.push(ReturnEntry {
+                    active: child.clone(),
+                    host_session: tb.root.clone(),
+                    restore: ReturnOverlay::Tasks {
+                        root: tb.root,
+                        filter: tb.list.filter,
+                        selected_child: Some(child.clone()),
+                        detail_open: tb.detail_open,
+                        restore_sidebar: None,
                     },
-                );
+                });
+                self.open_session_keeping_stack(child);
             }
             other => {
-                self.restore_tasks_parent_overlay(return_to);
                 let message = if other.is_some() {
                     "Child history is unavailable; its observed preview remains in Ctrl+B"
                 } else {
@@ -1456,18 +1112,20 @@ impl App {
     }
 
     pub(crate) fn copy_selected_delegation(&mut self) {
-        let Overlay::Delegations {
-            filter, selected, ..
-        } = &self.overlay
-        else {
+        let Some((root, filter, selected, selected_target)) = self.tasks_sidebar().map(|tb| {
+            (
+                tb.root.clone(),
+                tb.list.filter.clone(),
+                tb.list.selected,
+                tb.selected_target.clone(),
+            )
+        }) else {
             return;
         };
-        let filter = filter.clone();
-        let selected = *selected;
         let text = {
-            let all = async_tasks(self);
+            let all = async_tasks_for(self, &root);
             let matched = matching_async_tasks(self, &all, &filter);
-            self.inspector_index(&matched, selected)
+            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
                 .map(|idx| matched[idx].copy_text())
         };
         if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
@@ -1476,21 +1134,24 @@ impl App {
     }
 
     fn goto_selected_delegation(&mut self) {
-        let Overlay::Delegations {
-            filter, selected, ..
-        } = &self.overlay
-        else {
+        let Some((root, filter, selected, selected_target)) = self.tasks_sidebar().map(|tb| {
+            (
+                tb.root.clone(),
+                tb.list.filter.clone(),
+                tb.list.selected,
+                tb.selected_target.clone(),
+            )
+        }) else {
             return;
         };
-        let filter = filter.clone();
-        let selected = *selected;
         let origin = {
-            let all = async_tasks(self);
+            let all = async_tasks_for(self, &root);
             let matched = matching_async_tasks(self, &all, &filter);
-            self.inspector_index(&matched, selected)
+            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
                 .and_then(|idx| matched[idx].origin_target())
         };
         if let Some((parent, origin_ref)) = origin {
+            self.sidebar = None;
             self.overlay = Overlay::None;
             self.locate_agent_card(parent, origin_ref);
         } else {
@@ -1510,8 +1171,7 @@ impl App {
             }
             review @ (Overlay::Unconfirmed { .. }
             | Overlay::AgentDelete { .. }
-            | Overlay::Confirm { .. }
-            | Overlay::Delegations { .. }) => {
+            | Overlay::Confirm { .. }) => {
                 self.overlay = review;
                 None
             }
@@ -1520,20 +1180,20 @@ impl App {
                 self.find_step(true);
                 None
             }
-            Overlay::Models { filter, selected } => {
+            Overlay::Models(list) => {
                 let models = self.selectable_models();
-                matching_models(&models, &filter)
-                    .get(selected)
+                matching_models(&models, &list.filter)
+                    .get(list.selected)
                     .map(|model| Action::SwitchModel(model.model.to_string()))
             }
-            Overlay::Network { filter, selected } => {
+            Overlay::Network(list) => {
                 let choices = self.network_choices();
-                matching_networks(&choices, &filter)
-                    .get(selected)
+                matching_networks(&choices, &list.filter)
+                    .get(list.selected)
                     .map(|choice| Action::SetNetwork(Some(choice.name.clone())))
             }
-            Overlay::Agents { filter, selected } => matching_agents(&self.agents, &filter)
-                .get(selected)
+            Overlay::Agents(list) => matching_agents(&self.catalog.agents, &list.filter)
+                .get(list.selected)
                 .map(|agent| Action::SelectAgent(agent.id.clone())),
             Overlay::Reasoning { selected } => self
                 .reasoning_levels()
@@ -1544,10 +1204,10 @@ impl App {
                 None
             }
             Overlay::Palette { .. }
-            | Overlay::Files { .. }
-            | Overlay::Workspace { .. }
+            | Overlay::Files(_)
+            | Overlay::Workspace(_)
             | Overlay::Context { .. }
-            | Overlay::Help { .. }
+            | Overlay::Help(_)
             | Overlay::Error { .. }
             | Overlay::Remote { .. }
             | Overlay::Diff(_)
@@ -1564,12 +1224,12 @@ impl App {
             KeyCode::Esc => return Some(Action::RemoteStop),
             KeyCode::Char('q') if plain => return Some(Action::RemoteStop),
             KeyCode::Char('c') if plain => {
-                if let Some(key_text) = self.remote.as_ref().map(|r| r.access_key.clone()) {
+                if let Some(key_text) = self.host.remote.as_ref().map(|r| r.access_key.clone()) {
                     self.copy_with_label(key_text, "Access key copied");
                 }
             }
             KeyCode::Char('u') if plain => {
-                if let Some(url) = self.remote.as_ref().map(|r| r.display_url.clone()) {
+                if let Some(url) = self.host.remote.as_ref().map(|r| r.display_url.clone()) {
                     self.copy_with_label(url, "Address copied");
                 }
             }

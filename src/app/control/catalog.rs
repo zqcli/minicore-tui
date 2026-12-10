@@ -15,11 +15,12 @@ impl App {
                 host_incarnation,
                 data,
             } => {
-                let initial = self.client.initial_info();
+                let initial = self.host.client.initial_info();
                 if host_id != initial.host_id || host_incarnation != initial.host_incarnation {
                     return;
                 }
                 let previous_fault = self
+                    .host
                     .host_state
                     .as_ref()
                     .and_then(|state| state.shutdown_fault.as_ref());
@@ -31,10 +32,10 @@ impl App {
                     self.notice(NoticeLevel::Error, summary);
                     self.set_last_error(detail);
                 }
-                self.host_state = Some(data);
+                self.host.host_state = Some(data);
             }
             StateEvent::Session { source, data } => {
-                let initial = self.client.initial_info();
+                let initial = self.host.client.initial_info();
                 if source.host_id != initial.host_id
                     || source.host_incarnation != initial.host_incarnation
                 {
@@ -48,16 +49,16 @@ impl App {
                 if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
                     self.apply_snapshot(epoch, snapshot);
                 } else {
-                    let old_catalog = self.pending_states.get(&target).map(catalog_facts);
-                    let changed = match self.pending_states.get_mut(&target) {
+                    let old_catalog = self.nav.pending_states.get(&target).map(catalog_facts);
+                    let changed = match self.nav.pending_states.get_mut(&target) {
                         Some(current) => session::merge_snapshot(current, snapshot),
                         None => {
-                            self.pending_states.insert(target.clone(), snapshot);
+                            self.nav.pending_states.insert(target.clone(), snapshot);
                             true
                         }
                     };
                     if changed {
-                        let snapshot = self.pending_states[&target].clone();
+                        let snapshot = self.nav.pending_states[&target].clone();
                         self.project_catalog_state(&snapshot);
                         if old_catalog.as_ref() != Some(&catalog_facts(&snapshot))
                             || !self.sessions().any(|session| {
@@ -138,7 +139,7 @@ impl App {
         let previous_compaction = self
             .resident
             .get(epoch)
-            .and_then(|session| session.state.data.compaction.as_ref())
+            .and_then(|session| session.state.data.owned_work.compaction.as_ref())
             .map(|activity| serde_json::to_value(activity).expect("native compaction serializes"));
         if !self.session_mut(epoch).apply_state(snapshot) {
             return;
@@ -163,35 +164,18 @@ impl App {
         {
             self.background_approval(epoch);
         }
-        let compaction =
-            snapshot.data.compaction.as_ref().map(|activity| {
-                serde_json::to_value(activity).expect("native compaction serializes")
-            });
+        let compaction = snapshot
+            .data
+            .owned_work
+            .compaction
+            .as_ref()
+            .map(|activity| serde_json::to_value(activity).expect("native compaction serializes"));
         let compaction_changed = compaction != previous_compaction;
         if controller_changed || compaction_changed {
             self.refresh_context_for(epoch);
         }
         if compaction_changed {
-            if snapshot
-                .data
-                .compaction
-                .as_ref()
-                .is_some_and(|activity| matches!(activity.state, CompactionState::Finished { .. }))
-            {
-                let target = self.session_mut(epoch).address();
-                self.refresh_usage_for(&target);
-            }
             self.refresh_history(epoch);
-            if let Some(activity) = &snapshot.data.compaction
-                && let CompactionState::Finished {
-                    result: CompactionOutcome::Failed { fault },
-                } = &activity.state
-            {
-                let target = self.session_mut(epoch).address();
-                self.with_notice_for(&target, |app| {
-                    app.notice(NoticeLevel::Error, format!("Compaction failed: {fault}"));
-                });
-            }
         }
         if let Some(result) = snapshot.data.last_result
             && result.session_id == self.session_mut(epoch).info.id
@@ -211,15 +195,15 @@ impl App {
             let keep = |row: &SessionSummary| {
                 row.agent_id != snapshot.agent_id || row.id != snapshot.session_id
             };
-            for agent in &mut self.agents {
+            for agent in &mut self.catalog.agents {
                 agent.sessions.retain(keep);
             }
-            if self.sessions_sidebar.is_some() {
+            if self.sessions_sidebar().is_some() {
                 let target = SessionRef {
                     agent_id: snapshot.agent_id.clone(),
                     session_id: snapshot.session_id.clone(),
                 };
-                if let Some(sb) = &mut self.sessions_sidebar {
+                if let Some(sb) = self.sessions_sidebar_mut() {
                     sb.rows.retain(|row| {
                         row.agent_id != snapshot.agent_id || row.session_id != snapshot.session_id
                     });
@@ -234,12 +218,12 @@ impl App {
                         sb.selected_target = None;
                     }
                 }
-                let visible = self.sessions_sidebar.as_ref().map_or(0, |sb| {
-                    self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.filter)
+                let visible = self.sessions_sidebar().map_or(0, |sb| {
+                    self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter)
                         .len()
                 });
-                if let Some(sb) = &mut self.sessions_sidebar {
-                    sb.selected = sb.selected.min(visible.saturating_sub(1));
+                if let Some(sb) = self.sessions_sidebar_mut() {
+                    sb.list.clamp(visible);
                 }
                 self.reconcile_sessions_sidebar();
             }
@@ -264,14 +248,13 @@ impl App {
             row.pending_interactions = state.pending_interactions.len();
             row.owned_work.clone_from(&state.owned_work);
             row.block_reason.clone_from(&state.block_reason);
-            row.metadata_fault.clone_from(&state.metadata_fault);
             row.end_reason.clone_from(&state.end_reason);
             row.deletion = state
                 .deletion
                 .as_ref()
                 .map(|deletion| deletion.data.clone());
         };
-        for agent in &mut self.agents {
+        for agent in &mut self.catalog.agents {
             for row in &mut agent.sessions {
                 apply(row);
             }
@@ -304,8 +287,8 @@ impl App {
                 .into_iter()
                 .chain(std::mem::take(&mut session.returned));
             let mut recovered = drafts.collect::<Vec<_>>().join("\n\n");
-            if current && !self.draft_text.is_empty() {
-                let neutral = std::mem::take(&mut self.draft_text);
+            if current && !self.dock.draft_text.is_empty() {
+                let neutral = std::mem::take(&mut self.dock.draft_text);
                 recovered = if recovered.is_empty() {
                     neutral
                 } else {
@@ -321,10 +304,10 @@ impl App {
                         .place_cursor(self.composer.text().len(), false);
                     self.composer.insert(&recovered);
                 } else {
-                    if !self.draft_text.is_empty() {
-                        self.draft_text.push_str("\n\n");
+                    if !self.dock.draft_text.is_empty() {
+                        self.dock.draft_text.push_str("\n\n");
                     }
-                    self.draft_text.push_str(&recovered);
+                    self.dock.draft_text.push_str(&recovered);
                 }
             }
             if current {
@@ -332,14 +315,14 @@ impl App {
                 // history. Local sends remain in local_inputs with their
                 // original immutable target, independent of this view.
                 self.resident.select(None);
-                self.scroll = Scroll::Follow;
-                self.layout.clear();
-                self.selection = None;
+                self.view.scroll = Scroll::Follow;
+                self.view.layout.clear();
+                self.view.selection = None;
                 if !matches!(
                     self.overlay,
                     Overlay::Unconfirmed { .. }
-                        | Overlay::Agents { .. }
-                        | Overlay::Help { .. }
+                        | Overlay::Agents(_)
+                        | Overlay::Help(_)
                         | Overlay::Error { .. }
                         | Overlay::Usage(crate::app::usage::UsageOverlay {
                             tab: crate::usage::UsageTab::Overall,
@@ -350,8 +333,26 @@ impl App {
                 }
             }
             self.project_catalog_state(&snapshot);
-            self.pending_states.insert(target.clone(), snapshot);
+            self.nav.pending_states.insert(target.clone(), snapshot);
             self.resident.remove(&target);
+            if let Some(tb) = self.tasks_sidebar() {
+                if tb.root == target {
+                    self.sidebar = None;
+                } else if tb.selected_target.as_ref() == Some(&target) {
+                    let root = tb.root.clone();
+                    if let Some(tb) = self.tasks_sidebar_mut() {
+                        tb.fallback.unavailable_target = Some(target.clone());
+                        if tb.focus == crate::app::TaskFocus::Composer {
+                            tb.focus = crate::app::TaskFocus::List;
+                        }
+                    }
+                    if self.resident.current().is_none()
+                        && let Some(root_epoch) = self.resident.find(&root).map(|s| s.epoch)
+                    {
+                        self.select_session(Some(root_epoch));
+                    }
+                }
+            }
             self.notice(
                 NoticeLevel::Info,
                 format!("Session {} was removed", target.session_id),
@@ -367,13 +368,11 @@ fn catalog_facts(
     Scheduling,
     Vec<PauseReason>,
     Option<SessionDeletionState>,
-    bool,
 ) {
     (
         snapshot.data.lifecycle,
         snapshot.data.scheduling,
         snapshot.data.pause_reasons.clone(),
         snapshot.data.deletion.clone(),
-        snapshot.data.metadata_saving,
     )
 }

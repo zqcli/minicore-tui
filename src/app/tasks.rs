@@ -1,8 +1,8 @@
 //! Native Host calls running outside the terminal reducer.
 
+use minicore_host::{ClientSubscription, HostClient, SessionClient};
 use minicore_host_core::*;
 use minicore_host_protocol::*;
-use minicore_host_transport::{ClientSubscription, HostClient, SessionClient};
 use tokio::sync::mpsc;
 
 use super::{App, Msg, NoticeLevel, Ready};
@@ -75,7 +75,7 @@ pub enum SessionOp {
     Context(Result<SessionContextSnapshot, String>),
     Workspace {
         revision: ConfigRevision,
-        result: Result<WorkspaceSnapshot<minicore_host_workspace::StatusResult>, String>,
+        result: Result<WorkspaceSnapshot<minicore_host_core::workspace::StatusResult>, String>,
     },
     History(Result<HistoryWindow, String>),
     Older {
@@ -115,7 +115,7 @@ pub enum SessionOp {
     ChangeFiles(u64, Result<super::diff::DiffFiles, CallError>),
     DiffFile(
         super::diff::DiffQuery,
-        Result<Vec<minicore_host_workspace::DiffResult>, CallError>,
+        Result<Vec<minicore_host_core::workspace::DiffResult>, CallError>,
     ),
 }
 
@@ -395,35 +395,35 @@ impl App {
             .get(epoch)
             .expect("resident task target")
             .tasks
-            .spawn_session(self.tx.clone(), epoch, work);
+            .spawn_session(self.host.tx.clone(), epoch, work);
     }
     pub(super) fn spawn_msg(&self, work: impl Future<Output = Msg> + Send + 'static) {
-        let tx = self.tx.clone();
-        self.tasks.spawn(async move {
+        let tx = self.host.tx.clone();
+        self.host.tasks.spawn(async move {
             let _ = tx.send(work.await).await;
         });
     }
     pub(super) fn refresh_catalogs(&mut self) {
-        if self.catalog_loading {
-            self.catalog_due = true;
+        if self.catalog.loading {
+            self.catalog.due = true;
             return;
         }
-        self.catalog_loading = true;
-        let include_models = std::mem::take(&mut self.model_catalog_due);
-        let client = self.client.clone();
-        let selected = self.selected_agent.clone();
+        self.catalog.loading = true;
+        let include_models = std::mem::take(&mut self.catalog.model_due);
+        let client = self.host.client.clone();
+        let selected = self.catalog.selected_agent.clone();
         self.spawn_msg(
             async move { Msg::Catalogs(catalogs(&client, selected, include_models).await) },
         );
     }
     pub(super) fn refresh_configuration_catalogs(&mut self) {
-        self.model_catalog_due = true;
+        self.catalog.model_due = true;
         self.refresh_catalogs();
     }
     pub(super) fn start_host_observation(&self) {
-        let client = self.client.clone();
-        let tx = self.tx.clone();
-        self.tasks.spawn(async move {
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
+        self.host.tasks.spawn(async move {
             let mut established = false;
             loop {
                 let result = client
@@ -540,7 +540,7 @@ impl App {
                 baseline,
             },
         );
-        let tx = self.tx.clone();
+        let tx = self.host.tx.clone();
         let task = tokio::spawn(async move {
             loop {
                 let op = match subscription.recv().await {
@@ -602,7 +602,7 @@ impl App {
         }
         session.subscription_loading = true;
         let target = session.address();
-        let client = self.client.clone();
+        let client = self.host.client.clone();
         self.spawn_for(epoch, async move {
             SessionOp::Subscribe(subscribe_session(&client, target).await)
         });
@@ -826,33 +826,11 @@ pub async fn update(
     revision: ConfigRevision,
     changes: SessionUpdateChanges,
 ) -> Result<(), String> {
-    let receipt = client
-        .update(
-            SessionUpdateRequest {
-                operation_id: operation_id()?,
-                expected_config_revision: revision,
-                changes,
-            },
-            options(),
-        )
+    client
+        .update(operation_id()?, revision, changes, options())
         .await
-        .map_err(|e| crate::fault::call_error_details(&e))?;
-    if matches!(receipt.result, MetadataUpdateResult::Committed { .. }) {
-        return Ok(());
-    }
-    loop {
-        let state = client
-            .state(options())
-            .await
-            .map_err(|e| crate::fault::call_error_details(&e))?;
-        if let Some(fault) = state.data.metadata_fault {
-            return Err(crate::fault::details(&fault));
-        }
-        if !state.data.metadata_saving {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
+        .map(drop)
+        .map_err(|e| crate::fault::call_error_details(&e))
 }
 
 async fn catch_up_history(
@@ -880,7 +858,6 @@ async fn catch_up_history(
 #[derive(Clone, Copy)]
 pub enum AgentWait {
     Lifecycle,
-    Metadata,
     Deletion,
 }
 
@@ -914,12 +891,6 @@ async fn wait_agent(client: &HostClient, target: &AgentRef, wait: AgentWait) -> 
                 info.lifecycle,
                 AgentLifecycle::Creating | AgentLifecycle::Stopping
             ),
-            AgentWait::Metadata => {
-                if let Some(error) = info.metadata_fault {
-                    return Err(crate::fault::details(&error));
-                }
-                info.metadata_saving
-            }
             AgentWait::Deletion => {
                 if let Some(deletion) = info.deletion {
                     if let DataDeletion::Failed { error } = deletion.data {

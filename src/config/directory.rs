@@ -14,7 +14,7 @@ pub struct ConfigDirectory {
 
 impl ConfigDirectory {
     pub fn resolve(config_dir: Option<&Path>, data_root: Option<&Path>) -> Result<Self, String> {
-        let paths = minicore_host_config::resolve_config_paths(config_dir, data_root)
+        let paths = minicore_host_core::config::resolve_config_paths(config_dir, data_root)
             .map_err(|error| error.to_string())?;
         Ok(Self {
             directory: paths.config_dir,

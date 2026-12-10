@@ -91,12 +91,11 @@ pub fn details(fault: &Fault) -> String {
 }
 
 /// Full `/error` text for a failed Turn, carrying its Agent/Session/Turn IDs
-/// plus structured fault details and any persistence/cleanup faults.
+/// plus structured fault details and any cleanup faults.
 pub fn turn_details(
     target: &SessionRef,
     turn_id: &TurnId,
     fault: &Fault,
-    persistence_fault: Option<&Fault>,
     cleanup_faults: &[Fault],
 ) -> String {
     let mut out = format!(
@@ -106,9 +105,6 @@ pub fn turn_details(
         turn_id,
         details(fault)
     );
-    if let Some(save) = persistence_fault {
-        let _ = write!(out, "\n\nPersistence fault:\n{}", details(save));
-    }
     for cleanup in cleanup_faults {
         let _ = write!(out, "\n\nCleanup fault:\n{}", details(cleanup));
     }

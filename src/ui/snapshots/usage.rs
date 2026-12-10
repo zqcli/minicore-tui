@@ -28,9 +28,9 @@ fn install_session_usage(
 
 fn usage_fixture() -> Fixture {
     use minicore_host_core::{
-        ContextBoundModel, ContextHistory, ContextHistorySave, ContextOccupancy,
-        ContextOccupancySource, ContextQueuedInputs, ContextResponseUsage, ContextTurnBinding,
-        SessionContextData, SessionContextSnapshot, UsageScope,
+        ContextBoundModel, ContextHistory, ContextOccupancy, ContextOccupancySource,
+        ContextQueuedInputs, ContextResponseUsage, ContextTurnBinding, SessionContextData,
+        SessionContextSnapshot, UsageScope,
     };
     use minicore_host_protocol::{CompactionSettings, Residency};
     use minicore_host_runtime::model::Usage;
@@ -121,11 +121,6 @@ fn usage_fixture() -> Fixture {
                 }),
             }),
             compaction: None,
-            history_save: ContextHistorySave {
-                pending: false,
-                running: false,
-                fault: None,
-            },
             block_reason: None,
         },
     });
@@ -139,7 +134,7 @@ fn usage_fixture() -> Fixture {
             })
             .collect();
     }
-    fixture.models.push(
+    fixture.catalog.models.push(
         serde_json::from_value(json!({
             "model": "gpt-6-luna",
             "provider": "openai",
@@ -151,6 +146,7 @@ fn usage_fixture() -> Fixture {
         .unwrap(),
     );
     fixture
+        .catalog
         .providers
         .push(minicore_host_core::ProviderDescription {
             name: "openai".into(),
@@ -185,7 +181,6 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
             peak_rpm: Some(14),
             active_tpm: Some(128_000.0),
             peak_tpm: Some(612_000),
-            success_pct: Some(99.2),
             avg_ttft_ms: Some(1_120.0),
             speed_tok_s: Some(64.5),
         },
@@ -585,13 +580,13 @@ fn usage_view_narrow_no_color_and_interactions() {
     );
 
     // NO_COLOR plain palette renders cleanly without colors using shade blocks.
-    app.styles = Styles::of(Palette::plain());
+    app.view.styles = Styles::of(Palette::plain());
     let plain = render(&mut app, 80, 28);
     assert!(plain.contains("ACTIVITY HEATMAP"), "{plain}");
     assert!(plain.contains("░░"), "plain mode uses shade tiles: {plain}");
 
     // Clicking the `← Usage` back header closes the view.
-    let back = app.usage_hit.back_btn;
+    let back = app.hits.usage_hit.back_btn;
     assert!(!back.is_empty(), "back button hit rect must be populated");
     app.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -737,7 +732,7 @@ fn dump_usage_frames_for_visual_qa() {
     for &(name, tab, w, h, dark) in cases {
         let mut app = usage_fixture();
         let _rt = app._runtime.enter();
-        app.styles = Styles::of(if dark {
+        app.view.styles = Styles::of(if dark {
             Palette::dark()
         } else {
             Palette::light()
@@ -837,7 +832,7 @@ fn usage_session_renders_active_outbound_and_custom_header_count() {
     let mut app = usage_fixture();
     let _rt = app._runtime.enter();
     let active_model = app.resident.current().unwrap().info.config.model.clone();
-    app.models = vec![ModelDescription {
+    app.catalog.models = vec![ModelDescription {
         model: active_model,
         provider: "edge".into(),
         context_window: 200_000,
@@ -847,7 +842,7 @@ fn usage_session_renders_active_outbound_and_custom_header_count() {
         supports_web_search: true,
         web_search: None,
     }];
-    app.providers = vec![ProviderDescription {
+    app.catalog.providers = vec![ProviderDescription {
         name: "edge".into(),
         api: ProviderApi::Responses,
         stream: None,
@@ -856,7 +851,7 @@ fn usage_session_renders_active_outbound_and_custom_header_count() {
         active_network: "edge_socks".into(),
         custom_header_count: 2,
     }];
-    app.networks = vec![NetworkDescription {
+    app.catalog.networks = vec![NetworkDescription {
         name: "edge_socks".into(),
         description: None,
         is_default: false,
@@ -908,7 +903,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     child_a_summary.title = Some("edge_audit".into());
     child_a_summary.delegated_by = Some(main_ref.clone());
     child_a_summary.delegation_root = Some(main_ref.clone());
-    app.agents[0].sessions.push(child_a_summary);
+    app.catalog.agents[0].sessions.push(child_a_summary);
 
     let child_a_usage = host_usage(json!({
         "tokens":{"total":15500,"input":4000,"output":1000,"generated_output":1000,
@@ -932,10 +927,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
             cache_write: None,
             cache_hit_pct: Some(75.0),
         },
-        rates: UsageRateTotals {
-            success_pct: Some(100.0),
-            ..UsageRateTotals::default()
-        },
+        rates: UsageRateTotals::default(),
         sessions_total: 1,
         delegated_sessions: 1,
         requests_total: 1,
@@ -1063,7 +1055,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     assert!(failed.contains("[All (+2)]"), "{failed}");
     assert!(!failed.contains("88k"), "{failed}");
     assert!(!failed.contains("MAIN CONTEXT WINDOW"), "{failed}");
-    app.notices.clear();
+    app.feedback.notices.clear();
     let after_notice = render(&mut app, 120, 36);
     assert!(
         after_notice.contains("Usage unavailable · r retry"),
@@ -1090,7 +1082,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     assert!(combined_screen.contains("88k"), "{combined_screen}");
 
     // Clicking the `Main` chip switches back cleanly.
-    let main_rect = app.usage_hit.target_hits[0].0;
+    let main_rect = app.hits.usage_hit.target_hits[0].0;
     assert!(app.on_mouse(crossterm::event::MouseEvent {
         kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
         column: main_rect.x + 1,

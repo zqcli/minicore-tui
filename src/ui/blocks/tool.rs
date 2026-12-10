@@ -1,6 +1,6 @@
 //! Tool-call row and expanded card rendering.
 
-use minicore_host_local_tools::CommandStatus;
+use minicore_host_core::local_tools::CommandStatus;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -74,12 +74,6 @@ pub(in crate::ui) fn tool(
         }
     }
 
-    if let Some(progress) = &call.progress {
-        lines.push(chrome(row(padded(vec![Span::styled(
-            wrap::truncate(progress, inner),
-            styles.meta(),
-        )]))));
-    }
     // These cards already show their main input as the subject or the body.
     let shown_inline = matches!(
         call.name.as_str(),
@@ -541,19 +535,21 @@ fn is_noise(line: &str) -> bool {
 fn agent_send_parts(call: &ToolCall) -> (String, Option<String>, &'static str, Option<&str>) {
     let args = call.arguments.as_ref();
     let target = args
-        .and_then(|v| v.get("target"))
-        .and_then(|t| {
-            t.get("member")
+        .and_then(|v| {
+            v.get("member")
                 .and_then(serde_json::Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.trim().to_owned())
-                .or_else(|| match t.get("kind").and_then(serde_json::Value::as_str) {
-                    Some("parent") => Some("parent".to_owned()),
-                    Some("children") => Some("children".to_owned()),
-                    _ => t
-                        .get("session_id")
+                .or_else(|| {
+                    v.get("target")
                         .and_then(serde_json::Value::as_str)
-                        .map(|id| format!("#{}", crate::app::overlay::short_session_id(id))),
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.trim().to_owned())
+                })
+                .or_else(|| {
+                    v.get("session_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|id| format!("#{}", crate::app::overlay::short_session_id(id)))
                 })
         })
         .unwrap_or_else(|| "target".to_owned());
@@ -562,7 +558,7 @@ fn agent_send_parts(call: &ToolCall) -> (String, Option<String>, &'static str, O
         .first()
         .map(|d| crate::app::overlay::short_session_id(d.child.session_id.as_str()).to_owned())
         .or_else(|| {
-            args.and_then(|v| v.pointer("/target/session_id"))
+            args.and_then(|v| v.get("session_id"))
                 .and_then(serde_json::Value::as_str)
                 .map(|id| crate::app::overlay::short_session_id(id).to_owned())
         });

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use crossterm::event::KeyCode;
+use minicore_host::HostClient;
 use minicore_host_core::{Host, HostSettings, ResourceFuture, ResourceResolver};
 use minicore_host_protocol::*;
-use minicore_host_transport::HostClient;
 use tokio::sync::{Notify, Semaphore, mpsc};
 
 use super::harness::Harness;
@@ -29,12 +29,7 @@ async fn opening_from_subscription_baseline_preserves_newer_state_and_buffered_e
         let target = native.target.clone();
         let client = native.client.session(target.clone());
         client
-            .pause(
-                SessionControlRequest {
-                    operation_id: OperationId::new().unwrap(),
-                },
-                tasks::options(),
-            )
+            .pause(OperationId::new().unwrap(), tasks::options())
             .await
             .unwrap();
         let opened = tasks::open(native.client.clone(), target.clone(), Default::default())
@@ -55,12 +50,7 @@ async fn opening_from_subscription_baseline_preserves_newer_state_and_buffered_e
         );
 
         client
-            .resume(
-                SessionControlRequest {
-                    operation_id: OperationId::new().unwrap(),
-                },
-                tasks::options(),
-            )
+            .resume(OperationId::new().unwrap(), tasks::options())
             .await
             .unwrap();
         let latest = client.state(tasks::options()).await.unwrap();
@@ -194,7 +184,8 @@ async fn failed_rename_preserves_resident_metadata() {
         title: "Must not leak".into(),
     });
     h.until(|app| {
-        app.notices
+        app.feedback
+            .notices
             .iter()
             .any(|notice| notice.level == crate::app::NoticeLevel::Error)
     })
@@ -231,12 +222,13 @@ async fn reasoning_arguments_distinguish_picker_valid_and_invalid_values() {
         ("/theme invalid-not-a-theme", "dark|light"),
         ("/approval invalid-not-a-mode", "ask|auto"),
     ] {
-        let theme = h.app.theme;
+        let theme = h.app.view.theme;
         h.app.composer.set_text(command);
         h.press(KeyCode::Enter);
         assert!(matches!(h.app.overlay, crate::app::Overlay::None));
         let notice = h
             .app
+            .feedback
             .notices
             .back()
             .expect("invalid argument needs a usage notice");
@@ -244,7 +236,7 @@ async fn reasoning_arguments_distinguish_picker_valid_and_invalid_values() {
         assert_eq!(notice.level, crate::app::NoticeLevel::Usage);
         assert_eq!(h.app.composer.text(), command);
         assert!(notice.text.contains(expected), "{}", notice.text);
-        assert_eq!(h.app.theme, theme);
+        assert_eq!(h.app.view.theme, theme);
         assert_info_eq(&h.app.resident.current().unwrap().info, &before);
         assert_info_eq(
             &h.native
@@ -327,7 +319,7 @@ async fn until(app: &mut App, messages: &mut mpsc::Receiver<Msg>, ready: impl Fn
     real_bounded(async {
         while !ready(app) {
             app.on_msg(messages.recv().await.expect("App message stream ended"));
-            assert!(app.fatal.is_none(), "{:?}", app.fatal);
+            assert!(app.feedback.fatal.is_none(), "{:?}", app.feedback.fatal);
         }
     })
     .await;
@@ -362,7 +354,7 @@ async fn finish_host(
     client: HostClient,
 ) {
     messages.close();
-    app.local_files.finish().await;
+    app.host.local_files.finish().await;
     drop(app);
     let control = host.process_control();
     control
@@ -414,7 +406,8 @@ async fn stopping_agent_stays_stopping_until_its_owned_preparation_settles() {
 
     app.on_action(Action::StopAgent);
     until(&mut app, &mut messages, |app| {
-        app.agents
+        app.catalog
+            .agents
             .iter()
             .any(|agent| agent.id == target.agent_id && agent.lifecycle == AgentLifecycle::Stopping)
     })
@@ -424,14 +417,16 @@ async fn stopping_agent_stays_stopping_until_its_owned_preparation_settles() {
     assert!(native.sessions[0].owned_work.preparing);
     assert_eq!(native.sessions[0].next_turn, 1);
     assert!(
-        app.agents
+        app.catalog
+            .agents
             .iter()
             .all(|agent| agent.lifecycle != AgentLifecycle::Stopped)
     );
 
     resources.release.add_permits(1);
     until(&mut app, &mut messages, |app| {
-        app.agents
+        app.catalog
+            .agents
             .iter()
             .any(|agent| agent.id == target.agent_id && agent.lifecycle == AgentLifecycle::Stopped)
     })
@@ -445,11 +440,9 @@ async fn stopping_agent_stays_stopping_until_its_owned_preparation_settles() {
     client
         .session(target)
         .remove_input(
-            InputRemoveRequest {
-                operation_id: OperationId::new().unwrap(),
-                message_id,
-                expected_controller_revision: None,
-            },
+            OperationId::new().unwrap(),
+            message_id,
+            None,
             tasks::options(),
         )
         .await
@@ -478,7 +471,7 @@ async fn default_session_change_keeps_the_original_agent_after_navigation() {
     // picker's actual selectable target after that navigation has completed.
     h.app.refresh_catalogs();
     h.until(|app| {
-        app.agents.iter().any(|agent| {
+        app.catalog.agents.iter().any(|agent| {
             agent.id == other.agent_id
                 && agent.default_session_id.as_ref() == Some(&other.session_id)
         }) && app
@@ -491,7 +484,7 @@ async fn default_session_change_keeps_the_original_agent_after_navigation() {
     h.app.on_action(Action::SetDefaultSession);
     h.app.on_action(Action::SelectAgent(other.agent_id.clone()));
     h.until(|app| {
-        app.agents.iter().any(|agent| {
+        app.catalog.agents.iter().any(|agent| {
             agent.id == original.agent_id
                 && agent.default_session_id.as_ref() == Some(&desired.session_id)
         }) && app
@@ -530,7 +523,7 @@ async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_cata
 
     for resubscribe in [false, true] {
         let mut h = Harness::opened().await;
-        h.until(|app| !app.catalog_loading).await;
+        h.until(|app| !app.catalog.loading).await;
         let cached = ModelDescription {
             model: "fixture/cached".parse().unwrap(),
             provider: "fixture".into(),
@@ -541,7 +534,7 @@ async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_cata
             supports_web_search: false,
             web_search: None,
         };
-        h.app.models = vec![cached.clone()];
+        h.app.catalog.models = vec![cached.clone()];
         h.app.refresh_catalogs();
         let ordinary = real_bounded(async {
             loop {
@@ -582,10 +575,14 @@ async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_cata
                 }))));
         }
         h.app.on_msg(ordinary);
-        assert_eq!(h.app.models, [cached], "Agent-only reads retain models");
-        h.until(|app| !app.catalog_loading).await;
         assert_eq!(
-            h.app.models,
+            h.app.catalog.models,
+            [cached],
+            "Agent-only reads retain models"
+        );
+        h.until(|app| !app.catalog.loading).await;
+        assert_eq!(
+            h.app.catalog.models,
             h.native.client.models(tasks::options()).await.unwrap(),
             "the pending full refresh must replace even a removed model"
         );
@@ -598,7 +595,7 @@ async fn catalog_mutations_share_one_reader_and_final_metadata_cannot_roll_back(
     let mut h = Harness::opened().await;
     let target = h.another_session().await;
     h.open(&target).await;
-    h.until(|app| !app.catalog_loading).await;
+    h.until(|app| !app.catalog.loading).await;
     h.app.refresh_catalogs();
     let old = real_bounded(async {
         loop {
@@ -610,7 +607,7 @@ async fn catalog_mutations_share_one_reader_and_final_metadata_cannot_roll_back(
         }
     })
     .await;
-    assert!(h.app.catalog_loading);
+    assert!(h.app.catalog.loading);
     h.app.on_action(Action::RenameSession {
         target: target.clone(),
         title: "Final Session title".into(),
@@ -618,7 +615,7 @@ async fn catalog_mutations_share_one_reader_and_final_metadata_cannot_roll_back(
     h.app.on_action(Action::SetDefaultSession);
     real_bounded(async {
         let mut requests = 0;
-        while requests < 3 {
+        while requests < 2 {
             let message = h.messages.recv().await.unwrap();
             match &message {
                 Msg::RefreshCatalogs(Ok(())) | Msg::SessionRenamed(_, Ok(())) => requests += 1,
@@ -655,14 +652,14 @@ async fn catalog_mutations_share_one_reader_and_final_metadata_cannot_roll_back(
             .as_deref(),
         Some("Final Session title")
     );
-    assert!(h.app.catalog_due);
+    assert!(h.app.catalog.due);
     h.app.on_msg(old);
-    assert!(h.app.catalog_loading);
-    assert!(!h.app.catalog_due);
+    assert!(h.app.catalog.loading);
+    assert!(!h.app.catalog.due);
 
     real_bounded(async {
         let mut reads = 0;
-        while h.app.catalog_loading {
+        while h.app.catalog.loading {
             let message = h.messages.recv().await.unwrap();
             if let Msg::Catalogs(result) = &message {
                 reads += 1;
@@ -860,9 +857,11 @@ async fn deletion_refuses_a_changed_child_scope_without_deleting_new_sessions() 
     let added = h.another_session().await;
     h.press(KeyCode::Char('y'));
     h.until(|app| {
-        app.notices
-            .iter()
-            .any(|notice| notice.text.contains("exactly the retained direct Sessions"))
+        app.feedback.notices.iter().any(|notice| {
+            notice
+                .text
+                .contains("cascade scope must match retained Sessions")
+        })
     })
     .await;
     let native = h
@@ -899,8 +898,13 @@ async fn accepted_agent_deletion_reaches_actual_removal_without_manual_refresh()
     let call = h.next_call().await;
     h.app.confirm_agent_delete(target.agent_id.clone());
     h.press(KeyCode::Char('y'));
-    h.until(|app| !app.agents.iter().any(|agent| agent.id == target.agent_id))
-        .await;
+    h.until(|app| {
+        !app.catalog
+            .agents
+            .iter()
+            .any(|agent| agent.id == target.agent_id)
+    })
+    .await;
     assert!(matches!(
         h.native.client.agent(agent_ref(&h.native.client, target.agent_id), tasks::options()).await,
         Err(CallError::Business(fault)) if fault.kind() == Some(FaultKind::HostAgentNotFound)
@@ -930,11 +934,12 @@ async fn agent_creation_opens_its_actual_default_and_late_results_preserve_navig
     let client = HostClient::in_process(host.clone()).unwrap();
     let (tx, mut messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
     let mut app = App::new(client.clone(), tx, directory.path().to_path_buf());
-    tasks::bootstrap(client.clone(), app.tx.clone(), None).await;
-    until(&mut app, &mut messages, |app| app.ready).await;
+    tasks::bootstrap(client.clone(), app.host.tx.clone(), None).await;
+    until(&mut app, &mut messages, |app| app.feedback.ready).await;
     app.on_action(Action::CreateAgent("No source".into()));
     assert!(
-        app.notices
+        app.feedback
+            .notices
             .back()
             .unwrap()
             .text
@@ -970,7 +975,7 @@ async fn agent_creation_opens_its_actual_default_and_late_results_preserve_navig
     let (created, first) = take_agent_created(&mut app, &mut messages).await;
     app.on_msg(created);
     until(&mut app, &mut messages, |app| {
-        !app.loading_session
+        !app.nav.loading_session
             && app
                 .resident
                 .current()
@@ -1006,13 +1011,16 @@ async fn agent_creation_opens_its_actual_default_and_late_results_preserve_navig
         .set_text("keep this draft with the first Agent");
     app.on_msg(created);
     until(&mut app, &mut messages, |app| {
-        app.agents.iter().any(|agent| agent.id == late.agent_id)
+        app.catalog
+            .agents
+            .iter()
+            .any(|agent| agent.id == late.agent_id)
     })
     .await;
     assert_eq!(app.resident.current().unwrap().address(), first);
     assert_eq!(app.composer.text(), "keep this draft with the first Agent");
-    assert!(!app.loading_session);
-    assert!(app.opening_target.is_none());
+    assert!(!app.nav.loading_session);
+    assert!(app.nav.opening_target.is_none());
     let native = client
         .agent(agent_ref(&client, late.agent_id.clone()), tasks::options())
         .await
@@ -1027,8 +1035,8 @@ async fn partial_reload_result_projection_refreshes_native_state_and_preserves_t
     for (agent_failed, session_failed) in [(true, false), (false, true), (true, true)] {
         let mut h = Harness::opened().await;
         let target = h.app.resident.current().unwrap().address();
-        h.app.templates = vec![crate::app::templates::Template::parse("old".into(), "old")];
-        h.app.reloading = true;
+        h.app.catalog.templates = vec![crate::app::templates::Template::parse("old".into(), "old")];
+        h.app.host.reloading = true;
         let agents = if agent_failed {
             vec![AgentConfigurationResult::Failed {
                 key: "coding".into(),
@@ -1058,10 +1066,10 @@ async fn partial_reload_result_projection_refreshes_native_state_and_preserves_t
                     "new",
                 )]),
             }))));
-        assert!(!h.app.reloading);
-        assert!(h.app.catalog_loading);
-        assert_eq!(h.app.templates[0].name, "new");
-        assert!(h.app.notices.iter().any(|notice| {
+        assert!(!h.app.host.reloading);
+        assert!(h.app.catalog.loading);
+        assert_eq!(h.app.catalog.templates[0].name, "new");
+        assert!(h.app.feedback.notices.iter().any(|notice| {
             notice.level == crate::app::NoticeLevel::Error
                 && notice.text.contains("partially applied")
                 && (!agent_failed || notice.text.contains("coding: HOST_STORAGE_UNAVAILABLE"))
@@ -1070,7 +1078,7 @@ async fn partial_reload_result_projection_refreshes_native_state_and_preserves_t
                         .text
                         .contains("Session model update: SESSION_HISTORY_WRITE_FAILED"))
         }));
-        h.until(|app| !app.catalog_loading).await;
+        h.until(|app| !app.catalog.loading).await;
         assert_eq!(h.app.resident.current().unwrap().address(), target);
         h.finish().await;
     }
@@ -1083,15 +1091,15 @@ async fn accepted_prompt_recall_uses_the_overridden_data_root() {
     let config = temp.path().join("config");
     let data = temp.path().join("runtime");
     let directory = crate::config::ConfigDirectory::resolve(Some(&config), Some(&data)).unwrap();
-    h.app.config_directory = Some(directory.clone());
+    h.app.host.config_directory = Some(directory.clone());
     h.app
         .composer
         .set_text("Remember only after native acceptance");
     h.app.on_action(Action::Submit { follow: false });
     let call = h.next_call().await;
     call.finish();
-    h.until(|app| app.local_inputs.is_empty()).await;
-    h.app.local_files.finish().await;
+    h.until(|app| app.dock.local_inputs.is_empty()).await;
+    h.app.host.local_files.finish().await;
     assert_eq!(
         crate::prompt_history::load(&directory.history_file())[0].text,
         "Remember only after native acceptance"

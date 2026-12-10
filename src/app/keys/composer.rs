@@ -13,8 +13,8 @@ const QUIT_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl App {
     pub(super) fn cycle_conversation_details(&mut self) -> &'static str {
-        (self.groups_expanded, self.tools_expanded) =
-            match (self.groups_expanded, self.tools_expanded) {
+        (self.view.groups_expanded, self.view.tools_expanded) =
+            match (self.view.groups_expanded, self.view.tools_expanded) {
                 (false, _) => (true, true),
                 (true, true) => (true, false),
                 (true, false) => (false, false),
@@ -22,7 +22,7 @@ impl App {
         for session in self.resident.iter_mut() {
             session.transcript.reset_group_overrides();
         }
-        match (self.groups_expanded, self.tools_expanded) {
+        match (self.view.groups_expanded, self.view.tools_expanded) {
             (_, true) => "expanded",
             (true, false) => "work groups only",
             (false, false) => "collapsed",
@@ -33,7 +33,7 @@ impl App {
     pub(super) fn on_composer_input(&mut self, key: KeyEvent) -> Option<Action> {
         let before = self.composer.version();
         if key.code != KeyCode::Enter {
-            self.armed_unknown = None;
+            self.dock.armed_unknown = None;
         }
         let action = self.on_composer_key(key);
         let edited = self.composer.version() != before;
@@ -74,7 +74,7 @@ impl App {
             return None;
         }
         if !matches!(code, KeyCode::Char('c') if ctrl) {
-            self.quit_armed = None;
+            self.feedback.quit_armed = None;
         }
         match code {
             // Ctrl+Enter is for terminals that cannot deliver Alt+Enter.
@@ -86,36 +86,40 @@ impl App {
             KeyCode::Enter => return self.submit_or_command(),
             KeyCode::Char('j') if ctrl => self.composer.newline(),
             KeyCode::Esc if self.composer.selection().is_some() => self.composer.clear_selection(),
-            KeyCode::Esc if self.inbox_edit.is_some() => {
+            KeyCode::Esc if self.dock.inbox_edit.is_some() => {
                 self.cancel_inbox_edit();
             }
-            KeyCode::Esc if self.sessions_sidebar_visible() => {
-                if let Some(sb) = &mut self.sessions_sidebar {
-                    sb.focus = crate::app::TaskFocus::List;
-                    sb.detail_open = false;
+            KeyCode::Esc if self.is_sidebar_visible() => {
+                if let Some(sb) = &mut self.sidebar {
+                    sb.set_focus(crate::app::TaskFocus::List);
+                    sb.set_detail_open(false);
                 }
             }
             KeyCode::Esc => self.escape(),
             KeyCode::Tab
-                if self.sessions_sidebar_visible()
+                if self.is_sidebar_visible()
                     && self.composer.is_empty()
                     && key.modifiers.is_empty() =>
             {
-                if let Some(sb) = &mut self.sessions_sidebar {
-                    sb.focus = crate::app::TaskFocus::List;
-                    sb.detail_open = false;
+                if let Some(sb) = &mut self.sidebar {
+                    sb.set_focus(crate::app::TaskFocus::List);
+                    sb.set_detail_open(false);
                 }
             }
             KeyCode::Char('c') if ctrl && self.composer.selection().is_some() => {
                 self.copy_draft_selection(false);
-                self.quit_armed = None;
+                self.feedback.quit_armed = None;
             }
             KeyCode::Char('c') if ctrl => {
                 let now = tokio::time::Instant::now();
-                if self.quit_armed.is_some_and(|at| now - at <= QUIT_WINDOW) {
+                if self
+                    .feedback
+                    .quit_armed
+                    .is_some_and(|at| now - at <= QUIT_WINDOW)
+                {
                     return Some(Action::Quit);
                 }
-                self.quit_armed = Some(now);
+                self.feedback.quit_armed = Some(now);
                 if self.composer.is_empty() {
                     self.notice(NoticeLevel::Info, "Press Ctrl+C again to quit");
                 } else {
@@ -138,26 +142,26 @@ impl App {
                 self.pin_view();
                 let state = self.cycle_conversation_details();
                 // A flash leaves the dock alone, so the pinned view does not move.
-                self.flash = Some((
+                self.feedback.flash = Some((
                     format!("Conversation details: {state}"),
                     tokio::time::Instant::now(),
                 ));
             }
             KeyCode::Char('t') if ctrl => {
                 self.pin_view();
-                self.show_reasoning = !self.show_reasoning;
-                let state = if self.show_reasoning {
+                self.view.show_reasoning = !self.view.show_reasoning;
+                let state = if self.view.show_reasoning {
                     "visible"
                 } else {
                     "hidden"
                 };
-                self.flash = Some((
+                self.feedback.flash = Some((
                     format!("Thinking blocks: {state}"),
                     tokio::time::Instant::now(),
                 ));
             }
-            KeyCode::Char('r') if ctrl => self.open_panel(Panel::Sessions),
-            KeyCode::Char('b') if ctrl => self.open_panel(Panel::Delegations),
+            KeyCode::Char('r') if ctrl => self.toggle_sessions_global(),
+            KeyCode::Char('b') if ctrl => self.toggle_tasks_global(),
             KeyCode::Char('l') if ctrl => self.open_panel(Panel::Models),
             KeyCode::Char('p') if ctrl => {
                 return Some(Action::CycleModel { forward: !shift });
@@ -194,7 +198,7 @@ impl App {
                     session.jump_to_top = false;
                 }
                 self.composer.move_end();
-                self.scroll = Scroll::Follow;
+                self.view.scroll = Scroll::Follow;
             }
             KeyCode::Home => self.composer.move_home(),
             // Four rows of the previous page stay in view.
@@ -217,6 +221,7 @@ impl App {
             }
         ) {
             if !self
+                .dock
                 .unconfirmed_editor
                 .insert_bounded(text, crate::app::unconfirmed::EDIT_BYTES)
             {
@@ -227,21 +232,7 @@ impl App {
             }
             return;
         }
-        if self.overlay.is_none()
-            && self.sessions_sidebar.as_ref().is_none_or(|sb| {
-                sb.renaming.is_none() && sb.focus == crate::app::TaskFocus::Composer
-            })
-            && self.fatal.is_none()
-            && let Some(session) = self.resident.current_mut()
-            && session
-                .interaction
-                .as_ref()
-                .is_some_and(|pending| pending.is_text())
-        {
-            session.interaction_editor.insert(text);
-            return;
-        }
-        if self.fatal.is_some() || self.on_overlay_paste(text) {
+        if self.feedback.fatal.is_some() || self.on_overlay_paste(text) {
             return;
         }
         if self.has_interaction()
@@ -367,10 +358,10 @@ impl App {
         match self.prompt_text(text) {
             Ok(None) => {}
             Ok(Some(rewritten)) => self.composer.set_text(&rewritten),
-            Err(name) if self.armed_unknown.as_deref() != Some(text.trim()) => {
+            Err(name) if self.dock.armed_unknown.as_deref() != Some(text.trim()) => {
                 let known = commands::COMMANDS.iter().map(|command| command.name);
                 let notice = commands::unknown_notice(name, commands::closest(name, known));
-                self.armed_unknown = Some(text.trim().to_owned());
+                self.dock.armed_unknown = Some(text.trim().to_owned());
                 self.notice(NoticeLevel::Usage, notice);
                 return None;
             }
@@ -387,8 +378,8 @@ impl App {
     /// last one the view follows the tail again.
     fn jump_to_user_message(&mut self, forward: bool) {
         let blocks = self.transcript_blocks();
-        let layout = &self.layout;
-        let (top, offset) = match self.scroll {
+        let layout = &self.view.layout;
+        let (top, offset) = match self.view.scroll {
             Scroll::Anchor { block, offset } => (block, offset),
             Scroll::Follow if forward => return,
             Scroll::Follow => {
@@ -409,10 +400,10 @@ impl App {
             let end = if offset > 0 { top + 1 } else { top };
             blocks[..end.min(blocks.len())].iter().rposition(is_user)
         };
-        self.scroll = match target {
+        self.view.scroll = match target {
             Some(block) => Scroll::Anchor { block, offset: 0 },
             None if forward => Scroll::Follow,
-            None => self.scroll,
+            None => self.view.scroll,
         };
     }
 

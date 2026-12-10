@@ -6,10 +6,8 @@ use super::harness::Harness;
 use crate::app::{Action, NoticeLevel, Overlay, commands};
 
 async fn picker_loaded(h: &mut Harness) {
-    h.until(
-        |app| matches!(&app.overlay, Overlay::Workspace { picker, .. } if picker.pending.is_none()),
-    )
-    .await;
+    h.until(|app| matches!(&app.overlay, Overlay::Workspace(picker) if picker.pending.is_none()))
+        .await;
 }
 
 #[tokio::test]
@@ -32,7 +30,7 @@ async fn workspace_command_updates_open_session_and_launch_workspace_and_clear_d
     })
     .await;
     assert_eq!(
-        h.app.launch_workspace.as_deref(),
+        h.app.nav.launch_workspace.as_deref(),
         Some(other_canonical.as_path())
     );
 
@@ -44,7 +42,7 @@ async fn workspace_command_updates_open_session_and_launch_workspace_and_clear_d
             .is_some_and(|s| s.info.config.workspace.is_none())
     })
     .await;
-    assert!(h.app.launch_workspace.is_none());
+    assert!(h.app.nav.launch_workspace.is_none());
     h.finish().await;
 }
 
@@ -118,7 +116,7 @@ async fn clicking_footer_workspace_opens_picker_and_navigates_and_creates_direct
 
     // Render once so footer workspace hit rect is populated, then click it.
     let _ = h.render_text(100, 20);
-    let hit = h.app.workspace_hit;
+    let hit = h.app.hits.workspace_hit;
     assert!(
         !hit.is_empty(),
         "footer workspace hit area must be recorded"
@@ -129,13 +127,13 @@ async fn clicking_footer_workspace_opens_picker_and_navigates_and_creates_direct
         row: hit.y,
         modifiers: KeyModifiers::NONE,
     }));
-    assert!(matches!(h.app.overlay, Overlay::Workspace { .. }));
+    assert!(matches!(h.app.overlay, Overlay::Workspace(_)));
     picker_loaded(&mut h).await;
 
     // Left arrow ascends to parent (`dir`), where `repo-b/` is listed.
     h.press(KeyCode::Left);
     picker_loaded(&mut h).await;
-    let Overlay::Workspace { picker, .. } = &h.app.overlay else {
+    let Overlay::Workspace(picker) = &h.app.overlay else {
         panic!("workspace picker should stay open");
     };
     assert!(
@@ -166,10 +164,10 @@ async fn clicking_footer_workspace_opens_picker_and_navigates_and_creates_direct
         .lines()
         .position(|line| line.contains("repo-b/"))
         .unwrap();
-    assert!(h.app.sheet_hit.first > 0);
+    assert!(h.app.hits.sheet_hit.first > 0);
     assert!(h.app.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: h.app.sheet_hit.area.x + 1,
+        column: h.app.hits.sheet_hit.area.x + 1,
         row: row as u16,
         modifiers: KeyModifiers::NONE,
     }));
@@ -193,7 +191,10 @@ async fn blank_enter_does_not_auto_resume_paused_session_and_draft_pause_reports
     h.app.on_action(Action::Pause);
     h.until(|app| app.resident.current().is_some_and(|s| s.paused()))
         .await;
-    assert!(h.app.flash.is_some(), "pause should flash feedback");
+    assert!(
+        h.app.feedback.flash.is_some(),
+        "pause should flash feedback"
+    );
 
     // Pressing Enter with an empty composer MUST NOT silently resume.
     h.app.on_action(Action::Submit { follow: false });
@@ -213,15 +214,16 @@ async fn blank_enter_does_not_auto_resume_paused_session_and_draft_pause_reports
 
     // On a draft screen with no active session, `/pause` reports a usage notice.
     h.app.resident.select(None);
-    h.app.notices.clear();
+    h.app.feedback.notices.clear();
     h.app.on_action(Action::Pause);
     assert!(
         h.app
+            .feedback
             .notices
             .back()
             .is_some_and(|n| n.level == NoticeLevel::Usage && n.text.contains("No active session")),
         "pausing with no active session should show a usage notice: {:?}",
-        h.app.notices
+        h.app.feedback.notices
     );
     h.finish().await;
 }

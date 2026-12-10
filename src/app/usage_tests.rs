@@ -33,9 +33,21 @@ async fn complete_turn(native: &mut NativeHost) {
             .with_provider_token_parts(Some(140), Some(20)),
     );
     call.finish();
-    real_bounded(client.wait_turn(turn, CallOptions::default()))
-        .await
-        .unwrap();
+    real_bounded(async {
+        loop {
+            let state = client.state(CallOptions::default()).await.unwrap();
+            if state.data.active_turn_id.as_ref() != Some(&turn)
+                && client
+                    .turn_result(turn.clone(), CallOptions::default())
+                    .await
+                    .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -170,9 +182,9 @@ async fn resident_usage_uses_live_context_and_external_compaction_label() {
             source: turn,
             data: serde_json::from_value(serde_json::json!({
                 "state": "running", "runner_revision": 1, "config_revision": 0,
-                "outcome": null, "persistence": "not_applicable", "requests": 1,
+                "outcome": null, "requests": 1,
                 "tool_rounds": 0, "phase": "model", "model_retry": null,
-                "model_attempts": [1], "fault": null, "persistence_fault": null,
+                "model_attempts": [1], "fault": null,
                 "context_used_tokens": 0, "context_window_tokens": 32000,
             }))
             .unwrap(),

@@ -1372,7 +1372,7 @@ mod tests {
             let mut call = ToolCall::new(
                 ToolCallRef {
                     turn_id: turn.clone(),
-                    tool_call_id: id.to_owned().into(),
+                    tool_call_id: id.parse().unwrap(),
                 },
                 name,
             );
@@ -1425,7 +1425,7 @@ mod tests {
             let mut call = ToolCall::new(
                 ToolCallRef {
                     turn_id: turn.clone(),
-                    tool_call_id: id.to_owned().into(),
+                    tool_call_id: id.parse().unwrap(),
                 },
                 "read",
             );
@@ -1501,13 +1501,11 @@ mod tests {
             outcome: minicore_host_protocol::TurnOutcome::Completed,
             reason: None,
             fault_code: None,
-            persistence_fault: None,
             duration: None,
             requests: 2,
             tool_rounds: 3,
             usage: Default::default(),
             changes: None,
-            saving: None,
         });
         transcript.regroup(&turn);
         assert!(transcript.grouping(1).is_open());
@@ -1581,13 +1579,11 @@ mod tests {
             outcome: minicore_host_protocol::TurnOutcome::Completed,
             reason: None,
             fault_code: None,
-            persistence_fault: None,
             duration: Some(std::time::Duration::from_secs(4)),
             requests: 1,
             tool_rounds: 0,
             usage: Default::default(),
             changes: None,
-            saving: None,
         });
         transcript.regroup(&turn);
         let Grouping::Tail {
@@ -1614,13 +1610,13 @@ mod tests {
             Block::Tool(Box::new(ToolCall::new(
                 ToolCallRef {
                     turn_id: turn.clone(),
-                    tool_call_id: id.to_owned().into(),
+                    tool_call_id: id.parse().unwrap(),
                 },
                 "read",
             )))
         };
         let mut transcript = Transcript::default();
-        transcript.push(tool("loaded tail"));
+        transcript.push(tool("loaded-tail"));
         transcript.regroup(&turn);
         transcript.toggle_group(0);
 
@@ -1632,10 +1628,10 @@ mod tests {
             expanded: None,
         };
         for block in [
-            tool("missing head"),
+            tool("missing-head"),
             steer,
-            tool("earlier b"),
-            tool("earlier a"),
+            tool("earlier-b"),
+            tool("earlier-a"),
         ] {
             transcript.insert(0, block);
         }
@@ -1675,7 +1671,7 @@ mod tests {
             let mut call = ToolCall::new(
                 ToolCallRef {
                     turn_id: turn.clone(),
-                    tool_call_id: id.to_owned().into(),
+                    tool_call_id: id.parse().unwrap(),
                 },
                 "read",
             );
@@ -1685,7 +1681,7 @@ mod tests {
         let mut send = ToolCall::new(
             ToolCallRef {
                 turn_id: turn.clone(),
-                tool_call_id: "send-1".to_owned().into(),
+                tool_call_id: "send-1".parse().unwrap(),
             },
             "agent",
         );
@@ -1731,7 +1727,7 @@ mod tests {
         });
         transcript.identify_user(incoming, Some(turn.clone()), None);
         let delegated = transcript.push(Block::User {
-            text: "[delegation result] member=worker outcome=completed session=00000000000000000003\n\ndone"
+            text: "<delegation-result member=\"worker\" outcome=\"completed\" session=\"00000000000000000003\">\ndone\n</delegation-result>"
                 .into(),
             kind: UserKind::Delegated,
             at: None,
@@ -1846,7 +1842,7 @@ mod tests {
         let make_card = |call_id: &str, session_id: &str, member: &str| {
             let origin = ToolCallRef {
                 turn_id: turn.clone(),
-                tool_call_id: call_id.to_owned().into(),
+                tool_call_id: call_id.parse().unwrap(),
             };
             let child = SessionRef {
                 agent_id: parent_ref.agent_id.clone(),
@@ -1859,10 +1855,8 @@ mod tests {
                 origin: origin.clone(),
                 child,
                 name: Some(member.into()),
-                task_message_id: task_message_id.clone(),
-                accepted_message_ids: vec![task_message_id],
-                inputs: Vec::new(),
-                completion: None,
+                task_message_id,
+                outcome: None,
             };
             let mut call = ToolCall::new(origin, "agent");
             call.set_arguments(&json!({"action":"create","member":member,"text":"work"}));
@@ -1877,7 +1871,7 @@ mod tests {
             let mut call = ToolCall::new(
                 ToolCallRef {
                     turn_id: turn.clone(),
-                    tool_call_id: call_id.to_owned().into(),
+                    tool_call_id: call_id.parse().unwrap(),
                 },
                 "agent",
             );

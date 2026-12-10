@@ -15,12 +15,12 @@ fn deliver(h: &mut Harness, payload: PastePayload) {
 async fn native_paste_inserts_file_and_image_references_without_sending() {
     let mut h = Harness::opened().await;
     h.app.composer.set_text("Review");
-    let file = h.app.workspace.join("design notes.md");
+    let file = h.app.nav.workspace.join("design notes.md");
     let image = std::env::temp_dir().join("minicore-clipboard-test.png");
     let expected = format!(
         "Review {} {} ",
-        path_reference(&file, &h.app.workspace),
-        path_reference(&image, &h.app.workspace)
+        path_reference(&file, &h.app.nav.workspace),
+        path_reference(&image, &h.app.nav.workspace)
     );
     deliver(&mut h, PastePayload::Paths(vec![file, image]));
     assert_eq!(h.app.composer.text(), expected);
@@ -32,7 +32,7 @@ async fn native_paste_inserts_file_and_image_references_without_sending() {
     h.app
         .composer
         .extend_selection(|composer| composer.move_home());
-    let file = h.app.workspace.join("file.txt");
+    let file = h.app.nav.workspace.join("file.txt");
     deliver(&mut h, PastePayload::Paths(vec![file]));
     assert_eq!(h.app.composer.text(), "@file.txt ");
     h.finish().await;
@@ -101,7 +101,7 @@ async fn native_paste_in_file_browser_updates_only_its_filter_and_reopen_rejects
     ));
     assert_eq!(h.app.composer.text(), "Find @");
     assert!(
-        matches!(&h.app.overlay, Overlay::Files { browser, .. } if browser.filter == "/path with spaces")
+        matches!(&h.app.overlay, Overlay::Files(browser) if browser.list.filter == "/path with spaces")
     );
     let old = h.app.clipboard_target().unwrap();
     h.press(KeyCode::Esc);
@@ -110,7 +110,7 @@ async fn native_paste_in_file_browser_updates_only_its_filter_and_reopen_rejects
         old,
         Ok(PastePayload::Text("old".into())),
     ));
-    assert!(matches!(&h.app.overlay, Overlay::Files { browser, .. } if browser.filter.is_empty()));
+    assert!(matches!(&h.app.overlay, Overlay::Files(browser) if browser.list.filter.is_empty()));
     assert_eq!(h.app.composer.text(), "Find @");
     h.finish().await;
 }

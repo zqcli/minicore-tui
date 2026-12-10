@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use minicore_host::{OutputBuffer, SessionClient};
 use minicore_host_core::*;
 use minicore_host_protocol::*;
-use minicore_host_transport::{OutputBuffer, SessionClient};
 
 use super::{
     App, Msg,
@@ -22,23 +22,26 @@ const OUTPUT_PAGE_BYTES: u64 = 16 * 1024;
 pub(crate) struct Cards {
     observers: HashMap<DelegationKey, Observer>,
     pending: VecDeque<DelegationKey>,
+    pub(super) location: Option<(SessionRef, ToolCallRef)>,
 }
 
 impl Cards {
-    /// Root-scoped cards outside the current transcript, including cards attached
-    /// to a resident child. The caller already reads current-transcript cards.
+    /// Root-scoped cards outside `root`'s own transcript, including cards
+    /// attached to a resident child or still pending attachment. The caller
+    /// already reads cards attached to `root`'s transcript directly.
     pub(crate) fn cards_for_root<'a>(
         &'a self,
         root: SessionRef,
         resident: &'a Sessions,
     ) -> impl Iterator<Item = &'a AgentCard> + 'a {
+        let root_epoch = resident.find(&root).map(|session| session.epoch);
         self.observers
             .values()
             .filter(move |observer| {
                 observer
                     .location
                     .as_ref()
-                    .is_none_or(|(epoch, _)| !resident.is_current(*epoch))
+                    .is_none_or(|(epoch, _)| Some(*epoch) != root_epoch)
             })
             .filter_map(move |observer| agent_card(resident, observer))
             .filter(move |card| {
@@ -64,6 +67,24 @@ struct Observer {
     turn_revisions: HashMap<TurnId, (Option<LoadId>, u64)>,
     tool_revisions: HashMap<ToolCallRef, (Option<LoadId>, u64)>,
     finished_turns: Vec<TurnId>,
+}
+
+impl Observer {
+    fn new(card: AgentCard) -> Self {
+        Self {
+            location: None,
+            card: Some(Box::new(card)),
+            outputs: Vec::new(),
+            closed: Vec::new(),
+            history_reading: false,
+            history_loaded: false,
+            history_due: false,
+            model_floor: HashMap::new(),
+            turn_revisions: HashMap::new(),
+            tool_revisions: HashMap::new(),
+            finished_turns: Vec::new(),
+        }
+    }
 }
 
 struct Output {
@@ -101,6 +122,27 @@ impl Cards {
 }
 
 impl App {
+    fn catalog_agent_identity(&self, child: &SessionRef) -> (Option<String>, Option<String>) {
+        let agent = self
+            .catalog
+            .agents
+            .iter()
+            .find(|agent| agent.id == child.agent_id);
+        let name = agent
+            .map(|agent| agent.name.clone())
+            .filter(|name| !name.is_empty());
+        let role = self
+            .session_summary(child)
+            .map(|session| session.role.clone())
+            .filter(|role| !role.is_empty())
+            .or_else(|| {
+                agent
+                    .map(|agent| agent.role.clone())
+                    .filter(|role| !role.is_empty())
+            });
+        (name, role)
+    }
+
     pub(super) fn refresh_agent_names(&mut self) {
         let changed: Vec<_> = self
             .agent_cards
@@ -108,16 +150,7 @@ impl App {
             .iter()
             .filter_map(|(key, observer)| {
                 let card = agent_card(&self.resident, observer)?;
-                let agent = self
-                    .agents
-                    .iter()
-                    .find(|agent| agent.id == key.child.agent_id)?;
-                let name = (!agent.name.is_empty()).then(|| agent.name.clone());
-                let role = self
-                    .session_summary(&key.child)
-                    .map(|session| session.role.clone())
-                    .filter(|role| !role.is_empty())
-                    .or_else(|| (!agent.role.is_empty()).then(|| agent.role.clone()));
+                let (name, role) = self.catalog_agent_identity(&key.child);
                 let name_diff = name.is_some() && card.agent_name != name;
                 let role_diff = role.is_some() && card.role_name != role;
                 (name_diff || role_diff).then(|| (key.clone(), name, role))
@@ -139,7 +172,7 @@ impl App {
         let keys: Vec<_> = self.agent_cards.observers.keys().cloned().collect();
         for key in keys {
             self.edit_agent_card(&key, |_, observer, card| {
-                if card.association.completion.is_none()
+                if card.outcome().is_none()
                     || !observer.outputs.is_empty()
                     || observer.history_reading
                 {
@@ -152,31 +185,31 @@ impl App {
 
     pub(super) fn locate_agent_card(&mut self, parent: SessionRef, origin: ToolCallRef) {
         self.open_session(parent.clone());
-        self.agent_location = Some((parent, origin));
+        self.agent_cards.location = Some((parent, origin));
         self.resolve_agent_location();
     }
 
     pub(super) fn resolve_agent_location(&mut self) {
-        if self.loading_session {
+        if self.nav.loading_session {
             return;
         }
-        let Some((target, origin)) = self.agent_location.clone() else {
+        let Some((target, origin)) = self.agent_cards.location.clone() else {
             return;
         };
         let Some(session) = self.resident.current() else {
-            self.agent_location = None;
+            self.agent_cards.location = None;
             return;
         };
         if session.address() != target {
-            self.agent_location = None;
+            self.agent_cards.location = None;
             return;
         }
         if let Some(block) = session.transcript.blocks().iter().position(
             |block| matches!(block, Block::Tool(call) if call.key.call_ref() == Some(&origin)),
         ) {
-            self.scroll = super::Scroll::Anchor { block, offset: 0 };
-            self.selection = None;
-            self.agent_location = None;
+            self.view.scroll = super::Scroll::Anchor { block, offset: 0 };
+            self.view.selection = None;
+            self.agent_cards.location = None;
         } else if !session.loading_older {
             if session
                 .history
@@ -185,7 +218,7 @@ impl App {
             {
                 self.load_older();
             } else {
-                self.agent_location = None;
+                self.agent_cards.location = None;
                 self.notice(
                     super::NoticeLevel::Info,
                     "The original Agent card is unavailable in this Session's retained history",
@@ -220,7 +253,7 @@ impl App {
                         .buffer
                         .position(&position);
                 }
-                app.advance_agent_outputs(&key, observer, card);
+                app.sync_agent_card(&key, observer, card, false);
             });
         }
         let recovery: Vec<_> = self
@@ -229,18 +262,15 @@ impl App {
             .iter()
             .filter_map(|(key, observer)| {
                 let card = agent_card(&self.resident, observer)?;
-                (card.observation_error.is_some()
-                    && !card.history_unavailable
-                    && !card.association.inputs.is_empty())
-                .then(|| key.clone())
+                (card.observation_error.is_some() && !card.history_unavailable).then(|| key.clone())
             })
             .collect();
         for key in recovery {
-            self.edit_agent_card(&key, |app, observer, card| {
-                app.read_agent_history(&key, observer, card);
+            self.edit_agent_card(&key, |app, observer, _| {
+                app.read_agent_history(&key, observer);
             });
         }
-        self.ready = true;
+        self.feedback.ready = true;
     }
 
     fn origin_arguments<'a>(
@@ -271,13 +301,13 @@ impl App {
             return;
         };
         let key = DelegationKey {
-            incarnation: self.client.initial_info().host_incarnation.clone(),
+            incarnation: self.host.client.initial_info().host_incarnation.clone(),
             child: association.child.clone(),
             task_message_id: association.task_message_id.clone(),
         };
         if !self.agent_cards.observers.contains_key(&key) {
             let mut card = AgentCard::new(key.incarnation.clone(), association.clone());
-            if let Some(snapshot) = self.pending_states.get(&key.child)
+            if let Some(snapshot) = self.nav.pending_states.get(&key.child)
                 && let Some(current) = &snapshot.data.delegation
                 && current.task_message_id == key.task_message_id
                 && current.parent == association.parent
@@ -285,26 +315,13 @@ impl App {
                 card.merge(current);
                 card.state = Some(snapshot.clone());
             }
-            self.agent_cards.observers.insert(
-                key.clone(),
-                Observer {
-                    location: None,
-                    card: Some(Box::new(card)),
-                    outputs: Vec::new(),
-                    closed: Vec::new(),
-                    history_reading: false,
-                    history_loaded: false,
-                    history_due: false,
-                    model_floor: HashMap::new(),
-                    turn_revisions: HashMap::new(),
-                    tool_revisions: HashMap::new(),
-                    finished_turns: Vec::new(),
-                },
-            );
+            self.agent_cards
+                .observers
+                .insert(key.clone(), Observer::new(card));
             if direct_epoch.is_some() {
                 self.agent_cards.pending.push_back(key.clone());
             }
-            let client = self.client.clone();
+            let client = self.host.client.clone();
             let target = key.child.clone();
             let read_key = key.clone();
             self.spawn_msg(async move {
@@ -317,22 +334,7 @@ impl App {
         // The child may be gone (a released temporary Agent/Session) or its
         // invocation record may arrive on an earlier history page; backfill
         // task and fallback agent name whenever the origin arguments appear.
-        let catalog_agent = self
-            .agents
-            .iter()
-            .find(|agent| agent.id == key.child.agent_id);
-        let catalog_name = catalog_agent
-            .map(|agent| agent.name.clone())
-            .filter(|name| !name.is_empty());
-        let catalog_role = self
-            .session_summary(&key.child)
-            .map(|session| session.role.clone())
-            .filter(|role| !role.is_empty())
-            .or_else(|| {
-                catalog_agent
-                    .map(|agent| agent.role.clone())
-                    .filter(|role| !role.is_empty())
-            });
+        let (catalog_name, catalog_role) = self.catalog_agent_identity(&key.child);
         let origin_args = self
             .origin_arguments(&association.parent, &association.origin)
             .cloned();
@@ -378,7 +380,7 @@ impl App {
             {
                 card.task = agent_card::head(text, 512).to_owned();
             }
-            let was_complete = card.association.completion.is_some();
+            let was_complete = card.outcome().is_some();
             card.merge(association);
             if direct_epoch.is_some()
                 && app
@@ -390,11 +392,8 @@ impl App {
                 observer.location = Some((epoch, association.origin.clone()));
                 app.agent_cards.pending.retain(|pending| pending != &key);
             }
-            if !card.association.inputs.is_empty()
-                && (!observer.history_loaded
-                    || (!was_complete && card.association.completion.is_some()))
-            {
-                app.read_agent_history(&key, observer, card);
+            if card.outcome().is_some() && (!observer.history_loaded || !was_complete) {
+                app.read_agent_history(&key, observer);
             }
         });
         while self.agent_cards.pending.len() > PENDING_CARDS {
@@ -450,18 +449,31 @@ impl App {
     }
 
     pub(super) fn agent_key(&self, source: &TurnIdentity) -> Option<DelegationKey> {
-        self.agent_cards
-            .observers
-            .iter()
-            .find_map(|(key, observer)| {
-                if key.child.agent_id != source.session.agent_id
-                    || key.child.session_id != source.session.session_id
-                {
-                    return None;
+        let mut fallback = None;
+        for (key, observer) in &self.agent_cards.observers {
+            if key.child.agent_id != source.session.agent_id
+                || key.child.session_id != source.session.session_id
+            {
+                continue;
+            }
+            let Some(card) = agent_card(&self.resident, observer) else {
+                continue;
+            };
+            if card
+                .turn
+                .as_ref()
+                .is_some_and(|(turn, _)| turn.turn_id == source.turn_id)
+            {
+                return Some(key.clone());
+            }
+            if card.contains_turn(source) {
+                if card.outcome().is_none() {
+                    return Some(key.clone());
                 }
-                let card = agent_card(&self.resident, observer)?;
-                card.contains_turn(source).then(|| key.clone())
-            })
+                fallback.get_or_insert_with(|| key.clone());
+            }
+        }
+        fallback
     }
 
     fn edit_agent_card(
@@ -523,7 +535,7 @@ impl App {
     }
 
     fn observe_agent_event(&mut self, event: &ObservationEvent) {
-        let initial = self.client.initial_info();
+        let initial = self.host.client.initial_info();
         if let Some(source) = super::control::event_session(event)
             && (source.host_id != initial.host_id
                 || source.host_incarnation != initial.host_incarnation)
@@ -594,18 +606,9 @@ impl App {
                         card.turn = Some((source.clone(), data.clone()));
                         if data.state == TurnState::Finished {
                             if data.outcome != Some(TurnOutcome::Completed) {
-                                for index in 0..card.transcript.len() {
-                                    if matches!(&card.transcript.blocks()[index], Block::Assistant { key, streaming: true, .. } if key.turn_id() == Some(&source.turn_id))
-                                        && let Some(Block::Assistant {
-                                            streaming, partial, ..
-                                        }) = card.transcript.block_mut(index)
-                                    {
-                                        *streaming = false;
-                                        *partial = true;
-                                    }
-                                }
+                                mark_streaming_partial(card, &source.turn_id);
                             }
-                            app.read_agent_history(&key, observer, card);
+                            app.read_agent_history(&key, observer);
                         }
                     }
                 }
@@ -623,7 +626,9 @@ impl App {
                     }
                 }
                 ObservationEvent::Activity(ActivityEvent::MessageBound {
-                    message_id, data, ..
+                    message_id,
+                    data,
+                    ..
                 }) => {
                     if message_id == &key.task_message_id && card.task.is_empty() {
                         card.task = agent_card::head(&data.text, 512).to_owned();
@@ -671,44 +676,10 @@ impl App {
                     let output_source = OutputSource::Model {
                         source: source.clone(),
                     };
-                    if data.start == 0
-                        && observer.outputs.iter().any(|output| {
-                            output.buffer.source() == &output_source
-                                && output.channel == data.channel
-                                && (output.rendered > 0 || !output.buffer.text().is_empty())
-                        })
-                    {
-                        observer.outputs.retain(|output| {
-                            !(output.buffer.source() == &output_source
-                                && output.channel == data.channel)
-                        });
-                        observer.closed.retain(|(closed, channel)| {
-                            !(closed == &output_source && channel == &data.channel)
-                        });
-                        let response =
-                            RequestKey::response(source.turn.turn_id.clone(), source.response_index);
-                        if !card.transcript.has_canonical_response(&response)
-                            && let Block::Assistant {
-                                reasoning,
-                                text,
-                                streaming: true,
-                                ..
-                            } = card.transcript.assistant_mut(&response)
-                        {
-                            match data.channel.as_str() {
-                                "text" => text.clear(),
-                                "reasoning" => reasoning.clear(),
-                                _ => {}
-                            }
-                        }
+                    if data.start == 0 {
+                        reset_model_output(observer, card, source, &output_source, &data.channel);
                     }
-                    observe_output(
-                        observer,
-                        card,
-                        output_source,
-                        &data.channel,
-                        event,
-                    );
+                    observe_output(observer, card, output_source, &data.channel, event);
                 }
                 ObservationEvent::Activity(ActivityEvent::ToolOutput { source, data }) => {
                     let key = tool_ref(source);
@@ -720,9 +691,30 @@ impl App {
                 }
                 _ => {}
             }
-            app.advance_agent_outputs(&key, observer, card);
-            card.trim();
+            app.sync_agent_card(&key, observer, card, true);
         });
+    }
+
+    fn sync_agent_card(
+        &self,
+        key: &DelegationKey,
+        observer: &mut Observer,
+        card: &mut AgentCard,
+        trim: bool,
+    ) {
+        let active_for_card = card
+            .state
+            .as_ref()
+            .and_then(|state| state.data.delegation.as_deref())
+            .is_some_and(|delegation| delegation.task_message_id == key.task_message_id)
+            && card.turn.is_some();
+        if !observer.history_loaded && (card.historical || active_for_card) {
+            self.read_agent_history(key, observer);
+        }
+        self.advance_agent_outputs(key, observer, card);
+        if trim {
+            card.trim();
+        }
     }
 
     fn advance_agent_outputs(
@@ -779,7 +771,7 @@ impl App {
             {
                 output.reading = true;
                 let source = output.buffer.source().clone();
-                let client = self.client.session(key.child.clone());
+                let client = self.host.client.session(key.child.clone());
                 let key = key.clone();
                 self.spawn_msg(async move {
                     let channel = request.channel.clone();
@@ -804,7 +796,7 @@ impl App {
                     output.buffer.source(),
                 )
                 || output.buffer.is_complete()
-                || (output.failed && card.association.completion.is_some())
+                || (output.failed && card.outcome().is_some())
                 || (observer
                     .finished_turns
                     .contains(&output_turn(output.buffer.source()).turn_id)
@@ -823,32 +815,21 @@ impl App {
         }
     }
 
-    fn read_agent_history(&self, key: &DelegationKey, observer: &mut Observer, card: &AgentCard) {
+    fn read_agent_history(&self, key: &DelegationKey, observer: &mut Observer) {
         if observer.history_reading {
             observer.history_due = true;
             return;
         }
         observer.history_reading = true;
         observer.history_loaded = true;
-        let client = self.client.session(key.child.clone());
+        let client = self.host.client.session(key.child.clone());
         let key = key.clone();
-        let turns: Vec<_> = card
-            .association
-            .inputs
-            .iter()
-            .map(|range| range.turn.turn_id.clone())
-            .collect();
-        let first_input = card
-            .association
-            .inputs
-            .first()
-            .and_then(|range| range.message_ids.first())
-            .cloned();
+        let task_message_id = key.task_message_id.clone();
         self.spawn_msg(async move {
             Msg::AgentCardRead(
                 key,
                 Box::new(Read::History(
-                    preview_history(&client, &turns, first_input.as_ref()).await,
+                    preview_history(&client, &task_message_id).await,
                 )),
             )
         });
@@ -885,11 +866,7 @@ impl App {
                                             | HistoryItemData::ToolResult { .. }
                                     )
                                 {
-                                    advance_model_floor(
-                                        observer,
-                                        turn,
-                                        response.saturating_add(1),
-                                    );
+                                    advance_model_floor(observer, turn, response.saturating_add(1));
                                 }
                                 if let HistoryItemData::User {
                                     message_id: Some(message_id),
@@ -906,12 +883,15 @@ impl App {
                         }
                         Ok(_) => {}
                         Err(error) => {
-                            card.history_unavailable = matches!(&error, HistoryError::Host(CallError::Business(fault)) if fault.kind() == Some(FaultKind::AgentSessionNotFound));
+                            card.history_unavailable = matches!(
+                                &error,
+                                HistoryError::Host(call) if is_session_unavailable(call)
+                            );
                             card.observation_error = Some(error.to_string());
                         }
                     }
                     if std::mem::take(&mut observer.history_due) {
-                        app.read_agent_history(&key, observer, card);
+                        app.read_agent_history(&key, observer);
                     }
                 }
                 Read::Output {
@@ -919,11 +899,9 @@ impl App {
                     channel,
                     result,
                 } => {
-                    if let Some(output) = observer
-                        .outputs
-                        .iter_mut()
-                        .find(|output| output.buffer.source() == &source && output.channel == channel)
-                    {
+                    if let Some(output) = observer.outputs.iter_mut().find(|output| {
+                        output.buffer.source() == &source && output.channel == channel
+                    }) {
                         output.reading = false;
                         let result = (*result).and_then(|read| {
                             match read {
@@ -939,8 +917,7 @@ impl App {
                     }
                 }
             }
-            app.advance_agent_outputs(&key, observer, card);
-            card.trim();
+            app.sync_agent_card(&key, observer, card, true);
         });
     }
 
@@ -953,7 +930,7 @@ impl App {
             Ok(baseline) => baseline,
             Err(error) => {
                 self.edit_agent_card(&key, |_, _, card| {
-                    card.history_unavailable = matches!(&error, CallError::Business(fault) if fault.kind() == Some(FaultKind::AgentSessionNotFound));
+                    card.history_unavailable = is_session_unavailable(&error);
                     card.observation_error = Some(error.to_string());
                 });
                 return;
@@ -984,7 +961,7 @@ impl App {
                         .position(&position);
                 }
             }
-            app.advance_agent_outputs(&key, observer, card);
+            app.sync_agent_card(&key, observer, card, false);
         });
     }
 
@@ -1009,6 +986,69 @@ impl App {
         self.agent_cards
             .pending
             .retain(|key| self.agent_cards.observers.contains_key(key));
+    }
+}
+
+fn is_session_unavailable(error: &CallError) -> bool {
+    matches!(
+        error,
+        CallError::Business(fault)
+            if matches!(
+                fault.kind(),
+                Some(FaultKind::AgentSessionNotFound | FaultKind::HostAgentNotFound)
+            )
+    )
+}
+
+fn mark_streaming_partial(card: &mut AgentCard, turn_id: &TurnId) {
+    for index in 0..card.transcript.len() {
+        if matches!(
+            &card.transcript.blocks()[index],
+            Block::Assistant { key, streaming: true, .. } if key.turn_id() == Some(turn_id)
+        ) && let Some(Block::Assistant {
+            streaming, partial, ..
+        }) = card.transcript.block_mut(index)
+        {
+            *streaming = false;
+            *partial = true;
+        }
+    }
+}
+
+fn reset_model_output(
+    observer: &mut Observer,
+    card: &mut AgentCard,
+    source: &ModelOutputIdentity,
+    output_source: &OutputSource,
+    channel: &str,
+) {
+    if !observer.outputs.iter().any(|output| {
+        output.buffer.source() == output_source
+            && output.channel == channel
+            && (output.rendered > 0 || !output.buffer.text().is_empty())
+    }) {
+        return;
+    }
+    observer
+        .outputs
+        .retain(|output| !(output.buffer.source() == output_source && output.channel == channel));
+    observer
+        .closed
+        .retain(|(closed, name)| !(closed == output_source && name == channel));
+    let response = RequestKey::response(source.turn.turn_id.clone(), source.response_index);
+    if !card.transcript.has_canonical_response(&response)
+        && let Block::Assistant {
+            reasoning,
+            text,
+            streaming: true,
+            ..
+        } = card.transcript.assistant_mut(&response)
+    {
+        match channel {
+            "text" => text.clear(),
+            "reasoning" => reasoning.clear(),
+            _ => {}
+        }
     }
 }
 
@@ -1196,21 +1236,19 @@ fn tool_ref(source: &ToolCallIdentity) -> ToolCallRef {
 
 pub(super) async fn preview_history(
     client: &SessionClient,
-    turns: &[TurnId],
-    first_input: Option<&MessageId>,
+    task_message_id: &MessageId,
 ) -> Result<HistoryWindow, HistoryError> {
     let mut window = HistoryWindow::tail(client, 60).await?;
     let mut records = Vec::new();
     'pages: loop {
         for record in std::mem::take(&mut window.items).into_iter().rev() {
-            let Some(turn) = record.turn_id.as_ref().filter(|turn| turns.contains(turn)) else {
-                continue;
-            };
-            // The first bound input of the earliest associated Turn marks its
-            // beginning. The delegated prompt itself may be a later steer.
-            let reached_start = Some(turn) == turns.first()
-                && matches!(&record.item, HistoryItemData::User { message_id: Some(id), .. }
-                    if Some(id) == first_input);
+            let reached_start = matches!(
+                &record.item,
+                HistoryItemData::User {
+                    message_id: Some(id),
+                    ..
+                } if id == task_message_id
+            );
             records.push(record);
             if reached_start || records.len() == agent_card::PREVIEW_BLOCKS {
                 break 'pages;

@@ -3,14 +3,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+use super::filter_list::FilterList;
 use super::{App, Overlay, Session, SessionOp, Tx, tasks::Tasks};
 use crate::wrap::sanitize;
-use minicore_host_protocol::{CallError, CallOptions, SessionIdentity};
-use minicore_host_transport::SessionClient;
-use minicore_host_workspace::{
+use minicore_host::SessionClient;
+use minicore_host_core::workspace::{
     ChangeKind, ChangeRecord, ChangeRef, ChangeScope, ChangesListRequest, DiffComparison, DiffLine,
     DiffLineKind as LineKind, DiffRequest, DiffResult, EditOutcome,
 };
+use minicore_host_protocol::{CallError, CallOptions, SessionIdentity};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiffMode {
@@ -282,8 +283,7 @@ pub struct DiffTab {
     pub files: Vec<DiffFile>,
     /// Filtered indices, rebuilt only when the list or filter changes.
     visible: Vec<usize>,
-    pub filter: String,
-    pub selected: usize,
+    pub list: FilterList,
     pub focus: crate::ui::views::split::PaneFocus,
     pub detail_open: bool,
     pub scroll: usize,
@@ -341,7 +341,7 @@ impl DiffState {
                     .iter()
                     .position(|&index| self.files[index].path == path)
             })
-            .unwrap_or(self.selected.min(self.visible.len().saturating_sub(1)));
+            .unwrap_or(self.list.selected.min(self.visible.len().saturating_sub(1)));
         self.select(selected);
     }
 
@@ -349,14 +349,14 @@ impl DiffState {
     /// `location`, or `workspace` changes.
     pub fn refresh_visible(&mut self) {
         let DiffTab {
-            filter,
+            list,
             visible,
             files,
             location,
             workspace,
             ..
         } = &mut self.active;
-        let query = filter.trim();
+        let query = list.filter.trim();
         visible.clear();
         for (idx, file) in files.iter().enumerate() {
             let location_matches = match *location {
@@ -385,7 +385,7 @@ impl DiffState {
     /// pane never shows one file's diff under another file's name.
     pub fn select(&mut self, index: usize) {
         let len = self.visible.len();
-        self.selected = index.min(len.saturating_sub(1));
+        self.list.selected = index.min(len.saturating_sub(1));
         self.scroll = 0;
         self.set_rows(Vec::new());
         if self.loaded {
@@ -419,7 +419,7 @@ impl DiffState {
         self.refresh_visible();
         let selected = file.and_then(|file| self.visible.iter().position(|&i| i == file));
         if let Some(selected) = selected {
-            self.selected = selected;
+            self.list.selected = selected;
             false
         } else {
             self.select(0);
@@ -432,7 +432,7 @@ impl DiffState {
     }
 
     fn current_index(&self) -> Option<usize> {
-        let idx = self.selected.min(self.visible.len().saturating_sub(1));
+        let idx = self.list.selected_clamped(self.visible.len())?;
         self.visible.get(idx).copied()
     }
 
@@ -524,7 +524,7 @@ impl App {
         };
         if let Some(session) = self.resident.current() {
             diff.status = format!("Loading {}…", mode.description());
-            diff.request_files(self.tx.clone(), session);
+            diff.request_files(self.host.tx.clone(), session);
         } else {
             diff.status = "No Session selected.".into();
         }
@@ -539,7 +539,7 @@ impl App {
             return;
         };
         diff.refresh(view_id);
-        diff.request_files(self.tx.clone(), session);
+        diff.request_files(self.host.tx.clone(), session);
     }
 
     pub(super) fn select_diff_mode(&mut self, mode: DiffMode) {
@@ -553,7 +553,7 @@ impl App {
         };
         if !diff.switch_tab(mode, view_id) {
             diff.status = format!("Loading {}…", mode.description());
-            diff.request_files(self.tx.clone(), session);
+            diff.request_files(self.host.tx.clone(), session);
             return;
         }
         if diff.rows.is_empty() && diff.current().is_some() {
@@ -627,7 +627,7 @@ impl App {
         let client = session.client.clone();
         let source = session.identity();
         diff.reads
-            .spawn_session(self.tx.clone(), session.epoch, async move {
+            .spawn_session(self.host.tx.clone(), session.epoch, async move {
                 SessionOp::DiffFile(query, read_diffs(&client, &source, refs).await)
             });
     }
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn session_files_keep_applied_snapshot_refs_in_order_without_a_net_diff() {
-        use minicore_host_workspace::ChangeOrigin;
+        use minicore_host_core::workspace::ChangeOrigin;
         let record = |path: &str, index, outcome| {
             let mut change_ref = fragmented_diff("", 0, true).change_ref;
             if let ChangeRef::Tool { index: held, .. } = &mut change_ref {
@@ -1018,10 +1018,10 @@ mod tests {
             [1],
             "classification uses the current workspace"
         );
-        diff.filter = "absent".into();
+        diff.list.filter = "absent".into();
         diff.refresh_visible();
         assert!(diff.matching_indices().is_empty());
-        diff.filter.clear();
+        diff.list.filter.clear();
         diff.workspace = None;
         diff.location = DiffLocation::All;
         diff.refresh_visible();
@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(diff.current().map(|file| file.path.as_str()), Some("b.rs"));
         assert!(diff.rows.is_empty() && diff.scroll == 0);
         diff.set_files(Vec::new());
-        assert_eq!((diff.current(), diff.selected), (None, 0));
+        assert_eq!((diff.current(), diff.list.selected), (None, 0));
     }
 
     #[test]
@@ -1116,15 +1116,15 @@ mod tests {
     }
 
     fn fragmented_diff(text: &str, offset: usize, complete: bool) -> DiffResult {
-        use minicore_host_protocol::{ToolCallId, ToolCallRef};
-        use minicore_host_workspace::{ChangeOrigin, DiffCursor, DiffHunk};
+        use minicore_host_core::workspace::{ChangeOrigin, DiffCursor, DiffHunk};
+        use minicore_host_protocol::ToolCallRef;
         DiffResult {
             change_ref: ChangeRef::Tool {
                 session_id: "00000000000000000001".parse().unwrap(),
                 index: 0,
                 tool_call: ToolCallRef {
                     turn_id: "00000000000000000002".parse().unwrap(),
-                    tool_call_id: ToolCallId("call".into()),
+                    tool_call_id: "call".parse().unwrap(),
                 },
             },
             comparison: DiffComparison::ToolBeforeAfter,

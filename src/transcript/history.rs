@@ -540,7 +540,6 @@ fn append_record(
                 outcome: terminal.outcome,
                 reason: terminal.reason.clone(),
                 fault_code: None,
-                persistence_fault: None,
                 duration: index
                     .started
                     .get(turn_id)
@@ -549,7 +548,6 @@ fn append_record(
                 tool_rounds: terminal.tool_rounds,
                 usage: Usage::default(),
                 changes: super::turn_changes(&transcript.blocks, turn_id),
-                saving: None,
             };
             let at = match index.turns.get(turn_id).copied() {
                 Some(at) => {
@@ -557,27 +555,21 @@ fn append_record(
                     if let (
                         Block::TurnEnd {
                             fault_code,
-                            persistence_fault,
                             duration,
                             changes,
-                            saving,
                             ..
                         },
                         Block::TurnEnd {
                             fault_code: old_fault_code,
-                            persistence_fault: old_persistence_fault,
                             duration: old_duration,
                             changes: old_changes,
-                            saving: old_saving,
                             ..
                         },
                     ) = (&mut block, &transcript.blocks[at])
                     {
                         *fault_code = *old_fault_code;
-                        *persistence_fault = old_persistence_fault.clone();
                         *duration = old_duration.or(*duration);
                         *changes = old_changes.or(*changes);
-                        *saving = *old_saving;
                     }
                     transcript.blocks[at] = block;
                     at
@@ -732,7 +724,7 @@ fn append_response(
         let AssistantPart::ToolCall(call) = part else {
             continue;
         };
-        let key = tool_key(record, ToolCallId(call.tool_call_id().as_str().to_owned()));
+        let key = tool_key(record, call.tool_call_id().clone());
         let at = index.tools.get(&key).copied().unwrap_or_else(|| {
             let at = transcript.push(Block::Tool(Box::new(ToolCall::with_key(
                 key.clone(),
@@ -1098,8 +1090,7 @@ mod tests {
                 "origin":{"turn_id":"00000000000000000001","tool_call_id":"original"},
                 "child":{"agent_id":"00000000000000000002","session_id":"00000000000000000004"},
                 "task_message_id":"00000000000000000005",
-                "accepted_message_ids":["00000000000000000005"],
-                "inputs":[],"completion":null
+                "outcome":null
             }]}),
         );
         for live_first in [false, true] {
@@ -1618,7 +1609,7 @@ mod tests {
         let mut transcript = Transcript::from_history(&[result]);
         let origin = ToolCallRef {
             turn_id: "00000000000000000001".parse().unwrap(),
-            tool_call_id: "call_agent".to_owned().into(),
+            tool_call_id: "call_agent".parse().unwrap(),
         };
         let parent = SessionRef {
             agent_id: "00000000000000000002".parse().unwrap(),
@@ -1638,10 +1629,8 @@ mod tests {
                 origin: origin.clone(),
                 child,
                 name: None,
-                accepted_message_ids: vec![task_message_id.clone()],
                 task_message_id,
-                inputs: Vec::new(),
-                completion: None,
+                outcome: None,
             },
         );
         transcript.find_tool_mut(&origin).unwrap().agent_card = Some(Box::new(card));

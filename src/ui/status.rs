@@ -10,13 +10,11 @@ use ratatui::text::{Line, Span};
 use super::composer::Editor;
 use super::theme::Styles;
 use super::{composer, sheets};
-use crate::app::{App, Notice, NoticeLevel, Overlay, Session, TaskFocus};
+use crate::app::{App, Notice, NoticeLevel, Session, Sidebar, TaskFocus};
 use crate::wrap;
-use minicore_host_core::InteractionRequestData;
 use minicore_host_protocol::{
     CompactionState, InputQueue, MessageSource, QueuedInputRecord, TurnPhase, TurnState,
 };
-use minicore_host_runtime::tools::ToolInputAnswerKind;
 
 #[derive(Default)]
 pub struct Dock {
@@ -53,9 +51,8 @@ pub fn dock_with_footer(
     show_editor: bool,
 ) -> Dock {
     let (footer, workspace_cols) = footer(app, styles, footer_width);
-    let is_tasks_split = app.overlay.is_split_conversation();
-    let is_split_conv = app.is_split_view_visible();
-    if app.overlay.is_view() && !is_tasks_split {
+    let is_split_conv = app.is_sidebar_visible();
+    if app.overlay.is_view() {
         return Dock {
             footer,
             workspace_cols,
@@ -71,6 +68,7 @@ pub fn dock_with_footer(
         vec![Line::default()]
     };
     let unresolved = app
+        .dock
         .local_inputs
         .iter()
         .filter(|input| input.status != crate::app::unconfirmed::Status::Sending)
@@ -79,41 +77,8 @@ pub fn dock_with_footer(
         above.push(padded(&format!("{unresolved} retained local inputs · F8 review · unconfirmed may already be accepted"),width,styles.failure()));
     }
 
-    let target_session = if is_tasks_split {
-        app.inspected_session()
-    } else {
-        app.resident.current()
-    };
-    let text_input = target_session.filter(|session| {
-        !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
-            && session.interaction.as_ref().is_some_and(|pending| {
-                matches!(pending.request(), InteractionRequestData::ToolInput { request } if request.answer_kind == ToolInputAnswerKind::Text)
-            })
-    });
-    if let Some(session) = text_input {
-        let pending = session.interaction.as_ref().unwrap();
-        above.push(padded(
-            &format!("{} · input", pending.tool_name()),
-            width,
-            styles.title(),
-        ));
-        if let InteractionRequestData::ToolInput { request } = pending.request() {
-            above.extend(super::panel::body_lines(
-                request.prompt.as_str(),
-                usize::from(width),
-                styles.text(),
-            ));
-        }
-        above.push(padded(
-            if pending.submitted {
-                "Answer submitted · waiting for Host confirmation"
-            } else {
-                "Text answer · enter send · esc cancel turn"
-            },
-            width,
-            styles.faint(),
-        ));
-    }
+    let tasks_fallback = app.tasks_fallback_active();
+    let target_session = (!tasks_fallback).then(|| app.resident.current()).flatten();
     if matches!(
         app.overlay,
         crate::app::Overlay::Unconfirmed {
@@ -131,7 +96,7 @@ pub fn dock_with_footer(
         };
         above.push(padded(label, width, styles.failure()));
     }
-    if let Some(edit) = &app.inbox_edit {
+    if let Some(edit) = &app.dock.inbox_edit {
         let mode = match edit.original_mode {
             minicore_host_protocol::MessageMode::Steer => "steer",
             minicore_host_protocol::MessageMode::FollowUp => "follow-up",
@@ -157,9 +122,9 @@ pub fn dock_with_footer(
             above.push(padded(error, width, styles.failure()));
         }
     }
-    if !is_tasks_split
-        && working_line(app, styles).is_some()
+    if working_line(app, styles).is_some()
         && let Some(err_notice) = app
+            .feedback
             .notices
             .back()
             .filter(|notice| notice.level == NoticeLevel::Error)
@@ -221,25 +186,16 @@ pub fn dock_with_footer(
             Editor::Live
         }
     };
-    let editor_mode = if is_tasks_split {
-        if !app.inspected_can_send() {
-            Editor::Closed
-        } else if app.overlay.split_focus() == Some(TaskFocus::Composer) {
-            live_mode_for(app.inspected_session())
-        } else {
-            Editor::TaskInactive
-        }
-    } else if let Some(sb) = app
-        .sessions_sidebar
-        .as_ref()
-        .filter(|_| app.sessions_sidebar_visible())
-    {
-        let selected_closed = app
-            .selected_session()
-            .is_some_and(|info| info.lifecycle != minicore_host_protocol::SessionLifecycle::Open);
+    let editor_mode = if let Some(sidebar) = app.sidebar.as_ref().filter(|_| is_split_conv) {
+        let selected_closed = match sidebar {
+            Sidebar::Sessions(_) => app.selected_session().is_some_and(|info| {
+                info.lifecycle != minicore_host_protocol::SessionLifecycle::Open
+            }),
+            Sidebar::Tasks(_) => !app.active_session_can_send(),
+        };
         if selected_closed {
             Editor::Closed
-        } else if sb.focus == TaskFocus::Composer {
+        } else if sidebar.focus() == TaskFocus::Composer {
             live_mode_for(app.resident.current())
         } else {
             Editor::TaskInactive
@@ -376,106 +332,101 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
             super::chrome::key_hints(&[(key, action)], styles),
         )
     };
-    if app.sessions_sidebar_visible()
-        && let Some(sb) = &app.sessions_sidebar
-    {
-        if sb.renaming.is_some() {
-            return vec![key_pair("enter", "save"), key_pair("esc", "cancel")];
-        }
-        let can_send = app.selected_session().is_some_and(|info| {
-            info.status.can_send()
-                && app
-                    .resident
-                    .current()
-                    .is_some_and(|s| s.address() == crate::app::overlay::session_target(info))
-        });
-        match sb.focus {
-            TaskFocus::Detail => {
-                keys.push(key_pair("ctrl+f", "find"));
-                keys.push(key_pair("ctrl+o", "fold"));
-                keys.push(key_pair("ctrl+i", "inbox"));
-                keys.push(key_pair("ctrl+b", "tasks"));
-                keys.push(key_pair("ctrl+e", "full"));
-                keys.push(key_pair("↑↓/jk", "scroll"));
-                if can_send {
-                    keys.push(key_pair("enter", "msg"));
+    if let Some(sidebar) = app.sidebar.as_ref().filter(|_| app.is_sidebar_visible()) {
+        match sidebar {
+            Sidebar::Sessions(sb) => {
+                if sb.renaming.is_some() {
+                    return vec![key_pair("enter", "save"), key_pair("esc", "cancel")];
                 }
-                keys.push(key_pair("←/esc", "list"));
-                return keys;
+                let can_send = app.selected_session().is_some_and(|info| {
+                    info.status.can_send()
+                        && app.resident.current().is_some_and(|s| {
+                            s.address() == crate::app::overlay::session_target(info)
+                        })
+                });
+                match sb.focus {
+                    TaskFocus::Detail => {
+                        keys.push(key_pair("ctrl+f", "find"));
+                        keys.push(key_pair("ctrl+o", "fold"));
+                        keys.push(key_pair("ctrl+i", "inbox"));
+                        keys.push(key_pair("ctrl+b", "tasks"));
+                        keys.push(key_pair("ctrl+e", "full"));
+                        keys.push(key_pair("↑↓/jk", "scroll"));
+                        if can_send {
+                            keys.push(key_pair("enter", "msg"));
+                        }
+                        keys.push(key_pair("←/esc", "list"));
+                        return keys;
+                    }
+                    TaskFocus::List => {
+                        if !sb.list.filter.is_empty() {
+                            keys.push(key_pair("ctrl+u", "clear"));
+                        }
+                        keys.push(key_pair("type", "filter"));
+                        keys.push(key_pair("ctrl+d", "del"));
+                        keys.push(key_pair("ctrl+n", "rename"));
+                        keys.push(key_pair("⇧tab", "scope"));
+                        keys.push(key_pair("ctrl+b", "tasks"));
+                        keys.push(key_pair("ctrl+e", "full"));
+                        if can_send {
+                            keys.push(key_pair("enter", "msg"));
+                        }
+                        keys.push(key_pair("esc", "close"));
+                        return keys;
+                    }
+                    TaskFocus::Composer => {
+                        // Fall through to standard Ctrl+E right_keys + `esc list`.
+                    }
+                }
             }
-            TaskFocus::List => {
-                if !sb.filter.is_empty() {
-                    keys.push(key_pair("ctrl+u", "clear"));
+            Sidebar::Tasks(tb) => {
+                let can_send = app.active_session_can_send();
+                match tb.focus {
+                    TaskFocus::Detail => {
+                        keys.push(key_pair("ctrl+y", "copy"));
+                        if !app.tasks_fallback_active() {
+                            keys.push(key_pair("ctrl+f", "find"));
+                            keys.push(key_pair("ctrl+esc", "stop"));
+                        }
+                        keys.push(key_pair("ctrl+o", "fold"));
+                        keys.push(key_pair("ctrl+i", "inbox"));
+                        keys.push(key_pair("ctrl+e", "full"));
+                        keys.push(key_pair("↑↓/jk", "scroll"));
+                        if can_send {
+                            keys.push(key_pair("enter", "msg"));
+                        }
+                        keys.push(key_pair("←/esc", "list"));
+                        return keys;
+                    }
+                    TaskFocus::List => {
+                        if !tb.list.filter.is_empty() {
+                            keys.push(key_pair("ctrl+u", "clear"));
+                        }
+                        keys.push(key_pair("type", "filter"));
+                        keys.push(key_pair("ctrl+y", "copy"));
+                        keys.push(key_pair("ctrl+g", "goto"));
+                        keys.push(key_pair("ctrl+i", "inbox"));
+                        keys.push(key_pair("→/tab", "scroll"));
+                        keys.push(key_pair("ctrl+e", "full"));
+                        if can_send {
+                            keys.push(key_pair("enter", "msg"));
+                        }
+                        keys.push(key_pair("esc", "back"));
+                        return keys;
+                    }
+                    TaskFocus::Composer => {
+                        if app.tasks_fallback_active() {
+                            keys.push(key_pair("esc", "list"));
+                            return keys;
+                        }
+                        // Fall through to standard Ctrl+E right_keys + `esc list`.
+                    }
                 }
-                keys.push(key_pair("type", "filter"));
-                keys.push(key_pair("ctrl+d", "del"));
-                keys.push(key_pair("ctrl+n", "rename"));
-                keys.push(key_pair("⇧tab", "scope"));
-                keys.push(key_pair("ctrl+b", "tasks"));
-                keys.push(key_pair("ctrl+e", "full"));
-                if can_send {
-                    keys.push(key_pair("enter", "msg"));
-                }
-                keys.push(key_pair("esc", "close"));
-                return keys;
-            }
-            TaskFocus::Composer => {
-                // Fall through to standard Ctrl+E right_keys so /sessions Composer
-                // shows identical mode/task/inbox hints, plus `esc list` at the end.
             }
         }
     }
-    if let Some(focus) = app.overlay.split_focus() {
-        let filtered =
-            matches!(&app.overlay, Overlay::Delegations { filter, .. } if !filter.is_empty());
-        // Earlier entries are dropped first when the right pane is narrow, so
-        // keep secondary hints up front and high-priority actions at the right.
-        match focus {
-            TaskFocus::Composer => {
-                if app.inspected_has_interaction() {
-                    return keys;
-                }
-                keys.push(key_pair("ctrl+o", "fold"));
-                keys.push(key_pair("pgup/dn", "scroll"));
-                if app.inspected_can_send() {
-                    keys.push(key_pair("alt+enter", "follow-up"));
-                    keys.push(key_pair("@", "file"));
-                    keys.push(key_pair("/", "cmd"));
-                    keys.push(key_pair("enter", "send"));
-                }
-                keys.push(key_pair("esc", "list"));
-            }
-            TaskFocus::Detail => {
-                keys.push(key_pair("ctrl+y", "copy"));
-                keys.push(key_pair("ctrl+esc", "stop"));
-                keys.push(key_pair("ctrl+o", "fold"));
-                keys.push(key_pair("ctrl+i", "inbox"));
-                keys.push(key_pair("ctrl+e", "full"));
-                keys.push(key_pair("↑↓/jk", "scroll"));
-                if app.inspected_can_send() {
-                    keys.push(key_pair("enter", "msg"));
-                }
-                keys.push(key_pair("←/esc", "list"));
-            }
-            TaskFocus::List => {
-                if filtered {
-                    keys.push(key_pair("ctrl+u", "clear"));
-                }
-                keys.push(key_pair("type", "filter"));
-                keys.push(key_pair("ctrl+y", "copy"));
-                keys.push(key_pair("ctrl+g", "goto"));
-                keys.push(key_pair("ctrl+i", "inbox"));
-                keys.push(key_pair("→/tab", "scroll"));
-                keys.push(key_pair("ctrl+e", "full"));
-                if app.inspected_can_send() {
-                    keys.push(key_pair("enter", "msg"));
-                }
-                keys.push(key_pair("esc", "back"));
-            }
-        }
-        return keys;
-    }
-    if let Some(label) = app.return_hint_label()
+    if !app.is_sidebar_visible()
+        && let Some(label) = app.return_hint_label()
         && app.composer.is_empty()
     {
         keys.push(plain(label.into()));
@@ -504,91 +455,92 @@ fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>
     } else if session.is_busy() || session.compacting() {
         keys.push(plain("ctrl+esc interrupt".into()));
     }
-    let tasks = crate::app::overlay::task_items(app);
-    let (agent_steer, agent_follow) = crate::app::inbox::agent_inbox_counts(app, &tasks);
-    if agent_steer > 0 || agent_follow > 0 {
-        let mut badge = Vec::new();
-        if agent_steer > 0 {
-            badge.push(Span::styled(format!("{agent_steer}⇥"), styles.warning()));
-        }
-        if agent_follow > 0 {
-            if !badge.is_empty() {
-                badge.push(Span::raw(" "));
+    if !app.is_tasks_sidebar_visible() {
+        let tasks = crate::app::overlay::task_items(app);
+        let (agent_steer, agent_follow) = crate::app::inbox::agent_inbox_counts(app, &tasks);
+        if agent_steer > 0 || agent_follow > 0 {
+            let mut badge = Vec::new();
+            if agent_steer > 0 {
+                badge.push(Span::styled(format!("{agent_steer}⇥"), styles.warning()));
             }
-            badge.push(Span::styled(format!("{agent_follow}↳"), styles.meta()));
+            if agent_follow > 0 {
+                if !badge.is_empty() {
+                    badge.push(Span::raw(" "));
+                }
+                badge.push(Span::styled(format!("{agent_follow}↳"), styles.meta()));
+            }
+            badge.push(Span::styled(" · /inbox", faint));
+            keys.push((RightKeyKind::InboxBadge, badge));
         }
-        badge.push(Span::styled(" · /inbox", faint));
-        keys.push((RightKeyKind::InboxBadge, badge));
-    }
-    if !tasks.is_empty() {
-        let crate::app::overlay::TaskCounts {
-            needs_input,
-            running,
-            paused,
-            idle,
-            failed,
-            closed,
-        } = crate::app::overlay::task_counts(app, &tasks);
-        let idle = idle.saturating_sub(failed);
-        let main_actively_working = session.is_busy() && !waiting_on_tasks;
-        let mut group = vec![Span::styled("Tasks: ", styles.meta())];
-        let mut first_part = true;
-        let mut push_part =
-            |group: &mut Vec<Span<'static>>, text: std::borrow::Cow<'static, str>, style: Style| {
+        if !tasks.is_empty() {
+            let crate::app::overlay::TaskCounts {
+                needs_input,
+                running,
+                paused,
+                idle,
+                failed,
+                closed,
+            } = crate::app::overlay::task_counts(app, &tasks);
+            let idle = idle.saturating_sub(failed);
+            let main_actively_working = session.is_busy() && !waiting_on_tasks;
+            let mut group = vec![Span::styled("Tasks: ", styles.meta())];
+            let mut first_part = true;
+            let mut push_part = |group: &mut Vec<Span<'static>>,
+                                 text: std::borrow::Cow<'static, str>,
+                                 style: Style| {
                 if !first_part {
                     group.push(Span::styled(" · ", styles.meta()));
                 }
                 first_part = false;
                 group.push(Span::styled(text, style));
             };
-        if needs_input > 0 {
-            push_part(
-                &mut group,
-                format!("⚠ {needs_input} needs input").into(),
-                styles.warning(),
-            );
+            if needs_input > 0 {
+                push_part(
+                    &mut group,
+                    format!("⚠ {needs_input} needs input").into(),
+                    styles.warning(),
+                );
+            }
+            if running > 0 {
+                let label = if !main_actively_working {
+                    format!(
+                        "{} {running} running",
+                        spinner(app.feedback.started.elapsed())
+                    )
+                } else {
+                    format!("{running} running")
+                };
+                push_part(&mut group, label.into(), styles.accent());
+            }
+            if paused > 0 {
+                push_part(
+                    &mut group,
+                    format!("{paused} paused").into(),
+                    styles.warning(),
+                );
+            }
+            if failed > 0 {
+                push_part(
+                    &mut group,
+                    format!("{failed} failed").into(),
+                    styles.failure(),
+                );
+            }
+            if idle > 0 {
+                push_part(&mut group, format!("{idle} idle").into(), styles.dim());
+            }
+            if closed > 0 {
+                push_part(
+                    &mut group,
+                    format!("{closed} closed").into(),
+                    styles.faint(),
+                );
+            }
+            push_part(&mut group, "ctrl+b".into(), faint);
+            keys.push((RightKeyKind::Plain, group));
         }
-        if running > 0 {
-            let label = if !main_actively_working {
-                format!("{} {running} running", spinner(app.started.elapsed()))
-            } else {
-                format!("{running} running")
-            };
-            push_part(&mut group, label.into(), styles.accent());
-        }
-        if paused > 0 {
-            push_part(
-                &mut group,
-                format!("{paused} paused").into(),
-                styles.warning(),
-            );
-        }
-        if failed > 0 {
-            push_part(
-                &mut group,
-                format!("{failed} failed").into(),
-                styles.failure(),
-            );
-        }
-        if idle > 0 {
-            push_part(&mut group, format!("{idle} idle").into(), styles.dim());
-        }
-        if closed > 0 {
-            push_part(
-                &mut group,
-                format!("{closed} closed").into(),
-                styles.faint(),
-            );
-        }
-        push_part(&mut group, "ctrl+b".into(), faint);
-        keys.push((RightKeyKind::Plain, group));
     }
-    if app.sessions_sidebar_visible()
-        && app
-            .sessions_sidebar
-            .as_ref()
-            .is_some_and(|sb| sb.focus == TaskFocus::Composer)
-    {
+    if app.active_split_focus() == Some(TaskFocus::Composer) {
         keys.push(key_pair("esc", "list"));
     }
     keys
@@ -604,24 +556,10 @@ const LEFT_ROOM: usize = 28;
 /// badge if visible.
 fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usize, usize)>) {
     let mut left_error_notice: Option<&Notice> = None;
-    let left = if app.overlay.is_split_conversation() {
-        let error_notice = app
-            .notices
-            .back()
-            .filter(|notice| notice.level == NoticeLevel::Error);
-        if let Some(notice) = error_notice {
-            left_error_notice = Some(notice);
-            Some(notice_spans(notice, styles))
-        } else {
-            working_line_for(app.inspected_session(), app.started.elapsed(), styles).or_else(|| {
-                app.notices
-                    .back()
-                    .map(|notice| notice_spans(notice, styles))
-            })
-        }
-    } else if let Some(working) = working_line(app, styles) {
+    let left = if let Some(working) = working_line(app, styles) {
         Some(working)
     } else if let Some(notice) = app
+        .feedback
         .notices
         .back()
         .filter(|notice| notice.level == NoticeLevel::Error)
@@ -629,7 +567,8 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
         left_error_notice = Some(notice);
         Some(notice_spans(notice, styles))
     } else {
-        app.notices
+        app.feedback
+            .notices
             .back()
             .map(|notice| notice_spans(notice, styles))
     }
@@ -683,7 +622,7 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
 }
 
 fn compaction_label(session: &Session) -> Option<&'static str> {
-    let activity = session.state.data.compaction.as_ref()?;
+    let activity = session.state.data.owned_work.compaction.as_ref()?;
     Some(match activity.state {
         CompactionState::Preparing {} => "Preparing compaction",
         CompactionState::Summarizing {} => "Summarizing context",
@@ -696,6 +635,9 @@ fn compaction_label(session: &Session) -> Option<&'static str> {
 /// `⠋ Working · running bash … · request 3` while
 /// something is in flight.
 fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
+    if app.tasks_fallback_active() {
+        return None;
+    }
     if app.sessions_sidebar_visible()
         && let Some(selected) = app.selected_session()
         && app
@@ -705,7 +647,11 @@ fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
     {
         return None;
     }
-    working_line_for(app.resident.current(), app.started.elapsed(), styles)
+    working_line_for(
+        app.resident.current(),
+        app.feedback.started.elapsed(),
+        styles,
+    )
 }
 
 fn working_line_for(
@@ -722,16 +668,7 @@ fn working_line_for(
     let text = if let Some(label) = &compaction {
         *label
     } else if has_interaction {
-        if session
-            .and_then(|session| session.interaction.as_ref())
-            .is_some_and(|pending| {
-                matches!(pending.request(), InteractionRequestData::ToolInput { .. })
-            })
-        {
-            "Waiting for input"
-        } else {
-            "Waiting for approval"
-        }
+        "Waiting for approval"
     } else if interrupting {
         "Interrupting…"
     } else if session.is_some_and(Session::is_paused_at_boundary) {
@@ -899,7 +836,7 @@ fn footer(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usiz
             .workspace
             .as_ref()
             .map(|workspace| std::path::Path::new(&workspace.path)),
-        None => app.launch_workspace.as_deref(),
+        None => app.nav.launch_workspace.as_deref(),
     };
     let workspace = workspace_path.map_or_else(
         || "no workspace".to_owned(),
@@ -955,7 +892,7 @@ fn footer(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usiz
             badges.push((false, vec![Span::styled("paused", styles.warning())]));
         }
     }
-    if app.remote.is_some() {
+    if app.host.remote.is_some() {
         badges.push((true, vec![Span::styled("remote", styles.accent())]));
     }
 
@@ -1023,7 +960,7 @@ fn footer(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usiz
     // Transient confirmation flashes (e.g. `✓ Copied!`) take the right edge
     // of the global footer uniformly across every screen (conversation, bottom
     // sheets, Tasks, and read-only full-screen panels).
-    let right = if let Some((text, _)) = &app.flash {
+    let right = if let Some((text, _)) = &app.feedback.flash {
         super::chrome::flash_badge(text, width, styles)
     } else {
         session.map_or_else(Vec::new, |session| {
@@ -1234,6 +1171,7 @@ fn session_usage_spans(
 fn footer_model_label(app: &App, id: &str) -> String {
     let leaf = id.rsplit('/').next().unwrap_or(id);
     let duplicate_leaf = app
+        .catalog
         .models
         .iter()
         .filter(|m| m.model.as_str().rsplit('/').next() == Some(leaf))

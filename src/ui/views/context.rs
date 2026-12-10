@@ -3,7 +3,7 @@
 use minicore_host_core::{
     ContextOccupancySource, ContextResponseUsage, SessionContextData, UsageScope,
 };
-use minicore_host_protocol::{CompactionOutcome, CompactionState, PersistenceState};
+use minicore_host_protocol::{CompactionOutcome, CompactionState};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -190,22 +190,6 @@ fn report_width(
     lines.extend(chrome::kv_lines(&rows, styles, width));
     let mut status_lines = Vec::new();
     compaction_lines(data, styles, &mut status_lines);
-    if data.history_save.pending {
-        status_lines.push(styled(
-            if data.history_save.running {
-                "History save is running."
-            } else {
-                "History save is pending confirmation."
-            },
-            styles.warning(),
-        ));
-    }
-    if let Some(fault) = &data.history_save.fault {
-        status_lines.push(styled(
-            &format!("History save: {}", crate::fault::summary(fault)),
-            styles.failure(),
-        ));
-    }
     if let Some(fault) = &data.block_reason {
         status_lines.push(styled(
             &format!("Blocked: {}", crate::fault::summary(fault)),
@@ -247,35 +231,14 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
         CompactionState::Preparing {} => "preparing",
         CompactionState::Summarizing {} => "summarizing",
         CompactionState::Merging {} => "merging",
-        CompactionState::Committing {
-            change: value,
-            persistence,
-            fault,
-        } => {
+        CompactionState::Committing { change: value } => {
             change = Some(value);
-            if let Some(fault) = fault {
-                lines.push(styled(
-                    &format!("Compaction save: {}", crate::fault::summary(fault)),
-                    styles.failure(),
-                ));
-            }
-            match persistence {
-                PersistenceState::Failed => "save failed",
-                _ => "committing",
-            }
+            "committing"
         }
         CompactionState::Finished { result } => match result {
-            CompactionOutcome::Compacted {
-                change: value,
-                persistence,
-            } => {
+            CompactionOutcome::Compacted { change: value } => {
                 change = Some(value);
-                match persistence {
-                    PersistenceState::Persisted => "completed · saved",
-                    PersistenceState::NotApplicable => "completed · save not applicable",
-                    PersistenceState::Pending => "completed · save pending",
-                    PersistenceState::Failed => "completed · save failed",
-                }
+                "completed"
             }
             CompactionOutcome::Unchanged => "nothing to compact",
             CompactionOutcome::Cancelled => "cancelled",

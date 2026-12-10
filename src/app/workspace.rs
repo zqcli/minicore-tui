@@ -10,6 +10,7 @@ use minicore_host_protocol::{
     DirectoryMkdirResult, NullablePatch, SessionConfigPatch, WorkspaceRef,
 };
 
+use super::filter_list::{FilterList, sanitize_single_line};
 use super::{App, Msg, NoticeLevel, Overlay, tasks};
 
 #[derive(Clone, Copy)]
@@ -38,7 +39,7 @@ pub struct WorkspacePicker {
     pub id: u64,
     pub directory: String,
     pub parent: Option<String>,
-    pub filter: String,
+    pub list: FilterList,
     pub entries: Vec<DirectoryEntry>,
     pub roots: Vec<String>,
     pub recent: Vec<String>,
@@ -52,7 +53,7 @@ impl WorkspacePicker {
     pub fn rows(&self) -> Vec<WorkspaceRow<'_>> {
         use WorkspaceRow::{CurrentDir, Folder, ParentDir, Recent, Root};
 
-        let query = self.filter.trim();
+        let query = self.list.filter.trim();
         let matches = |s: &str| super::picker::fuzzy_match(s, query);
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
@@ -190,7 +191,7 @@ impl App {
                 .workspace
                 .as_ref()
                 .map(|ws| ws.path.as_str()),
-            None => self.launch_workspace.as_deref().and_then(Path::to_str),
+            None => self.nav.launch_workspace.as_deref().and_then(Path::to_str),
         }
     }
 
@@ -218,33 +219,31 @@ impl App {
             .active_workspace_path()
             .map(str::to_owned)
             .or_else(|| {
-                self.launch_workspace
+                self.nav
+                    .launch_workspace
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned())
             })
-            .unwrap_or_else(|| self.workspace.to_string_lossy().into_owned());
+            .unwrap_or_else(|| self.nav.workspace.to_string_lossy().into_owned());
         let id = self.next_operation();
         let recent = self.recent_workspaces();
-        self.overlay = Overlay::Workspace {
-            selected: 0,
-            picker: Box::new(WorkspacePicker {
-                id,
-                directory: start.clone(),
-                recent,
-                ..WorkspacePicker::default()
-            }),
-        };
+        self.overlay = Overlay::Workspace(Box::new(WorkspacePicker {
+            id,
+            directory: start.clone(),
+            recent,
+            ..WorkspacePicker::default()
+        }));
         self.browse_workspace(start);
     }
 
     fn browse_workspace(&mut self, path: String) {
         let request = self.next_operation();
-        let Overlay::Workspace { picker, .. } = &mut self.overlay else {
+        let Overlay::Workspace(picker) = &mut self.overlay else {
             return;
         };
         picker.pending = Some(request);
         picker.error = None;
-        let client = self.client.clone();
+        let client = self.host.client.clone();
         let embedded = client.host().is_some();
         self.spawn_msg(async move {
             let roots: Vec<String> = client
@@ -302,7 +301,7 @@ impl App {
         roots: Vec<String>,
         result: Result<DirectoryListResult, String>,
     ) {
-        let Overlay::Workspace { selected, picker } = &mut self.overlay else {
+        let Overlay::Workspace(picker) = &mut self.overlay else {
             return;
         };
         if picker.pending != Some(request) {
@@ -317,9 +316,9 @@ impl App {
                 picker.directory = listed.path;
                 picker.parent = listed.parent;
                 picker.entries = listed.entries;
-                picker.filter.clear();
+                picker.list.filter.clear();
+                picker.list.reset_selection();
                 picker.error = None;
-                *selected = 0;
             }
         }
     }
@@ -332,21 +331,21 @@ impl App {
             || name.contains('/')
             || name.contains('\\')
         {
-            if let Overlay::Workspace { picker, .. } = &mut self.overlay {
+            if let Overlay::Workspace(picker) = &mut self.overlay {
                 picker.error = Some("Enter a single valid folder name".into());
             }
             return;
         }
         let request = self.next_operation();
         let use_host_rpc = match &mut self.overlay {
-            Overlay::Workspace { picker, .. } => {
+            Overlay::Workspace(picker) => {
                 picker.pending = Some(request);
                 picker.error = None;
                 !picker.roots.is_empty()
             }
             _ => return,
         };
-        let client = self.client.clone();
+        let client = self.host.client.clone();
         let embedded = client.host().is_some();
         self.spawn_msg(async move {
             let result = if use_host_rpc {
@@ -366,9 +365,6 @@ impl App {
                         DirectoryMkdirResult::Created { path } => Ok(path),
                         DirectoryMkdirResult::Failed { error } => {
                             Err(crate::fault::summary(&error))
-                        }
-                        DirectoryMkdirResult::Creating {} => {
-                            Err("Directory creation is still in progress".into())
                         }
                     }
                 }
@@ -391,7 +387,7 @@ impl App {
     }
 
     pub(super) fn on_workspace_created(&mut self, request: u64, result: Result<String, String>) {
-        let Overlay::Workspace { picker, .. } = &mut self.overlay else {
+        let Overlay::Workspace(picker) = &mut self.overlay else {
             return;
         };
         if picker.pending != Some(request) {
@@ -417,18 +413,18 @@ impl App {
         if !self.require_control() {
             return;
         }
-        let base = if let Overlay::Workspace { picker, .. } = &self.overlay
+        let base = if let Overlay::Workspace(picker) = &self.overlay
             && !picker.directory.is_empty()
         {
             PathBuf::from(&picker.directory)
         } else {
             self.active_workspace_path()
                 .map(PathBuf::from)
-                .unwrap_or_else(|| self.workspace.clone())
+                .unwrap_or_else(|| self.nav.workspace.clone())
         };
         let resolved = resolve_workspace_path(&raw, &base);
         let request = self.next_operation();
-        let embedded = self.client.host().is_some();
+        let embedded = self.host.client.host().is_some();
         self.spawn_msg(async move {
             let result = if embedded {
                 tokio::task::spawn_blocking(move || {
@@ -465,7 +461,7 @@ impl App {
         let canonical = match result {
             Ok(path) => path,
             Err(error) => {
-                if let Overlay::Workspace { picker, .. } = &mut self.overlay {
+                if let Overlay::Workspace(picker) = &mut self.overlay {
                     picker.error = Some(error);
                 } else {
                     self.notice(NoticeLevel::Error, error);
@@ -478,9 +474,9 @@ impl App {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| canonical.display().to_string());
         let path_str = canonical.to_string_lossy().into_owned();
-        self.launch_workspace = Some(canonical.clone());
-        self.workspace = canonical;
-        if matches!(self.overlay, Overlay::Workspace { .. }) {
+        self.nav.launch_workspace = Some(canonical.clone());
+        self.nav.workspace = canonical;
+        if matches!(self.overlay, Overlay::Workspace(_)) {
             self.overlay = Overlay::None;
         }
         if start_new_session {
@@ -508,8 +504,8 @@ impl App {
         if !self.require_control() {
             return;
         }
-        self.launch_workspace = None;
-        if matches!(self.overlay, Overlay::Workspace { .. }) {
+        self.nav.launch_workspace = None;
+        if matches!(self.overlay, Overlay::Workspace(_)) {
             self.overlay = Overlay::None;
         }
         if let Some(session) = self.resident.current() {
@@ -529,16 +525,13 @@ impl App {
     }
 
     pub(super) fn edit_workspace_filter(&mut self, text: &str) {
-        let Overlay::Workspace { selected, picker } = &mut self.overlay else {
+        let Overlay::Workspace(picker) = &mut self.overlay else {
             return;
         };
-        let flat = text.replace(['\r', '\n'], " ");
-        let clean = crate::wrap::sanitize(&flat);
         if let Some(name) = &mut picker.creating {
-            name.push_str(&clean);
+            name.push_str(&sanitize_single_line(text));
         } else {
-            picker.filter.push_str(&clean);
-            *selected = 0;
+            picker.list.paste_single_line(text);
         }
         picker.error = None;
     }
@@ -549,18 +542,18 @@ impl App {
         let code = super::keys::ascii_key(key.code);
         let creating = matches!(
             &self.overlay,
-            Overlay::Workspace { picker, .. } if picker.creating.is_some()
+            Overlay::Workspace(picker) if picker.creating.is_some()
         );
         if creating {
             match code {
                 KeyCode::Esc => {
-                    if let Overlay::Workspace { picker, .. } = &mut self.overlay {
+                    if let Overlay::Workspace(picker) = &mut self.overlay {
                         picker.creating = None;
                         picker.error = None;
                     }
                 }
                 KeyCode::Enter if !ctrl && !alt => {
-                    if let Overlay::Workspace { picker, .. } = &self.overlay
+                    if let Overlay::Workspace(picker) = &self.overlay
                         && let Some(name) = picker.creating.clone()
                     {
                         let parent = picker.directory.clone();
@@ -568,7 +561,7 @@ impl App {
                     }
                 }
                 KeyCode::Char('u') if ctrl => {
-                    if let Overlay::Workspace { picker, .. } = &mut self.overlay
+                    if let Overlay::Workspace(picker) = &mut self.overlay
                         && let Some(name) = &mut picker.creating
                     {
                         name.clear();
@@ -576,7 +569,7 @@ impl App {
                     }
                 }
                 KeyCode::Backspace => {
-                    if let Overlay::Workspace { picker, .. } = &mut self.overlay
+                    if let Overlay::Workspace(picker) = &mut self.overlay
                         && let Some(name) = &mut picker.creating
                     {
                         name.pop();
@@ -600,22 +593,15 @@ impl App {
             KeyCode::PageUp => self.overlay_move(-8),
             KeyCode::PageDown => self.overlay_move(8),
             KeyCode::Char('n') if ctrl => {
-                if let Overlay::Workspace { picker, .. } = &mut self.overlay {
+                if let Overlay::Workspace(picker) = &mut self.overlay {
                     picker.creating = Some(String::new());
                     picker.error = None;
                 }
             }
             KeyCode::Char('d') if ctrl => self.clear_workspace(),
-            KeyCode::Char('u') if ctrl => {
-                if let Overlay::Workspace { selected, picker } = &mut self.overlay {
-                    picker.filter.clear();
-                    picker.error = None;
-                    *selected = 0;
-                }
-            }
             KeyCode::Char('v') if ctrl || alt => self.paste_clipboard(),
             KeyCode::Left if !ctrl && !alt => {
-                if let Overlay::Workspace { picker, .. } = &self.overlay
+                if let Overlay::Workspace(picker) = &self.overlay
                     && picker.pending.is_none()
                     && let Some(parent) = picker.parent.clone()
                 {
@@ -624,13 +610,11 @@ impl App {
             }
             KeyCode::Right | KeyCode::Tab if !ctrl && !alt => self.descend_workspace(),
             KeyCode::Enter if !ctrl && !alt => self.accept_workspace(),
-            KeyCode::Backspace => {
+            KeyCode::Backspace if !ctrl && !alt => {
                 let parent_jump = match &mut self.overlay {
-                    Overlay::Workspace { selected, picker } => {
-                        if !picker.filter.is_empty() {
-                            picker.filter.pop();
+                    Overlay::Workspace(picker) => {
+                        if picker.list.pop_char() {
                             picker.error = None;
-                            *selected = 0;
                             None
                         } else if picker.pending.is_none() {
                             picker.parent.clone()
@@ -644,30 +628,31 @@ impl App {
                     self.browse_workspace(parent);
                 }
             }
-            KeyCode::Char(_) if !ctrl && !alt => {
-                if let KeyCode::Char(ch) = key.code {
-                    self.edit_workspace_filter(&ch.to_string());
+            _ => {
+                if let Overlay::Workspace(picker) = &mut self.overlay
+                    && picker.list.handle_filter_key(key).is_consumed()
+                {
+                    picker.error = None;
                 }
             }
-            _ => {}
         }
     }
 
     pub(super) fn descend_workspace(&mut self) {
         let target = match &self.overlay {
-            Overlay::Workspace { selected, picker } => {
+            Overlay::Workspace(picker) => {
                 if picker.pending.is_some() {
                     return;
                 }
-                if looks_like_path(&picker.filter) {
+                if looks_like_path(&picker.list.filter) {
                     let base = PathBuf::from(&picker.directory);
                     Some(
-                        resolve_workspace_path(&picker.filter, &base)
+                        resolve_workspace_path(&picker.list.filter, &base)
                             .to_string_lossy()
                             .into_owned(),
                     )
                 } else {
-                    match picker.rows().get(*selected) {
+                    match picker.rows().get(picker.list.selected) {
                         Some(WorkspaceRow::CurrentDir(_)) | None => None,
                         Some(row) => Some(row.path().to_owned()),
                     }
@@ -687,13 +672,13 @@ impl App {
             Apply(String),
         }
         let decision = match &self.overlay {
-            Overlay::Workspace { selected, picker } => {
+            Overlay::Workspace(picker) => {
                 if picker.pending.is_some() {
                     Decision::None
-                } else if looks_like_path(&picker.filter) {
-                    Decision::Apply(picker.filter.trim().to_owned())
+                } else if looks_like_path(&picker.list.filter) {
+                    Decision::Apply(picker.list.filter.trim().to_owned())
                 } else {
-                    match picker.rows().get(*selected) {
+                    match picker.rows().get(picker.list.selected) {
                         Some(WorkspaceRow::ParentDir(path)) => Decision::Browse((*path).to_owned()),
                         Some(row) => Decision::Apply(row.path().to_owned()),
                         None => Decision::None,

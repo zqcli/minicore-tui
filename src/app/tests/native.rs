@@ -1,8 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_protocol::{
-    CompactRequest, CompactionOutcome, CompactionState, ExecutionSettings, MessageMode,
-    OperationId, SessionConfigPatch, SessionOverrides, SessionRef, SessionStatus, TurnId,
-    TurnOutcome,
+    CompactionOutcome, CompactionState, ExecutionSettings, MessageMode, OperationId,
+    SessionConfigPatch, SessionOverrides, SessionRef, SessionStatus, TurnId, TurnOutcome,
 };
 
 use super::harness::Harness;
@@ -40,12 +39,12 @@ async fn compaction_history(h: &mut Harness, target: &SessionRef) {
 }
 
 async fn request_compaction(h: &mut Harness, target: &SessionRef) {
-    real_bounded(h.native.client.session(target.clone()).compact(
-        CompactRequest {
-            operation_id: OperationId::new().unwrap(),
-        },
-        Default::default(),
-    ))
+    real_bounded(
+        h.native
+            .client
+            .session(target.clone())
+            .compact(OperationId::new().unwrap(), Default::default()),
+    )
     .await
     .expect("native compaction admission");
 }
@@ -54,7 +53,8 @@ fn compaction_result<'a>(app: &'a App, target: &SessionRef) -> Option<&'a Compac
     match &app
         .resident
         .find(target)?
-        .state
+        .context
+        .as_ref()?
         .data
         .compaction
         .as_ref()?
@@ -70,7 +70,7 @@ async fn compaction_failure_is_visible_once_without_moving_the_reading_anchor() 
     let mut h = Harness::opened().await;
     let target = compaction_session(&mut h).await;
     compaction_history(&mut h, &target).await;
-    h.app.notices.clear();
+    h.app.feedback.notices.clear();
     request_compaction(&mut h, &target).await;
     let call = h.next_call().await;
     h.until(App::compacting).await;
@@ -79,7 +79,7 @@ async fn compaction_failure_is_visible_once_without_moving_the_reading_anchor() 
         block: 0,
         offset: 1,
     };
-    h.app.scroll = anchor;
+    h.app.view.scroll = anchor;
     let epoch = h.app.resident.find(&target).unwrap().epoch;
     let preparing = h.app.resident.find(&target).unwrap().state.clone();
     // A finished utility response with no summary is a real asynchronous Host failure.
@@ -96,7 +96,7 @@ async fn compaction_failure_is_visible_once_without_moving_the_reading_anchor() 
     };
     let expected = format!("Compaction failed: {fault}");
     assert_eq!(h.notices(), [expected.as_str()]);
-    assert_eq!(h.app.scroll, anchor);
+    assert_eq!(h.app.view.scroll, anchor);
     assert!(matches!(h.app.overlay, crate::app::Overlay::None));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 30)).unwrap();
     terminal
@@ -115,13 +115,13 @@ async fn compaction_failure_is_visible_once_without_moving_the_reading_anchor() 
         screen.contains(&expected),
         "ordinary conversation must show the native fault"
     );
-    assert_eq!(h.app.scroll, anchor);
+    assert_eq!(h.app.view.scroll, anchor);
 
     let finished = h.app.resident.find(&target).unwrap().state.clone();
     h.app.apply_snapshot(epoch, finished.clone());
     h.app.apply_snapshot(epoch, preparing);
     assert_eq!(h.notices(), [expected.as_str()]);
-    h.app.notices.clear();
+    h.app.feedback.notices.clear();
     h.app.apply_snapshot(epoch, finished.clone());
     h.app.on_action(Action::Pause);
     h.until(|app| {
@@ -149,6 +149,7 @@ async fn compaction_failure_is_visible_once_without_moving_the_reading_anchor() 
             .unwrap()
             .state
             .data
+            .owned_work
             .compaction
             .is_none()
     );
@@ -161,7 +162,7 @@ async fn compaction_failure_is_visible_once_without_moving_the_reading_anchor() 
         h.notices().is_empty(),
         "reopening must not replay the failure"
     );
-    assert_eq!(h.app.scroll, anchor);
+    assert_eq!(h.app.view.scroll, anchor);
     h.finish().await;
 }
 
@@ -178,7 +179,7 @@ async fn compaction_failure_after_navigation_names_its_original_session() {
         h.until(App::compacting).await;
         h.open(&other).await;
         h.app.composer.set_text("unrelated draft");
-        h.app.notices.clear();
+        h.app.feedback.notices.clear();
         call.finish();
         h.until(|app| {
             matches!(
@@ -211,6 +212,7 @@ async fn compaction_failure_after_navigation_names_its_original_session() {
                 .unwrap()
                 .state
                 .data
+                .owned_work
                 .compaction
                 .is_none()
         );
@@ -222,7 +224,7 @@ async fn compaction_failure_after_navigation_names_its_original_session() {
 async fn compaction_unchanged_cancelled_and_compacted_do_not_report_failure() {
     let mut h = Harness::opened().await;
     let target = compaction_session(&mut h).await;
-    h.app.notices.clear();
+    h.app.feedback.notices.clear();
     request_compaction(&mut h, &target).await;
     h.until(|app| {
         matches!(
@@ -482,8 +484,7 @@ async fn session_picker_names_stay_stable_after_opening_history() {
             .unwrap()
     };
     let rename_buffer = |app: &App| -> Option<String> {
-        app.sessions_sidebar
-            .as_ref()
+        app.sessions_sidebar()
             .and_then(|sb| sb.renaming.as_ref().map(|(_, buf)| buf.clone()))
     };
     let id = target.session_id.as_str();
@@ -560,6 +561,7 @@ async fn first_input_stays_with_its_created_session_after_navigation() {
     assert_eq!(
         h.app.local_input_bytes(),
         h.app
+            .dock
             .pending_creations
             .values()
             .next()
@@ -579,7 +581,7 @@ async fn first_input_stays_with_its_created_session_after_navigation() {
     assert_users(&call, &["first input for a new session"]);
     call.text("background answer");
     call.finish();
-    h.until(|app| terminal_count(app, &target) == 1 && app.local_inputs.is_empty())
+    h.until(|app| terminal_count(app, &target) == 1 && app.dock.local_inputs.is_empty())
         .await;
     assert_eq!(h.app.resident.current().unwrap().address(), existing);
     assert_eq!(h.app.composer.text(), "draft in existing session");
@@ -591,7 +593,7 @@ async fn first_input_stays_with_its_created_session_after_navigation() {
         history.items.is_empty(),
         "navigation must not receive the pending first input"
     );
-    assert!(h.app.pending_creations.is_empty());
+    assert!(h.app.dock.pending_creations.is_empty());
     h.finish().await;
 }
 
@@ -621,10 +623,10 @@ async fn concurrent_creations_keep_separate_entries_when_results_arrive_out_of_o
     assert_users(&first_call, &["first creation input"]);
     first_call.text("first creation result");
     first_call.finish();
-    h.until(|app| terminal_count(app, &first_target) == 1 && app.local_inputs.is_empty())
+    h.until(|app| terminal_count(app, &first_target) == 1 && app.dock.local_inputs.is_empty())
         .await;
     assert_eq!(h.app.resident.current().unwrap().address(), second_target);
-    assert!(h.app.pending_creations.is_empty());
+    assert!(h.app.dock.pending_creations.is_empty());
     assert_eq!(terminal_count(&h.app, &first_target), 1);
     assert_eq!(terminal_count(&h.app, &second_target), 1);
     h.finish().await;
@@ -635,7 +637,7 @@ async fn launch_model_override_is_consumed_by_only_the_initial_open() {
     let mut h = Harness::opened().await;
     let initial = h.another_session().await;
     let later = h.another_session().await;
-    h.app.launch.model = Some("fixture/initial-override".parse().unwrap());
+    h.app.catalog.launch.model = Some("fixture/initial-override".parse().unwrap());
     h.open(&initial).await;
     let first = h
         .native
@@ -654,7 +656,7 @@ async fn launch_model_override_is_consumed_by_only_the_initial_open() {
         .await
         .unwrap();
     assert_eq!(later.config.model.as_str(), "fixture/gated");
-    assert!(h.app.launch.model.is_none());
+    assert!(h.app.catalog.launch.model.is_none());
     h.finish().await;
 }
 
@@ -677,7 +679,7 @@ async fn mermaid_preview_click_opens_the_exact_diagram_and_pans_with_mouse_and_k
         let session = app.resident.current().unwrap();
         session.state.data.active_turn_id.is_none()
             && session.transcript.blocks().iter().any(|block| matches!(block, Block::TurnEnd { .. }))
-            && app.local_inputs.is_empty()
+            && app.dock.local_inputs.is_empty()
             && session.turn_reads.is_empty()
             && session.transcript.blocks().iter().any(|block| {
                 matches!(block, Block::Assistant { text, streaming: false, .. } if text == &reply)
@@ -686,11 +688,11 @@ async fn mermaid_preview_click_opens_the_exact_diagram_and_pans_with_mouse_and_k
     .await;
 
     let transcript = h.render_text(30, 40);
-    let viewport = h.app.layout.viewport;
+    let viewport = h.app.view.layout.viewport;
     let (x, y) = (viewport.origin.1..viewport.origin.1 + viewport.height as u16)
         .rev()
         .find_map(|y| {
-            let row = h.app.layout.row_line(y)?;
+            let row = h.app.view.layout.row_line(y)?;
             let title = crate::ui::markdown::preview_columns(row)?;
             Some((viewport.origin.0 + title.start as u16, y))
         })
@@ -777,7 +779,7 @@ async fn submitted_input_streams_then_installs_one_native_terminal_result() {
     h.until(|app| {
         let session = app.resident.find(&target).unwrap();
         ended(app, &target, &turn, TurnOutcome::Completed)
-            && app.local_inputs.is_empty()
+            && app.dock.local_inputs.is_empty()
             && session.turn_reads.is_empty()
             && session.transcript.blocks().iter().any(|block| {
                 matches!(block, Block::Assistant { key, streaming: false, partial: false, .. }
@@ -829,7 +831,7 @@ async fn steer_and_follow_up_use_the_hosts_distinct_queues_and_turn_boundaries()
     submit(&mut h, "steer next request", false);
     submit(&mut h, "follow next turn", true);
     h.until(|app| {
-        app.local_inputs.is_empty()
+        app.dock.local_inputs.is_empty()
             && app
                 .resident
                 .find(&target)
@@ -914,7 +916,7 @@ async fn cancellation_keeps_its_original_turn_and_preserves_accepted_follow_up()
         .unwrap();
     submit(&mut h, "accepted successor", true);
     h.until(|app| {
-        app.local_inputs.is_empty()
+        app.dock.local_inputs.is_empty()
             && app
                 .resident
                 .find(&original)
@@ -1089,13 +1091,7 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     let session = client.session(target);
     let opts = crate::app::tasks::options;
     session
-        .delete(
-            minicore_host_protocol::SessionDeleteRequest {
-                operation_id: OperationId::new().unwrap(),
-                close: true,
-            },
-            opts(),
-        )
+        .delete(OperationId::new().unwrap(), true, opts())
         .await
         .unwrap();
     real_bounded(async {
@@ -1256,7 +1252,10 @@ async fn working_row_shows_step_zero_usage_as_soon_as_first_tool_runs() {
             .with_cache_write_tokens(Some(0))
             .with_provider_token_parts(Some(20_000), Some(300)),
     );
-    first.tool("call_1", serde_json::json!({ "action": "list" }));
+    first.tool(
+        "call_1",
+        serde_json::json!({ "action": "inspect", "target": "self" }),
+    );
 
     // As soon as step 0 commits and tool execution begins, the live `Working` row
     // carries step 0's prompt/output tokens and cache hit %.

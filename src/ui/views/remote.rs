@@ -21,7 +21,7 @@ pub fn render(
     selection: Option<crate::app::selection::Drag>,
     feedback: Option<&ViewFeedback>,
 ) -> (usize, crate::app::selection::ViewSurface) {
-    let Some(remote) = &app.remote else {
+    let Some(remote) = &app.host.remote else {
         let lines = vec![styled("Remote access is not running", styles.dim())];
         let (clamped, _, surface) = super::page::render(
             frame,
@@ -204,7 +204,7 @@ fn build_lines(
         }
         None => (
             "none".to_owned(),
-            app.workspace.display().to_string(),
+            app.nav.workspace.display().to_string(),
             app.model_id().unwrap_or("default").to_owned(),
         ),
     };

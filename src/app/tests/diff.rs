@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use minicore_host_core::workspace::{ChangeKind, DiffLineKind};
 use minicore_host_protocol::{NullablePatch, SessionConfigPatch, SessionOverrides, WorkspaceRef};
-use minicore_host_workspace::{ChangeKind, DiffLineKind};
 
 use super::harness::Harness;
 use crate::app::diff::{DiffFile, DiffLocation, DiffMode, DiffQuery, DiffRow, DiffState, text};
@@ -142,7 +142,7 @@ async fn session_diff_tab_needs_no_git_workspace_and_ignores_previous_view_resul
     use minicore_host_protocol::CallError;
     let mut h = Harness::opened().await;
     h.app.open_panel(Panel::Diff);
-    let previous = h.app.op_seq;
+    let previous = h.app.host.op_seq;
     h.press(KeyCode::Tab);
     h.app.on_change_files(
         previous,
@@ -321,8 +321,8 @@ async fn diff_tab_switch_and_file_navigation_use_in_memory_cache_until_refresh_o
 
 #[tokio::test]
 async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
-    use minicore_host_protocol::{ToolCallId, ToolCallRef};
-    use minicore_host_workspace::ChangeRef;
+    use minicore_host_core::workspace::ChangeRef;
+    use minicore_host_protocol::ToolCallRef;
     let mut h = Harness::opened().await;
     let mut diff = DiffState::default();
     let reference = ChangeRef::Tool {
@@ -330,7 +330,7 @@ async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
         index: 0,
         tool_call: ToolCallRef {
             turn_id: "00000000000000000002".parse().unwrap(),
-            tool_call_id: ToolCallId("fixture".into()),
+            tool_call_id: "fixture".parse().unwrap(),
         },
     };
     diff.set_files(

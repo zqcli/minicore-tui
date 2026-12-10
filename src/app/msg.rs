@@ -1,0 +1,507 @@
+//! Async reducer message definitions and [`App::on_msg`] dispatch.
+
+use std::path::PathBuf;
+
+use minicore_host_core::{
+    ActivityEvent, AgentSummary, HostResourceSummary, ModelDescription, NetworkDescription,
+    ObservationEvent, ProviderDescription, SessionContextSnapshot, SessionInfo, StateEvent,
+    UsageQueryResult, UsageQuotaResult,
+};
+use minicore_host_protocol::*;
+
+use super::{
+    App, Fatal, LaunchSettings, NoticeLevel, Overlay, ReturnEntry, Session, SessionOp, TaskFocus,
+    agent_cards, control, inbox, overlay, paste, tasks, templates, tree,
+};
+
+pub enum Msg {
+    Ready(Result<Ready, String>),
+    Catalogs(Result<Ready, String>),
+    RefreshCatalogs(Result<(), String>),
+    SessionRenamed(SessionRef, Result<(), String>),
+    HostObserved(Box<ObservationEvent>),
+    HostBaseline(SubscribeResult<StateEvent>),
+    HostObservationError(String),
+    AgentCardRead(
+        crate::transcript::agent_card::DelegationKey,
+        Box<agent_cards::Read>,
+    ),
+    Opened(u64, SessionRef, Result<Box<tasks::Opened>, String>),
+    TreeChanged {
+        id: u64,
+        source: SessionRef,
+        result: Result<tree::TreeOpened, String>,
+    },
+    Created(u64, Result<SessionRef, String>),
+    CreationOpened(u64, SessionRef, Result<Box<tasks::Opened>, String>),
+    AgentCreated(u64, Result<SessionRef, String>),
+    Reloaded(Result<Box<Reloaded>, String>),
+    Session(u64, Box<SessionOp>),
+    Files(u64, Result<DirectoryListResult, String>),
+    WorkspaceListed {
+        request: u64,
+        roots: Vec<String>,
+        result: Result<DirectoryListResult, String>,
+    },
+    WorkspaceCreated {
+        request: u64,
+        result: Result<String, String>,
+    },
+    WorkspaceValidated {
+        request: u64,
+        start_new_session: bool,
+        result: Result<PathBuf, String>,
+    },
+    ClipboardPasted(
+        paste::PasteTarget,
+        Result<crate::clipboard::PastePayload, String>,
+    ),
+    LocalPushed(u64, Result<MessageAccepted, CallError>),
+    Failed(String),
+    Notice(NoticeLevel, String),
+    DraftEdited(String),
+    Flash(String),
+    RemoteStarted(Result<Box<crate::host::RemoteServer>, String>),
+    RemoteStatus(minicore_host_core::NetworkStatus),
+    RemoteFailed(String),
+    UsageOverallLoaded {
+        generation: u64,
+        result: Result<Box<UsageQueryResult>, String>,
+    },
+    UsageQuotaLoaded {
+        generation: u64,
+        result: Result<Box<UsageQuotaResult>, String>,
+    },
+    UsageSessionTreeLoaded {
+        generation: u64,
+        root: SessionRef,
+        result: Result<Box<UsageQueryResult>, String>,
+    },
+    UsageSessionLoaded {
+        read: u64,
+        result: Result<Box<UsageQueryResult>, String>,
+        target: SessionRef,
+        info: Option<Box<SessionInfo>>,
+        context: Option<Box<SessionContextSnapshot>>,
+    },
+    InboxInputs(SessionRef, Result<InputList, String>),
+    InboxEditSent {
+        target: SessionRef,
+        follow: bool,
+        result: Result<(Option<Fault>, Result<InputList, String>), String>,
+    },
+    InboxRemoved {
+        target: SessionRef,
+        message_id: MessageId,
+        edit: Option<inbox::PendingInboxEdit>,
+        result: Result<(), CallError>,
+    },
+    NetworkSelected(Result<Box<NetworkSelected>, String>),
+}
+
+pub struct NetworkSelected {
+    pub result: NetworkSelectResult,
+    pub providers: Option<Vec<ProviderDescription>>,
+    pub networks: Option<Vec<NetworkDescription>>,
+    pub host_resources: Option<HostResourceSummary>,
+}
+
+pub struct Ready {
+    pub models: Option<Vec<ModelDescription>>,
+    pub providers: Option<Vec<ProviderDescription>>,
+    pub networks: Option<Vec<NetworkDescription>>,
+    pub host_resources: Option<HostResourceSummary>,
+    pub agents: Vec<AgentSummary>,
+    pub selected_agent: Option<AgentId>,
+}
+
+pub struct Reloaded {
+    pub result: HostReloadResult,
+    pub templates: Option<Vec<templates::Template>>,
+}
+
+impl App {
+    /// Applies a message and reports whether a frame may have changed.
+    pub fn on_msg(&mut self, msg: Msg) -> bool {
+        // The Host-wide subscription observes child cards. Ordinary output for
+        // every other Session is handled by its own subscription, if resident.
+        if let Msg::HostObserved(event) = &msg
+            && matches!(
+                event.as_ref(),
+                ObservationEvent::Activity(
+                    ActivityEvent::ModelOutput { .. }
+                        | ActivityEvent::WebSearch { .. }
+                        | ActivityEvent::ToolOutput { .. },
+                )
+            )
+            && control::event_turn(event).is_some_and(|source| self.agent_key(source).is_none())
+        {
+            return false;
+        }
+        match msg {
+            Msg::LocalPushed(id, result) => self.on_local_pushed(id, result),
+            Msg::Failed(reason) => self.feedback.fatal = Some(Fatal { reason }),
+            Msg::Ready(result) => match result {
+                Ok(ready) => {
+                    self.install_catalogs(ready);
+                    self.catalog.templates = templates::load(self.host.config_directory.as_ref());
+                    self.start_host_observation();
+                }
+                Err(reason) => {
+                    crate::host::diagnostics::fatal("bootstrap", None);
+                    self.feedback.fatal = Some(Fatal { reason });
+                }
+            },
+            Msg::Catalogs(result) => {
+                self.catalog.loading = false;
+                match result {
+                    Ok(ready) => self.install_catalogs(ready),
+                    Err(error) => self.notice(NoticeLevel::Error, error),
+                }
+                if std::mem::take(&mut self.catalog.due) {
+                    self.refresh_catalogs();
+                }
+            }
+            Msg::SessionRenamed(target, result) => {
+                if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
+                    self.refresh_session_info_for(epoch);
+                }
+                self.with_notice_for(&target, |app| {
+                    app.on_msg(Msg::RefreshCatalogs(result));
+                });
+            }
+            Msg::RefreshCatalogs(result) => {
+                if let Err(error) = result {
+                    self.error(error);
+                }
+                self.refresh_catalogs();
+            }
+            Msg::HostObserved(event) => self.host_observed(*event),
+            Msg::HostBaseline(baseline) => {
+                if self.feedback.ready {
+                    self.refresh_configuration_catalogs();
+                }
+                self.host_baseline(baseline);
+            }
+            Msg::HostObservationError(error) => self.agent_observation_error(error),
+            Msg::AgentCardRead(key, read) => self.agent_card_read(key, *read),
+            Msg::Opened(generation, target, result) => {
+                if self.nav.opening_target.as_ref() != Some(&(generation, target.clone())) {
+                    return false;
+                }
+                self.nav.opening_target = None;
+                self.nav.loading_session = false;
+                let restore = self.nav.pending_restore.take();
+                match result {
+                    Ok(opened) => {
+                        self.adopt(*opened);
+                        match &self.sidebar {
+                            Some(overlay::Sidebar::Tasks(tb)) => {
+                                let root = tb.root.clone();
+                                self.resident.evict_idle_except(&[&target, &root], 8);
+                                self.load_session_usage(target.clone(), false);
+                            }
+                            Some(overlay::Sidebar::Sessions(_)) => {
+                                self.resident.evict_idle_except(&[&target], 8);
+                                self.load_session_usage(target.clone(), false);
+                            }
+                            None => {}
+                        }
+                        if let Some((expected, restore)) = restore
+                            && expected == target
+                        {
+                            self.apply_return_overlay(restore);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(tb) = self.tasks_sidebar_mut()
+                            && tb.selected_target.as_ref() == Some(&target)
+                        {
+                            let root = tb.root.clone();
+                            tb.fallback.unavailable_target = Some(target.clone());
+                            if tb.focus == TaskFocus::Composer {
+                                tb.focus = TaskFocus::List;
+                            }
+                            if self.current_ref().as_ref() != Some(&root)
+                                && self.resident.find(&root).is_some()
+                            {
+                                self.open_session_keeping_stack(root);
+                            }
+                        }
+                        if let Some((expected, restore)) = restore
+                            && expected == target
+                        {
+                            if let Some(active) = self.resident.current().map(Session::address) {
+                                self.nav.return_stack.push(ReturnEntry {
+                                    active,
+                                    host_session: expected,
+                                    restore,
+                                });
+                            }
+                        } else if self
+                            .nav
+                            .return_stack
+                            .last()
+                            .is_some_and(|entry| entry.active == target)
+                            && let Some(entry) = self.nav.return_stack.pop()
+                        {
+                            self.apply_return_overlay(entry.restore);
+                        }
+                        self.with_notice_for(&target, |app| app.notice(NoticeLevel::Error, error));
+                    }
+                }
+            }
+            Msg::Created(generation, result) => match result {
+                Ok(target) => {
+                    self.refresh_catalogs();
+                    let client = self.host.client.clone();
+                    self.spawn_msg(async move {
+                        let result =
+                            tasks::open(client, target.clone(), LaunchSettings::default()).await;
+                        Msg::CreationOpened(generation, target, result)
+                    });
+                }
+                Err(error) => self.creation_failed(generation, error),
+            },
+            Msg::CreationOpened(generation, target, result) => match result {
+                Ok(opened) => {
+                    let creation = self
+                        .dock
+                        .pending_creations
+                        .remove(&generation)
+                        .expect("creation owns its opened result");
+                    let select = generation == self.nav.open_generation;
+                    if select {
+                        self.clear_return_stack();
+                        self.nav.loading_session = false;
+                    }
+                    let epoch = self.install_opened(*opened, select);
+                    debug_assert_eq!(self.resident.get(epoch).unwrap().address(), target);
+                    if let Some(entry) = creation.entry {
+                        self.push_local_input(epoch, entry, creation.mode, None);
+                    }
+                }
+                Err(error) => {
+                    self.with_notice_for(&target, |app| app.creation_failed(generation, error))
+                }
+            },
+            Msg::AgentCreated(generation, result) => match result {
+                Ok(target) => {
+                    if generation == self.nav.open_generation {
+                        self.catalog.selected_agent = Some(target.agent_id.clone());
+                        self.select_session(None);
+                        self.open_session(target);
+                    }
+                    self.refresh_catalogs();
+                }
+                Err(error) => self.notice(NoticeLevel::Error, error),
+            },
+            Msg::Reloaded(result) => self.on_reloaded(result),
+            Msg::Session(epoch, op) => {
+                if let Some(target) = self.resident.get(epoch).map(Session::address) {
+                    self.with_notice_for(&target, |app| app.on_op(epoch, *op));
+                }
+            }
+            Msg::TreeChanged { id, source, result } => self.on_tree_changed(id, source, result),
+            Msg::Files(request, result) => self.on_files(request, result),
+            Msg::WorkspaceListed {
+                request,
+                roots,
+                result,
+            } => self.on_workspace_listed(request, roots, result),
+            Msg::WorkspaceCreated { request, result } => self.on_workspace_created(request, result),
+            Msg::WorkspaceValidated {
+                request,
+                start_new_session,
+                result,
+            } => self.on_workspace_validated(request, start_new_session, result),
+            Msg::ClipboardPasted(target, result) => self.on_clipboard_pasted(target, result),
+            Msg::Notice(level, text) => self.notice(level, text),
+            Msg::DraftEdited(draft) => self.composer.restore_text(&draft),
+            Msg::Flash(text) => self.flash_text(text),
+            Msg::InboxInputs(target, result) => self.on_inbox_inputs(target, result),
+            Msg::InboxEditSent {
+                target,
+                follow,
+                result,
+            } => self.on_inbox_edit_sent(target, follow, result),
+            Msg::InboxRemoved {
+                target,
+                message_id,
+                edit,
+                result,
+            } => self.on_inbox_removed(target, message_id, edit, result),
+            Msg::NetworkSelected(result) => self.on_network_selected(result),
+            Msg::RemoteStarted(result) => self.on_remote_started(result),
+            Msg::RemoteStatus(status) => {
+                if let Some(remote) = &mut self.host.remote {
+                    remote.status = status;
+                }
+            }
+            Msg::RemoteFailed(error) => self.on_remote_failed(error),
+            Msg::UsageOverallLoaded { generation, result } => {
+                self.on_usage_overall_loaded(generation, result)
+            }
+            Msg::UsageQuotaLoaded { generation, result } => {
+                self.on_usage_quota_loaded(generation, result)
+            }
+            Msg::UsageSessionTreeLoaded {
+                generation,
+                root,
+                result,
+            } => self.on_usage_session_tree_loaded(generation, root, result),
+            Msg::UsageSessionLoaded {
+                read,
+                result,
+                target,
+                info,
+                context,
+            } => self.on_usage_session_loaded(
+                read,
+                target,
+                result,
+                info.map(|v| *v),
+                context.map(|v| *v),
+            ),
+        }
+        self.retire_removed_sessions();
+        self.retire_agent_observers();
+        self.resolve_agent_location();
+        true
+    }
+
+    fn on_reloaded(&mut self, result: Result<Box<Reloaded>, String>) {
+        self.host.reloading = false;
+        match result {
+            Ok(reloaded) => match reloaded.result {
+                HostReloadResult::Applied {
+                    config_revision, ..
+                } => {
+                    if let Some(templates) = reloaded.templates {
+                        self.catalog.templates = templates;
+                    }
+                    self.refresh_configuration_catalogs();
+                    self.notice(
+                        NoticeLevel::Info,
+                        format!("Host configuration {config_revision} and declared Agents applied"),
+                    );
+                }
+                HostReloadResult::PartiallyApplied {
+                    config_revision,
+                    agents,
+                    session_error,
+                } => {
+                    if let Some(templates) = reloaded.templates {
+                        self.catalog.templates = templates;
+                    }
+                    self.refresh_configuration_catalogs();
+                    let failed = agents
+                        .iter()
+                        .filter_map(|result| match result {
+                            AgentConfigurationResult::Failed { key, error, .. } => {
+                                Some(format!("{key}: {error}"))
+                            }
+                            AgentConfigurationResult::Created { key, receipt }
+                                if !result.succeeded() =>
+                            {
+                                let cause = [
+                                    ("Agent", &receipt.result.steps.agent),
+                                    ("default Session", &receipt.result.steps.session),
+                                ]
+                                .into_iter()
+                                .find_map(|(step, result)| match result {
+                                    CreateStep::Failed { error } => {
+                                        Some(format!("{step}: {error}"))
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| {
+                                    "Agent or default Session creation is incomplete".into()
+                                });
+                                Some(format!("{key}: {cause}"))
+                            }
+                            _ => None,
+                        })
+                        .chain(
+                            session_error
+                                .iter()
+                                .map(|error| format!("Session model update: {error}")),
+                        )
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.notice(
+                        NoticeLevel::Error,
+                        format!("Host configuration {config_revision} partially applied. Failed updates: {failed}"),
+                    );
+                }
+                HostReloadResult::RestartRequired { fields, .. } => {
+                    let fields = fields
+                        .iter()
+                        .map(|field| match field {
+                            RestartField::RemoteListen => "remote listener",
+                            RestartField::Logging => "logging",
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.notice(
+                        NoticeLevel::Info,
+                        format!("Host configuration requires a restart for: {fields}. The current configuration remains active"),
+                    );
+                }
+                HostReloadResult::Failed { .. } => {
+                    unreachable!("reload worker returns Failed as Err")
+                }
+            },
+            Err(error) => self.notice(NoticeLevel::Error, error),
+        }
+    }
+
+    fn install_catalogs(&mut self, ready: Ready) {
+        if let Some(models) = ready.models {
+            self.catalog.models = models;
+        }
+        if let Some(providers) = ready.providers {
+            self.catalog.providers = providers;
+        }
+        if let Some(networks) = ready.networks {
+            self.catalog.networks = networks;
+        }
+        if let Some(resources) = ready.host_resources {
+            self.catalog.host_resources = Some(resources);
+        }
+        self.catalog.agents = ready.agents;
+        if self
+            .catalog
+            .selected_agent
+            .as_ref()
+            .is_none_or(|id| !self.catalog.agents.iter().any(|agent| &agent.id == id))
+        {
+            self.catalog.selected_agent = ready
+                .selected_agent
+                .filter(|id| self.catalog.agents.iter().any(|agent| &agent.id == id))
+                .or_else(|| self.catalog.agents.first().map(|agent| agent.id.clone()));
+        }
+        let observed: Vec<_> = self
+            .nav
+            .pending_states
+            .values()
+            .cloned()
+            .chain(self.resident.iter().map(|session| session.state.clone()))
+            .collect();
+        for snapshot in observed {
+            self.project_catalog_state(&snapshot);
+        }
+        if self.sessions_sidebar().is_some() {
+            let order = self.session_rows();
+            if let Some(sb) = self.sessions_sidebar_mut() {
+                sb.rows = order;
+            }
+            self.reconcile_sessions_sidebar();
+        }
+        if let Overlay::Agents(list) = &mut self.overlay {
+            let visible = overlay::matching_agents(&self.catalog.agents, &list.filter).len();
+            list.clamp(visible);
+        }
+        self.refresh_agent_names();
+    }
+}

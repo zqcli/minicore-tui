@@ -1,5 +1,5 @@
 use crossterm::event::KeyCode;
-use minicore_host_protocol::{SessionDeleteRequest, SessionTreeRequest};
+use minicore_host_protocol::SessionTreeRequest;
 
 use super::harness::Harness;
 use crate::{
@@ -62,7 +62,7 @@ fn select_row(h: &mut Harness, kind: RowKind, text: &str) {
     let Overlay::Tree(tree) = &mut h.app.overlay else {
         panic!("tree missing")
     };
-    tree.selected = tree
+    tree.list.selected = tree
         .visible
         .iter()
         .position(|&i| tree.rows[i].kind == kind && tree.rows[i].text == text)
@@ -121,7 +121,7 @@ async fn prompt_selection_restores_exact_long_text_without_sending_or_overwritin
     complete(&mut h, &prompt, "finished").await;
     tree(&mut h, TreeMode::Browse).await;
     if let Overlay::Tree(tree) = &mut h.app.overlay {
-        tree.selected = 1;
+        tree.list.selected = 1;
     }
     h.app.composer.set_text("unsent draft");
     h.press(KeyCode::Enter);
@@ -188,13 +188,7 @@ async fn fork_and_duplicate_keep_independent_history_and_explicit_source_navigat
     h.native
         .client
         .session(child.clone())
-        .delete(
-            SessionDeleteRequest {
-                operation_id: tasks::operation_id().unwrap(),
-                close: true,
-            },
-            tasks::options(),
-        )
+        .delete(tasks::operation_id().unwrap(), true, tasks::options())
         .await
         .unwrap();
     tree(&mut h, TreeMode::Browse).await;
@@ -267,7 +261,7 @@ async fn history_opens_at_current_page_and_reads_neighbors_only_on_navigation() 
     );
     assert_eq!(page.current().unwrap().text, "answer 51");
     assert_eq!(page.next_offset, None);
-    page.selected = 0;
+    page.list.selected = 0;
     h.press(KeyCode::Up);
     h.until(|app| matches!(&app.overlay, Overlay::Tree(t) if !t.loading))
         .await;

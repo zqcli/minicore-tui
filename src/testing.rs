@@ -6,11 +6,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use minicore_host::HostClient;
 use minicore_host_core::{
     BoundResources, Host, PreparedTurnBinding, ResourceFuture, ResourceResolver,
+    tools::{AgentTool, ScopeManager},
 };
 use minicore_host_protocol::{
-    AgentConfig, AgentCreate, CallOptions, Fault, HostLifecycle, HostShutdownRequest,
+    AgentConfig, AgentCreate, CallOptions, Fault, FaultKind, HostLifecycle, HostShutdownRequest,
     HostShutdownStrategy, OperationId, SessionConfig, SessionRef, StorageMode, ToolBinding,
 };
 use minicore_host_runtime::{
@@ -22,8 +24,6 @@ use minicore_host_runtime::{
     prompt::DefaultPromptProvider,
     tools::ToolSet,
 };
-use minicore_host_tools::{AgentToolFactory, CoreTurnPort, ScopeManager, ToolRegistry};
-use minicore_host_transport::HostClient;
 use tokio::sync::{mpsc, oneshot};
 
 /// Bounds a test wait even when Tokio's clock is paused or kept runnable.
@@ -107,21 +107,11 @@ impl ModelCall {
             })
     }
     pub fn fail(self, message: &str) {
-        use minicore_host_runtime::{
-            Text,
-            error::{DiagnosticCategory, DiagnosticCode, DiagnosticSummary},
-            model::ModelErrorKind,
-        };
+        use minicore_host_runtime::{Text, error::DiagnosticSummary, model::ModelErrorKind};
         self.events
             .send(Err(ModelError::started(
                 ModelErrorKind::InvalidProviderResponse,
-                DiagnosticSummary::new(
-                    DiagnosticCode::ModelMalformedResponse,
-                    DiagnosticCategory::Model,
-                    Text::new(message),
-                    false,
-                )
-                .unwrap(),
+                DiagnosticSummary::new(Text::new(message), false).unwrap(),
             )))
             .unwrap();
     }
@@ -169,7 +159,8 @@ impl Model for GatedModelDouble {
 
 struct TestResourcesDouble {
     model: Arc<GatedModelDouble>,
-    tools: ToolRegistry,
+    scopes: Arc<ScopeManager>,
+    enable_agent_tool: bool,
 }
 impl ResourceResolver for TestResourcesDouble {
     fn validate(&self, _: &SessionConfig) -> Result<(), Fault> {
@@ -196,12 +187,24 @@ impl ResourceResolver for TestResourcesDouble {
         binding: PreparedTurnBinding,
     ) -> ResourceFuture<'a> {
         Box::pin(async move {
+            let tools =
+                if self.enable_agent_tool && config.tools.iter().any(|tool| tool.name == "agent") {
+                    let mut builder = ToolSet::builder();
+                    builder.register(AgentTool::new(
+                        binding.capability(),
+                        Arc::clone(&self.scopes),
+                    ));
+                    builder.build().map_err(|error| {
+                        Fault::new(FaultKind::SessionConfigInvalid, error.to_string())
+                    })?
+                } else {
+                    ToolSet::default()
+                };
             Ok(BoundResources {
                 execution: ExecutionConfig::new(
                     self.model.clone(),
                     ReasoningPreference::Auto,
-                    self.tools
-                        .bind(&config.tools, CoreTurnPort::prepared(binding))?,
+                    tools,
                     None,
                     Arc::new(DefaultPromptProvider::new(None)),
                 )
@@ -240,15 +243,10 @@ impl NativeHost {
             .unwrap(),
             calls: requests,
         };
-        let mut tools = ToolRegistry::new();
-        if agent {
-            tools
-                .register(Arc::new(AgentToolFactory::new(ScopeManager::new())))
-                .unwrap();
-        }
         let host = Host::memory(Arc::new(TestResourcesDouble {
             model: Arc::new(model),
-            tools,
+            scopes: ScopeManager::new(),
+            enable_agent_tool: agent,
         }))
         .unwrap();
         let client = HostClient::in_process(Arc::clone(&host)).unwrap();

@@ -2,9 +2,8 @@
 //! conversation and its active delegated child sessions.
 
 use minicore_host_protocol::{
-    AgentMessageKind, CallError, FaultKind, InputChannel, InputList, InputQueue,
-    InputRemoveRequest, MessageId, MessageInput, MessageMode, MessageSource, QueuedInputRecord,
-    SessionRef,
+    AgentMessageKind, CallError, FaultKind, InputChannel, InputList, InputQueue, MessageId,
+    MessageInput, MessageMode, MessageSource, QueuedInputRecord, SessionRef,
 };
 
 use super::overlay::{AsyncTaskItem, Overlay, async_tasks, short_session_id};
@@ -131,6 +130,18 @@ pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
             .unwrap_or_else(|| "current".to_owned());
         out.push((addr, label));
     }
+    if let Some(tb) = app.tasks_sidebar()
+        && seen.insert(tb.root.clone())
+    {
+        let label = app
+            .resident
+            .find(&tb.root)
+            .and_then(|s| s.info.title.as_deref())
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("main ({})", t.trim()))
+            .unwrap_or_else(|| "main".to_owned());
+        out.push((tb.root.clone(), label));
+    }
     for task in async_tasks(app) {
         if let Some((target, unavailable)) = task.open_target()
             && !unavailable
@@ -234,7 +245,7 @@ fn child_agent_inbox_counts(
             state.data.agent_next_turn.len(),
         );
     }
-    if let Some(list) = app.inbox_queues.get(target) {
+    if let Some(list) = app.dock.inbox_queues.get(target) {
         return (list.agent_next_step.len(), list.agent_next_turn.len());
     }
     if let Some(summary) = app.session_summary(target) {
@@ -260,7 +271,7 @@ pub fn session_pending_counts(
             d.next_turn.len() + d.agent_next_turn.len(),
         );
     }
-    if let Some(list) = app.inbox_queues.get(target) {
+    if let Some(list) = app.dock.inbox_queues.get(target) {
         return (
             list.next_step.len() + list.agent_next_step.len(),
             list.next_turn.len() + list.agent_next_turn.len(),
@@ -290,7 +301,7 @@ pub fn collect_items(app: &App, target_scope: Option<&(SessionRef, String)>) -> 
             .resident
             .find(&target)
             .and_then(|s| s.queue.as_ref())
-            .or_else(|| app.inbox_queues.get(&target));
+            .or_else(|| app.dock.inbox_queues.get(&target));
         let Some(list) = list else {
             continue;
         };
@@ -456,9 +467,8 @@ impl App {
         self.overlay = Overlay::Inbox {
             tab,
             target_scope: target_scope.clone(),
-            filter: String::new(),
+            list: super::FilterList::new(),
             filtering: false,
-            selected: 0,
             confirm_delete: None,
             return_to,
         };
@@ -481,7 +491,7 @@ impl App {
             if let Some(epoch) = self.resident.find(&target).map(|s| s.epoch) {
                 self.refresh_inputs(epoch);
             } else {
-                let client = self.client.session(target.clone());
+                let client = self.host.client.session(target.clone());
                 self.spawn_msg(async move {
                     let result = client
                         .inputs(tasks::options())
@@ -508,7 +518,7 @@ impl App {
                 {
                     session.queue = Some(list.clone());
                 }
-                self.inbox_queues.insert(target, list);
+                self.dock.inbox_queues.insert(target, list);
             }
             Err(error) => {
                 self.with_notice_for(&target, |app| {
@@ -530,19 +540,12 @@ impl App {
         if !self.require_control() {
             return;
         }
-        let client = self.client.session(target.clone());
+        let client = self.host.client.session(target.clone());
         let id = message_id.clone();
         self.spawn_msg(async move {
             let result = match tasks::operation_id() {
                 Ok(operation_id) => client
-                    .remove_input(
-                        InputRemoveRequest {
-                            operation_id,
-                            message_id: id,
-                            expected_controller_revision: None,
-                        },
-                        tasks::options(),
-                    )
+                    .remove_input(operation_id, id, None, tasks::options())
                     .await
                     .map(|_| ()),
                 Err(error) => Err(CallError::Protocol { message: error }),
@@ -579,7 +582,7 @@ impl App {
                 {
                     prune(queue);
                 }
-                if let Some(queue) = self.inbox_queues.get_mut(&target) {
+                if let Some(queue) = self.dock.inbox_queues.get_mut(&target) {
                     prune(queue);
                 }
                 if let Some(pending) = edit {
@@ -593,7 +596,7 @@ impl App {
                     let previous_draft =
                         (!self.composer.is_empty()).then(|| self.composer.take_submission());
                     self.composer.restore_text(&pending.text);
-                    self.inbox_edit = Some(InboxEditTarget {
+                    self.dock.inbox_edit = Some(InboxEditTarget {
                         target,
                         target_label: pending.target_label,
                         original_mode: pending.original_mode,
@@ -626,7 +629,7 @@ impl App {
     /// Submits the bottom composer while in `inbox_edit` mode to the edited
     /// item's target session (`Enter` → steer, `Alt+Enter` → follow-up).
     pub(super) fn submit_inbox_edit(&mut self, follow: bool) -> bool {
-        let Some(edit) = self.inbox_edit.take() else {
+        let Some(edit) = self.dock.inbox_edit.take() else {
             return false;
         };
         let text = self.composer.take_submission();
@@ -655,7 +658,7 @@ impl App {
         } else {
             // Send directly to non-resident child session via HostClient.
             let target = edit.target.clone();
-            let client = self.client.session(target.clone());
+            let client = self.host.client.session(target.clone());
             let body = text.text().to_owned();
             self.spawn_msg(async move {
                 let message_id = match MessageId::new() {
@@ -747,7 +750,7 @@ impl App {
     /// Cancels `inbox_edit` mode on `Esc`: never silently re-sends; keeps text
     /// safely in the composer so nothing is lost.
     pub(super) fn cancel_inbox_edit(&mut self) -> bool {
-        let Some(edit) = self.inbox_edit.take() else {
+        let Some(edit) = self.dock.inbox_edit.take() else {
             return false;
         };
         if edit.return_to.is_some() {

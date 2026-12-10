@@ -35,7 +35,7 @@ pub fn render_with_reserve(
     app: &mut App,
     detail_bottom_reserve: u16,
 ) {
-    if let Some(sb) = &mut app.sessions_sidebar {
+    if let Some(sb) = app.sessions_sidebar_mut() {
         sb.hit.reset_with_header(ITEM_HEIGHT, LIST_HEADER_ROWS);
         sb.inbox_hit = None;
         sb.tasks_hit = None;
@@ -56,18 +56,18 @@ pub fn render_with_reserve(
         current_scroll,
         free_scroll,
     ) = {
-        let sb = app.sessions_sidebar.as_ref().unwrap();
+        let sb = app.sessions_sidebar().unwrap();
         (
-            sb.filter.clone(),
-            sb.selected,
+            sb.list.filter.clone(),
+            sb.list.selected,
             sb.selected_target.clone(),
             sb.rows.clone(),
             sb.scope,
             sb.focus,
             sb.detail_open,
             sb.renaming.as_ref().map(|(_, draft)| draft.clone()),
-            sb.list_scroll,
-            sb.list_free_scroll,
+            sb.list.scroll,
+            sb.list.free_scroll,
         )
     };
     let detail_focused = focus != TaskFocus::List;
@@ -131,15 +131,15 @@ pub fn render_with_reserve(
         .and(selected)
         .map(|idx| SessionSummary::clone(shown[idx]));
     if let Some((list_area, first, tabs)) = list
-        && let Some(sb) = &mut app.sessions_sidebar
+        && let Some(sb) = app.sessions_sidebar_mut()
     {
-        sb.list_scroll = first;
+        sb.list.scroll = first;
         sb.hit.list_area = list_area;
         sb.hit.list_first = first;
         sb.tab_hits = tabs;
     }
     if let Some(detail_area) = panes.detail {
-        if let Some(sb) = &mut app.sessions_sidebar {
+        if let Some(sb) = app.sessions_sidebar_mut() {
             sb.hit.detail_area = detail_area;
         }
         if let Some(info) = detail {
@@ -311,6 +311,7 @@ fn draw_tabs(
     let run_short = format!("Run ({})", counts.running);
     let width = usize::from(area.width);
     let ws_name = app
+        .nav
         .workspace
         .file_name()
         .map(|n| wrap::sanitize(&n.to_string_lossy()).into_owned())
@@ -416,7 +417,7 @@ fn list_item(
     let workspace = info
         .workspace
         .as_ref()
-        .filter(|ws| ws.path != app.workspace.to_string_lossy())
+        .filter(|ws| ws.path != app.nav.workspace.to_string_lossy())
         .and_then(|_| workspace_name(info));
     let badge = child_badge(app.session_child_counts(&target), styles);
     let status_note = match state.label.as_str() {
@@ -567,7 +568,7 @@ fn render_detail(
         let row = draw_row(frame, &mut body, &usage_line);
         if let Some((c0, c1)) = tasks_cols
             && c1 > c0
-            && let Some(sb) = &mut app.sessions_sidebar
+            && let Some(sb) = app.sessions_sidebar_mut()
         {
             let x = row.x.saturating_add(c0 as u16);
             let w = ((c1 - c0) as u16).min(row.right().saturating_sub(x));
@@ -575,7 +576,7 @@ fn render_detail(
         }
         if let Some((c0, c1)) = inbox_cols
             && c1 > c0
-            && let Some(sb) = &mut app.sessions_sidebar
+            && let Some(sb) = app.sessions_sidebar_mut()
         {
             let x = row.x.saturating_add(c0 as u16);
             let w = ((c1 - c0) as u16).min(row.right().saturating_sub(x));
@@ -606,7 +607,7 @@ fn render_detail(
     if is_current {
         transcript::draw_in_pane(frame, body, app, styles, "No messages yet");
     } else if !body.is_empty() {
-        let label = if app.loading_session {
+        let label = if app.nav.loading_session {
             "Loading conversation…"
         } else {
             "Conversation unavailable"
@@ -709,6 +710,7 @@ fn compact_usage_and_actions_line(
     let session = app.resident.find(target);
     let model = session.map_or(info.model.as_str(), |s| s.info.config.model.as_str());
     let declared_window = app
+        .catalog
         .models
         .iter()
         .find(|m| m.model.as_str() == model)
@@ -826,15 +828,14 @@ mod tests {
 
     fn open(app: &mut App) {
         let current = app.resident.current().map(crate::app::Session::address);
-        app.sessions_sidebar = Some(crate::app::overlay::SessionsSidebar::new(
-            app.session_rows(),
-            current,
+        app.sidebar = Some(crate::app::Sidebar::Sessions(
+            crate::app::overlay::SessionsSidebar::new(app.session_rows(), current),
         ));
     }
 
     fn screen(app: &mut App, width: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, 22)).unwrap();
-        let styles = app.styles;
+        let styles = app.view.styles;
         terminal
             .draw(|frame| {
                 let area = frame.area();
@@ -867,42 +868,28 @@ mod tests {
                 expanded: None,
             });
         let frame = screen(&mut app, 112);
-        let hits = app.sessions_sidebar.as_ref().unwrap().hit;
+        let hits = app.sessions_sidebar().unwrap().hit;
         assert!(hits.list_area.right() < hits.detail_area.x);
         assert!(hits.list_area.width <= 36);
         assert!(frame.contains("Cache the parser"));
         assert!(frame.contains("Message shown in the live pane"));
         assert!(frame.contains("Tasks 0 tasks · ctrl+b"));
-        assert!(app.sessions_sidebar.as_ref().unwrap().tasks_hit.is_some());
+        assert!(app.sessions_sidebar().unwrap().tasks_hit.is_some());
     }
 
     #[test]
     fn narrow_view_switches_between_list_and_detail() {
         let mut app = fixture();
         assert!(screen(&mut app, 78).contains("All (1)"));
-        assert!(
-            app.sessions_sidebar
-                .as_ref()
-                .unwrap()
-                .hit
-                .detail_area
-                .is_empty()
-        );
-        if let Some(sb) = &mut app.sessions_sidebar {
+        assert!(app.sessions_sidebar().unwrap().hit.detail_area.is_empty());
+        if let Some(sb) = app.sessions_sidebar_mut() {
             sb.focus = TaskFocus::Detail;
             sb.detail_open = true;
         }
         let frame = screen(&mut app, 78);
         assert!(frame.contains("No messages yet"));
-        assert!(
-            app.sessions_sidebar
-                .as_ref()
-                .unwrap()
-                .hit
-                .list_area
-                .is_empty()
-        );
-        assert!(app.sessions_sidebar.as_ref().unwrap().tab_hits.is_empty());
+        assert!(app.sessions_sidebar().unwrap().hit.list_area.is_empty());
+        assert!(app.sessions_sidebar().unwrap().tab_hits.is_empty());
     }
 
     #[test]
@@ -910,17 +897,17 @@ mod tests {
         let mut app = fixture();
         let single = screen(&mut app, 112);
         assert!(single.contains("[All (1)] Running (0)"));
-        assert_eq!(app.sessions_sidebar.as_ref().unwrap().tab_hits.len(), 2);
+        assert_eq!(app.sessions_sidebar().unwrap().tab_hits.len(), 2);
 
-        let mut other = app.agents[0].sessions[0].clone();
+        let mut other = app.catalog.agents[0].sessions[0].clone();
         other.id = format!("{:020}", 99).parse().unwrap();
         other.workspace = Some(serde_json::from_value(json!({"path":"/work/other-repo"})).unwrap());
-        app.agents[0].sessions.push(other);
+        app.catalog.agents[0].sessions.push(other);
         open(&mut app);
         let multi = screen(&mut app, 112);
         assert!(multi.contains("[All (2)]"));
-        let tabs = &app.sessions_sidebar.as_ref().unwrap().tab_hits;
-        let hit = app.sessions_sidebar.as_ref().unwrap().hit;
+        let tabs = &app.sessions_sidebar().unwrap().tab_hits;
+        let hit = app.sessions_sidebar().unwrap().hit;
         assert_eq!(tabs.len(), 3);
         assert_eq!(tabs[2].1, SessionScope::Workspace);
         assert_eq!(tabs[2].0.y, hit.list_area.y + 1);
@@ -939,11 +926,11 @@ mod tests {
     fn rename_replaces_the_filter_in_place() {
         let mut app = fixture();
         let target = app.resident.current().unwrap().address();
-        if let Some(sb) = &mut app.sessions_sidebar {
+        if let Some(sb) = app.sessions_sidebar_mut() {
             sb.renaming = Some((target, "New title".into()));
         }
         let frame = screen(&mut app, 112);
-        let filter_y = usize::from(app.sessions_sidebar.as_ref().unwrap().hit.list_area.y);
+        let filter_y = usize::from(app.sessions_sidebar().unwrap().hit.list_area.y);
         assert!(
             frame
                 .lines()
@@ -963,7 +950,7 @@ mod tests {
     #[test]
     fn list_badge_and_detail_show_child_count_and_pending_input() {
         let mut app = fixture();
-        let mut child = app.agents[0].sessions[0].clone();
+        let mut child = app.catalog.agents[0].sessions[0].clone();
         child.id = format!("{:020}", 99).parse().unwrap();
         child.title = Some("Child result".into());
         let parent = app.resident.current().unwrap().address();
@@ -971,17 +958,17 @@ mod tests {
         child.delegation_root = Some(parent.clone());
         child.status = SessionStatus::WaitingInput;
         child.pending_interactions = 1;
-        app.agents[0].sessions.push(child);
+        app.catalog.agents[0].sessions.push(child);
         open(&mut app);
         let frame = screen(&mut app, 112);
-        let hits = app.sessions_sidebar.as_ref().unwrap().hit;
+        let hits = app.sessions_sidebar().unwrap().hit;
         let lines = frame.lines().collect::<Vec<_>>();
         let parent_row = lines
             .iter()
             .position(|line| line.starts_with("▎○ ◆ Cache the parser"))
             .unwrap();
         assert!(lines[parent_row + 1].contains("⚠ 1 input"));
-        let tasks = app.sessions_sidebar.as_ref().unwrap().tasks_hit.unwrap();
+        let tasks = app.sessions_sidebar().unwrap().tasks_hit.unwrap();
         assert!(tasks.x >= hits.detail_area.x && tasks.right() <= hits.detail_area.right());
         assert!(lines[usize::from(tasks.y)].contains("Tasks 1 task"));
     }

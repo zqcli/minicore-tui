@@ -1,6 +1,6 @@
 use super::*;
+use minicore_host::HostClient;
 use minicore_host_runtime::model::{AssistantPart, ModelFinishReason};
-use minicore_host_transport::HostClient;
 use std::sync::Arc;
 
 struct NoExecutionResources;
@@ -93,7 +93,7 @@ async fn live_tail_updates_working_without_rebuilding_its_group() {
         .push(Block::Tool(Box::new(ToolCall::new(
             ToolCallRef {
                 turn_id: source.turn.turn_id.clone(),
-                tool_call_id: ToolCallId("read".into()),
+                tool_call_id: "read".parse().unwrap(),
             },
             "read",
         ))));
@@ -151,9 +151,9 @@ async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
             source: source.turn.clone(),
             data: serde_json::from_value(serde_json::json!({
                 "state":"running", "runner_revision":1, "config_revision":0,
-                "outcome":null, "persistence":"not_applicable", "requests":1,
+                "outcome":null, "requests":1,
                 "tool_rounds":0, "phase":"model", "model_retry":null,
-                "model_attempts":[1], "fault":null, "persistence_fault":null
+                "model_attempts":[1], "fault":null
             }))
             .unwrap(),
         }),
@@ -250,8 +250,8 @@ async fn late_turn_completion_does_not_replace_the_successor() {
     data.status = SessionStatus::Running;
     let data: TurnStateData = serde_json::from_value(serde_json::json!({
         "history_position":0,"recorded_at":"2026-11-13T00:00:00Z","finished_at":"2026-11-13T00:00:00Z",
-        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"completed","persistence":"not_applicable",
-        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null,"persistence_fault":null
+        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"completed",
+        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null
     })).unwrap();
     app.on_session_event(
         1,
@@ -264,7 +264,7 @@ async fn late_turn_completion_does_not_replace_the_successor() {
         app.session_mut(1).state.data.active_turn_id.as_ref(),
         Some(&successor)
     );
-    assert!(app.session_mut(1).transcript.blocks().iter().any(|block| matches!(block, Block::TurnEnd { turn_id, saving: Some(PersistenceState::NotApplicable), .. } if turn_id == &source.turn_id)));
+    assert!(app.session_mut(1).transcript.blocks().iter().any(|block| matches!(block, Block::TurnEnd { turn_id, outcome: TurnOutcome::Completed, .. } if turn_id == &source.turn_id)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -302,7 +302,7 @@ async fn finished_tool_output_is_not_appended_again_after_buffer_release() {
     let model = source(&app);
     let source = ToolCallIdentity {
         turn: model.turn,
-        tool_call_id: ToolCallId("call".into()),
+        tool_call_id: "call".parse().unwrap(),
     };
     let key = tool_ref(&source);
     app.on_session_event(
@@ -361,8 +361,8 @@ async fn reading_a_retained_partial_does_not_claim_persistence_or_load_the_sessi
     source.load_id = Some("00000000000000000005".parse().unwrap());
     let info: TurnStateData = serde_json::from_value(serde_json::json!({
         "history_position":1,"recorded_at":"2026-11-13T00:00:00Z","finished_at":"2026-11-13T00:00:00Z",
-        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"cancelled","persistence":"failed",
-        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null,"persistence_fault":null
+        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"cancelled",
+        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null
     })).unwrap();
     let result = TurnResultSnapshot {
         source,
@@ -391,7 +391,7 @@ async fn reading_a_retained_partial_does_not_claim_persistence_or_load_the_sessi
     assert!(matches!(
         &app.session_mut(1).transcript.blocks()[1],
         Block::TurnEnd {
-            saving: Some(PersistenceState::Failed),
+            outcome: TurnOutcome::Cancelled,
             ..
         }
     ));
@@ -403,14 +403,13 @@ async fn one_snapshot_refreshes_context_once_and_a_later_snapshot_still_catches_
     let mut snapshot = app.session_mut(1).state.clone();
     snapshot.data.controller_revision += 1;
     snapshot.data.status = SessionStatus::Compacting;
-    snapshot.data.compaction = Some(Box::new(CompactionActivity {
+    snapshot.data.owned_work.compaction = Some(OwnedCompactionWork {
         source: CompactionSource::Manual {
             operation_id: OperationId::new().unwrap(),
         },
         state: CompactionState::Summarizing {},
         cancellation_requested: false,
-        utility_usage: Vec::new(),
-    }));
+    });
 
     app.apply_snapshot(1, snapshot.clone());
     assert!(app.session_mut(1).context_loading);
@@ -425,7 +424,12 @@ async fn one_snapshot_refreshes_context_once_and_a_later_snapshot_still_catches_
 async fn catalog_status_follows_the_latest_session_snapshot() {
     let mut app = app().await;
     let target = app.session_mut(1).address();
-    app.agents = app.client.agents(CallOptions::default()).await.unwrap();
+    app.catalog.agents = app
+        .host
+        .client
+        .agents(CallOptions::default())
+        .await
+        .unwrap();
     let mut snapshot = app.session_mut(1).state.clone();
 
     snapshot.data.controller_revision += 1;
@@ -470,10 +474,10 @@ async fn native_removed_session_releases_its_view_and_keeps_uncertain_input_targ
     let original = app.session_mut(1).target();
     let client = app.session_mut(1).client.clone();
     let stale_catalog =
-        super::super::tasks::catalogs(&app.client, Some(target.agent_id.clone()), false)
+        super::super::tasks::catalogs(&app.host.client, Some(target.agent_id.clone()), false)
             .await
             .unwrap();
-    let mut events = super::super::tasks::subscribe_session(&app.client, target.clone())
+    let mut events = super::super::tasks::subscribe_session(&app.host.client, target.clone())
         .await
         .unwrap();
     assert!(app.push_local_input(
@@ -482,19 +486,13 @@ async fn native_removed_session_releases_its_view_and_keeps_uncertain_input_targ
         MessageMode::Steer,
         None,
     ));
-    let id = app.local_inputs[0].id;
+    let id = app.dock.local_inputs[0].id;
     // This is an acknowledgement-loss fixture; deletion and all state
     // observations below come from the actual in-process Host.
     app.on_local_pushed(id, Err(CallError::WaitTimeout { wait_timeout_ms: 1 }));
     app.composer.set_text("an unsent draft");
     client
-        .delete(
-            SessionDeleteRequest {
-                operation_id: OperationId::new().unwrap(),
-                close: true,
-            },
-            CallOptions::default(),
-        )
+        .delete(OperationId::new().unwrap(), true, CallOptions::default())
         .await
         .unwrap();
     crate::testing::real_bounded(async {
@@ -514,21 +512,22 @@ async fn native_removed_session_releases_its_view_and_keeps_uncertain_input_targ
     .await;
     assert!(app.resident.current().is_none());
     assert_eq!(app.composer.text(), "an unsent draft");
-    assert_eq!(app.local_inputs.len(), 1);
-    assert_eq!(app.local_inputs[0].target, original);
+    assert_eq!(app.dock.local_inputs.len(), 1);
+    assert_eq!(app.dock.local_inputs[0].target, original);
     assert_eq!(
-        app.local_inputs[0].status,
+        app.dock.local_inputs[0].status,
         super::super::unconfirmed::Status::Unconfirmed
     );
     app.on_msg(super::super::Msg::Catalogs(Ok(stale_catalog)));
     assert!(
-        !app.agents
+        !app.catalog
+            .agents
             .iter()
             .flat_map(|agent| &agent.sessions)
             .any(|row| row.id == target.session_id)
     );
     assert!(
-        app.pending_states[&target]
+        app.nav.pending_states[&target]
             .data
             .deletion
             .as_ref()

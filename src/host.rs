@@ -7,13 +7,13 @@ pub use remote::RemoteServer;
 
 use std::sync::Arc;
 
+use minicore_host::HostClient;
+use minicore_host_core::runtime_resources::HostResourceBuilder;
 use minicore_host_core::{Host, HostProcessControl, HostProcessSnapshot};
 use minicore_host_protocol::{
     Fault, FaultKind, HostLifecycle, HostShutdownReceipt, HostShutdownRequest,
     HostShutdownStrategy, OperationId,
 };
-use minicore_host_resources::HostResourceBuilder;
-use minicore_host_transport::HostClient;
 
 use crate::config::Launch;
 use diagnostics::Diagnostics;

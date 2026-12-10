@@ -18,7 +18,6 @@ use minicore_tui::cli::{Args, USAGE};
 use minicore_tui::config::{self, ConfigDirectory, Prepared};
 use minicore_tui::host::Hosted;
 use minicore_tui::terminal;
-use minicore_tui::ui::theme::{Palette, Styles};
 
 /// Frame cap: coalesce bursts instead of drawing on every event.
 const FRAME: Duration = Duration::from_millis(16);
@@ -90,7 +89,7 @@ impl Frames {
                 .get((last as f64 * p) as usize)
                 .map_or(0, Duration::as_micros)
         };
-        let layout = &app.layout.stats;
+        let layout = &app.view.layout.stats;
         let rss = std::fs::read_to_string("/proc/self/statm")
             .ok()
             .and_then(|statm| statm.split(' ').nth(1)?.parse::<u64>().ok())
@@ -256,21 +255,20 @@ async fn run() -> i32 {
     };
 
     let mut app = App::new(client.clone(), msg_tx.clone(), workspace.clone());
-    app.launch = minicore_tui::app::LaunchSettings {
+    app.catalog.launch = minicore_tui::app::LaunchSettings {
         web_search: None,
         model,
         reasoning: args.reasoning,
     };
-    app.selected_agent = selected_agent.clone();
-    app.theme = theme;
-    app.notifier.bell = launch.ui.bell;
-    app.editor = launch.ui.editor;
-    app.remote_config = launch.remote;
+    app.catalog.selected_agent = selected_agent.clone();
+    app.view.set_theme(theme);
+    app.feedback.notifier.bell = launch.ui.bell;
+    app.dock.editor = launch.ui.editor;
+    app.host.remote_config = launch.remote;
     app.composer = minicore_tui::app::composer::Composer::with_history(
         minicore_tui::prompt_history::load(&directory.history_file()),
     );
-    app.config_directory = Some(directory);
-    app.styles = Styles::of(Palette::for_kind(theme));
+    app.host.config_directory = Some(directory);
 
     let boot = {
         let client = client.clone();
@@ -301,7 +299,7 @@ async fn run() -> i32 {
                     minicore_tui::host::diagnostics::terminal_error("signal", error.kind());
                     failed = Some(format!("shutdown signal failed: {error}"));
                 }
-                app.quit = true;
+                app.feedback.quit = true;
             }
             Some(message) = msg_rx.recv() => {
                 if app.on_msg(message) {
@@ -329,7 +327,7 @@ async fn run() -> i32 {
                     }
                     Some(TermEvent::Resize(_, _)) => frames.mark(Cause::Resize),
                     // The stream ended: the terminal is gone.
-                    None => app.quit = true,
+                    None => app.feedback.quit = true,
                     _ => {}
                 }
             }
@@ -372,11 +370,11 @@ async fn run() -> i32 {
             frames.mark(Cause::Event);
         }
 
-        if app.ready && startup {
+        if app.feedback.ready && startup {
             startup = false;
             match startup_session(
-                &app.agents,
-                app.selected_agent.as_ref(),
+                &app.catalog.agents,
+                app.catalog.selected_agent.as_ref(),
                 selected_agent.as_ref(),
                 selected_session.as_ref(),
                 args.continue_recent,
@@ -404,7 +402,7 @@ async fn run() -> i32 {
             frames.drawn(started.elapsed());
             next_frame = tokio::time::Instant::now() + FRAME;
         }
-        if app.quit {
+        if app.feedback.quit {
             // A quit signal can arrive before a pending frame's deadline.
             app.sync_terminal();
             break;
@@ -420,7 +418,7 @@ async fn run() -> i32 {
         failed = Some(format!("terminal restoration failed: {error}"));
     }
     msg_rx.close();
-    app.local_files.finish().await;
+    app.host.local_files.finish().await;
     frames.print(&app);
     print!("{}", app.exit_output());
     drop(app);

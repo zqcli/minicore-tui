@@ -36,28 +36,30 @@ use self::theme::Styles;
 pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     // The terminal owns cursor visibility; this only says where the caret goes.
     let area = frame.area();
-    app.composer_area = Rect::default();
-    app.sheet_hit = panel::SheetHitArea::default();
-    app.user_queue_hit = Rect::default();
-    app.inbox_badge_hit = Rect::default();
-    app.workspace_hit = Rect::default();
-    app.usage_hit = views::usage::UsageHitAreas::default();
-    app.view_surface = None;
-    if let Some(fatal) = &app.fatal
+    app.hits.reset_frame();
+    app.view.view_surface = None;
+    if let Some(fatal) = &app.feedback.fatal
         && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
     {
-        draw_fatal(frame, area, app.styles, fatal);
+        draw_fatal(frame, area, app.view.styles, fatal);
         return None;
     }
-    let styles = app.styles;
+    let styles = app.view.styles;
     // The transcript keeps a row and the footer its own; the rows above the
     // slot give way first. Read-only full-screen views hide the inactive
     // composer so the entire viewport above the footer belongs to the view.
     // Inline completion popups (`/` and `@`) float right above the pinned
     // composer while keeping the Activity Line visible above them.
-    let is_tasks_split = app.overlay.is_split_conversation();
-    let is_split_conv = app.is_split_view_visible();
-    let read_only_view = app.overlay.is_view() && !is_tasks_split;
+    let is_split_conv = app.is_sidebar_visible();
+    let read_only_view = app.overlay.is_view();
+    let tasks_fallback = app.tasks_fallback_active();
+    let editing_unconfirmed = matches!(
+        app.overlay,
+        Overlay::Unconfirmed {
+            mode: crate::app::unconfirmed::ReviewMode::Edit(_),
+            ..
+        }
+    );
     let footer = area.height.min(1);
     let full_above_footer = Rect {
         height: area.height.saturating_sub(footer),
@@ -84,8 +86,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
         area.height.saturating_sub(2)
     };
     let sheet = sheets::sheet(app, styles).filter(|_| !read_only_view);
-    let completion = sheets::completion_sheet(app, styles);
-    let show_editor = sheet.is_none() && !matches!(app.overlay, Overlay::Tree(_));
+    let completion =
+        sheets::completion_sheet(app, styles).filter(|_| !read_only_view && !tasks_fallback);
+    let show_editor = sheet.is_none()
+        && !matches!(app.overlay, Overlay::Tree(_))
+        && (!tasks_fallback || editing_unconfirmed);
     let dock = status::dock_with_footer(
         app,
         styles,
@@ -177,7 +182,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     {
         let y = above_band.y + (row_idx - skip) as u16;
         if y < above_band.bottom() {
-            app.user_queue_hit = Rect {
+            app.hits.user_queue_hit = Rect {
                 x: above_band.x,
                 y,
                 width: above_band.width,
@@ -192,7 +197,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
         if y < above_band.bottom() && c1 > c0 {
             let x = above_band.x.saturating_add(c0 as u16);
             let w = ((c1 - c0) as u16).min(above_band.right().saturating_sub(x));
-            app.inbox_badge_hit = Rect {
+            app.hits.inbox_badge_hit = Rect {
                 x,
                 y,
                 width: w,
@@ -201,7 +206,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
         }
     }
     if let Some(popup_sheet) = completion {
-        app.sheet_hit = panel::render_hit(frame, popup_band, styles, &popup_sheet);
+        app.hits.sheet_hit = panel::render_hit(frame, popup_band, styles, &popup_sheet);
     }
     let footer_band = gutter(footer_area);
     draw_rows(frame, footer_band, std::slice::from_ref(&dock.footer));
@@ -211,7 +216,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     {
         let x = footer_band.x.saturating_add(c0 as u16);
         let w = ((c1 - c0) as u16).min(footer_band.right().saturating_sub(x));
-        app.workspace_hit = Rect {
+        app.hits.workspace_hit = Rect {
             x,
             y: footer_band.y,
             width: w,
@@ -220,7 +225,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     }
     let slot_area = slot_band;
     if let Some(sheet) = sheet {
-        app.sheet_hit = panel::render_hit(frame, slot_area, styles, &sheet);
+        app.hits.sheet_hit = panel::render_hit(frame, slot_area, styles, &sheet);
         return None;
     }
     if let Overlay::Tree(tree) = &mut app.overlay {
@@ -229,41 +234,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     }
     draw_rows(frame, slot_area, &dock.editor);
     // The command list edits the composer; the file browser has its own filter.
-    // Split conversation views can focus their own reply box.
-    if (is_tasks_split
-        || matches!(
-            app.overlay,
-            Overlay::None
-                | Overlay::Palette { .. }
-                | Overlay::Unconfirmed {
-                    mode: crate::app::unconfirmed::ReviewMode::Edit(_),
-                    ..
-                }
-        ))
+    // Split conversation views focus the shared reply box when Composer is active.
+    if (editing_unconfirmed
+        || (!tasks_fallback && matches!(app.overlay, Overlay::None | Overlay::Palette { .. })))
         && slot_area.height > 0
     {
-        app.composer_max_rows = composer::max_rows(area.height);
-        app.composer_area = Rect {
+        app.hits.composer_max_rows = composer::max_rows(area.height);
+        app.hits.composer_area = Rect {
             height: slot_area.height.min(dock.editor_rows),
             ..slot_area
         };
-        let show_caret = if is_tasks_split {
-            app.overlay.split_focus() == Some(crate::app::TaskFocus::Composer)
-                && (app.inspected_can_send()
-                    || app.inspected_session().is_some_and(|s| {
-                        s.interaction
-                            .as_ref()
-                            .is_some_and(|p| p.is_text() && !p.submitted)
-                    }))
-        } else if app.sessions_sidebar_visible() {
+        let show_caret = if editing_unconfirmed {
+            true
+        } else if is_split_conv {
             app.active_split_focus() == Some(crate::app::TaskFocus::Composer)
-                || matches!(
-                    app.overlay,
-                    Overlay::Unconfirmed {
-                        mode: crate::app::unconfirmed::ReviewMode::Edit(_),
-                        ..
-                    }
-                )
+                && app.active_session_can_send()
         } else {
             true
         };

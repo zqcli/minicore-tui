@@ -1,16 +1,12 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_protocol::{MessageMode, SessionRef};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::harness::Harness;
 use crate::app::inbox::InboxTab;
 use crate::app::{Action, Overlay, Panel};
 use crate::testing::{ModelCall, NativeHost, real_bounded};
 use crate::transcript::Block;
-
-fn target(child: &SessionRef) -> Value {
-    json!({"kind": "session", "agent_id": child.agent_id, "session_id": child.session_id})
-}
 
 async fn launch_member(
     h: &mut Harness,
@@ -24,7 +20,6 @@ async fn launch_member(
         id,
         json!({
             "action": "create",
-            "resource": "session",
             "member": member,
             "text": text
         }),
@@ -71,8 +66,8 @@ async fn settle(h: &mut Harness) {
 #[tokio::test]
 async fn tasks_shows_agent_and_role_and_supports_structured_and_multiword_filters() {
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    let agent_name = h.app.agents[0].name.clone();
-    let role_name = h.app.agents[0].role.clone();
+    let agent_name = h.app.catalog.agents[0].name.clone();
+    let role_name = h.app.catalog.agents[0].role.clone();
     assert!(!role_name.is_empty(), "host must expose AgentSummary.role");
 
     h.app.composer.set_text("Launch a named worker");
@@ -137,7 +132,7 @@ async fn agent_send_stays_visible_with_structured_card_and_receiver_uses_neutral
         "send-1",
         json!({
             "action": "send",
-            "target": target(&child_ref),
+            "member": "coder",
             "mode": "steer",
             "text": "Please also check TLS ALPN"
         }),
@@ -178,11 +173,11 @@ async fn agent_send_stays_visible_with_structured_card_and_receiver_uses_neutral
             .absorbed(send_index),
         "agent send must stay visible as a tool row"
     );
-    h.app.tools_expanded = true;
-    h.app.groups_expanded = true;
+    h.app.view.tools_expanded = true;
+    h.app.view.groups_expanded = true;
     let expanded_sender = h.render_text(100, 30);
     assert!(
-        expanded_sender.contains("→ To #"),
+        expanded_sender.contains("→ To "),
         "expected outgoing communication summary in sender transcript:\n{expanded_sender}"
     );
     assert!(
@@ -197,7 +192,7 @@ async fn agent_send_stays_visible_with_structured_card_and_receiver_uses_neutral
     // Let child consume the steer and finish.
     child_call.tool(
         "inspect-self",
-        json!({"action": "inspect", "target": target(&child_ref)}),
+        json!({"action": "inspect", "target": "self"}),
     );
     let child_after_steer = h.next_call().await;
     child_after_steer.text("Checked TLS ALPN");
@@ -271,17 +266,17 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
     // Queue 2 agent steers + 1 agent follow-up onto the busy child.
     parent.tool(
         "s1",
-        json!({"action": "send", "target": target(&child_ref), "mode": "steer", "text": "Agent steer one"}),
+        json!({"action": "send", "member": "worker", "mode": "steer", "text": "Agent steer one"}),
     );
     let parent = h.next_call().await;
     parent.tool(
         "s2",
-        json!({"action": "send", "target": target(&child_ref), "mode": "steer", "text": "Agent steer two"}),
+        json!({"action": "send", "member": "worker", "mode": "steer", "text": "Agent steer two"}),
     );
     let parent = h.next_call().await;
     parent.tool(
         "f1",
-        json!({"action": "send", "target": target(&child_ref), "mode": "follow_up", "text": "Agent follow-up one"}),
+        json!({"action": "send", "member": "worker", "mode": "follow_up", "text": "Agent follow-up one"}),
     );
     let parent = h.next_call().await;
 
@@ -306,7 +301,7 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
     // Editor top 1-line bar shows ONLY the latest User message + (+1 more · click),
     // while the activity bar right side shows the Agent inbox badge `2⇥ 1↳ · /inbox`.
     let screen = h.render_text(100, 24);
-    let user_rect = h.app.user_queue_hit;
+    let user_rect = h.app.hits.user_queue_hit;
     assert!(
         !user_rect.is_empty(),
         "user_queue_hit rect must be recorded"
@@ -347,7 +342,7 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
     assert!(h.app.overlay.is_none());
 
     // Clicking the status bar Agent badge opens Inbox on `Agent` tab.
-    let badge_rect = h.app.inbox_badge_hit;
+    let badge_rect = h.app.hits.inbox_badge_hit;
     assert!(
         !badge_rect.is_empty(),
         "inbox_badge_hit rect must be recorded"
@@ -365,7 +360,7 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
             ..
         }
     ));
-    h.until(|app| app.inbox_queues.contains_key(&child_ref))
+    h.until(|app| app.dock.inbox_queues.contains_key(&child_ref))
         .await;
     let agent_sheet = h.render_text(100, 24);
     assert!(agent_sheet.contains("Agent steer one"), "{agent_sheet}");
@@ -403,13 +398,13 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
         &h.app.overlay,
         Overlay::Inbox {
             tab: InboxTab::Target { session, .. },
-            return_to: Some(_),
             ..
         } if session == &child_ref
     ));
+    assert!(h.app.is_tasks_sidebar_visible());
     h.press(KeyCode::Esc);
     assert!(
-        matches!(h.app.overlay, Overlay::Delegations { .. }),
+        h.app.overlay.is_none() && h.app.is_tasks_sidebar_visible(),
         "Esc from Tasks-opened Inbox must return to Tasks"
     );
     h.press(KeyCode::Esc);
@@ -438,7 +433,7 @@ async fn inbox_rejects_agent_edits_without_removing_or_resending_messages() {
     for (id, mode) in [("steer-edit", "steer"), ("follow-edit", "follow_up")] {
         parent.tool(
             id,
-            json!({"action": "send", "target": target(&child_ref), "mode": mode, "text": id}),
+            json!({"action": "send", "member": "worker", "mode": mode, "text": id}),
         );
         parent = h.next_call().await;
         assert_eq!(
@@ -455,7 +450,7 @@ async fn inbox_rejects_agent_edits_without_removing_or_resending_messages() {
     h.app.composer.set_text("Keep my draft");
     h.app.open_inbox(InboxTab::Agent, None);
     h.until(|app| {
-        app.inbox_queues.get(&child_ref).is_some_and(|queue| {
+        app.dock.inbox_queues.get(&child_ref).is_some_and(|queue| {
             queue.agent_next_step.len() == 1 && queue.agent_next_turn.len() == 1
         })
     })
@@ -463,13 +458,13 @@ async fn inbox_rejects_agent_edits_without_removing_or_resending_messages() {
     let client = h.native.client.session(child_ref.clone());
     let before = client.inputs(crate::app::tasks::options()).await.unwrap();
     for _ in 0..2 {
-        h.app.notices.clear();
+        h.app.feedback.notices.clear();
         h.press(KeyCode::Char('e'));
         assert_eq!(
             h.notices(),
             ["Agent messages cannot be edited; use c to copy"]
         );
-        assert!(h.app.inbox_edit.is_none());
+        assert!(h.app.dock.inbox_edit.is_none());
         assert!(matches!(h.app.overlay, Overlay::Inbox { .. }));
         assert_eq!(h.app.composer.text(), "Keep my draft");
 
@@ -525,7 +520,7 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
         }
     ));
     h.press(KeyCode::Char('e'));
-    h.until(|app| app.inbox_edit.is_some()).await;
+    h.until(|app| app.dock.inbox_edit.is_some()).await;
     assert!(h.app.overlay.is_none());
     assert_eq!(h.app.composer.text(), "First queued item");
     let edit_screen = h.render_text(100, 20);
@@ -540,7 +535,7 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
 
     // Pressing Esc cancels edit mode WITHOUT silently re-sending, keeping text in composer!
     h.press(KeyCode::Esc);
-    assert!(h.app.inbox_edit.is_none());
+    assert!(h.app.dock.inbox_edit.is_none());
     assert_eq!(h.app.composer.text(), "First queued item");
     assert_eq!(
         h.app

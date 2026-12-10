@@ -76,7 +76,7 @@ fn tool(index: usize) -> Block {
     let mut call = ToolCall::new(
         ToolCallRef {
             turn_id: turn_id(index as u64),
-            tool_call_id: format!("call_{index}").into(),
+            tool_call_id: format!("call_{index}").parse().unwrap(),
         },
         "bash",
     );
@@ -104,13 +104,11 @@ fn turn_end(index: usize) -> Block {
         outcome: TurnOutcome::Completed,
         reason: None,
         fault_code: None,
-        persistence_fault: None,
         duration: Some(Duration::from_secs(9)),
         requests: 2,
         tool_rounds: 2,
         usage: Default::default(),
         changes: None,
-        saving: None,
     }
 }
 
@@ -207,12 +205,12 @@ fn perf() {
     );
 
     for expanded in [true, false] {
-        bench.app.tools_expanded = expanded;
+        bench.app.view.tools_expanded = expanded;
         println!("ctrl+o -> expanded={expanded}: {:?}", bench.draw());
     }
-    bench.app.tools_expanded = true;
+    bench.app.view.tools_expanded = true;
     bench.draw();
-    bench.app.scroll = Scroll::Anchor {
+    bench.app.view.scroll = Scroll::Anchor {
         block: BLOCKS / 2,
         offset: 0,
     };
@@ -228,11 +226,11 @@ fn perf() {
         mean_micros(&pages),
         micros(*pages.iter().max().unwrap()),
     );
-    bench.app.scroll = Scroll::Follow;
-    bench.app.tools_expanded = false;
+    bench.app.view.scroll = Scroll::Follow;
+    bench.app.view.tools_expanded = false;
     bench.draw();
 
-    bench.app.show_reasoning = !bench.app.show_reasoning;
+    bench.app.view.show_reasoning = !bench.app.view.show_reasoning;
     println!("ctrl+t: {:?}", bench.draw());
 
     bench.resize(WIDTH - 20);
@@ -351,7 +349,7 @@ fn grouped_stream() {
     let text = long_answer();
     for preceding_tool in [false, true] {
         let mut bench = Bench::new();
-        bench.app.tools_expanded = true;
+        bench.app.view.tools_expanded = true;
         bench.transcript().push(user(90000));
         if preceding_tool {
             bench.transcript().push(tool(90000));

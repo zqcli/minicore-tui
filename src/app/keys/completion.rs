@@ -13,7 +13,7 @@ impl App {
     pub(super) fn sync_completion(&mut self, edited: bool, typed: bool) {
         let fits = match self.overlay {
             Overlay::Palette { .. } => self.palette_query().is_some(),
-            Overlay::Files { .. } => return,
+            Overlay::Files(_) => return,
             Overlay::None => {
                 if typed
                     && (self.template_query().is_some()
@@ -38,7 +38,7 @@ impl App {
     pub(super) fn completion_len(&self) -> usize {
         match &self.overlay {
             Overlay::Palette { .. } => self.palette_rows().len(),
-            Overlay::Files { browser, .. } => browser.rows().len(),
+            Overlay::Files(browser) => browser.rows().len(),
             _ => 0,
         }
     }
@@ -46,7 +46,7 @@ impl App {
     /// Keys while the completion list is open. It takes the arrows, PageUp/PageDown,
     /// Tab, Enter and Esc while it has rows; every other key edits the draft that filters it.
     pub(super) fn on_completion_key(&mut self, key: KeyEvent) -> Option<Action> {
-        if matches!(self.overlay, Overlay::Files { .. }) {
+        if matches!(self.overlay, Overlay::Files(_)) {
             self.on_files_key(key);
             return None;
         }
@@ -123,6 +123,7 @@ impl App {
         if !querying
             && (commands::is_builtin(choice)
                 || !self
+                    .catalog
                     .templates
                     .iter()
                     .any(|template| template.name == choice))
@@ -138,7 +139,7 @@ impl App {
     /// Enter: a command runs with the argument typed after its name, which
     /// may belong to another fuzzy match than the typed name; a path is inserted.
     pub(crate) fn accept_completion(&mut self) -> Option<Action> {
-        if matches!(self.overlay, Overlay::Files { .. }) {
+        if matches!(self.overlay, Overlay::Files(_)) {
             self.accept_file();
             return None;
         }

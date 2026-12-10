@@ -9,8 +9,9 @@ pub(super) fn write(
     directory: &ConfigDirectory,
     workspace: Option<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
-    let mut created = minicore_host_config::create_config_directory(directory.dir(), workspace)
-        .map_err(|error| error.to_string())?;
+    let mut created =
+        minicore_host_core::config::create_config_directory(directory.dir(), workspace)
+            .map_err(|error| error.to_string())?;
     let text =
         serde_json::to_string_pretty(&Settings::default()).map_err(|error| error.to_string())?;
     let path = directory.ui_file();

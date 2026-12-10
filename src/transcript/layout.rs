@@ -587,7 +587,7 @@ mod tests {
         let mut call = crate::transcript::ToolCall::new(
             minicore_host_protocol::ToolCallRef {
                 turn_id: "00000000000000000001".parse().unwrap(),
-                tool_call_id: minicore_host_protocol::ToolCallId("c".into()),
+                tool_call_id: "c".parse().unwrap(),
             },
             "bash",
         );

@@ -262,7 +262,7 @@ impl App {
         let mut raw_children: Vec<(SessionRef, String, bool)> = Vec::new();
 
         // 1. Live & historical delegated tasks observed in the current conversation.
-        for item in super::overlay::async_tasks(self) {
+        for item in super::overlay::async_tasks_for(self, &root) {
             if let Some((target, unavailable)) = item.open_target()
                 && seen.insert(target.clone())
             {
@@ -449,8 +449,8 @@ impl App {
             root_session: Some(root.clone()),
             session: None,
         };
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
         let handle = tokio::spawn(async move {
             let result = client
                 .usage_query(request, CallOptions::default())
@@ -539,8 +539,8 @@ impl App {
         );
         self.usage_cache.bump();
         let read = self.next_operation();
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
         let dest = target.clone();
         let needs_metadata = self.resident.find(&target).is_none();
         let task = tokio::spawn(async move {
@@ -640,7 +640,7 @@ impl App {
         let Some(source) = super::control::event_session(event) else {
             return;
         };
-        let initial = self.client.initial_info();
+        let initial = self.host.client.initial_info();
         if source.host_id != initial.host_id || source.host_incarnation != initial.host_incarnation
         {
             return;
@@ -652,9 +652,12 @@ impl App {
     }
 
     pub(super) fn refresh_usage_for(&mut self, target: &SessionRef) {
-        let visible = (self.overlay.is_split_conversation()
-            && self.task_inspector.target.as_ref() == Some(target))
-            || (self.sessions_sidebar_visible()
+        let visible = (self.is_tasks_sidebar_visible()
+            && self
+                .tasks_sidebar()
+                .and_then(|tb| tb.selected_target.as_ref())
+                == Some(target))
+            || (self.is_sessions_sidebar_visible()
                 && self
                     .selected_session()
                     .is_some_and(|s| super::overlay::session_target(s) == *target))
@@ -757,8 +760,8 @@ impl App {
         let generation = self.usage_cache.generation;
         self.usage_cache.overall = Some((scope, UsageQueryState::Loading));
         self.usage_cache.layout.clear();
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
         let handle = tokio::spawn(async move {
             let result = client
                 .usage_query(request, CallOptions::default())
@@ -780,8 +783,8 @@ impl App {
             return;
         }
         self.usage_cache.quota = Some(UsageQuotaState::Loading);
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
         let handle = tokio::spawn(async move {
             let result = client
                 .usage_quota(
@@ -1112,10 +1115,11 @@ impl App {
             return false;
         }
         let pos = Position::new(cell.0, cell.1);
-        let back_btn = self.usage_hit.back_btn;
-        let session_tab = self.usage_hit.session_tab;
-        let overall_tab = self.usage_hit.overall_tab;
+        let back_btn = self.hits.usage_hit.back_btn;
+        let session_tab = self.hits.usage_hit.session_tab;
+        let overall_tab = self.hits.usage_hit.overall_tab;
         if let Some((_, target_idx)) = self
+            .hits
             .usage_hit
             .target_hits
             .iter()
@@ -1261,8 +1265,8 @@ impl App {
 
         let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar) else {
             let (hit, clamped, surface) = render_lines(frame, area, styles, &chrome, &[], None);
-            self.usage_hit = hit;
-            self.view_surface = Some(surface);
+            self.hits.usage_hit = hit;
+            self.view.view_surface = Some(surface);
             if let Overlay::Usage(u) = &mut self.overlay {
                 u.scroll = clamped;
                 u.selected_target = active_target.key();
@@ -1397,9 +1401,9 @@ impl App {
 
         let (lines, clamped_selected) = self.usage_cache.layout.lines_and_selected();
         let (hit, clamped, surface) =
-            render_lines(frame, area, styles, &chrome, lines, self.selection);
-        self.usage_hit = hit;
-        self.view_surface = Some(surface);
+            render_lines(frame, area, styles, &chrome, lines, self.view.selection);
+        self.hits.usage_hit = hit;
+        self.view.view_surface = Some(surface);
         if let Overlay::Usage(u) = &mut self.overlay {
             u.scroll = clamped;
             u.selected_session = clamped_selected;
@@ -1448,7 +1452,7 @@ impl App {
             .as_nanosecond()
             .hash(h);
         let cfg = &session.info.config;
-        let model_desc = self.models.iter().find(|m| m.model == cfg.model);
+        let model_desc = self.catalog.models.iter().find(|m| m.model == cfg.model);
         let declared_window = self.declared_context_window(session);
         let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window)
             .with_live(session.live.as_ref(), declared_window);
@@ -1465,9 +1469,9 @@ impl App {
         crate::ui::sheets::reasoning_label(cfg.reasoning).hash(h);
         cfg.web_search.map(|w| std::mem::discriminant(&w)).hash(h);
         std::mem::discriminant(&cfg.execution.approval).hash(h);
-        self.remote.as_ref().map(|r| r.tls).hash(h);
+        self.host.remote.as_ref().map(|r| r.tls).hash(h);
         let provider_desc =
-            model_desc.and_then(|m| self.providers.iter().find(|p| p.name == m.provider));
+            model_desc.and_then(|m| self.catalog.providers.iter().find(|p| p.name == m.provider));
         if let Some(provider) = provider_desc {
             provider.name.hash(h);
             std::mem::discriminant(&provider.api).hash(h);
@@ -1475,19 +1479,20 @@ impl App {
             provider.active_network.hash(h);
             provider.custom_header_count.hash(h);
         }
-        if let Some(resources) = &self.host_resources {
+        if let Some(resources) = &self.catalog.host_resources {
             resources.default_network.hash(h);
         }
         let active_net = provider_desc
             .map(|p| p.active_network.as_str())
             .or_else(|| {
-                self.host_resources
+                self.catalog
+                    .host_resources
                     .as_ref()
                     .map(|r| r.default_network.as_str())
             })
             .unwrap_or(minicore_host_core::DIRECT_NETWORK);
         active_net.hash(h);
-        if let Some(net) = self.networks.iter().find(|n| n.name == active_net) {
+        if let Some(net) = self.catalog.networks.iter().find(|n| n.name == active_net) {
             net.description.hash(h);
             net.proxy.hash(h);
             net.has_ca_cert.hash(h);
@@ -1575,7 +1580,8 @@ impl App {
             }
         };
         let declared_window = info.and_then(|info| {
-            self.models
+            self.catalog
+                .models
                 .iter()
                 .find(|model| model.model == info.config.model)
                 .map(|model| model.context_window)
@@ -1591,9 +1597,9 @@ impl App {
         use minicore_host_protocol::{ApprovalMode, WebSearchMode};
 
         let cfg = &info.config;
-        let model_desc = self.models.iter().find(|m| m.model == cfg.model);
+        let model_desc = self.catalog.models.iter().find(|m| m.model == cfg.model);
         let provider_desc =
-            model_desc.and_then(|m| self.providers.iter().find(|p| p.name == m.provider));
+            model_desc.and_then(|m| self.catalog.providers.iter().find(|p| p.name == m.provider));
         let model_api = provider_desc.map(|p| match p.api {
             ProviderApi::Responses => "responses",
             ProviderApi::ChatCompletions => "chat",
@@ -1620,7 +1626,8 @@ impl App {
             let default_name = provider_desc
                 .map(|p| p.default_network.as_str())
                 .or_else(|| {
-                    self.host_resources
+                    self.catalog
+                        .host_resources
                         .as_ref()
                         .map(|r| r.default_network.as_str())
                 })
@@ -1639,7 +1646,7 @@ impl App {
                     } else {
                         "direct".to_owned()
                     }
-                } else if let Some(net) = self.networks.iter().find(|n| n.name == name) {
+                } else if let Some(net) = self.catalog.networks.iter().find(|n| n.name == name) {
                     match (&net.description, &net.proxy) {
                         (Some(desc), _) if !desc.trim().is_empty() => format!("{name} ({desc})"),
                         (_, Some(proxy)) => format!("{name} ({proxy})"),
@@ -1656,7 +1663,7 @@ impl App {
                 })
             }
         };
-        let remote = self.remote.as_ref().map(|r| {
+        let remote = self.host.remote.as_ref().map(|r| {
             if r.tls {
                 "on (wss)".to_owned()
             } else {

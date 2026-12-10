@@ -206,7 +206,7 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
             .workspace
             .as_ref()
             .map(|workspace| Path::new(&workspace.path)),
-        None => app.launch_workspace.as_deref(),
+        None => app.nav.launch_workspace.as_deref(),
     };
     let earlier = app.resident.current().and_then(|session| {
         if session.loading_older {
@@ -237,11 +237,11 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
     };
     let Some(session) = app.resident.current() else {
         // A draft shows the header; only waiting gets a line under it.
-        let status = if !app.ready {
+        let status = if !app.feedback.ready {
             Some("Starting MiniCore Host…")
         } else if app.creating_session() {
             Some("Creating the session…")
-        } else if app.loading_session {
+        } else if app.nav.loading_session {
             Some("Opening the session…")
         } else {
             None
@@ -253,23 +253,23 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         frame.render_widget(Paragraph::new(lines), area);
         return;
     };
-    let scrollbar = app.scrollbar_glyph(app.scrollbar_grab.is_some());
+    let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
     let find = match &app.overlay {
         Overlay::Find { query, .. } => Some(query.as_str()),
         _ => None,
     };
     Pane {
         transcript: &session.transcript,
-        layout: &mut app.layout,
-        scroll: &mut app.scroll,
-        selection: &mut app.selection,
-        held: app.held,
+        layout: &mut app.view.layout,
+        scroll: &mut app.view.scroll,
+        selection: &mut app.view.selection,
+        held: app.view.held,
         fold: Fold {
-            expanded: app.tools_expanded,
-            groups_expanded: app.groups_expanded,
-            show_reasoning: app.show_reasoning,
+            expanded: app.view.tools_expanded,
+            groups_expanded: app.view.groups_expanded,
+            show_reasoning: app.view.show_reasoning,
         },
-        elapsed: app.started.elapsed(),
+        elapsed: app.feedback.started.elapsed(),
     }
     .draw(
         frame,
@@ -299,11 +299,11 @@ pub fn draw_in_pane(
         return;
     }
     let Some(session) = app.resident.current() else {
-        let status = if !app.ready {
+        let status = if !app.feedback.ready {
             "Starting MiniCore Host…"
         } else if app.creating_session() {
             "Creating the session…"
-        } else if app.loading_session {
+        } else if app.nav.loading_session {
             "Loading conversation…"
         } else {
             empty_label
@@ -335,7 +335,7 @@ pub fn draw_in_pane(
         area.height -= 1;
     }
     if session.transcript.blocks().is_empty() {
-        app.layout.clear();
+        app.view.layout.clear();
         frame.buffer_mut().set_line(
             area.x,
             area.y,
@@ -345,23 +345,23 @@ pub fn draw_in_pane(
         return;
     }
     let scrollbar_x = area.right().saturating_sub(1);
-    let scrollbar = app.scrollbar_glyph(app.scrollbar_grab.is_some());
+    let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
     let find = match &app.overlay {
         Overlay::Find { query, .. } => Some(query.as_str()),
         _ => None,
     };
     Pane {
         transcript: &session.transcript,
-        layout: &mut app.layout,
-        scroll: &mut app.scroll,
-        selection: &mut app.selection,
-        held: app.held,
+        layout: &mut app.view.layout,
+        scroll: &mut app.view.scroll,
+        selection: &mut app.view.selection,
+        held: app.view.held,
         fold: Fold {
-            expanded: app.tools_expanded,
-            groups_expanded: app.groups_expanded,
-            show_reasoning: app.show_reasoning,
+            expanded: app.view.tools_expanded,
+            groups_expanded: app.view.groups_expanded,
+            show_reasoning: app.view.show_reasoning,
         },
-        elapsed: app.started.elapsed(),
+        elapsed: app.feedback.started.elapsed(),
     }
     .draw(
         frame,

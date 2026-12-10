@@ -1,15 +1,10 @@
 //! Terminal intents expressed through the existing typed Host client.
 
-use minicore_host_core::{ApprovalAnswer, InteractionAnswerData, InteractionRequestData};
+use minicore_host_core::{ApprovalDecision, InteractionRequestData};
 use minicore_host_protocol::*;
-use minicore_host_runtime::{
-    Text,
-    tools::{ToolInputAnswer, ToolInputAnswerKind},
-};
 
 use super::{App, Msg, NoticeLevel, Scroll, SessionOp, tasks};
 use crate::config::ThemeKind;
-use crate::ui::theme::{Palette, Styles};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RemoteStartup {
@@ -65,7 +60,6 @@ pub enum Action {
     Load,
     Unload,
     CloseSession,
-    CloseTarget(SessionRef),
     ConfirmClose,
     StartAgent,
     StopAgent,
@@ -83,8 +77,6 @@ pub enum Action {
 pub enum Answer {
     Allow,
     Deny,
-    Choice(usize),
-    Text(String),
 }
 
 impl App {
@@ -99,9 +91,10 @@ impl App {
             Action::DuplicateSession => self.duplicate_session(),
             Action::SelectAgent(id) => {
                 self.clear_return_stack();
-                self.selected_agent = Some(id.clone());
+                self.catalog.selected_agent = Some(id.clone());
                 self.select_session(None);
                 if let Some(session_id) = self
+                    .catalog
                     .agents
                     .iter()
                     .find(|agent| agent.id == id)
@@ -117,7 +110,7 @@ impl App {
                 if !self.require_control() {
                     return;
                 }
-                let client = self.client.clone();
+                let client = self.host.client.clone();
                 let Some(agent_id) = self.current_agent_id().cloned() else {
                     self.notice(
                         NoticeLevel::Error,
@@ -130,11 +123,11 @@ impl App {
                     agent_id,
                 };
                 let overrides = self.creation_overrides();
-                self.launch = super::LaunchSettings::default();
-                self.open_generation += 1;
-                self.opening_target = None;
-                self.loading_session = false;
-                let generation = self.open_generation;
+                self.catalog.launch = super::LaunchSettings::default();
+                self.nav.open_generation += 1;
+                self.nav.opening_target = None;
+                self.nav.loading_session = false;
+                let generation = self.nav.open_generation;
                 self.spawn_msg(async move {
                     Msg::AgentCreated(
                         generation,
@@ -162,18 +155,12 @@ impl App {
                 if !self.require_control() {
                     return;
                 }
-                let client = self.client.clone();
+                let client = self.host.client.clone();
                 self.spawn_msg(async move {
                     let result = async {
                         client
                             .session(target.clone())
-                            .delete(
-                                SessionDeleteRequest {
-                                    operation_id: tasks::operation_id()?,
-                                    close: true,
-                                },
-                                tasks::options(),
-                            )
+                            .delete(tasks::operation_id()?, true, tasks::options())
                             .await
                             .map(drop)
                             .map_err(|e| crate::fault::call_error_details(&e))
@@ -202,7 +189,7 @@ impl App {
                     self.spawn_msg(tasks::export(session.client.clone(), path));
                 }
             }
-            Action::EditDraft => self.edit_request = Some(self.composer.take_for_editor()),
+            Action::EditDraft => self.dock.edit_request = Some(self.composer.take_for_editor()),
             Action::Answer(answer) => self.answer(answer),
             Action::LoadOlder => self.load_older(),
             Action::RecallQueued => self.recall_queued(),
@@ -215,7 +202,7 @@ impl App {
                 }
             }
             Action::SetTheme(theme) => self.apply_theme(theme),
-            Action::ToggleTheme => self.apply_theme(match self.theme {
+            Action::ToggleTheme => self.apply_theme(match self.view.theme {
                 ThemeKind::Dark => ThemeKind::Light,
                 ThemeKind::Light => ThemeKind::Dark,
             }),
@@ -228,7 +215,6 @@ impl App {
             Action::Load => self.session_control("load"),
             Action::Unload => self.session_control("unload"),
             Action::CloseSession => self.close_session(),
-            Action::CloseTarget(target) => self.close_session_for(target),
             Action::StartAgent => self.control_agent(true),
             Action::StopAgent => self.control_agent(false),
             Action::DeleteAgent {
@@ -253,6 +239,10 @@ impl App {
             }
             Action::ConfirmClose => {
                 if let Some(session) = self.resident.current() {
+                    if session.state.data.lifecycle != SessionLifecycle::Open {
+                        self.notice(NoticeLevel::Info, "Session is already closed");
+                        return;
+                    }
                     let label = match &session.info.title {
                         Some(title) => format!("{title} · {}", session.info.id),
                         None => session.info.id.to_string(),
@@ -283,8 +273,8 @@ impl App {
         let Some(agent_id) = self.current_agent_id().cloned() else {
             return;
         };
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
         self.spawn_msg(async move {
             let result: Result<_, String> = async {
                 let target = AgentRef {
@@ -295,8 +285,10 @@ impl App {
                 if start {
                     client
                         .start_agent(
-                            target.clone(),
-                            AgentStartRequest { operation_id },
+                            AgentStartRequest {
+                                target: target.clone(),
+                                operation_id,
+                            },
                             tasks::options(),
                         )
                         .await
@@ -304,8 +296,10 @@ impl App {
                 } else {
                     client
                         .stop_agent(
-                            target.clone(),
-                            AgentStopRequest { operation_id },
+                            AgentStopRequest {
+                                target: target.clone(),
+                                operation_id,
+                            },
                             tasks::options(),
                         )
                         .await
@@ -326,8 +320,8 @@ impl App {
         if !self.require_control() {
             return;
         }
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
         self.spawn_msg(async move {
             let result: Result<_, String> = async {
                 let target = AgentRef {
@@ -344,8 +338,8 @@ impl App {
                 };
                 client
                     .delete_agent(
-                        target.clone(),
                         AgentDeleteRequest {
+                            target: target.clone(),
                             operation_id: tasks::operation_id()?,
                             scope,
                         },
@@ -371,8 +365,7 @@ impl App {
         let Some(target) = self.resident.current().map(|s| s.address()) else {
             return;
         };
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        let client = self.host.client.clone();
         self.spawn_msg(async move {
             let result = async {
                 let agent = AgentRef {
@@ -381,30 +374,20 @@ impl App {
                 };
                 client
                     .set_default_session(
-                        agent.clone(),
                         AgentSetDefaultSessionRequest {
+                            target: agent,
                             operation_id: tasks::operation_id()?,
                             session_id: Some(target.session_id.clone()),
                         },
                         tasks::options(),
                     )
                     .await
-                    .map_err(|e| crate::fault::call_error_details(&e))?;
-                Ok(agent)
+                    .map(drop)
+                    .map_err(|e| crate::fault::call_error_details(&e))
             }
-            .await;
-            let message = match result {
-                Ok(agent) => {
-                    tasks::observe_agent(&client, &tx, agent, tasks::AgentWait::Metadata).await
-                }
-                Err(error) => Msg::RefreshCatalogs(Err(error)),
-            };
-            match message {
-                Msg::RefreshCatalogs(Err(error)) => {
-                    Msg::RefreshCatalogs(Err(tasks::session_error(&target, error)))
-                }
-                message => message,
-            }
+            .await
+            .map_err(|error| tasks::session_error(&target, error));
+            Msg::RefreshCatalogs(result)
         });
     }
     fn submit_composer(&mut self, follow: bool) {
@@ -414,10 +397,10 @@ impl App {
             }
             return;
         }
-        if !self.ready || self.loading_session || !self.require_control() {
+        if !self.feedback.ready || self.nav.loading_session || !self.require_control() {
             return;
         }
-        if self.inbox_edit.is_some() {
+        if self.dock.inbox_edit.is_some() {
             self.submit_inbox_edit(follow);
             return;
         }
@@ -456,7 +439,7 @@ impl App {
             }
             let epoch = session.epoch;
             if !session.is_busy() {
-                self.scroll = Scroll::Follow;
+                self.view.scroll = Scroll::Follow;
             }
             self.push_local_input(
                 epoch,
@@ -507,7 +490,7 @@ impl App {
             );
             return;
         };
-        if self.pending_creations.len() >= super::unconfirmed::MAX_OPERATIONS {
+        if self.dock.pending_creations.len() >= super::unconfirmed::MAX_OPERATIONS {
             if let Some(entry) = entry {
                 self.restore_creation_entry(entry);
             }
@@ -517,16 +500,17 @@ impl App {
             );
             return;
         }
-        self.open_generation += 1;
-        let generation = self.open_generation;
-        self.pending_restore = None;
-        self.opening_target = None;
-        self.loading_session = true;
-        self.pending_creations
+        self.nav.open_generation += 1;
+        let generation = self.nav.open_generation;
+        self.nav.pending_restore = None;
+        self.nav.opening_target = None;
+        self.nav.loading_session = true;
+        self.dock
+            .pending_creations
             .insert(generation, super::PendingCreation { entry, mode });
-        let client = self.client.clone();
+        let client = self.host.client.clone();
         let overrides = self.creation_overrides();
-        self.launch = super::LaunchSettings::default();
+        self.catalog.launch = super::LaunchSettings::default();
         self.spawn_msg(async move {
             Msg::Created(
                 generation,
@@ -535,10 +519,11 @@ impl App {
         });
     }
     pub(super) fn creation_failed(&mut self, generation: u64, error: String) {
-        if generation == self.open_generation {
-            self.loading_session = false;
+        if generation == self.nav.open_generation {
+            self.nav.loading_session = false;
         }
         let creation = self
+            .dock
             .pending_creations
             .remove(&generation)
             .expect("creation owns its failed result");
@@ -555,19 +540,19 @@ impl App {
                 self.composer.insert(&format!("\n\n{}", entry.text()));
             }
         } else {
-            if !self.draft_text.is_empty() {
-                self.draft_text.push_str("\n\n");
+            if !self.dock.draft_text.is_empty() {
+                self.dock.draft_text.push_str("\n\n");
             }
-            self.draft_text.push_str(entry.text());
+            self.dock.draft_text.push_str(entry.text());
         }
     }
     pub(super) fn request_session_open(&mut self, target: SessionRef) {
-        self.open_generation += 1;
-        let generation = self.open_generation;
-        self.opening_target = Some((generation, target.clone()));
-        self.loading_session = true;
-        let client = self.client.clone();
-        let launch = std::mem::take(&mut self.launch);
+        self.nav.open_generation += 1;
+        let generation = self.nav.open_generation;
+        self.nav.opening_target = Some((generation, target.clone()));
+        self.nav.loading_session = true;
+        let client = self.host.client.clone();
+        let launch = std::mem::take(&mut self.catalog.launch);
         self.spawn_msg(async move {
             let result = tasks::open(client, target.clone(), launch).await;
             Msg::Opened(generation, target, result)
@@ -606,14 +591,12 @@ impl App {
             return;
         };
         self.mutate(epoch, kind, async move {
-            let request = SessionControlRequest {
-                operation_id: tasks::operation_id()?,
-            };
+            let operation_id = tasks::operation_id()?;
             match kind {
-                "pause" => client.pause(request, tasks::options()).await,
-                "resume" => client.resume(request, tasks::options()).await,
-                "load" => client.load(request, tasks::options()).await,
-                "unload" => client.unload(request, tasks::options()).await,
+                "pause" => client.pause(operation_id, tasks::options()).await,
+                "resume" => client.resume(operation_id, tasks::options()).await,
+                "load" => client.load(operation_id, tasks::options()).await,
+                "unload" => client.unload(operation_id, tasks::options()).await,
                 _ => unreachable!("terminal control action"),
             }
             .map(drop)
@@ -621,27 +604,17 @@ impl App {
         });
     }
     fn close_session(&mut self) {
-        if let Some(target) = self.resident.current().map(super::Session::address) {
-            self.close_session_for(target);
-        }
-    }
-    pub(super) fn close_session_for(&mut self, target: SessionRef) {
         if !self.require_control() {
             return;
         }
-        let Some(session) = self.resident.find(&target) else {
+        let Some(session) = self.resident.current() else {
             return;
         };
         let epoch = session.epoch;
         let client = session.client.clone();
         self.mutate(epoch, "close", async move {
             client
-                .close(
-                    SessionCloseRequest {
-                        operation_id: tasks::operation_id()?,
-                    },
-                    tasks::options(),
-                )
+                .close(tasks::operation_id()?, tasks::options())
                 .await
                 .map(drop)
                 .map_err(|e| crate::fault::call_error_details(&e))
@@ -675,11 +648,9 @@ impl App {
             let result = async {
                 client
                     .cancel_turn(
-                        TurnCancelRequest {
-                            operation_id: tasks::operation_id()?,
-                            turn_id: turn_id.clone(),
-                            keep_inbox: true,
-                        },
+                        tasks::operation_id()?,
+                        turn_id.clone(),
+                        true,
                         tasks::options(),
                     )
                     .await
@@ -697,7 +668,7 @@ impl App {
             return;
         }
         if self.return_target().is_some()
-            && let Some(entry) = self.return_stack.pop()
+            && let Some(entry) = self.nav.return_stack.pop()
         {
             self.restore_overlay_at(entry.host_session, entry.restore);
         }
@@ -705,26 +676,17 @@ impl App {
 
     fn interrupt_target_session(&self) -> Option<&super::Session> {
         match &self.overlay {
-            super::Overlay::Delegations { .. } => self.inspected_session(),
             super::Overlay::Inbox {
                 target_scope: Some((target, _)),
                 ..
             } => self.resident.find(target),
             super::Overlay::Confirm {
-                action,
-                return_to: Some(parent),
+                action: Action::DeleteSession(target),
                 ..
-            } if parent.is_split_conversation() => match action {
-                Action::DeleteSession(target) | Action::CloseTarget(target) => {
-                    self.resident.find(target)
-                }
-                _ => self
-                    .task_inspector
-                    .target
-                    .as_ref()
-                    .and_then(|target| self.resident.find(target)),
-            },
-            _ => self.resident.current(),
+            } => self.resident.find(target),
+            _ => (!self.tasks_fallback_active())
+                .then(|| self.resident.current())
+                .flatten(),
         }
     }
 
@@ -747,6 +709,7 @@ impl App {
         }) = session
             .state
             .data
+            .owned_work
             .compaction
             .as_ref()
             .filter(|_| session.compacting())
@@ -761,10 +724,8 @@ impl App {
         self.mutate(epoch, "cancel compaction", async move {
             client
                 .cancel_compact(
-                    CompactCancelRequest {
-                        operation_id: tasks::operation_id()?,
-                        target_operation_id,
-                    },
+                    tasks::operation_id()?,
+                    target_operation_id,
                     tasks::options(),
                 )
                 .await
@@ -796,12 +757,7 @@ impl App {
         let client = session.client.clone();
         self.mutate(epoch, "compact", async move {
             client
-                .compact(
-                    CompactRequest {
-                        operation_id: tasks::operation_id()?,
-                    },
-                    tasks::options(),
-                )
+                .compact(tasks::operation_id()?, tasks::options())
                 .await
                 .map(drop)
                 .map_err(|e| crate::fault::call_error_details(&e))
@@ -811,7 +767,7 @@ impl App {
         if !self.require_control() {
             return;
         }
-        let client = self.client.clone();
+        let client = self.host.client.clone();
         self.spawn_msg(async move {
             let result = async {
                 let session = client.session(target.clone());
@@ -890,30 +846,27 @@ impl App {
         }
     }
     fn apply_theme(&mut self, kind: ThemeKind) {
-        if let Some(home) = &self.config_directory {
-            self.local_files.theme(&self.tx, home.ui_file(), kind);
+        if let Some(home) = &self.host.config_directory {
+            self.host
+                .local_files
+                .theme(&self.host.tx, home.ui_file(), kind);
         }
-        self.theme = kind;
-        self.styles = Styles::of(Palette::for_kind(kind));
-        self.layout.clear();
+        self.view.set_theme(kind);
+        self.view.layout.clear();
     }
     pub fn editor_command(&self) -> Result<Vec<String>, String> {
-        crate::config::editor_command(&self.editor).ok_or_else(|| {
+        crate::config::editor_command(&self.dock.editor).ok_or_else(|| {
             "No editor configured: set ui.editor in tui.json or $VISUAL/$EDITOR".into()
         })
     }
     pub fn take_edit_request(&mut self) -> Option<String> {
-        self.edit_request.take()
+        self.dock.edit_request.take()
     }
     pub(super) fn answer(&mut self, answer: Answer) {
-        if !self.require_control() {
+        if !self.require_control() || self.tasks_fallback_active() {
             return;
         }
-        let Some(session) = (if matches!(self.overlay, super::Overlay::Delegations { .. }) {
-            self.inspected_session_mut()
-        } else {
-            self.resident.current_mut()
-        }) else {
+        let Some(session) = self.resident.current_mut() else {
             return;
         };
         let Some(pending) = session.interaction.as_mut() else {
@@ -922,33 +875,9 @@ impl App {
         if pending.submitted {
             return;
         }
-        let response = match (&pending.data.request, answer) {
-            (InteractionRequestData::Approval { .. }, Answer::Allow | Answer::Choice(0)) => {
-                Some(InteractionAnswerData::Approval {
-                    decision: ApprovalAnswer::AllowOnce,
-                })
-            }
-            (InteractionRequestData::Approval { .. }, Answer::Deny | Answer::Choice(_)) => {
-                Some(InteractionAnswerData::Approval {
-                    decision: ApprovalAnswer::Deny,
-                })
-            }
-            (InteractionRequestData::ToolInput { request }, Answer::Text(text))
-                if request.answer_kind == ToolInputAnswerKind::Text =>
-            {
-                Some(InteractionAnswerData::ToolInput {
-                    answer: ToolInputAnswer::Text(Text::new(text)),
-                })
-            }
-            (InteractionRequestData::ToolInput { request }, Answer::Choice(index))
-                if request.answer_kind == ToolInputAnswerKind::SingleChoice =>
-            {
-                Some(InteractionAnswerData::ToolInput {
-                    answer: ToolInputAnswer::Choice { index },
-                })
-            }
-            (InteractionRequestData::ToolInput { .. }, Answer::Deny) => None,
-            _ => return,
+        let decision = match (&pending.data.request, answer) {
+            (InteractionRequestData::Approval { .. }, Answer::Allow) => ApprovalDecision::AllowOnce,
+            (InteractionRequestData::Approval { .. }, Answer::Deny) => ApprovalDecision::Deny,
         };
         let operation_id = match tasks::operation_id() {
             Ok(id) => id,
@@ -964,33 +893,16 @@ impl App {
         let epoch = session.epoch;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            let result = match response {
-                Some(answer) => client
-                    .answer_interaction(
-                        InteractionAnswerRequest {
-                            operation_id,
-                            turn_id: turn_id.clone(),
-                            load_id: load_id.clone(),
-                            interaction_id: interaction_id.clone(),
-                            answer,
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                    .map(drop),
-                None => client
-                    .cancel_turn(
-                        TurnCancelRequest {
-                            operation_id,
-                            turn_id: turn_id.clone(),
-                            keep_inbox: true,
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                    .map(drop),
-            }
-            .map_err(|e| crate::fault::call_error_details(&e));
+            let result = client
+                .answer_interaction(
+                    operation_id,
+                    interaction_id.clone(),
+                    decision,
+                    tasks::options(),
+                )
+                .await
+                .map(drop)
+                .map_err(|e| crate::fault::call_error_details(&e));
             SessionOp::Answered {
                 turn_id,
                 load_id,
@@ -1001,11 +913,6 @@ impl App {
     }
     pub fn load_older(&mut self) {
         if let Some(epoch) = self.resident.current().map(|session| session.epoch) {
-            self.load_older_for(epoch);
-        }
-    }
-    pub fn load_older_inspected(&mut self) {
-        if let Some(epoch) = self.inspected_session().map(|session| session.epoch) {
             self.load_older_for(epoch);
         }
     }
@@ -1036,27 +943,17 @@ impl App {
         });
     }
     fn recall_queued(&mut self) {
-        if !self.require_control() {
+        if !self.require_control() || self.tasks_fallback_active() {
             return;
         }
-        let in_tasks = matches!(self.overlay, super::Overlay::Delegations { .. });
-        let draft_non_empty = if in_tasks {
-            !self.task_inspector.composer.is_empty()
-        } else {
-            !self.composer.is_empty()
-        };
-        if draft_non_empty {
+        if !self.composer.is_empty() {
             self.notice(
                 NoticeLevel::Info,
                 "Clear the draft before recalling queued input",
             );
             return;
         }
-        let Some(session) = (if in_tasks {
-            self.inspected_session()
-        } else {
-            self.resident.current()
-        }) else {
+        let Some(session) = self.resident.current() else {
             return;
         };
         let epoch = session.epoch;
@@ -1076,11 +973,9 @@ impl App {
                 {
                     client
                         .remove_input(
-                            InputRemoveRequest {
-                                operation_id: tasks::operation_id()?,
-                                message_id: input.input.message_id.clone(),
-                                expected_controller_revision: None,
-                            },
+                            tasks::operation_id()?,
+                            input.input.message_id.clone(),
+                            None,
                             tasks::options(),
                         )
                         .await
@@ -1116,7 +1011,7 @@ impl App {
         });
     }
     fn start_remote(&mut self, listen_override: Option<String>) {
-        if self.remote.is_some() {
+        if self.host.remote.is_some() {
             let Some(override_addr) = listen_override
                 .as_deref()
                 .map(str::trim)
@@ -1133,10 +1028,10 @@ impl App {
                 self.notice(NoticeLevel::Error, error);
                 return;
             }
-            if let Some(old) = self.remote.take() {
+            if let Some(old) = self.host.remote.take() {
                 old.stop();
             }
-            if let Err(error) = self.client.reclaim_operator() {
+            if let Err(error) = self.host.client.reclaim_operator() {
                 self.notice(
                     NoticeLevel::Error,
                     format!("Cannot restart remote listener: {error}"),
@@ -1148,8 +1043,8 @@ impl App {
             }
             return self.start_remote(Some(override_addr));
         }
-        if self.remote_start != RemoteStartup::Idle {
-            if self.remote_start == RemoteStartup::Cancelling {
+        if self.host.remote_start != RemoteStartup::Idle {
+            if self.host.remote_start == RemoteStartup::Cancelling {
                 self.notice(
                     NoticeLevel::Info,
                     "Remote startup is stopping; try again shortly",
@@ -1157,7 +1052,7 @@ impl App {
             }
             return;
         }
-        let Some(host) = self.client.host() else {
+        let Some(host) = self.host.client.host() else {
             self.notice(
                 NoticeLevel::Error,
                 "Remote mode requires an embedded in-process Host",
@@ -1167,10 +1062,10 @@ impl App {
         if !self.require_control() {
             return;
         }
-        self.remote_start = RemoteStartup::Pending;
-        let config = self.remote_config.clone();
-        let client = self.client.clone();
-        let tx = self.tx.clone();
+        self.host.remote_start = RemoteStartup::Pending;
+        let config = self.host.remote_config.clone();
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
         self.spawn_msg(async move {
             let workspace_roots_empty = client
                 .workspace_roots(tasks::options())
@@ -1193,19 +1088,20 @@ impl App {
         &mut self,
         result: Result<Box<crate::host::RemoteServer>, String>,
     ) {
-        if std::mem::replace(&mut self.remote_start, RemoteStartup::Idle) != RemoteStartup::Pending
+        if std::mem::replace(&mut self.host.remote_start, RemoteStartup::Idle)
+            != RemoteStartup::Pending
         {
             // Drop any cancelled server before another start can install a new access key.
             return;
         }
         match result {
             Ok(server) => {
-                if let Err(error) = self.client.release_operator() {
+                if let Err(error) = self.host.client.release_operator() {
                     server.stop();
                     self.notice(NoticeLevel::Error, crate::fault::call_error_details(&error));
                     return;
                 }
-                self.remote = Some(*server);
+                self.host.remote = Some(*server);
                 self.overlay = super::Overlay::Remote {
                     show_key: true,
                     scroll: 0,
@@ -1215,10 +1111,10 @@ impl App {
         }
     }
     pub(super) fn on_remote_failed(&mut self, error: String) {
-        if let Some(remote) = self.remote.take() {
+        if let Some(remote) = self.host.remote.take() {
             remote.stop();
         }
-        let reclaim_err = self.client.reclaim_operator().err();
+        let reclaim_err = self.host.client.reclaim_operator().err();
         if matches!(self.overlay, super::Overlay::Remote { .. }) {
             self.overlay = super::Overlay::None;
         }
@@ -1234,17 +1130,17 @@ impl App {
         self.notice(NoticeLevel::Error, message);
     }
     fn stop_remote(&mut self) {
-        if self.remote_start != RemoteStartup::Idle {
-            self.remote_start = RemoteStartup::Cancelling;
+        if self.host.remote_start != RemoteStartup::Idle {
+            self.host.remote_start = RemoteStartup::Cancelling;
             self.notice(NoticeLevel::Info, "Remote startup cancellation requested");
             return;
         }
-        let Some(remote) = self.remote.take() else {
+        let Some(remote) = self.host.remote.take() else {
             self.notice(NoticeLevel::Info, "Remote access is not running");
             return;
         };
         remote.stop();
-        let reclaim = self.client.reclaim_operator();
+        let reclaim = self.host.client.reclaim_operator();
         if matches!(self.overlay, super::Overlay::Remote { .. }) {
             self.overlay = super::Overlay::None;
         }
@@ -1261,13 +1157,13 @@ impl App {
         }
     }
     fn rotate_remote_key(&mut self) {
-        let Some(remote) = &mut self.remote else {
+        let Some(remote) = &mut self.host.remote else {
             self.notice(NoticeLevel::Info, "Remote access is not running");
             return;
         };
         match remote.rotate_key() {
             Ok(()) => {
-                self.flash = Some((
+                self.feedback.flash = Some((
                     "New access key generated".into(),
                     tokio::time::Instant::now(),
                 ));
@@ -1284,13 +1180,13 @@ impl App {
         }
     }
     fn reload_host(&mut self) {
-        if !self.require_control() || self.reloading {
+        if !self.require_control() || self.host.reloading {
             return;
         }
-        self.reloading = true;
-        let client = self.client.clone();
-        let tx = self.tx.clone();
-        let home = self.config_directory.clone();
+        self.host.reloading = true;
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
+        let home = self.host.config_directory.clone();
         self.spawn_msg(async move {
             let result = async {
                 let current = client
@@ -1298,7 +1194,7 @@ impl App {
                     .await
                     .map_err(|e| crate::fault::call_error_details(&e))?;
                 let operation_id = tasks::operation_id()?;
-                let mut receipt = client
+                let reload_result = client
                     .reload(
                         HostReloadRequest {
                             operation_id: operation_id.clone(),
@@ -1313,57 +1209,14 @@ impl App {
                             crate::fault::call_error_details(&e)
                         )
                     })?;
-                let mut displayed = None;
-                loop {
-                    match &receipt.result {
-                        HostReloadResult::Applied { .. }
-                        | HostReloadResult::PartiallyApplied { .. }
-                        | HostReloadResult::RestartRequired { .. } => break,
-                        HostReloadResult::Failed { error, .. } => {
-                            return Err(format!(
-                                "Host reload {operation_id}: {}",
-                                crate::fault::details(error)
-                            ));
-                        }
-                        HostReloadResult::Preparing { .. } | HostReloadResult::Applying { .. } => {
-                            if displayed.as_ref() != Some(&receipt.result) {
-                                let stage =
-                                    if matches!(receipt.result, HostReloadResult::Preparing { .. })
-                                    {
-                                        "preparing resources"
-                                    } else {
-                                        "applying configuration"
-                                    };
-                                let _ = tx
-                                    .send(Msg::Notice(
-                                        NoticeLevel::Info,
-                                        format!("Host reload: {stage}"),
-                                    ))
-                                    .await;
-                                displayed = Some(receipt.result.clone());
-                            }
-                        }
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    receipt = match client
-                        .receipt(operation_id.clone(), tasks::options())
-                        .await
-                        .map_err(|e| {
-                            format!(
-                                "Host reload {operation_id} outcome is unconfirmed: {}",
-                                crate::fault::call_error_details(&e)
-                            )
-                        })? {
-                        Receipt::HostReload(receipt) => receipt,
-                        _ => {
-                            return Err(format!(
-                                "Host reload {operation_id} returned a different operation kind"
-                            ));
-                        }
-                    };
+                if let HostReloadResult::Failed { error, .. } = &reload_result {
+                    return Err(format!(
+                        "Host reload {operation_id}: {}",
+                        crate::fault::details(error)
+                    ));
                 }
                 let templates = if matches!(
-                    receipt.result,
+                    reload_result,
                     HostReloadResult::Applied { .. } | HostReloadResult::PartiallyApplied { .. }
                 ) {
                     match tokio::task::spawn_blocking(move || super::templates::load(home.as_ref())).await {
@@ -1380,7 +1233,7 @@ impl App {
                     None
                 };
                 Ok(super::Reloaded {
-                    result: receipt.result,
+                    result: reload_result,
                     templates,
                 })
             }

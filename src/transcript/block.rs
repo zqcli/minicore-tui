@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use minicore_host_protocol::{
-    MessageMode, MessageSource, PersistenceState, Timestamp, TurnId, TurnOutcome,
-};
+use minicore_host_protocol::{MessageMode, MessageSource, Timestamp, TurnId, TurnOutcome};
 use minicore_host_runtime::model::Usage;
 
 use super::{ToolCall, WebSearchStep};
@@ -50,13 +48,11 @@ pub enum Block {
         outcome: TurnOutcome,
         reason: Option<String>,
         fault_code: Option<u16>,
-        persistence_fault: Option<String>,
         duration: Option<Duration>,
         requests: u64,
         tool_rounds: u64,
         usage: Usage,
         changes: Option<ChangeSummary>,
-        saving: Option<PersistenceState>,
     },
     Summary {
         text: String,

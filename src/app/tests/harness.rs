@@ -32,12 +32,12 @@ impl Harness {
             native,
             messages,
         };
-        harness.until(|app| app.ready).await;
+        harness.until(|app| app.feedback.ready).await;
         let target = harness.native.target.clone();
         harness.app.open_session(target.clone());
         harness
             .until(|app| {
-                !app.loading_session
+                !app.nav.loading_session
                     && app
                         .resident
                         .current()
@@ -56,7 +56,11 @@ impl Harness {
                     .await
                     .expect("App message stream ended");
                 self.app.on_msg(message);
-                assert!(self.app.fatal.is_none(), "{:?}", self.app.fatal);
+                assert!(
+                    self.app.feedback.fatal.is_none(),
+                    "{:?}",
+                    self.app.feedback.fatal
+                );
             }
         })
         .await;
@@ -69,7 +73,7 @@ impl Harness {
                     call = self.native.calls.recv() => return call.expect("model fixture ended"),
                     message = self.messages.recv() => {
                         self.app.on_msg(message.expect("App message stream ended"));
-                        assert!(self.app.fatal.is_none(), "{:?}", self.app.fatal);
+                        assert!(self.app.feedback.fatal.is_none(), "{:?}", self.app.feedback.fatal);
                     }
                 }
             }
@@ -90,7 +94,7 @@ impl Harness {
     pub async fn open(&mut self, target: &SessionRef) {
         self.app.open_session(target.clone());
         self.until(|app| {
-            !app.loading_session
+            !app.nav.loading_session
                 && app
                     .resident
                     .current()
@@ -117,6 +121,7 @@ impl Harness {
     }
     pub fn notices(&self) -> Vec<&str> {
         self.app
+            .feedback
             .notices
             .iter()
             .map(|notice| notice.text.as_str())
@@ -147,7 +152,7 @@ impl Harness {
     }
     pub async fn finish(mut self) {
         self.messages.close();
-        self.app.local_files.finish().await;
+        self.app.host.local_files.finish().await;
         drop(self.app);
         self.native.finish().await;
     }

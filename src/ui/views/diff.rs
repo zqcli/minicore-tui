@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::diff::{DiffFile, DiffLocation, DiffMode, DiffRow, DiffState, sign};
-use minicore_host_workspace::{ChangeKind, DiffLineKind as LineKind};
+use minicore_host_core::workspace::{ChangeKind, DiffLineKind as LineKind};
 
 use super::chrome as draw_chrome;
 use super::split::{self, PaneFocus};
@@ -127,7 +127,7 @@ pub fn render_selected(
     let title = {
         let matched = diff.matching_indices();
         let mut parts = vec![diff.mode.title().to_owned()];
-        if !diff.filter.trim().is_empty() || diff.location != DiffLocation::All {
+        if !diff.list.filter.trim().is_empty() || diff.location != DiffLocation::All {
             parts.push(format!("showing {}/{}", matched.len(), diff.files.len()));
         } else if !diff.files.is_empty() {
             parts.push(plural(diff.files.len() as u64, "file"));
@@ -166,7 +166,7 @@ pub fn render_selected(
                 ("f5", "refresh"),
                 ("ctrl+y", "copy"),
             ];
-            if !diff.filter.is_empty() {
+            if !diff.list.filter.is_empty() {
                 h.push(("ctrl+u", "clear"));
             }
             h.push(("esc", "back"));
@@ -352,7 +352,7 @@ fn render_file_list(
         "esc to search files…"
     };
     let list_body =
-        chrome::draw_filter_header(frame, area, &diff.filter, placeholder, focused, styles);
+        chrome::draw_filter_header(frame, area, &diff.list.filter, placeholder, focused, styles);
     if list_body.is_empty() {
         return 0;
     }
@@ -364,7 +364,7 @@ fn render_file_list(
             } else {
                 diff.status.as_str()
             }
-        } else if diff.filter.is_empty() {
+        } else if diff.list.filter.is_empty() {
             "No files in this scope"
         } else {
             "No matching files · ctrl+u clears filter"
@@ -382,12 +382,12 @@ fn render_file_list(
     }
 
     let (first, visible_slots) = split::list_window(
-        diff.selected,
+        diff.list.selected,
         matched.len(),
         usize::from(list_body.height),
         1,
     );
-    let selected = diff.selected.min(matched.len().saturating_sub(1));
+    let selected = diff.list.selected.min(matched.len().saturating_sub(1));
     let total_w = usize::from(list_body.width);
     let span_width =
         |spans: &[Span<'static>]| spans.iter().map(|s| width(&s.content)).sum::<usize>();
@@ -583,7 +583,7 @@ fn render_hunks(
 mod tests {
     use super::*;
     use crate::app::diff::{hunk_rows, rows, text};
-    use minicore_host_workspace::DiffResult;
+    use minicore_host_core::workspace::DiffResult;
     use serde_json::json;
 
     use super::super::capture;

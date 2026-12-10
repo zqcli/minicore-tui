@@ -3,15 +3,14 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use minicore_host::{OutputBuffer, SessionClient};
 use minicore_host_core::{
     InteractionRequestData, PendingInteractionData, SessionContextSnapshot, SessionInfo,
     SessionSnapshot, TurnStateData,
 };
 use minicore_host_protocol::*;
-use minicore_host_runtime::tools::ToolInputAnswerKind;
-use minicore_host_transport::{OutputBuffer, SessionClient};
 
-use super::{Scroll, composer::Composer, tasks::Tasks};
+use super::{Scroll, tasks::Tasks};
 use crate::history::HistoryWindow;
 use crate::transcript::{Block, Transcript};
 
@@ -34,13 +33,13 @@ pub struct Session {
     pub inputs_loading: bool,
     pub inputs_due: bool,
     pub context: Option<SessionContextSnapshot>,
+    pub reported_compaction: Option<String>,
     pub context_loading: bool,
     pub(super) context_due: bool,
     pub branch: Option<String>,
     pub(super) workspace_loading: bool,
     pub(super) workspace_due: bool,
     pub interaction: Option<PendingInteraction>,
-    pub interaction_editor: Composer,
     pub armed_at: tokio::time::Instant,
     pub draft: Option<String>,
     pub returned: Vec<String>,
@@ -99,24 +98,13 @@ impl PendingInteraction {
     pub fn tool_call_id(&self) -> &ToolCallId {
         &self.data.tool_call_id
     }
-    pub fn is_text(&self) -> bool {
-        matches!(&self.data.request, InteractionRequestData::ToolInput { request } if request.answer_kind == ToolInputAnswerKind::Text)
-    }
     pub fn options(&self) -> Vec<&str> {
-        match &self.data.request {
-            InteractionRequestData::Approval { .. } => vec!["Allow once", "Deny"],
-            InteractionRequestData::ToolInput { request } => request
-                .choices
-                .iter()
-                .map(|choice| choice.as_str())
-                .collect(),
-        }
+        let InteractionRequestData::Approval { .. } = &self.data.request;
+        vec!["Allow once", "Deny"]
     }
     pub fn prompt(&self) -> &str {
-        match &self.data.request {
-            InteractionRequestData::Approval { prompt, .. } => prompt,
-            InteractionRequestData::ToolInput { request } => request.prompt.as_str(),
-        }
+        let InteractionRequestData::Approval { prompt, .. } = &self.data.request;
+        prompt
     }
 }
 
@@ -152,13 +140,13 @@ impl Session {
             inputs_loading: false,
             inputs_due: false,
             context: None,
+            reported_compaction: None,
             context_loading: false,
             context_due: false,
             branch: None,
             workspace_loading: false,
             workspace_due: false,
             interaction: None,
-            interaction_editor: Composer::new(),
             armed_at: tokio::time::Instant::now(),
             draft: None,
             returned: Vec::new(),
@@ -192,14 +180,14 @@ impl Session {
         self.state.data.scheduling == Scheduling::Paused
     }
     pub fn is_busy(&self) -> bool {
-        self.state.data.active_turn_id.is_some() || self.state.data.preparing
+        self.state.data.active_turn_id.is_some() || self.state.data.owned_work.preparing
     }
     /// True when an active Turn has reached a safe paused step boundary in Host
     /// (`scheduling == Paused` and `live.state.phase == None`).
     pub fn is_paused_at_boundary(&self) -> bool {
         self.paused()
             && self.state.data.active_turn_id.is_some()
-            && !self.state.data.preparing
+            && !self.state.data.owned_work.preparing
             && self.live.as_ref().is_some_and(|live| {
                 !live.interrupting
                     && live.state.state == TurnState::Running
@@ -213,7 +201,7 @@ impl Session {
         if self.interaction.is_some()
             || self.compacting()
             || self.paused()
-            || self.state.data.preparing
+            || self.state.data.owned_work.preparing
         {
             return None;
         }
@@ -227,6 +215,7 @@ impl Session {
     pub fn compacting(&self) -> bool {
         self.state
             .data
+            .owned_work
             .compaction
             .as_ref()
             .is_some_and(|activity| !activity.state.finished())
@@ -256,9 +245,7 @@ impl Session {
             Some("Waiting for input")
         } else if self.compacting() {
             Some("Compacting")
-        } else if self.state.data.saving {
-            Some("Saving")
-        } else if self.state.data.preparing {
+        } else if self.state.data.owned_work.preparing {
             Some("Preparing")
         } else if self.is_paused_at_boundary() {
             None
@@ -387,7 +374,6 @@ impl Session {
             selected: 0,
             submitted: false,
         });
-        self.interaction_editor.clear();
         self.armed_at = tokio::time::Instant::now() + ARM_AFTER;
     }
 }
@@ -437,10 +423,11 @@ pub(super) fn merge_snapshot(current: &mut SessionSnapshot, incoming: SessionSna
         !state.pending_interactions.is_empty(),
         state.scheduling,
         state
+            .owned_work
             .compaction
             .as_ref()
             .is_some_and(|activity| !activity.state.finished()),
-        state.active_turn_id.is_some() || state.preparing,
+        state.active_turn_id.is_some() || state.owned_work.preparing,
     );
     true
 }
@@ -473,10 +460,10 @@ mod tests {
             "host_id":"00000000000000000001", "host_incarnation":"00000000000000000002",
             "agent_id":"00000000000000000003", "session_id":"00000000000000000004",
             "data": {
-                "owned_work":{"model":turn.is_some(),"tools":[],"preparing":false,"history_save":false,"metadata_save":false,"compaction":null,"tool_cleanup":false,"scope_cleanup":false,"result_handoff":false},
+                "owned_work":{"model":turn.is_some(),"tools":[],"preparing":false,"compaction":null,"tool_cleanup":false,"scope_cleanup":false,"result_handoff":false},
                 "end_reason":null,"mode":"memory","controller_revision":controller,"lifecycle":"open","status":status,"scheduling":scheduling,"pause_reasons":[],
                 "residency":"loaded","load_id":load,"runner_revision":runner,"active_turn_id":turn,"pending_interactions":[],"next_step":[],"next_turn":[],
-                "preparing":false,"compaction":null,"saving":false,"metadata_saving":false,"metadata_fault":null,"block_reason":null,"last_result":null
+                "block_reason":null,"last_result":null
             }
         })).unwrap()
     }

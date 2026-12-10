@@ -143,6 +143,11 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Resume this session",
     },
     Command {
+        name: "close",
+        args: "",
+        description: "Close this session permanently (history stays readable)",
+    },
+    Command {
         name: "default-session",
         args: "",
         description: "Set this session as its Agent's default",
@@ -225,6 +230,7 @@ impl super::App {
     /// The text of template `name` run with `arg`, if there is such a template.
     pub fn expand_template(&self, name: &str, arg: &str) -> Option<String> {
         let template = self
+            .catalog
             .templates
             .iter()
             .find(|template| template.name == name)?;
@@ -297,6 +303,7 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         "sessions" => Executed::Panel(super::Panel::Sessions),
         "pause" => Executed::Action(Action::Pause),
         "continue" => Executed::Action(Action::Resume),
+        "close" => Executed::Action(Action::ConfirmClose),
         "stop" => Executed::Action(Action::InterruptActive),
         "rename" if !arg.is_empty() => Executed::Action(Action::Rename(arg.to_owned())),
         "rename" => Executed::Prefill("/rename ".into()),
@@ -407,73 +414,6 @@ pub fn filter<'a>(input: &str, templates: &'a [Template]) -> Vec<Command<'a>> {
 
 pub fn is_builtin(name: &str) -> bool {
     COMMANDS.iter().any(|command| command.name == name)
-}
-
-const TASK_BUILTIN_NAMES: &[&str] = &[
-    "pause",
-    "continue",
-    "stop",
-    "compact",
-    "model",
-    "reasoning",
-    "search",
-    "approval",
-    "inbox",
-    "usage",
-    "context",
-    "diff",
-    "session",
-    "tasks",
-    "rename",
-    "copy",
-    "export",
-    "theme",
-    "help",
-    "error",
-];
-
-const TASK_EXTRA_COMMANDS: &[Command<'static>] = &[
-    Command {
-        name: "cancel",
-        args: "",
-        description: "Stop the active turn in this session",
-    },
-    Command {
-        name: "close",
-        args: "",
-        description: "Close this session permanently (history stays readable)",
-    },
-    Command {
-        name: "open",
-        args: "",
-        description: "Open this session in the full conversation view",
-    },
-];
-
-/// Commands supported inside the `Ctrl+B` Async Tasks child composer.
-pub fn task_commands() -> Vec<Command<'static>> {
-    let mut list = Vec::with_capacity(TASK_BUILTIN_NAMES.len() + TASK_EXTRA_COMMANDS.len());
-    for &name in TASK_BUILTIN_NAMES {
-        if let Some(cmd) = COMMANDS.iter().find(|cmd| cmd.name == name) {
-            list.push(*cmd);
-        }
-    }
-    list.extend_from_slice(TASK_EXTRA_COMMANDS);
-    list
-}
-
-pub fn is_task_command(name: &str) -> bool {
-    TASK_BUILTIN_NAMES.contains(&name) || TASK_EXTRA_COMMANDS.iter().any(|cmd| cmd.name == name)
-}
-
-/// Fuzzy-filters child-scoped Tasks commands using the same ranking as `/`.
-pub fn filter_task(input: &str) -> Vec<Command<'static>> {
-    let mut matches: Vec<Command<'static>> = task_commands()
-        .into_iter()
-        .filter(|command| crate::app::picker::fuzzy_match(command.name, input))
-        .collect();
-    matches.sort_by_key(|command| (command.name != input, !command.name.starts_with(input)));
-    matches
 }
 
 pub fn template_filter<'a>(templates: &'a [Template], input: &str) -> Vec<Command<'a>> {

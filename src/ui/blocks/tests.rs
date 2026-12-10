@@ -247,7 +247,7 @@ fn call() -> ToolCall {
     let mut call = ToolCall::new(
         ToolCallRef {
             turn_id: turn_id(),
-            tool_call_id: "c".to_owned().into(),
+            tool_call_id: "c".parse().unwrap(),
         },
         "bash",
     );
@@ -635,7 +635,6 @@ fn a_turn_end_line_is_quiet_and_names_the_change_size() {
         outcome: TurnOutcome::Completed,
         reason: None,
         fault_code: None,
-        persistence_fault: None,
         duration: Some(Duration::from_secs(187)),
         requests: 12,
         tool_rounds: 11,
@@ -644,7 +643,6 @@ fn a_turn_end_line_is_quiet_and_names_the_change_size() {
             files: 3,
             lines: Some((40, 7)),
         }),
-        saving: None,
     };
     let lines = render(&block, styles(), 100, fold());
     assert_eq!(
@@ -661,13 +659,11 @@ fn ended(outcome: TurnOutcome, files: usize) -> Block {
         outcome,
         reason: None,
         fault_code: None,
-        persistence_fault: None,
         duration: Some(Duration::from_secs(31)),
         requests: 3,
         tool_rounds: 6,
         usage: Default::default(),
         changes: (files > 0).then_some(ChangeSummary { files, lines: None }),
-        saving: None,
     }
 }
 
@@ -895,7 +891,7 @@ fn narrow_widths_never_overflow() {
 }
 
 #[test]
-fn turn_end_lines_preserve_native_tool_rounds_and_persistence() {
+fn turn_end_lines_preserve_native_tool_rounds() {
     assert_eq!(
         turn_end_line(
             &TurnOutcome::Failed,
@@ -903,7 +899,6 @@ fn turn_end_lines_preserve_native_tool_rounds_and_persistence() {
             1,
             0,
             None,
-            None
         ),
         "failed · 0.0s"
     );
@@ -918,32 +913,17 @@ fn turn_end_lines_preserve_native_tool_rounds_and_persistence() {
             1,
             1,
             Some(&changes),
-            None
         ),
         "completed in 5.0s · 1 request · 1 tool round · 1 file changed (+2 −1)"
     );
     assert_eq!(
-        turn_end_line(
-            &TurnOutcome::Completed,
-            None,
-            8,
-            7,
-            None,
-            Some(PersistenceState::Failed)
-        ),
-        "completed · 8 requests · 7 tool rounds · save failed"
+        turn_end_line(&TurnOutcome::Completed, None, 8, 7, None),
+        "completed · 8 requests · 7 tool rounds"
     );
-    // Only a save that has not happened is shown.
-    for (persistence, label) in [
-        (PersistenceState::Pending, "completed · save pending"),
-        (PersistenceState::Persisted, "completed"),
-        (PersistenceState::NotApplicable, "completed"),
-    ] {
-        assert_eq!(
-            turn_end_line(&TurnOutcome::Completed, None, 0, 0, None, Some(persistence)),
-            label
-        );
-    }
+    assert_eq!(
+        turn_end_line(&TurnOutcome::Completed, None, 0, 0, None),
+        "completed"
+    );
     assert_eq!(format_duration(Duration::from_secs(187)), "3m07s");
 }
 
@@ -980,8 +960,8 @@ fn expanded_tools_show_complete_arguments_and_delegated_session_identity() {
             "parent":{"agent_id":"00000000000000000002","session_id":"00000000000000000003"},
             "origin":{"turn_id":call.key.turn_id(),"tool_call_id":call.key.tool_call_id()},
             "child":{"agent_id":"00000000000000000002","session_id":"00000000000000000003"},
-            "task_message_id":"00000000000000000004", "accepted_message_ids":["00000000000000000004"],
-            "inputs":[], "completion":null
+            "task_message_id":"00000000000000000004",
+            "outcome":null
         }))
         .unwrap(),
     );
@@ -1210,12 +1190,12 @@ fn compaction_metrics_fit_on_one_line_at_45_columns() {
 
 #[test]
 fn failed_tool_cards_wrap_errors_and_flag_signal_or_timeout_bash_runs() {
-    use minicore_host_local_tools::CommandStatus;
+    use minicore_host_core::local_tools::CommandStatus;
 
     let mut killed = ToolCall::new(
         minicore_host_protocol::ToolCallRef {
             turn_id: turn_id(),
-            tool_call_id: "call_killed".to_owned().into(),
+            tool_call_id: "call_killed".parse().unwrap(),
         },
         "bash",
     );
@@ -1234,7 +1214,7 @@ fn failed_tool_cards_wrap_errors_and_flag_signal_or_timeout_bash_runs() {
     let mut timed = ToolCall::new(
         minicore_host_protocol::ToolCallRef {
             turn_id: turn_id(),
-            tool_call_id: "call_timed".to_owned().into(),
+            tool_call_id: "call_timed".parse().unwrap(),
         },
         "bash",
     );
@@ -1247,7 +1227,7 @@ fn failed_tool_cards_wrap_errors_and_flag_signal_or_timeout_bash_runs() {
     let mut long_err = ToolCall::new(
         minicore_host_protocol::ToolCallRef {
             turn_id: turn_id(),
-            tool_call_id: "call_err".to_owned().into(),
+            tool_call_id: "call_err".parse().unwrap(),
         },
         "edit",
     );

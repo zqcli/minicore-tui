@@ -11,12 +11,13 @@ use crate::app::overlay::{self, matching_models};
 pub(crate) use crate::app::overlay::{session_label, short_session_id};
 use crate::app::{App, Overlay, Session};
 use crate::transcript::Block;
-use minicore_host_core::{InteractionRequestData, ModelDescription, ProviderApi, SessionSummary};
+use minicore_host_core::{
+    ApprovalRisk, InteractionRequestData, ModelDescription, ProviderApi, SessionSummary,
+};
 use minicore_host_protocol::{
     AgentLifecycle, PauseReason, ReasoningPreference, Residency, SessionStatus, StorageMode,
     Timestamp, TurnOutcome,
 };
-use minicore_host_runtime::tools::ToolInputAnswerKind;
 
 use super::blocks::plural;
 use super::panel::{
@@ -47,7 +48,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             if matches!(mode, ReviewMode::Edit(_)) {
                 return None;
             }
-            if app.local_inputs.is_empty() {
+            if app.dock.local_inputs.is_empty() {
                 return Some(
                     Sheet::new("Local input confirmations")
                         .footer(vec![FooterItem::key("esc", "close")])
@@ -58,7 +59,8 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 );
             }
             let selected_idx = app.selected_local_input().and_then(|input| {
-                app.local_inputs
+                app.dock
+                    .local_inputs
                     .iter()
                     .position(|known| known.id == input.id)
             });
@@ -68,7 +70,8 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                     ColumnSpec::right(12, 22, 60, 2),
                 ])
                 .rows(
-                    app.local_inputs
+                    app.dock
+                        .local_inputs
                         .iter()
                         .map(|input| {
                             let status_tone = match input.status {
@@ -134,19 +137,17 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             sheet.footer(footer)
         }
         Overlay::None => {
+            if app.tasks_fallback_active() {
+                return None;
+            }
             return app
                 .resident
                 .current()
                 .and_then(|session| interaction_sheet_for(session, styles));
         }
-        Overlay::Delegations { .. } => {
-            return app
-                .inspected_session()
-                .and_then(|session| interaction_sheet_for(session, styles));
-        }
-        Overlay::Models { filter, selected } => models_sheet(app, filter, *selected, styles),
-        Overlay::Network { filter, selected } => network_sheet(app, filter, *selected, styles),
-        Overlay::Agents { filter, selected } => agents_sheet(app, filter, *selected, styles),
+        Overlay::Models(list) => models_sheet(app, &list.filter, list.selected, styles),
+        Overlay::Network(list) => network_sheet(app, &list.filter, list.selected, styles),
+        Overlay::Agents(list) => agents_sheet(app, &list.filter, list.selected, styles),
         Overlay::AgentDelete {
             name,
             agent_id,
@@ -192,7 +193,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 FooterItem::key("esc", "cancel"),
             ]),
         Overlay::Reasoning { selected } => reasoning_sheet(app, *selected),
-        Overlay::Workspace { selected, picker } => workspace_sheet(app, picker, *selected, styles),
+        Overlay::Workspace(picker) => workspace_sheet(app, picker, picker.list.selected, styles),
         Overlay::Find {
             query,
             matches,
@@ -201,27 +202,26 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
         Overlay::Inbox {
             tab,
             target_scope,
-            filter,
+            list,
             filtering,
-            selected,
             confirm_delete,
             ..
         } => inbox_sheet(
             app,
             tab,
             target_scope.as_ref(),
-            filter,
+            &list.filter,
             *filtering,
-            *selected,
+            list.selected,
             confirm_delete.as_ref(),
             styles,
         ),
         // Inline completion popups float above the composer; full-screen views own main area.
         Overlay::Palette { .. }
-        | Overlay::Files { .. }
+        | Overlay::Files(_)
         | Overlay::Context { .. }
         | Overlay::SessionInfo { .. }
-        | Overlay::Help { .. }
+        | Overlay::Help(_)
         | Overlay::Error { .. }
         | Overlay::Remote { .. }
         | Overlay::Diff(_)
@@ -299,12 +299,13 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 return Some(sheet);
             }
             let query = app.palette_query()?;
-            let matched = crate::app::commands::filter(query, &app.templates);
+            let matched = crate::app::commands::filter(query, &app.catalog.templates);
             let total = COMMANDS.len()
                 + if query.is_empty() {
                     0
                 } else {
-                    app.templates
+                    app.catalog
+                        .templates
                         .iter()
                         .filter(|template| !crate::app::commands::is_builtin(&template.name))
                         .count()
@@ -352,10 +353,11 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             }
             Some(sheet)
         }
-        Overlay::Files { selected, browser } => {
+        Overlay::Files(browser) => {
+            let selected = browser.list.selected;
             let matching = browser.rows();
             let total = matching.len();
-            let first = crate::app::picker::window(*selected, total, COMPLETION_ROWS).start;
+            let first = crate::app::picker::window(selected, total, COMPLETION_ROWS).start;
             // A directory is wider than a file label; keep this column stable
             // while scrolling without allocating off-screen rows.
             let kind_width = if browser.rows().next().is_some_and(|entry| !entry.is_file) {
@@ -385,7 +387,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 FooterItem::key("↑↓", "select"),
                 FooterItem::key("enter/tab", "open or insert"),
             ];
-            if !browser.filter.is_empty() {
+            if !browser.list.filter.is_empty() {
                 footer.push(FooterItem::key("ctrl+u", "clear"));
             }
             footer.push(FooterItem::key("esc", "close"));
@@ -394,7 +396,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 .columns(vec![ColumnSpec::right(kind_width, kind_width, 32, 3)])
                 .max_rows(COMPLETION_ROWS)
                 .status(status)
-                .filter_bar(FilterBar::filter(&browser.filter, true))
+                .filter_bar(FilterBar::filter(&browser.list.filter, true))
                 .body(vec![Line::from(vec![
                     Span::styled("  Dir ", styles.meta()),
                     Span::styled(elide_path_left(&dir_display, 72), styles.dim()),
@@ -402,7 +404,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 .footer(footer);
             let note = if let Some(error) = &browser.error {
                 Some((error.as_str(), styles.failure()))
-            } else if Path::new(&browser.filter).is_absolute() {
+            } else if Path::new(&browser.list.filter).is_absolute() {
                 Some(("Enter to open this path", styles.dim()))
             } else if total == 0 && browser.pending.is_none() {
                 Some((
@@ -421,80 +423,8 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             Some(
                 sheet
                     .windowed_rows(rows, first, total)
-                    .selected((total > 0).then_some(*selected)),
+                    .selected((total > 0).then_some(selected)),
             )
-        }
-        _ if app.overlay.is_split_conversation()
-            && app.overlay.split_focus() == Some(crate::app::TaskFocus::Composer)
-            && app.task_palette_open() =>
-        {
-            let selected = app.task_inspector.slash_selected;
-            if let Some((cmd, _)) = app.task_palette_arg() {
-                let current = app.task_current_value(cmd);
-                let items = app.task_palette_rows();
-                let rows: Vec<Row> = items
-                    .into_iter()
-                    .map(|(value, detail)| {
-                        let is_current = current.as_deref() == Some(value.as_str());
-                        Row::new(value, detail).mark(is_current)
-                    })
-                    .collect();
-                let mut sheet = Sheet::new(format!("/{cmd} (task)"))
-                    .kind(Kind::Column)
-                    .max_rows(COMPLETION_ROWS)
-                    .status(plural(rows.len() as u64, "choice"))
-                    .footer(vec![
-                        FooterItem::key("↑↓", "select"),
-                        FooterItem::key("tab", "fill"),
-                        FooterItem::key("enter", "run"),
-                        FooterItem::key("esc", "close"),
-                    ]);
-                if rows.is_empty() {
-                    sheet = sheet.notes(vec![Line::styled("  No matching value", styles.dim())]);
-                } else {
-                    sheet = sheet.rows(rows).selected(Some(selected));
-                }
-                return Some(sheet);
-            }
-            let query = app.task_palette_query()?;
-            let matched = crate::app::commands::filter_task(query);
-            let total = crate::app::commands::task_commands().len();
-            let rows: Vec<Row> = matched
-                .into_iter()
-                .map(|command| {
-                    let badge = app
-                        .task_current_value(command.name)
-                        .map(|val| format!("● {val}"))
-                        .unwrap_or_default();
-                    Row::new(format!("/{}", command.name), command.description)
-                        .args(command.args)
-                        .badge(badge)
-                })
-                .collect();
-            let status = if rows.len() == total {
-                plural(total as u64, "command")
-            } else {
-                format!("{} of {total}", rows.len())
-            };
-            let mut sheet = Sheet::new("Task Commands")
-                .kind(Kind::Column)
-                .max_rows(COMPLETION_ROWS)
-                .status(status)
-                .footer(vec![
-                    FooterItem::key("↑↓", "select"),
-                    FooterItem::key("tab", "complete"),
-                    FooterItem::key("enter", "run"),
-                    FooterItem::key("esc", "close"),
-                ]);
-            if rows.is_empty() {
-                sheet = sheet.notes(vec![Line::styled(
-                    "  No matching task command · Esc closes popup",
-                    styles.dim(),
-                )]);
-            } else {
-                sheet = sheet.rows(rows).selected(Some(selected));
-            }
-            Some(sheet)
         }
         _ => None,
     }
@@ -530,6 +460,7 @@ fn models_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
     let notes = match clamped.and_then(|idx| shown.get(idx)) {
         Some(model) => {
             let api = app
+                .catalog
                 .providers
                 .iter()
                 .find(|provider| provider.name == model.provider)
@@ -778,10 +709,11 @@ pub fn reasoning_label(level: ReasoningPreference) -> &'static str {
 }
 
 pub fn agent_label(app: &App, id: &minicore_host_protocol::AgentId) -> String {
-    let Some(agent) = app.agents.iter().find(|agent| &agent.id == id) else {
+    let Some(agent) = app.catalog.agents.iter().find(|agent| &agent.id == id) else {
         return short_session_id(id.as_str()).to_owned();
     };
     if app
+        .catalog
         .agents
         .iter()
         .filter(|other| other.name == agent.name)
@@ -795,11 +727,11 @@ pub fn agent_label(app: &App, id: &minicore_host_protocol::AgentId) -> String {
 }
 
 fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
-    let agents = overlay::matching_agents(&app.agents, filter);
-    let status = if agents.len() == app.agents.len() {
-        plural(app.agents.len() as u64, "agent")
+    let agents = overlay::matching_agents(&app.catalog.agents, filter);
+    let status = if agents.len() == app.catalog.agents.len() {
+        plural(app.catalog.agents.len() as u64, "agent")
     } else {
-        format!("{} of {}", agents.len(), app.agents.len())
+        format!("{} of {}", agents.len(), app.catalog.agents.len())
     };
     let rows = agents
         .iter()
@@ -863,15 +795,6 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
                 format!("  {}", facts.join(" · ")),
                 styles.meta(),
             )];
-            if agent.metadata_saving {
-                notes.push(Line::styled("  Saving Agent metadata", styles.dim()));
-            }
-            if let Some(error) = &agent.metadata_fault {
-                notes.push(Line::styled(
-                    format!("  Agent metadata save failed: {error}"),
-                    styles.failure(),
-                ));
-            }
             if let Some(deletion) = &agent.deletion {
                 use minicore_host_protocol::DataDeletion;
                 let (text, style) = match deletion {
@@ -902,9 +825,7 @@ fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> She
     }
     footer.push(FooterItem::key("esc", "close"));
 
-    let max_agent_notes = if agents.iter().any(|agent| {
-        agent.metadata_saving || agent.metadata_fault.is_some() || agent.deletion.is_some()
-    }) {
+    let max_agent_notes = if agents.iter().any(|agent| agent.deletion.is_some()) {
         2
     } else {
         1
@@ -1111,7 +1032,7 @@ fn workspace_sheet(
         FooterItem::key("ctrl+d", "clear"),
         FooterItem::key("esc", "close"),
     ];
-    if !picker.filter.is_empty() {
+    if !picker.list.filter.is_empty() {
         footer.insert(footer.len() - 1, FooterItem::key("ctrl+u", "clear filter"));
     }
 
@@ -1120,7 +1041,8 @@ fn workspace_sheet(
         .max_rows(COMPLETION_ROWS)
         .status(status)
         .filter_bar(
-            FilterBar::filter(&picker.filter, true).placeholder("type to filter or enter a path…"),
+            FilterBar::filter(&picker.list.filter, true)
+                .placeholder("type to filter or enter a path…"),
         )
         .body(body)
         .footer(footer);
@@ -1130,7 +1052,7 @@ fn workspace_sheet(
             format!("  {}", crate::wrap::sanitize(error)),
             styles.failure(),
         )]);
-    } else if looks_like_path(&picker.filter) {
+    } else if looks_like_path(&picker.list.filter) {
         sheet = sheet.notes(vec![Line::styled(
             "  Enter to apply this path · Tab/→ to browse",
             styles.dim(),
@@ -1148,27 +1070,8 @@ fn workspace_sheet(
 
 fn interaction_sheet_for(session: &crate::app::Session, styles: Styles) -> Option<Sheet> {
     let interaction = session.interaction.as_ref()?;
-    let (prompt, options, approval) = match interaction.request() {
-        InteractionRequestData::Approval { prompt, .. } => (
-            prompt.as_str(),
-            vec!["Allow once".to_owned(), "Deny".to_owned()],
-            true,
-        ),
-        InteractionRequestData::ToolInput { request } => {
-            if request.answer_kind == ToolInputAnswerKind::Text {
-                return None;
-            }
-            (
-                request.prompt.as_str(),
-                request
-                    .choices
-                    .iter()
-                    .map(|choice| choice.as_str().to_owned())
-                    .collect(),
-                false,
-            )
-        }
-    };
+    let InteractionRequestData::Approval { prompt, risk } = interaction.request();
+    let options = vec!["Allow once".to_owned(), "Deny".to_owned()];
     let call = session.transcript.tool_calls().find(|call| {
         call.key.turn_id() == Some(&interaction.turn_id)
             && call.key.tool_call_id() == interaction.tool_call_id()
@@ -1178,22 +1081,13 @@ fn interaction_sheet_for(session: &crate::app::Session, styles: Styles) -> Optio
         detail: call.map_or("", |call| call.detail.as_str()),
         input: call.and_then(|call| call.expanded_input()),
     };
-    let mut sheet = approval_sheet(
-        prompt,
-        &subject,
-        &options,
-        approval,
-        interaction.selected,
-        styles,
-    );
-    if let InteractionRequestData::Approval { risk, .. } = interaction.request() {
-        let level = match risk {
-            minicore_host_core::ApprovalRiskData::Low => "low",
-            minicore_host_core::ApprovalRiskData::Medium => "medium",
-            minicore_host_core::ApprovalRiskData::High => "high",
-        };
-        sheet.status = Some(format!("Risk: {level}"));
-    }
+    let mut sheet = approval_sheet(prompt, &subject, &options, interaction.selected, styles);
+    let level = match risk {
+        ApprovalRisk::Low => "low",
+        ApprovalRisk::Medium => "medium",
+        ApprovalRisk::High => "high",
+    };
+    sheet.status = Some(format!("Risk: {level}"));
     if interaction.submitted {
         sheet.footer = vec![FooterItem::prompt(
             "Answer submitted · waiting for Host confirmation",
@@ -1216,13 +1110,12 @@ const INPUT_PREVIEW: usize = 6;
 /// The same for the diff of an `edit` or a patch.
 const DIFF_PREVIEW: usize = 12;
 
-/// The sheet for a pending interaction: the question, what would run, then
-/// the approval's two rows or the choice list.
+/// The sheet for a pending approval: the question, what would run, and the
+/// approval's two rows.
 fn approval_sheet(
     prompt: &str,
     subject: &Subject<'_>,
     options: &[String],
-    approval: bool,
     selected: usize,
     styles: Styles,
 ) -> Sheet {
@@ -1261,42 +1154,23 @@ fn approval_sheet(
     let rows = options
         .iter()
         .enumerate()
-        .map(|(index, option)| {
-            if !approval {
-                return Row::new(option.clone(), "");
-            }
-            match index {
-                0 => Row::new(option.clone(), "y").tone(Tone::Success),
-                1 => Row::new(option.clone(), "n").tone(Tone::Failure),
-                _ => Row::new(option.clone(), ""),
-            }
+        .map(|(index, option)| match index {
+            0 => Row::new(option.clone(), "y").tone(Tone::Success),
+            1 => Row::new(option.clone(), "n").tone(Tone::Failure),
+            _ => Row::new(option.clone(), ""),
         })
         .collect();
-    let (title, footer) = if approval {
-        (
-            "Approval",
-            vec![
-                FooterItem::key("enter", "confirm"),
-                FooterItem::key("y", "allow"),
-                FooterItem::key("n", "deny"),
-                FooterItem::key("esc", "deny"),
-            ],
-        )
-    } else {
-        (
-            "Question",
-            vec![
-                FooterItem::key("enter", "choose"),
-                FooterItem::key("esc", "cancel turn"),
-            ],
-        )
-    };
-    Sheet::new(title)
+    Sheet::new("Approval")
         .kind(Kind::Column)
         .body(body)
         .rows(rows)
         .selected(Some(selected))
-        .footer(footer)
+        .footer(vec![
+            FooterItem::key("enter", "confirm"),
+            FooterItem::key("y", "allow"),
+            FooterItem::key("n", "deny"),
+            FooterItem::key("esc", "deny"),
+        ])
 }
 
 /// The envelope lines of an `edit` diff or a patch, which say nothing the card does not.
@@ -1588,12 +1462,10 @@ pub(crate) fn session_state_badge(live: Option<&Session>, info: &SessionSummary)
             text_tone: Tone::Failure,
         },
         SessionStatus::WaitingInput => {
-            let label = match live
-                .and_then(|s| s.interaction.as_ref())
-                .map(crate::app::PendingInteraction::request)
-            {
-                Some(InteractionRequestData::Approval { .. }) => "needs approval",
-                _ => "needs input",
+            let label = if live.is_some_and(|s| s.interaction.is_some()) {
+                "needs approval"
+            } else {
+                "needs input"
             };
             StateBadge {
                 glyph: "● ",
@@ -1829,14 +1701,7 @@ mod tests {
     #[test]
     fn the_approval_sheet_offers_allow_then_deny_with_their_keys() {
         let options = vec!["Allow once".to_owned(), "Deny".to_owned()];
-        let sheet = approval_sheet(
-            "Write src/main.rs?",
-            &NO_SUBJECT,
-            &options,
-            true,
-            0,
-            styles(),
-        );
+        let sheet = approval_sheet("Write src/main.rs?", &NO_SUBJECT, &options, 0, styles());
         assert_eq!(sheet.title, "Approval");
         assert!(
             sheet.footer.contains(&FooterItem::key("y", "allow"))
@@ -1851,15 +1716,6 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_prompt_has_no_allow_deny_keys() {
-        let options = vec!["red".to_owned(), "blue".to_owned()];
-        let sheet = approval_sheet("Pick one", &NO_SUBJECT, &options, false, 0, styles());
-        assert_eq!(sheet.title, "Question");
-        assert!(sheet.rows.iter().all(|row| row.detail.is_empty()));
-        assert!(!sheet.footer.contains(&FooterItem::key("y", "allow")));
-    }
-
-    #[test]
     fn the_approval_sheet_wraps_the_prompt_and_shows_the_tool_detail() {
         let options = vec!["Allow once".to_owned()];
         let sheet = approval_sheet(
@@ -1870,7 +1726,6 @@ mod tests {
                 input: None,
             },
             &options,
-            true,
             0,
             styles(),
         );
@@ -1895,7 +1750,6 @@ mod tests {
                 input: Some(&input),
             },
             &options,
-            true,
             0,
             styles(),
         );
@@ -2125,7 +1979,7 @@ mod tests {
     #[test]
     fn models_and_agents_sheets_populate_structured_columns() {
         let mut app = crate::ui::snapshots::app();
-        app.agents[0].role = "Lead Engineer".into();
+        app.catalog.agents[0].role = "Lead Engineer".into();
         let agents = agents_sheet(&app, "", 0, styles());
         assert_eq!(agents.title, "Agents");
         assert_eq!(agents.rows[0].cells[0].text, "Lead Engineer");
@@ -2135,7 +1989,7 @@ mod tests {
         let model: ModelDescription = serde_json::from_value(json!({
             "model":"luna/gpt-6-luna","provider":"luna","context_window":372_000,"supported_reasoning":["auto","high"],"supports_tools":true,"supports_web_search":true,"web_search":"live"
         })).unwrap();
-        app.models.push(model);
+        app.catalog.models.push(model);
         let models = models_sheet(&app, "", 0, styles());
         assert_eq!(models.title, "Models");
         assert_eq!(models.rows[0].cells[0].text, "luna");

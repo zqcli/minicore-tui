@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use minicore_host::HostClient;
 use minicore_host_core::{
     AgentSummary, Host, ResourceFuture, ResourceResolver, SessionInfo, SessionSnapshot,
     SessionSummary, TurnStateData,
@@ -13,7 +14,6 @@ use minicore_host_protocol::{
     Fault, FaultKind, MessageMode, Scheduling, SessionConfig, SessionRef, SessionStatus, Timestamp,
     ToolCallRef, TurnId, TurnOutcome,
 };
-use minicore_host_transport::HostClient;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
@@ -74,12 +74,12 @@ pub(super) fn app() -> Fixture {
     });
     let (tx, _rx) = mpsc::channel::<Msg>(crate::app::tasks::MESSAGE_CAPACITY);
     let mut app = App::new(client, tx, PathBuf::from("/work/minicore-tui"));
-    app.styles = Styles::of(Palette::dark());
-    app.ready = true;
-    app.agents = vec![agent(1, "Coder")];
-    app.selected_agent = Some(native_id(1).parse().unwrap());
+    app.view.styles = Styles::of(Palette::dark());
+    app.feedback.ready = true;
+    app.catalog.agents = vec![agent(1, "Coder")];
+    app.catalog.selected_agent = Some(native_id(1).parse().unwrap());
     let session = session(&app, 1, "Cache the parser");
-    app.agents[0].sessions = vec![catalog(&session)];
+    app.catalog.agents[0].sessions = vec![catalog(&session)];
     app.resident.insert(session);
     app.resident.select(Some(1));
     Fixture {
@@ -101,7 +101,7 @@ pub(super) fn info(index: u64, title: &str) -> SessionInfo {
     .unwrap()
 }
 fn owned_work() -> Value {
-    json!({"model":false,"tools":[],"preparing":false,"history_save":false,"metadata_save":false,"compaction":null,"tool_cleanup":false,"scope_cleanup":false,"result_handoff":false})
+    json!({"model":false,"tools":[],"preparing":false,"compaction":null,"tool_cleanup":false,"scope_cleanup":false,"result_handoff":false})
 }
 pub(super) fn session(app: &App, index: u64, title: &str) -> Session {
     let info = info(index, title);
@@ -113,10 +113,10 @@ pub(super) fn session(app: &App, index: u64, title: &str) -> Session {
         "host_id":native_id(1),"host_incarnation":native_id(1),"agent_id":info.agent_id,"session_id":info.id,
         "data":{"owned_work":owned_work(),"end_reason":null,"deletion":null,"mode":"memory","controller_revision":0,
         "lifecycle":"open","scheduling":"auto","pause_reasons":[],"residency":"loaded","load_id":native_id(1),"runner_revision":0,
-        "active_turn_id":null,"pending_interactions":[],"next_step":[],"next_turn":[],"preparing":false,"compaction":null,"saving":false,
-        "metadata_saving":false,"metadata_fault":null,"block_reason":null,"last_result":null}
+        "active_turn_id":null,"pending_interactions":[],"next_step":[],"next_turn":[],
+        "block_reason":null,"last_result":null}
     })).unwrap();
-    Session::new(info, state, index, app.client.session(target))
+    Session::new(info, state, index, app.host.client.session(target))
 }
 pub(super) fn catalog(session: &Session) -> SessionSummary {
     let info = &session.info;
@@ -148,7 +148,6 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
         pending_interactions: state.pending_interactions.len(),
         owned_work: state.owned_work.clone(),
         block_reason: state.block_reason.clone(),
-        metadata_fault: None,
         deletion: None,
         end_reason: None,
         forked_from: info.forked_from.clone(),
@@ -159,12 +158,15 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
 }
 fn agent(index: u64, name: &str) -> AgentSummary {
     serde_json::from_value(json!({"id":native_id(index),"host_id":native_id(1),"name":name,"mode":"memory","lifecycle":"active",
-        "config_revision":0,"default_session_id":null,"metadata_saving":false,"metadata_fault":null,"deletion":null,"sessions":[]})).unwrap()
+        "config_revision":0,"default_session_id":null,"deletion":null,"sessions":[]})).unwrap()
 }
 pub(super) fn live(index: u64) -> LiveTurn {
-    let state: TurnStateData = serde_json::from_value(json!({"state":"running","runner_revision":0,"config_revision":0,
-        "outcome":null,"persistence":"not_applicable","requests":1,"tool_rounds":0,"phase":"model","model_retry":null,
-        "model_attempts":[1],"fault":null,"persistence_fault":null,"cleanup_faults":[]})).unwrap();
+    let state: TurnStateData = serde_json::from_value(
+        json!({"state":"running","runner_revision":0,"config_revision":0,
+        "outcome":null,"requests":1,"tool_rounds":0,"phase":"model","model_retry":null,
+        "model_attempts":[1],"fault":null,"cleanup_faults":[]}),
+    )
+    .unwrap();
     LiveTurn {
         turn_id: turn_id(index),
         load_id: Some(native_id(1).parse().unwrap()),
@@ -184,7 +186,7 @@ fn tool() -> ToolCall {
     let mut call = ToolCall::new(
         ToolCallRef {
             turn_id: turn_id(1),
-            tool_call_id: "call_1".to_owned().into(),
+            tool_call_id: "call_1".parse().unwrap(),
         },
         "bash",
     );
@@ -220,7 +222,6 @@ fn conversation(app: &mut App) {
         outcome: TurnOutcome::Completed,
         reason: None,
         fault_code: None,
-        persistence_fault: None,
         duration: Some(std::time::Duration::from_secs(12)),
         requests: 2,
         tool_rounds: 1,
@@ -229,7 +230,6 @@ fn conversation(app: &mut App) {
             files: 2,
             lines: Some((40, 7)),
         }),
-        saving: None,
     });
 }
 
@@ -287,7 +287,7 @@ fn expanded_cards_show_hidden_lines_at_the_cut() {
     let transcript = &mut app.resident.current_mut().unwrap().transcript;
     transcript.push(Block::Tool(Box::new(tool())));
     transcript.push(Block::Tool(Box::new(read)));
-    app.tools_expanded = true;
+    app.view.tools_expanded = true;
     snapshot("expanded-cards", render(&mut app, 70, 32));
 }
 
@@ -295,13 +295,13 @@ fn expanded_cards_show_hidden_lines_at_the_cut() {
 fn the_draft_is_the_welcome_header_over_the_editor_and_the_footer() {
     let mut app = app();
     app.resident = Default::default();
-    app.launch.model = Some("gpt-6-luna".parse().unwrap());
-    app.launch.reasoning = Some(minicore_host_protocol::ReasoningPreference::Max);
+    app.catalog.launch.model = Some("gpt-6-luna".parse().unwrap());
+    app.catalog.launch.reasoning = Some(minicore_host_protocol::ReasoningPreference::Max);
     let screen = render(&mut app, 70, 14);
     snapshot("draft", screen.clone());
     assert!(!screen.contains("No session"), "a draft shows no status");
 
-    app.ready = false;
+    app.feedback.ready = false;
     let screen = render(&mut app, 70, 16);
     assert!(screen.contains("╭─ minicore-tui "), "{screen}");
     assert!(screen.contains("Starting MiniCore Host…"), "{screen}");
@@ -334,7 +334,7 @@ fn an_anchored_view_does_not_move_when_content_grows() {
     let mut app = app();
     conversation(&mut app);
     // Scroll up: the anchor is the first user block.
-    app.scroll = Scroll::Anchor {
+    app.view.scroll = Scroll::Anchor {
         block: 0,
         offset: 0,
     };
@@ -363,9 +363,9 @@ fn an_anchored_view_does_not_move_when_content_grows() {
         "the label marks content below an anchored view:\n{after}"
     );
     assert!(
-        matches!(app.scroll, Scroll::Anchor { .. }),
+        matches!(app.view.scroll, Scroll::Anchor { .. }),
         "{:?}",
-        app.scroll
+        app.view.scroll
     );
 }
 
@@ -418,7 +418,7 @@ fn the_footer_reports_model_and_reasoning_without_duplicate_status() {
 #[test]
 fn the_footer_shows_current_request_usage_and_context_percent_and_folds_overflow_badges() {
     let mut app = app();
-    app.models.push(
+    app.catalog.models.push(
         serde_json::from_value(json!({
             "model": "gpt-6-luna",
             "provider": "openai",
@@ -484,7 +484,7 @@ fn the_footer_shows_current_request_usage_and_context_percent_and_folds_overflow
 #[test]
 fn the_footer_uses_latest_request_not_cumulative_totals_and_handles_post_compaction() {
     let mut app = app();
-    app.models.push(
+    app.catalog.models.push(
         serde_json::from_value(json!({
             "model": "gpt-6-luna",
             "provider": "openai",
@@ -541,7 +541,7 @@ fn the_footer_uses_latest_request_not_cumulative_totals_and_handles_post_compact
 #[test]
 fn the_footer_shows_latest_decode_speed_and_folds_before_output() {
     let mut app = app();
-    app.models.push(
+    app.catalog.models.push(
         serde_json::from_value(json!({
             "model": "gpt-6-luna",
             "provider": "openai",
@@ -652,7 +652,7 @@ pub(super) fn context(
         "model":"gpt-6-luna","source":"native","compaction_settings":session.info.config.execution.compaction,"active_turn":null,
         "queued_inputs":{"next_step":0,"next_turn":0},"history":{"position":8,"raw_items":6,"effective_items":6,"projection":null,
         "latest_response":{"raw_item_index":5,"model":"gpt-6-luna","covered_by_compaction":false,"scope":"single_request","valid_for_current_context":true,"usage":usage,"prompt_tokens":prompt_tokens,"generated_tokens":generated_tokens}},"compaction":null,
-        "history_save":{"pending":false,"running":false,"fault":null},"block_reason":null}
+        "block_reason":null}
     })).unwrap()
 }
 
@@ -869,7 +869,7 @@ fn the_status_spinner_moves_with_time() {
 #[test]
 fn a_fatal_host_error_explains_how_to_quit() {
     let mut app = app();
-    app.fatal = Some(crate::app::Fatal {
+    app.feedback.fatal = Some(crate::app::Fatal {
         reason: "Host connection closed".into(),
     });
     let rendered = render(&mut app, 60, 14);
@@ -912,10 +912,7 @@ fn typing_keeps_the_draft_visible_and_marked_with_the_rail() {
 fn an_open_overlay_is_not_drawn_over_the_composer() {
     let mut app = app();
     app.composer.set_text("draft");
-    app.overlay = Overlay::Help {
-        scroll: 0,
-        filter: String::new(),
-    };
+    app.overlay = Overlay::Help(crate::app::FilterList::new());
     let rendered = render(&mut app, 40, 10);
     assert!(rendered.contains("← Help"), "{rendered}");
     assert!(
@@ -942,10 +939,7 @@ fn the_session_view_identifies_its_agent_and_native_storage_mode() {
 #[test]
 fn a_read_only_view_hides_the_composer_and_keys_typed_in_it_do_not_edit_the_draft() {
     let mut app = app();
-    app.overlay = Overlay::Help {
-        scroll: 0,
-        filter: String::new(),
-    };
+    app.overlay = Overlay::Help(crate::app::FilterList::new());
     let rendered = render(&mut app, 60, 12);
     assert!(rendered.contains("← Help"), "{rendered}");
     assert!(!rendered.contains("view open"), "{rendered}");
@@ -1042,8 +1036,8 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     let child_agent = native_id(10);
     let child_a = native_id(11);
     let child_b = native_id(12);
-    let result_json = format!(
-        r#"{{"discarded_inputs":[],"results":[{{"outcome":"completed","output":["ok"]}}],"source":{{"agent_id":"{child_agent}","session_id":"{child_a}"}},"status":"ended"}}"#
+    let result_xml = format!(
+        "<delegation-result outcome=\"completed\" session=\"{child_a}\">\nok\n</delegation-result>"
     );
     let user_rows = vec![json!({
         "input": {"message_id": native_id(1), "text": "also check Wuhan", "mode": Steer},
@@ -1053,13 +1047,13 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     })];
     let agent_rows = vec![
         json!({
-            "input": {"message_id": native_id(2), "text": result_json, "mode": Steer},
+            "input": {"message_id": native_id(2), "text": result_xml, "mode": Steer},
             "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_a}, "message_kind": "result"},
             "queue": "next-step",
             "order": 1
         }),
         json!({
-            "input": {"message_id": native_id(3), "text": result_json, "mode": Steer},
+            "input": {"message_id": native_id(3), "text": result_xml, "mode": Steer},
             "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_b}, "message_kind": "result"},
             "queue": "next-step",
             "order": 2
@@ -1083,7 +1077,7 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     session.state.data.status = SessionStatus::Paused;
     let rendered = render(&mut app, 100, 14);
     assert!(rendered.contains("also check Wuhan"), "{rendered}");
-    assert!(!rendered.contains("discarded_inputs"), "{rendered}");
+    assert!(!rendered.contains("<delegation-result"), "{rendered}");
     assert!(!rendered.contains(&child_a), "{rendered}");
     let hints = hint_row(&rendered).unwrap();
     assert!(hints.contains("paused · /continue resumes"), "{hints}");
@@ -1099,7 +1093,7 @@ fn open_working_group_only_spins_actually_streaming_thinking_blocks() {
         let mut tool = ToolCall::new(
             ToolCallRef {
                 turn_id: turn.clone(),
-                tool_call_id: "call-1".to_owned().into(),
+                tool_call_id: "call-1".parse().unwrap(),
             },
             "read",
         );
@@ -1316,7 +1310,7 @@ fn clicking_a_hidden_lines_row_collapses_the_expanded_card_without_opening_an_ov
     click(app, 10, header);
     let expanded = render(app, 70, 30);
     assert!(expanded.contains("… 14 earlier lines"), "{expanded}");
-    assert!(!app.tools_expanded, "only that card changed");
+    assert!(!app.view.tools_expanded, "only that card changed");
 
     click(app, 10, row_of(&expanded, "   ▎ … 14 earlier lines"));
     assert!(matches!(app.overlay, Overlay::None), "{:?}", app.overlay);
@@ -1360,7 +1354,7 @@ fn a_drag_across_an_expanded_card_body_selects_and_leaves_it_open() {
     left(app, Down, 5, body);
     left(app, Drag, 12, body + 1);
     left(app, Up, 12, body + 1);
-    assert!(app.selection.is_some());
+    assert!(app.view.selection.is_some());
     assert!(matches!(app.overlay, Overlay::None), "{:?}", app.overlay);
     let after = render(app, 70, 30);
     assert!(after.contains("   ▎ $ cargo test --lib"), "{after}");
@@ -1456,7 +1450,7 @@ fn collapsing_a_card_at_the_end_closes_in_place_until_the_view_scrolls() {
     let followed = render(app, 70, 16);
     let end = |screen: &str| row_of(screen, "   completed in 12s");
     assert_eq!(end(&followed), end(&folded), "{followed}");
-    assert_eq!(app.scroll, Scroll::Follow);
+    assert_eq!(app.view.scroll, Scroll::Follow);
 }
 
 fn failed_turn(app: &mut App, reason: &str) {
@@ -1472,13 +1466,11 @@ fn failed_turn(app: &mut App, reason: &str) {
         outcome: TurnOutcome::Failed,
         reason: Some(reason.into()),
         fault_code: None,
-        persistence_fault: None,
         duration: Some(std::time::Duration::from_secs(47)),
         requests: 1,
         tool_rounds: 2,
         usage: Default::default(),
         changes: None,
-        saving: None,
     });
 }
 fn rate_limited() -> &'static str {
@@ -1496,10 +1488,10 @@ fn a_failed_turn_names_the_provider_status_the_hint_and_clips_a_long_message() {
 fn ctrl_o_opens_the_whole_provider_message_and_closes_it_again() {
     let mut app = app();
     failed_turn(&mut app, rate_limited());
-    app.tools_expanded = true;
+    app.view.tools_expanded = true;
     let open = render(&mut app, 80, 16);
     snapshot("failed-provider-expanded", open);
-    app.tools_expanded = false;
+    app.view.tools_expanded = false;
     let shut = render(&mut app, 80, 16);
     assert!(shut.contains("full message"), "{shut}");
     assert!(!shut.contains("to learn more"), "{shut}");
@@ -1535,9 +1527,9 @@ fn a_drag_over_a_failed_turn_takes_the_message_without_rails_hints_or_ellipsis()
     failed_turn(&mut app, rate_limited());
     let screen = render(&mut app, 80, 16);
     let first = row_of(&screen, "   failed");
-    let area = app.layout.viewport.area();
-    let top = app.layout.viewport.top;
-    let total = app.layout.total_rows();
+    let area = app.view.layout.viewport.area();
+    let top = app.view.layout.viewport.top;
+    let total = app.view.layout.total_rows();
     let drag = crate::app::selection::Drag {
         from: crate::app::selection::point_from_screen(area, top, total, (area.x, first)).unwrap(),
         to: crate::app::selection::point_from_screen(area, top, total, (79, first + 6)).unwrap(),
@@ -1602,9 +1594,9 @@ fn a_drag_across_a_card_takes_its_text_without_rails_or_hints() {
     conversation(app);
     let screen = render(app, 70, 20);
     let header = row_of(&screen, " ✓ bash");
-    let area = app.layout.viewport.area();
-    let top = app.layout.viewport.top;
-    let total = app.layout.total_rows();
+    let area = app.view.layout.viewport.area();
+    let top = app.view.layout.viewport.top;
+    let total = app.view.layout.total_rows();
     let drag = crate::app::selection::Drag {
         from: crate::app::selection::point_from_screen(area, top, total, (1, header)).unwrap(),
         to: crate::app::selection::point_from_screen(area, top, total, (69, header)).unwrap(),
@@ -1622,12 +1614,12 @@ fn the_gutter_column_stays_blank_and_ignores_clicks() {
     let app = &mut fixture.app;
     conversation(app);
     let screen = render(app, 70, 20);
-    let area = app.layout.viewport.area();
+    let area = app.view.layout.viewport.area();
     assert_eq!(area.x, 1);
     for line in screen.lines().take(area.height as usize) {
         assert!(!line.starts_with(|c: char| c != ' '), "{line:?}\n{screen}");
     }
-    app.scroll = Scroll::Anchor {
+    app.view.scroll = Scroll::Anchor {
         block: 0,
         offset: 0,
     };
@@ -1641,7 +1633,7 @@ fn the_gutter_column_stays_blank_and_ignores_clicks() {
         "{top}"
     );
     assert!(top.contains("/work/minicore-tui"), "{top}");
-    app.scroll = Scroll::Follow;
+    app.view.scroll = Scroll::Follow;
     let header = row_of(&screen, " ✓ bash");
     click(app, 0, header);
     assert!(
@@ -1680,7 +1672,7 @@ fn a_click_on_a_welcome_header_row_does_nothing() {
     let app = &mut fixture.app;
     card_first(app);
     let folded = render(app, 70, 30);
-    let rows = app.layout.state.header_rows as u16;
+    let rows = app.view.layout.state.header_rows as u16;
     assert!(rows > 0, "the header is cached in front of block 0");
     for row in 0..rows {
         click(app, 10, row);
@@ -1722,7 +1714,7 @@ fn a_double_click_selects_a_word_and_a_triple_click_the_row() {
         .find("re-renders")
         .unwrap() as u16
         + 3;
-    let selected = |app: &App| app.selection.and_then(|drag| app.selected_text(drag));
+    let selected = |app: &App| app.view.selection.and_then(|drag| app.selected_text(drag));
     for _ in 0..2 {
         left(app, Down, column, row);
         left(app, Up, column, row);
@@ -1736,7 +1728,7 @@ fn a_double_click_selects_a_word_and_a_triple_click_the_row() {
         "the row without its indent"
     );
     left(app, Down, column, row);
-    assert_eq!(app.selection, None, "a fourth press starts over");
+    assert_eq!(app.view.selection, None, "a fourth press starts over");
 }
 
 #[test]
@@ -1750,12 +1742,12 @@ fn a_detached_view_shows_the_jump_label_and_clicking_it_follows() {
     assert!(!screen.contains("Jump to latest"), "following:\n{screen}");
     app.scroll_by(-3);
     let screen = render(app, 70, 20);
-    let area = app.layout.viewport.area();
+    let area = app.view.layout.viewport.area();
     let last = screen.lines().nth(area.bottom() as usize - 1).unwrap();
     assert!(last.contains("↓ Jump to latest message · End"), "{screen}");
     let column = last.find("Jump").unwrap() as u16;
     click(app, column, area.bottom() - 1);
-    assert_eq!(app.scroll, Scroll::Follow);
+    assert_eq!(app.view.scroll, Scroll::Follow);
 }
 
 #[test]
@@ -1771,7 +1763,7 @@ fn the_scrollbar_shows_after_a_scroll_and_its_track_jumps() {
     assert!(!screen.contains('┃'), "hidden until a scroll:\n{screen}");
     app.scroll_by(-1);
     let screen = render(app, 70, 20);
-    let area = app.layout.viewport.area();
+    let area = app.view.layout.viewport.area();
     let bar: String = screen
         .lines()
         .take(area.height as usize)
@@ -1782,20 +1774,20 @@ fn the_scrollbar_shows_after_a_scroll_and_its_track_jumps() {
         "thumb at the bottom: {bar:?}"
     );
     left(app, Down, 69, area.y);
-    let view = app.layout.viewport;
+    let view = app.view.layout.viewport;
     let (_, len) =
-        crate::app::scrollbar::thumb(view.height, app.layout.total_rows(), view.top).unwrap();
+        crate::app::scrollbar::thumb(view.height, app.view.layout.total_rows(), view.top).unwrap();
     assert_eq!(
-        app.scrollbar_grab,
+        app.view.scrollbar_grab,
         Some(len / 2),
         "a track press grabs the thumb's centre"
     );
     render(app, 70, 20);
-    assert_eq!(app.layout.viewport.top, 0, "and jumps it to the top");
+    assert_eq!(app.view.layout.viewport.top, 0, "and jumps it to the top");
     left(app, Drag, 69, area.bottom() - 1);
     left(app, Up, 69, area.bottom() - 1);
-    assert_eq!(app.scroll, Scroll::Follow, "dragged to the end");
-    assert_eq!(app.selection, None, "the bar never selects");
+    assert_eq!(app.view.scroll, Scroll::Follow, "dragged to the end");
+    assert_eq!(app.view.selection, None, "the bar never selects");
 }
 
 fn running_bash(app: &mut App) {
@@ -1803,7 +1795,7 @@ fn running_bash(app: &mut App) {
     let mut live = live(2);
     live.running_tool = Some("bash".into());
     set_running(session, live);
-    app.started = std::time::Instant::now();
+    app.feedback.started = std::time::Instant::now();
 }
 
 #[test]
@@ -1839,7 +1831,7 @@ fn editor_working_line_omits_tool_rounds_and_keeps_flash_visible() {
         .unwrap()
         .state
         .tool_rounds = 7;
-    app.flash = Some(("Copied!".into(), tokio::time::Instant::now()));
+    app.feedback.flash = Some(("Copied!".into(), tokio::time::Instant::now()));
     let screen = render(app, 90, 18);
     assert!(screen.contains("Working"), "{screen}");
     assert!(!screen.contains("tool round"), "{screen}");
@@ -1858,7 +1850,7 @@ fn waiting_on_tasks_separates_main_and_tasks_status() {
 
     let key = ToolCallRef {
         turn_id: turn.clone(),
-        tool_call_id: "call_wait_1".to_owned().into(),
+        tool_call_id: "call_wait_1".parse().unwrap(),
     };
     let (call, _) = session.transcript.ensure_tool(&key, "agent");
     call.set_arguments(&serde_json::json!({
@@ -1913,7 +1905,7 @@ fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
     // transient flash feedback at the exact same bottom-right footer position,
     // appearing exactly once per frame.
     let assert_footer_flash = |app: &mut App, label: &str| {
-        app.flash = Some((label.to_owned(), tokio::time::Instant::now()));
+        app.feedback.flash = Some((label.to_owned(), tokio::time::Instant::now()));
         let screen = render(app, 90, 18);
         let badge = format!("✓ {label}");
         assert_eq!(
@@ -1934,23 +1926,18 @@ fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
     running_bash(app);
     assert_footer_flash(app, "Copied!");
 
-    app.overlay = Overlay::Delegations {
-        filter: String::new(),
-        selected: 0,
-        focus: crate::app::TaskFocus::List,
-        detail_open: false,
-        return_to: None,
-    };
-    assert_footer_flash(app, "Copied!");
-
-    app.overlay = Overlay::None;
-    let current = app.resident.current().map(crate::app::Session::address);
-    app.sessions_sidebar = Some(crate::app::overlay::SessionsSidebar::new(
-        app.session_rows(),
-        current,
+    let root = app.resident.current().unwrap().address();
+    app.sidebar = Some(crate::app::Sidebar::Tasks(
+        crate::app::overlay::TasksSidebar::new(root),
     ));
     assert_footer_flash(app, "Copied!");
-    app.sessions_sidebar = None;
+
+    let current = app.resident.current().map(crate::app::Session::address);
+    app.sidebar = Some(crate::app::Sidebar::Sessions(
+        crate::app::overlay::SessionsSidebar::new(app.session_rows(), current),
+    ));
+    assert_footer_flash(app, "Copied!");
+    app.sidebar = None;
 
     app.overlay = Overlay::SessionInfo { scroll: 0 };
     assert_footer_flash(app, "Session ID copied");
@@ -1969,7 +1956,7 @@ fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
     assert_footer_flash(app, "Copied!");
 
     app.overlay = Overlay::Context { scroll: 0 };
-    app.flash = None;
+    app.feedback.flash = None;
     app.notice(crate::app::NoticeLevel::Error, "Clipboard unavailable");
     let screen = render(app, 90, 18);
     assert!(screen.contains("✗ Clipboard unavailable"), "{screen}");
@@ -1991,7 +1978,7 @@ fn multi_screen_drag_auto_scrolls_and_copies_full_logical_range() {
         visible_rows: 0,
     };
     let _ = render(app, 60, 12);
-    let surface = app.view_surface.clone().expect("error view surface");
+    let surface = app.view.view_surface.clone().expect("error view surface");
     assert!(surface.total_rows >= 40);
     assert!(usize::from(surface.area.height) < surface.total_rows);
 
@@ -2010,7 +1997,7 @@ fn multi_screen_drag_auto_scrolls_and_copies_full_logical_range() {
         modifiers: KeyModifiers::NONE,
     });
     assert!(
-        app.drag_scroll.is_some(),
+        app.view.drag_scroll.is_some(),
         "dragging past bottom edge arms accelerating auto-scroll"
     );
     assert!(
@@ -2020,7 +2007,7 @@ fn multi_screen_drag_auto_scrolls_and_copies_full_logical_range() {
 
     // Advance several edge-scroll ticks (simulating sustained hold).
     for _ in 0..8 {
-        if let Some(edge) = &mut app.drag_scroll {
+        if let Some(edge) = &mut app.view.drag_scroll {
             edge.last_step_at -= Duration::from_millis(60);
             edge.started_at -= Duration::from_millis(400);
         }
@@ -2044,12 +2031,16 @@ fn multi_screen_drag_auto_scrolls_and_copies_full_logical_range() {
         row: surface.area.bottom() + 2,
         modifiers: KeyModifiers::NONE,
     });
-    assert!(app.drag_scroll.is_none(), "mouse up disables drag timer");
+    assert!(
+        app.view.drag_scroll.is_none(),
+        "mouse up disables drag timer"
+    );
     assert!(
         app.next_drag_scroll_at().is_none(),
         "zero idle timer after release"
     );
     let copied = app
+        .view
         .selection
         .and_then(|drag| app.selected_text(drag))
         .expect("full logical selection");
@@ -2082,7 +2073,7 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
         });
         t.push(Block::Tool(Box::new(tool())));
         let delegated = t.push(Block::User {
-            text: "[delegation result] member=reviewer outcome=completed session=js4v6g27e0es9cmaksxk\n\nAuth boundary verified.\nNo regressions found.".into(),
+            text: "<delegation-result member=\"reviewer\" outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\nAuth boundary verified.\nNo regressions found.\n</delegation-result>".into(),
             kind: UserKind::Delegated,
             at: None,
             expanded: None,
@@ -2101,13 +2092,11 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
             outcome: TurnOutcome::Completed,
             reason: None,
             fault_code: None,
-            persistence_fault: None,
             duration: Some(Duration::from_secs(12)),
             requests: 2,
             tool_rounds: 2,
             usage: Default::default(),
             changes: None,
-            saving: None,
         });
         t.regroup(&turn);
     }
@@ -2192,13 +2181,13 @@ fn bidirectional_agent_messages_use_distinct_colors_directions_inside_work_group
     let mut send_call = ToolCall::new(
         ToolCallRef {
             turn_id: turn.clone(),
-            tool_call_id: "send-out".to_owned().into(),
+            tool_call_id: "send-out".parse().unwrap(),
         },
         "agent",
     );
     send_call.set_arguments(&json!({
         "action": "send",
-        "target": {"kind": "member", "member": "worker"},
+        "member": "worker",
         "mode": "steer",
         "text": "Apply LRU cap and add tests"
     }));
@@ -2237,7 +2226,7 @@ fn bidirectional_agent_messages_use_distinct_colors_directions_inside_work_group
         t.identify_user(incoming, Some(turn.clone()), None);
         t.push(Block::Tool(Box::new(send_call)));
         let final_msg = t.push(Block::User {
-            text: "[delegation result] member=worker outcome=completed session=js4v6g27e0es9cmaksxk\n\nLRU cap added and 42 tests pass.".into(),
+            text: "<delegation-result member=\"worker\" outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\nLRU cap added and 42 tests pass.\n</delegation-result>".into(),
             kind: UserKind::Delegated,
             at: None,
             expanded: None,
@@ -2255,7 +2244,7 @@ fn bidirectional_agent_messages_use_distinct_colors_directions_inside_work_group
     );
 
     // Expanded group shows all three with distinct direction & color cues.
-    app.groups_expanded = true;
+    app.view.groups_expanded = true;
     let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
     terminal
         .draw(|frame| {

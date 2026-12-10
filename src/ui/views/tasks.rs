@@ -3,14 +3,14 @@
 //! scrolling, and direct child messaging from the bottom composer), built on
 //! the shared [`super::split`] two-pane engine.
 
-use minicore_host_protocol::{ReasoningPreference, Residency, SessionRef, StorageMode};
+use minicore_host_protocol::{ReasoningPreference, Residency, StorageMode};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::app::overlay::{AsyncTaskItem, TaskFocus, async_tasks, matching_async_tasks};
-use crate::app::{App, Overlay};
+use crate::app::overlay::{AsyncTaskItem, TaskFocus, async_tasks_for, matching_async_tasks};
+use crate::app::{App, Sidebar};
 use crate::transcript::{TokenTotals, layout::Fold};
 use crate::ui::chrome;
 use crate::ui::panel::truncate;
@@ -42,26 +42,40 @@ pub fn render_with_reserve(
     app: &mut App,
     detail_bottom_reserve: u16,
 ) {
-    let Overlay::Delegations {
+    if let Some(tb) = app.tasks_sidebar_mut() {
+        tb.hit.reset_with_header(ITEM_HEIGHT, 2);
+        tb.inbox_hit = None;
+        tb.tasks_hit = None;
+        tb.tab_hits.clear();
+        tb.fallback.fallback_scrollbar = None;
+    } else {
+        return;
+    }
+
+    let (
+        root,
         filter,
-        selected,
+        selected_raw,
+        selected_target,
         focus,
         detail_open,
-        ..
-    } = &app.overlay
-    else {
-        return;
+        current_scroll,
+        list_free_scroll,
+        unavailable_target,
+    ) = {
+        let tb = app.tasks_sidebar().unwrap();
+        (
+            tb.root.clone(),
+            tb.list.filter.clone(),
+            tb.list.selected,
+            tb.selected_target.clone(),
+            tb.focus,
+            tb.detail_open,
+            tb.list.scroll,
+            tb.list.free_scroll,
+            tb.fallback.unavailable_target.clone(),
+        )
     };
-    let filter = filter.clone();
-    let selected = *selected;
-    let focus = *focus;
-    let detail_open = *detail_open;
-
-    app.task_inspector.hit.reset_with_header(ITEM_HEIGHT, 2);
-    app.task_inspector.inbox_hit = None;
-    app.task_inspector.tasks_hit = None;
-    app.task_inspector.tab_hits.clear();
-    app.task_inspector.fallback_scrollbar = None;
 
     let top = super::top_chrome_rows(area.height);
     let body = Rect {
@@ -71,7 +85,6 @@ pub fn render_with_reserve(
     };
     let list_visible = !body.is_empty()
         && (split::is_split(body.width, body.height) || (!detail_open && focus == TaskFocus::List));
-    let current_scroll = app.task_inspector.list_scroll;
 
     let (
         title,
@@ -93,7 +106,7 @@ pub fn render_with_reserve(
         selected_inbox,
         fallback_lines,
     ) = {
-        let all = async_tasks(app);
+        let all = async_tasks_for(app, &root);
         let matched = matching_async_tasks(app, &all, &filter);
         let crate::app::overlay::TaskCounts {
             needs_input,
@@ -128,7 +141,6 @@ pub fn render_with_reserve(
         }
         let title = format!("Async Tasks · {}", summary.join(" · "));
 
-        let root_ref = app.resident.current().map(|session| session.address());
         let task_names: std::collections::HashMap<String, String> = all
             .iter()
             .filter_map(|item| {
@@ -137,13 +149,13 @@ pub fn render_with_reserve(
             })
             .collect();
 
-        let selected = app.inspector_index(&matched, selected);
+        let selected = app.tasks_sidebar_index(&matched, selected_raw, selected_target.as_ref());
         let current = selected.map(|index| matched[index]);
 
         let list_col = list_column_width(area.width);
         let list_body_h = usize::from(body.height.saturating_sub(2));
         let (list_first, visible_slots) = if list_visible {
-            let (first, slots) = if app.task_inspector.list_free_scroll {
+            let (first, slots) = if list_free_scroll {
                 let slots = (list_body_h / ITEM_HEIGHT.max(1)).max(1);
                 let max_first = matched.len().saturating_sub(slots);
                 (current_scroll.min(max_first), slots)
@@ -204,7 +216,7 @@ pub fn render_with_reserve(
             })
             .collect();
 
-        let has_more = app.resident.current().is_some_and(|session| {
+        let has_more = app.resident.find(&root).is_some_and(|session| {
             session
                 .history
                 .as_ref()
@@ -212,8 +224,7 @@ pub fn render_with_reserve(
         });
 
         let header_line = current.map(|item| detail_header(app, item, focus, styles));
-        let dispatched_by =
-            current.and_then(|item| item.dispatched_by(root_ref.as_ref(), &task_names));
+        let dispatched_by = current.and_then(|item| item.dispatched_by(Some(&root), &task_names));
         let target_ref = current.and_then(|item| item.open_target());
         let (preview_usage, preview_mode) = match current {
             Some(AsyncTaskItem::Agent(card)) => (
@@ -278,9 +289,7 @@ pub fn render_with_reserve(
     );
 
     if let Some(list_area) = panes.list {
-        app.task_inspector.list_scroll = list_first;
-        app.task_inspector.hit.list_area = list_area;
-        app.task_inspector.hit.list_first = render_list(
+        let rendered_first = render_list(
             frame,
             list_area,
             styles,
@@ -295,18 +304,25 @@ pub fn render_with_reserve(
                 focused: focus == TaskFocus::List,
             },
         );
+        if let Some(tb) = app.tasks_sidebar_mut() {
+            tb.list.scroll = list_first;
+            tb.hit.list_area = list_area;
+            tb.hit.list_first = rendered_first;
+        }
     }
 
     let Some(detail_area) = panes.detail else {
         return;
     };
-    app.task_inspector.hit.detail_area = detail_area;
+    if let Some(tb) = app.tasks_sidebar_mut() {
+        tb.hit.detail_area = detail_area;
+    }
     if detail_area.is_empty() {
         return;
     }
 
     let Some(header) = header_line else {
-        let message = if app.task_inspector.target.is_some() {
+        let message = if selected_target.is_some() {
             "Selected child is unavailable; draft kept. Select another task to continue."
         } else if !filter.trim().is_empty() {
             "No matching task selected."
@@ -325,9 +341,9 @@ pub fn render_with_reserve(
     };
 
     // Compact 4-row header: Title, Identity/Runtime, Usage + Inbox, then Rule.
-    let target = target_ref
-        .as_ref()
-        .and_then(|(target, unavailable)| (!unavailable).then_some(target));
+    let target = target_ref.as_ref().and_then(|(target, unavailable)| {
+        (!unavailable && unavailable_target.as_ref() != Some(target)).then_some(target)
+    });
     let child = target.and_then(|target| app.resident.find(target));
     let catalog = target.and_then(|target| app.session_summary(target));
     let config = child
@@ -414,10 +430,11 @@ pub fn render_with_reserve(
         );
         if let Some((c0, c1)) = inbox_cols
             && c1 > c0
+            && let Some(tb) = app.tasks_sidebar_mut()
         {
             let x = transcript_area.x.saturating_add(c0 as u16);
             let w = ((c1 - c0) as u16).min(transcript_area.right().saturating_sub(x));
-            app.task_inspector.inbox_hit = Some(Rect::new(x, transcript_area.y, w, 1));
+            tb.inbox_hit = Some(Rect::new(x, transcript_area.y, w, 1));
         }
         transcript_area.y += 1;
         transcript_area.height = transcript_area.height.saturating_sub(1);
@@ -444,85 +461,113 @@ pub fn render_with_reserve(
     }
 
     if let Some(target) = target
-        && app.resident.find(target).is_some()
+        && app
+            .resident
+            .current()
+            .is_some_and(|session| session.address() == *target)
     {
-        render_live_transcript(
+        crate::ui::transcript::draw_in_pane(
             frame,
             transcript_area,
-            styles,
             app,
-            target,
+            styles,
             "Waiting for child output…",
         );
         return;
     }
 
-    // Fallback while background open settles (~5ms) or for released/unloaded tasks.
-    if let Some((target, _)) = &target_ref
-        && let Some(card) = crate::app::overlay::task_card(&app.resident, &app.agent_cards, target)
-    {
-        if !card.transcript.blocks().is_empty() {
-            if card.truncated && transcript_area.height > 1 {
-                frame.buffer_mut().set_line(
-                    transcript_area.x,
-                    transcript_area.y,
-                    &chrome::styled(
-                        "↑ Earlier steps omitted (temporary task history unavailable)",
-                        styles.meta(),
-                    ),
-                    transcript_area.width,
-                );
-                transcript_area = Rect {
-                    y: transcript_area.y + 1,
-                    height: transcript_area.height.saturating_sub(1),
-                    ..transcript_area
-                };
+    // Fallback while background open settles (~5ms) or for released/evicted tasks.
+    if let Some((target, _)) = &target_ref {
+        let grabbing = app
+            .tasks_sidebar()
+            .is_some_and(|tb| tb.fallback.scrollbar_grab.is_some());
+        let scrollbar = app.scrollbar_glyph(grabbing);
+        let show_scrollbar = app.scrollbar_shown();
+        let fold = Fold {
+            expanded: app.view.tools_expanded,
+            groups_expanded: app.view.groups_expanded,
+            show_reasoning: app.view.show_reasoning,
+        };
+        let elapsed = app.feedback.started.elapsed();
+        if let Some(card) =
+            crate::app::overlay::task_card_for(&app.resident, &app.agent_cards, &root, target)
+        {
+            if !card.transcript.blocks().is_empty() {
+                if card.truncated && transcript_area.height > 1 {
+                    frame.buffer_mut().set_line(
+                        transcript_area.x,
+                        transcript_area.y,
+                        &chrome::styled(
+                            "↑ Earlier steps omitted (temporary task history unavailable)",
+                            styles.meta(),
+                        ),
+                        transcript_area.width,
+                    );
+                    transcript_area = Rect {
+                        y: transcript_area.y + 1,
+                        height: transcript_area.height.saturating_sub(1),
+                        ..transcript_area
+                    };
+                }
+                if let Some(Sidebar::Tasks(tb)) = &mut app.sidebar {
+                    crate::ui::transcript::Pane {
+                        transcript: &card.transcript,
+                        layout: &mut tb.fallback.layout,
+                        scroll: &mut tb.fallback.scroll,
+                        selection: &mut app.view.selection,
+                        held: tb.fallback.held,
+                        fold,
+                        elapsed,
+                    }
+                    .draw_embedded(frame, transcript_area, styles, scrollbar);
+                }
+                return;
             }
-            let scrollbar = app.scrollbar_glyph(app.task_inspector.scrollbar_grab.is_some());
-            crate::ui::transcript::Pane {
-                transcript: &card.transcript,
-                layout: &mut app.task_inspector.layout,
-                scroll: &mut app.task_inspector.scroll,
-                selection: &mut app.selection,
-                held: app.task_inspector.held,
-                fold: inspector_fold(app.tools_expanded, app.groups_expanded, app.show_reasoning),
-                elapsed: app.started.elapsed(),
+            let lines = crate::ui::agent_cards::detail_lines(
+                card,
+                styles,
+                usize::from(transcript_area.width),
+            );
+            let fallback_scroll = app
+                .tasks_sidebar()
+                .map_or(0, |tb| tb.fallback.fallback_scroll);
+            let (clamped, surface) = chrome::render_scrollable_lines_selected(
+                frame,
+                transcript_area,
+                lines.as_slice().into(),
+                fallback_scroll,
+                show_scrollbar,
+                app.view.selection,
+                styles,
+            );
+            if let Some(tb) = app.tasks_sidebar_mut() {
+                tb.fallback.fallback_scrollbar = Some((transcript_area, lines.len()));
+                tb.fallback.fallback_scroll = clamped;
             }
-            .draw_embedded(frame, transcript_area, styles, scrollbar);
+            app.view.view_surface = Some(surface);
             return;
         }
-        let lines =
-            crate::ui::agent_cards::detail_lines(card, styles, usize::from(transcript_area.width));
-        let show_scrollbar = app.scrollbar_shown();
-        app.task_inspector.fallback_scrollbar = Some((transcript_area, lines.len()));
-        let (clamped, surface) = chrome::render_scrollable_lines_selected(
-            frame,
-            transcript_area,
-            lines.as_slice().into(),
-            app.task_inspector.fallback_scroll,
-            show_scrollbar,
-            app.selection,
-            styles,
-        );
-        app.task_inspector.fallback_scroll = clamped;
-        app.view_surface = Some(surface);
-        return;
     }
 
     if let Some(lines) = fallback_lines {
         let show_scrollbar = app.scrollbar_shown();
-        app.task_inspector.fallback_scrollbar = Some((transcript_area, lines.len()));
+        let fallback_scroll = app
+            .tasks_sidebar()
+            .map_or(0, |tb| tb.fallback.fallback_scroll);
         let (clamped, surface) = chrome::render_scrollable_lines_selected(
             frame,
             transcript_area,
             lines.as_slice().into(),
-            app.task_inspector.fallback_scroll,
+            fallback_scroll,
             show_scrollbar,
-            app.selection,
+            app.view.selection,
             styles,
         );
-        app.task_inspector.fallback_scroll = clamped;
-        app.view_surface = Some(surface);
+        if let Some(tb) = app.tasks_sidebar_mut() {
+            tb.fallback.fallback_scrollbar = Some((transcript_area, lines.len()));
+            tb.fallback.fallback_scroll = clamped;
+        }
+        app.view.view_surface = Some(surface);
     }
 }
 
@@ -544,82 +589,6 @@ pub(super) fn draw_waiting_banner(frame: &mut Frame, area: Rect, styles: Styles)
         }
     } else {
         area
-    }
-}
-
-/// Renders the resident conversation through the same layout as the foreground
-/// transcript, keeping its layout, selection and scrolling in the inspector.
-pub(super) fn render_live_transcript(
-    frame: &mut Frame,
-    mut area: Rect,
-    styles: Styles,
-    app: &mut App,
-    target: &SessionRef,
-    empty_label: &str,
-) {
-    if area.is_empty() {
-        return;
-    }
-    let Some(session) = app.resident.find(target) else {
-        let label = if app.task_inspector.loading.as_ref() == Some(target) {
-            "Loading conversation…"
-        } else {
-            "Conversation unavailable"
-        };
-        frame.buffer_mut().set_line(
-            area.x,
-            area.y,
-            &chrome::styled(label, styles.dim()),
-            area.width,
-        );
-        return;
-    };
-    let earlier = if session.loading_older {
-        Some("↑ Loading earlier history…".to_owned())
-    } else {
-        let hidden = session.hidden_items();
-        (hidden > 0).then(|| format!("↑ {hidden} earlier items · scroll up or press Home to load"))
-    };
-    if let Some(note) = earlier
-        && area.height > 1
-    {
-        frame.buffer_mut().set_line(
-            area.x,
-            area.y,
-            &chrome::styled(&note, styles.meta()),
-            area.width,
-        );
-        area.y += 1;
-        area.height -= 1;
-    }
-    let transcript = &session.transcript;
-    if transcript.blocks().is_empty() {
-        frame.buffer_mut().set_line(
-            area.x,
-            area.y,
-            &chrome::styled(empty_label, styles.dim()),
-            area.width,
-        );
-        return;
-    }
-    let scrollbar = app.scrollbar_glyph(app.task_inspector.scrollbar_grab.is_some());
-    crate::ui::transcript::Pane {
-        transcript,
-        layout: &mut app.task_inspector.layout,
-        scroll: &mut app.task_inspector.scroll,
-        selection: &mut app.selection,
-        held: app.task_inspector.held,
-        fold: inspector_fold(app.tools_expanded, app.groups_expanded, app.show_reasoning),
-        elapsed: app.started.elapsed(),
-    }
-    .draw_embedded(frame, area, styles, scrollbar);
-}
-
-fn inspector_fold(expanded: bool, groups_expanded: bool, show_reasoning: bool) -> Fold {
-    Fold {
-        expanded,
-        groups_expanded,
-        show_reasoning,
     }
 }
 

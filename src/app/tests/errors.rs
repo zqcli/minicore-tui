@@ -88,7 +88,7 @@ async fn provider_error_reaches_live_display_reopened_history_and_export() {
             mut messages,
         } = h;
         messages.close();
-        app.local_files.finish().await;
+        app.host.local_files.finish().await;
         drop(app);
         let mut reopened = Harness::from_native(native).await;
         assert_eq!(failure(&reopened.app), Some(reason.as_str()));
@@ -110,7 +110,7 @@ async fn last_operation_error_survives_typing_and_navigation_with_its_original_t
     h.app
         .with_notice_for(&target, |app| app.notice(NoticeLevel::Error, &message));
     h.press(KeyCode::Char('x'));
-    assert!(h.app.notices.is_empty());
+    assert!(h.app.feedback.notices.is_empty());
     let next = h.another_session().await;
     h.open(&next).await;
     h.app
@@ -153,7 +153,7 @@ async fn delayed_operation_errors_keep_the_original_target() {
         h.open(&other).await;
         h.open(&original).await;
         // The real in-process client rejects these calls after its connection closes.
-        h.app.client.close();
+        h.app.host.client.close();
         let action = match operation {
             "rename" => Action::RenameSession {
                 target: original.clone(),
@@ -206,7 +206,7 @@ async fn delayed_operation_errors_keep_the_original_target() {
         assert_eq!(h.app.resident.current().unwrap().address(), other);
         if operation == "send" {
             assert_eq!(
-                h.app.local_inputs[0].status,
+                h.app.dock.local_inputs[0].status,
                 crate::app::unconfirmed::Status::Rejected
             );
             assert!(h.app.composer.is_empty());

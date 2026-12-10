@@ -42,7 +42,7 @@ pub struct ViewFeedback {
 
 /// Extracts the latest non-flash notice for a full-screen view bottom bar.
 pub fn feedback(app: &App, styles: Styles) -> Option<ViewFeedback> {
-    let notice = app.notices.back()?;
+    let notice = app.feedback.notices.back()?;
     let (style, prefix) = match notice.level {
         NoticeLevel::Error => (styles.failure().add_modifier(Modifier::BOLD), "✗ "),
         NoticeLevel::Usage => (styles.warning(), "⚠ "),
@@ -192,14 +192,14 @@ pub fn draw_with_reserve(
                 filter: None,
                 lines: &lines,
                 scroll,
-                selection: app.selection,
+                selection: app.view.selection,
                 feedback: fb.as_ref(),
             },
         );
         if let Overlay::SessionInfo { scroll } = &mut app.overlay {
             *scroll = clamped;
         }
-        app.view_surface = Some(surface);
+        app.view.view_surface = Some(surface);
         return true;
     }
     if let Overlay::Remote { show_key, scroll } = app.overlay {
@@ -210,17 +210,17 @@ pub fn draw_with_reserve(
             app,
             show_key,
             scroll,
-            app.selection,
+            app.view.selection,
             fb.as_ref(),
         );
         if let Overlay::Remote { scroll, .. } = &mut app.overlay {
             *scroll = clamped;
         }
-        app.view_surface = Some(surface);
+        app.view.view_surface = Some(surface);
         return true;
     }
-    let selection = app.selection;
-    let target_session = app.view_target_session();
+    let selection = app.view.selection;
+    let target_session = app.resident.current();
     let declared_window = target_session.and_then(|s| app.declared_context_window(s));
     if matches!(app.overlay, Overlay::Context { .. }) {
         let mut scroll = match app.overlay {
@@ -240,39 +240,36 @@ pub fn draw_with_reserve(
         if let Overlay::Context { scroll: dst } = &mut app.overlay {
             *dst = scroll;
         }
-        app.view_surface = Some(surface);
+        app.view.view_surface = Some(surface);
         return true;
     }
     match &mut app.overlay {
         Overlay::Mermaid(view) => {
             mermaid::render(frame, area, styles, view, fb.as_ref());
-            app.view_surface = None;
+            app.view.view_surface = None;
         }
         Overlay::Diff(diff) => {
-            app.view_surface =
+            app.view.view_surface =
                 diff::render_selected(frame, area, styles, diff, selection, fb.as_ref());
         }
-        Overlay::Help { scroll, filter } => {
-            app.view_surface = Some(help::render(
+        Overlay::Help(list) => {
+            app.view.view_surface = Some(help::render(
                 frame,
                 area,
                 styles,
                 COMMANDS,
-                scroll,
-                filter,
+                &mut list.scroll,
+                &list.filter,
                 selection,
                 fb.as_ref(),
             ));
-        }
-        Overlay::Delegations { .. } => {
-            tasks::render_with_reserve(frame, area, styles, app, detail_bottom_reserve)
         }
         Overlay::Error {
             text,
             scroll,
             visible_rows,
         } => {
-            app.view_surface = Some(error::render(
+            app.view.view_surface = Some(error::render(
                 frame,
                 area,
                 styles,
@@ -286,19 +283,23 @@ pub fn draw_with_reserve(
         Overlay::Usage(_) => {
             app.draw_usage_view(frame, area, styles);
         }
-        _ => {
-            if app.sessions_sidebar_visible() {
+        _ => match app.sidebar {
+            Some(crate::app::Sidebar::Sessions(_)) => {
                 sessions::render_with_reserve(frame, area, styles, app, detail_bottom_reserve);
                 return true;
             }
-            return false;
-        }
+            Some(crate::app::Sidebar::Tasks(_)) => {
+                tasks::render_with_reserve(frame, area, styles, app, detail_bottom_reserve);
+                return true;
+            }
+            None => return false,
+        },
     }
     true
 }
 
 fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'static>> {
-    let Some(session) = app.view_target_session() else {
+    let Some(session) = app.resident.current() else {
         return vec![styled("No session is open", styles.dim())];
     };
     let info = &session.info;

@@ -8,7 +8,7 @@ impl App {
         self.resident
             .current()
             .map(|s| s.info.config.model.as_str())
-            .or_else(|| self.launch.model.as_ref().map(ModelRef::as_str))
+            .or_else(|| self.catalog.launch.model.as_ref().map(ModelRef::as_str))
     }
     /// Execution backend source (`native` or external harness like `agy`) of
     /// the current Session or selected Agent.
@@ -17,13 +17,16 @@ impl App {
             return session.info.config.source;
         }
         self.current_agent_id()
-            .and_then(|id| self.agents.iter().find(|agent| &agent.id == id))
+            .and_then(|id| self.catalog.agents.iter().find(|agent| &agent.id == id))
             .map(|agent| agent.source)
             .unwrap_or(AgentSource::Native)
     }
     /// Whether any configured Agent or provider uses an external harness backend.
     pub fn has_external_harness_agents(&self) -> bool {
-        self.agents.iter().any(|agent| !agent.source.is_native())
+        self.catalog
+            .agents
+            .iter()
+            .any(|agent| !agent.source.is_native())
     }
     /// Models selectable for an Agent/Session with execution backend `source`.
     ///
@@ -35,10 +38,12 @@ impl App {
         &self,
         source: AgentSource,
     ) -> Vec<minicore_host_core::ModelDescription> {
-        self.models
+        self.catalog
+            .models
             .iter()
             .filter(|model| {
                 match self
+                    .catalog
                     .providers
                     .iter()
                     .find(|provider| provider.name == model.provider)
@@ -59,7 +64,7 @@ impl App {
         self.resident
             .current()
             .map(|s| s.info.config.reasoning)
-            .or(self.launch.reasoning)
+            .or(self.catalog.launch.reasoning)
     }
     pub fn reasoning_levels(&self) -> Vec<ReasoningPreference> {
         self.selected_model_description()
@@ -69,7 +74,8 @@ impl App {
     pub(super) fn model_patch(&self, current: Option<&str>, model: ModelRef) -> SessionConfigPatch {
         let reasoning = (current != Some(model.as_str()))
             .then(|| {
-                self.models
+                self.catalog
+                    .models
                     .iter()
                     .find(|desc| desc.model == model)
                     .map(minicore_host_core::ModelDescription::effective_default_reasoning)
@@ -86,9 +92,9 @@ impl App {
         if self.resident.current().is_some() {
             self.update_session(patch);
         } else {
-            self.launch.model = patch.model;
+            self.catalog.launch.model = patch.model;
             if let Some(reasoning) = patch.reasoning {
-                self.launch.reasoning = Some(reasoning);
+                self.catalog.launch.reasoning = Some(reasoning);
             }
         }
     }
@@ -99,7 +105,7 @@ impl App {
                 ..Default::default()
             });
         } else {
-            self.launch.reasoning = Some(reasoning);
+            self.catalog.launch.reasoning = Some(reasoning);
         }
     }
     /// Provider name of the active session/draft model, when declared by Host.
@@ -111,7 +117,10 @@ impl App {
     /// Read-only provider summary for the active session/draft model, if any.
     pub fn current_provider(&self) -> Option<&minicore_host_core::ProviderDescription> {
         let name = self.current_provider_name()?;
-        self.providers.iter().find(|provider| provider.name == name)
+        self.catalog
+            .providers
+            .iter()
+            .find(|provider| provider.name == name)
     }
     /// Configured default outbound network for the active model's provider
     /// (`provider.network > host.default_network > "direct"`).
@@ -119,12 +128,14 @@ impl App {
         self.current_provider()
             .map(|provider| provider.default_network.as_str())
             .or_else(|| {
-                self.host_resources
+                self.catalog
+                    .host_resources
                     .as_ref()
                     .map(|resources| resources.default_network.as_str())
             })
             .or_else(|| {
-                self.networks
+                self.catalog
+                    .networks
                     .iter()
                     .find(|network| network.is_default)
                     .map(|network| network.name.as_str())
@@ -150,7 +161,7 @@ impl App {
             .map(|provider| provider.name.clone());
         let network = match profile {
             None => None,
-            Some(raw) => match super::commands::resolve_network(&self.networks, &raw) {
+            Some(raw) => match super::commands::resolve_network(&self.catalog.networks, &raw) {
                 Ok(name) => Some(name),
                 Err(error) => {
                     self.notice(super::NoticeLevel::Error, error);
@@ -159,9 +170,9 @@ impl App {
             },
         };
         let request = NetworkSelectRequest { provider, network };
-        self.tasks.spawn(super::tasks::select_network(
-            self.client.clone(),
-            self.tx.clone(),
+        self.host.tasks.spawn(super::tasks::select_network(
+            self.host.client.clone(),
+            self.host.tx.clone(),
             request,
         ));
     }
@@ -172,13 +183,13 @@ impl App {
         match outcome {
             Ok(updated) => {
                 if let Some(providers) = updated.providers {
-                    self.providers = providers;
+                    self.catalog.providers = providers;
                 }
                 if let Some(networks) = updated.networks {
-                    self.networks = networks;
+                    self.catalog.networks = networks;
                 }
                 if let Some(resources) = updated.host_resources {
-                    self.host_resources = Some(resources);
+                    self.catalog.host_resources = Some(resources);
                 }
                 let result = &updated.result;
                 let scope = match &result.provider {
@@ -192,6 +203,7 @@ impl App {
                     ));
                 } else {
                     let desc = self
+                        .catalog
                         .networks
                         .iter()
                         .find(|net| net.name == result.effective_network)
@@ -217,14 +229,15 @@ impl App {
             return None;
         }
         current
-            .map_or(self.launch.web_search, |session| {
+            .map_or(self.catalog.launch.web_search, |session| {
                 session.info.config.web_search
             })
             .or_else(|| model?.web_search)
     }
 
     fn selected_model_description(&self) -> Option<&minicore_host_core::ModelDescription> {
-        self.models
+        self.catalog
+            .models
             .iter()
             .find(|model| Some(model.model.as_str()) == self.model_id())
     }
@@ -251,16 +264,16 @@ impl App {
                 ..Default::default()
             });
         } else {
-            self.launch.web_search = Some(mode);
+            self.catalog.launch.web_search = Some(mode);
         }
     }
 
     pub(super) fn creation_overrides(&self) -> SessionOverrides {
         SessionOverrides(SessionConfigPatch {
-            model: self.launch.model.clone(),
-            reasoning: self.launch.reasoning,
-            web_search: self.launch.web_search,
-            workspace: match &self.launch_workspace {
+            model: self.catalog.launch.model.clone(),
+            reasoning: self.catalog.launch.reasoning,
+            web_search: self.catalog.launch.web_search,
+            workspace: match &self.nav.launch_workspace {
                 Some(path) => NullablePatch::Set(WorkspaceRef {
                     path: path.to_string_lossy().into_owned(),
                 }),
@@ -281,12 +294,12 @@ mod tests {
         let fixture = NativeHost::new().await;
         let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
-        app.selected_agent = Some(fixture.target.agent_id.clone());
+        app.catalog.selected_agent = Some(fixture.target.agent_id.clone());
         assert_eq!(app.model_id(), None);
         assert_eq!(app.reasoning(), None);
         assert!(app.reasoning_levels().is_empty());
-        app.launch.model = Some("fixture/explicit".parse().unwrap());
-        app.launch.reasoning = Some(ReasoningPreference::Low);
+        app.catalog.launch.model = Some("fixture/explicit".parse().unwrap());
+        app.catalog.launch.reasoning = Some(ReasoningPreference::Low);
         assert_eq!(app.model_id(), Some("fixture/explicit"));
         assert_eq!(app.reasoning(), Some(ReasoningPreference::Low));
         drop(app);
@@ -304,8 +317,8 @@ mod tests {
         let reasoning = info.config.reasoning;
         let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
-        app.launch.model = Some("fixture/next-session".parse().unwrap());
-        app.launch.reasoning = Some(ReasoningPreference::High);
+        app.catalog.launch.model = Some("fixture/next-session".parse().unwrap());
+        app.catalog.launch.reasoning = Some(ReasoningPreference::High);
         app.resident
             .insert(crate::app::Session::new(info, state, 1, client));
         app.resident.select(Some(1));
@@ -317,7 +330,7 @@ mod tests {
             "supports_web_search":true
         }))
         .unwrap();
-        app.models = vec![description];
+        app.catalog.models = vec![description];
         assert_eq!(
             app.reasoning_levels(),
             [ReasoningPreference::Low, ReasoningPreference::High]
@@ -332,7 +345,7 @@ mod tests {
         let fixture = NativeHost::new().await;
         let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
-        app.models = vec![
+        app.catalog.models = vec![
             ModelDescription {
                 model: "p/alpha".parse().unwrap(),
                 provider: "p".into(),
@@ -401,7 +414,7 @@ mod tests {
         let fixture = NativeHost::new().await;
         let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
-        app.providers = vec![
+        app.catalog.providers = vec![
             ProviderDescription {
                 name: "openai".into(),
                 api: ProviderApi::Responses,
@@ -421,7 +434,7 @@ mod tests {
                 custom_header_count: 0,
             },
         ];
-        app.models = vec![
+        app.catalog.models = vec![
             ModelDescription {
                 model: "openai/gpt-6".parse().unwrap(),
                 provider: "openai".into(),
@@ -451,7 +464,7 @@ mod tests {
 
         // AGY agent only sees models backed by an `api: agy` provider.
         let agy_id = AgentId::new().unwrap();
-        app.agents = vec![AgentSummary {
+        app.catalog.agents = vec![AgentSummary {
             id: agy_id.clone(),
             host_id: HostId::new().unwrap(),
             name: "agy".into(),
@@ -461,12 +474,10 @@ mod tests {
             lifecycle: AgentLifecycle::Active,
             config_revision: ConfigRevision::default(),
             default_session_id: None,
-            metadata_saving: false,
-            metadata_fault: None,
             deletion: None,
             sessions: Vec::new(),
         }];
-        app.selected_agent = Some(agy_id);
+        app.catalog.selected_agent = Some(agy_id);
         let filtered = app.selectable_models();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].model.as_str(), "agy/gemini-4-hydrogen");

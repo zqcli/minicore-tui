@@ -1226,75 +1226,49 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "minicore-host-compaction"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
+name = "minicore-host"
+version = "0.17.0"
+source = "git+https://github.com/zqcli/minicore-host?rev=e468a74e5defb3d690c51a5faebefd936a66fca5#e468a74e5defb3d690c51a5faebefd936a66fca5"
 dependencies = [
+ "futures-util",
+ "minicore-host-core",
  "minicore-host-protocol",
+ "minicore-host-provider",
  "minicore-host-runtime",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "minicore-host-config"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "minicore-host-protocol",
  "serde",
  "serde_json",
- "url",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tracing",
 ]
 
 [[package]]
 name = "minicore-host-core"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
+version = "0.17.0"
+source = "git+https://github.com/zqcli/minicore-host?rev=e468a74e5defb3d690c51a5faebefd936a66fca5#e468a74e5defb3d690c51a5faebefd936a66fca5"
 dependencies = [
  "futures-util",
- "minicore-host-compaction",
- "minicore-host-config",
- "minicore-host-diagnostics",
+ "getrandom 0.4.3",
+ "ignore",
  "minicore-host-protocol",
+ "minicore-host-provider",
  "minicore-host-runtime",
- "minicore-host-storage",
- "minicore-host-workspace",
+ "nix 0.30.1",
+ "process-wrap",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
+ "similar",
  "subtle",
+ "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "minicore-host-diagnostics"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "minicore-host-protocol",
- "serde",
- "serde_json",
- "time",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "minicore-host-local-tools"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "minicore-host-runtime",
- "minicore-host-workspace",
- "nix 0.30.1",
- "process-wrap",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
+ "url",
  "winapi-util",
  "windows-permissions",
  "windows-sys 0.61.2",
@@ -1303,8 +1277,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-protocol"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
+version = "0.17.0"
+source = "git+https://github.com/zqcli/minicore-host?rev=e468a74e5defb3d690c51a5faebefd936a66fca5#e468a74e5defb3d690c51a5faebefd936a66fca5"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -1314,21 +1288,20 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-provider"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
+version = "0.17.0"
+source = "git+https://github.com/zqcli/minicore-host?rev=e468a74e5defb3d690c51a5faebefd936a66fca5#e468a74e5defb3d690c51a5faebefd936a66fca5"
 dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
  "httpdate",
- "minicore-host-diagnostics",
+ "minicore-host-protocol",
  "minicore-host-runtime",
  "percent-encoding",
  "reqwest",
  "rustls-native-certs",
  "serde",
  "serde_json",
- "sha2",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -1336,113 +1309,29 @@ dependencies = [
  "tokio-util",
  "tracing",
  "webpki-roots",
-]
-
-[[package]]
-name = "minicore-host-resources"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "minicore-host-core",
- "minicore-host-local-tools",
- "minicore-host-protocol",
- "minicore-host-provider",
- "minicore-host-runtime",
- "minicore-host-tools",
- "minicore-host-workspace",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
 name = "minicore-host-runtime"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
+version = "0.17.0"
+source = "git+https://github.com/zqcli/minicore-host?rev=e468a74e5defb3d690c51a5faebefd936a66fca5#e468a74e5defb3d690c51a5faebefd936a66fca5"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
+ "minicore-host-protocol",
  "serde",
  "serde_json",
  "thiserror",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "minicore-host-storage"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "minicore-host-protocol",
- "minicore-host-runtime",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "winapi-util",
- "windows-permissions",
- "winsafe",
-]
-
-[[package]]
-name = "minicore-host-tools"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "minicore-host-core",
- "minicore-host-diagnostics",
- "minicore-host-local-tools",
- "minicore-host-protocol",
- "minicore-host-runtime",
- "minicore-host-workspace",
- "serde",
- "serde_json",
+ "time",
  "tokio",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "minicore-host-transport"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "futures-util",
- "minicore-host-core",
- "minicore-host-diagnostics",
- "minicore-host-protocol",
- "minicore-host-runtime",
- "minicore-host-workspace",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tracing",
- "webpki-roots",
-]
-
-[[package]]
-name = "minicore-host-workspace"
-version = "0.16.0"
-source = "git+https://github.com/zqcli/minicore-host?rev=1a686937ab13356415f5d99999dbd3c4d10eda45#1a686937ab13356415f5d99999dbd3c4d10eda45"
-dependencies = [
- "ignore",
- "minicore-host-protocol",
- "regex",
- "serde",
- "sha2",
- "similar",
- "thiserror",
- "tokio",
- "tokio-util",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "minicore-tui"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1451,17 +1340,11 @@ dependencies = [
  "crossterm",
  "futures-util",
  "jiff",
- "minicore-host-config",
+ "minicore-host",
  "minicore-host-core",
- "minicore-host-diagnostics",
- "minicore-host-local-tools",
  "minicore-host-protocol",
  "minicore-host-provider",
- "minicore-host-resources",
  "minicore-host-runtime",
- "minicore-host-tools",
- "minicore-host-transport",
- "minicore-host-workspace",
  "png",
  "pulldown-cmark",
  "ratatui",

@@ -6,9 +6,10 @@ use std::{
     time::Duration,
 };
 
+use minicore_host::{ClientSubscription, OutputBuffer, SessionClient};
 use minicore_host_core::{
     ActivityEvent, HistoryItemData, HostConfig, LogOutput, LogSettings, ModelSettings,
-    ObservationEvent, ObservationNotification, ProviderApi, ProviderSettings,
+    ObservationEvent, ObservationNotification, ProviderApi, ProviderSettings, TurnResultSnapshot,
 };
 use minicore_host_protocol::{
     AgentConfig, AgentRef, CallOptions, EventCategory, HistoryDirection, HistoryReadRequest,
@@ -16,7 +17,6 @@ use minicore_host_protocol::{
     SessionRef, SubscribeRequest, SubscriptionScope, TurnId, TurnState,
 };
 use minicore_host_runtime::model::AssistantPart;
-use minicore_host_transport::{ClientSubscription, OutputBuffer};
 use minicore_tui::{
     config::{self, ConfigDirectory, Launch, Prepared},
     host::Hosted,
@@ -136,9 +136,14 @@ async fn embedded_host_probe() {
     let client = hosted.client();
     let initial = client.initial_info().clone();
     let effective = client.config(CallOptions::default()).await.unwrap();
-    let loaded = minicore_host_config::load_config_directory(home.dir()).unwrap();
-    assert_eq!(effective.config, loaded.host);
-    assert_eq!(effective.config.model_retries, 0);
+    let loaded = minicore_host_core::config::load_config_directory(home.dir()).unwrap();
+    assert_eq!(
+        client.info(CallOptions::default()).await.unwrap().name,
+        loaded.host.name
+    );
+    assert_eq!(effective.models.len(), loaded.host.models.len());
+    assert_eq!(effective.models[0].model, loaded.host.models[0].model);
+    assert_eq!(effective.providers.len(), loaded.host.providers.len());
     assert!(
         Hosted::open(&launch).await.is_err(),
         "a second owner must not acquire the same persistent root"
@@ -274,10 +279,7 @@ async fn embedded_host_probe() {
         server.task.await.unwrap();
     } else {
         server.release.send(()).unwrap();
-        let result = session
-            .wait_turn(turn.clone(), CallOptions::default())
-            .await
-            .unwrap();
+        let result = wait_turn(&session, &turn).await;
         assert_eq!(
             result.data.info.as_ref().unwrap().state,
             TurnState::Finished
@@ -343,7 +345,7 @@ async fn reopen(root: &Path) {
     let home = ConfigDirectory::resolve(Some(root), Some(&root.join("data"))).unwrap();
     let saved: Value =
         serde_json::from_slice(&std::fs::read(root.join("observed.json")).unwrap()).unwrap();
-    let mut loaded = minicore_host_config::load_config_directory(home.dir()).unwrap();
+    let mut loaded = minicore_host_core::config::load_config_directory(home.dir()).unwrap();
     std::fs::write(
         home.dir().join("host.json"),
         "{ invalid directory configuration",
@@ -378,9 +380,12 @@ async fn reopen(root: &Path) {
         saved["incarnation"]
     );
     assert_eq!(
-        client.config(CallOptions::default()).await.unwrap().config,
-        loaded.host
+        client.info(CallOptions::default()).await.unwrap().name,
+        loaded.host.name
     );
+    let reopened = client.config(CallOptions::default()).await.unwrap();
+    assert_eq!(reopened.models.len(), loaded.host.models.len());
+    assert_eq!(reopened.models[0].model, loaded.host.models[0].model);
     let target: SessionRef = serde_json::from_value(saved["target"].clone()).unwrap();
     let agents = client.agents(CallOptions::default()).await.unwrap();
     assert_eq!(agents.len(), 1);
@@ -461,6 +466,24 @@ fn assistant_reasoning(item: &HistoryItemData) -> Option<&str> {
         AssistantPart::Reasoning(reasoning) => reasoning.text(),
         _ => None,
     })
+}
+
+async fn wait_turn(session: &SessionClient, turn: &TurnId) -> TurnResultSnapshot {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = session.state(CallOptions::default()).await.unwrap();
+            if state.data.active_turn_id.as_ref() != Some(turn)
+                && let Ok(snapshot) = session
+                    .turn_result(turn.clone(), CallOptions::default())
+                    .await
+            {
+                return snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("bounded native turn completion")
 }
 
 async fn read_reasoning(subscription: &mut ClientSubscription, turn: &TurnId) -> String {
@@ -655,10 +678,10 @@ async fn reload_frontend(root: &Path) {
     let client = hosted.client();
     let (tx, mut messages) = tokio::sync::mpsc::channel(MESSAGE_CAPACITY);
     let mut app = App::new(client.clone(), tx, root.into());
-    app.config_directory = Some(home.clone());
+    app.host.config_directory = Some(home.clone());
     std::fs::write(home.ui_file(), "{ UI settings are not Host reload input").unwrap();
 
-    let loaded = minicore_host_config::load_config_directory(home.dir()).unwrap();
+    let loaded = minicore_host_core::config::load_config_directory(home.dir()).unwrap();
     let mut candidate = loaded.host;
     let agents = client.agents(CallOptions::default()).await.unwrap();
     let agent_id = agents[0].id.clone();
@@ -707,15 +730,20 @@ async fn reload_frontend(root: &Path) {
     let mut expected_session = existing_session.clone();
     expected_session.model = candidate.models[0].model.clone();
     assert_eq!(reloaded_session, expected_session);
-    assert_eq!(app.templates[0].name, "review-fixture");
-    while app.models.is_empty() {
+    assert_eq!(app.catalog.templates[0].name, "review-fixture");
+    while app.catalog.models.is_empty() {
         app.on_msg(messages.recv().await.unwrap());
     }
-    assert_eq!(app.models[0].model.as_str(), "fixture/reloaded");
+    assert_eq!(app.catalog.models[0].model.as_str(), "fixture/reloaded");
     let applied = client.config(CallOptions::default()).await.unwrap();
-    assert_eq!(applied.config, candidate);
+    assert_eq!(
+        client.info(CallOptions::default()).await.unwrap().name,
+        candidate.name
+    );
+    assert_eq!(applied.models.len(), candidate.models.len());
+    assert_eq!(applied.models[0].model, candidate.models[0].model);
 
-    app.selected_agent = Some(agent_id.clone());
+    app.catalog.selected_agent = Some(agent_id.clone());
     app.on_action(minicore_tui::app::Action::CreateAgent(
         "Dynamic copy".into(),
     ));
@@ -756,7 +784,8 @@ async fn reload_frontend(root: &Path) {
         HostReloadResult::RestartRequired { .. }
     ));
     assert!(
-        app.notices
+        app.feedback
+            .notices
             .iter()
             .any(|notice| notice.text.contains("requires a restart"))
     );
@@ -815,12 +844,14 @@ async fn reload_frontend(root: &Path) {
     expected_session.model = candidate.models[0].model.clone();
     assert_eq!(reloaded_session, expected_session);
     assert!(
-        app.notices
+        app.feedback
+            .notices
             .iter()
             .any(|notice| notice.level == minicore_tui::app::NoticeLevel::Error)
     );
     assert!(
-        !app.notices
+        !app.feedback
+            .notices
             .iter()
             .any(|notice| notice.text.contains("not a provider URL"))
     );

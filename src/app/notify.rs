@@ -18,10 +18,11 @@ impl App {
 
     pub(super) fn terminal_bytes(&mut self) -> String {
         let workspace = self
+            .nav
             .workspace
             .file_name()
             .map_or_else(
-                || self.workspace.to_string_lossy(),
+                || self.nav.workspace.to_string_lossy(),
                 |name| name.to_string_lossy(),
             )
             .into_owned();
@@ -44,16 +45,16 @@ impl App {
                     .others()
                     .any(|session| session.interaction.is_some()),
             busy: self.busy_elapsed().is_some(),
-            ring: std::mem::take(&mut self.ring),
+            ring: std::mem::take(&mut self.feedback.ring),
         };
-        self.notifier.update(&snapshot)
+        self.feedback.notifier.update(&snapshot)
     }
 
     /// What to print once the terminal is restored: the title pop and, for a
     /// session with history, the command that resumes it.
     pub fn exit_output(&self) -> String {
         let mut out = String::new();
-        if self.notifier.titled() {
+        if self.feedback.notifier.titled() {
             out.push_str(POP_TITLE);
         }
         if let Some(session) = self

@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use super::filter_list::FilterList;
 use super::{App, LaunchSettings, Msg, NoticeLevel, Overlay, SessionOp, tasks};
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_core::{SessionTreeData, SessionTreeNode};
@@ -130,11 +131,10 @@ pub struct TreeState {
     pub parent: Option<SessionRef>,
     pub rows: Vec<TreeRow>,
     pub visible: Vec<usize>,
-    pub selected: usize,
+    pub list: FilterList,
     pub start_offset: u64,
     pub next_offset: Option<u64>,
     pub turn_count: usize,
-    pub filter: String,
     pub filtering: bool,
     pub loading: bool,
     load_task: Option<tokio::task::AbortHandle>,
@@ -143,7 +143,6 @@ pub struct TreeState {
     pub sheet_area: Rect,
     pub area: Rect,
     pub mode_tabs: Vec<(Rect, TreeFilter)>,
-    pub first: usize,
     last_click: Option<(usize, Instant)>,
 }
 impl Drop for TreeState {
@@ -169,11 +168,10 @@ impl TreeState {
             parent: None,
             rows: Vec::new(),
             visible: Vec::new(),
-            selected: 0,
+            list: FilterList::new(),
             start_offset: 0,
             next_offset: None,
             turn_count: 0,
-            filter: String::new(),
             filtering: false,
             loading: false,
             load_task: None,
@@ -182,7 +180,6 @@ impl TreeState {
             sheet_area: Rect::default(),
             area: Rect::default(),
             mode_tabs: Vec::new(),
-            first: 0,
             last_click: None,
         };
         tree.install(data, PageFocus::Current);
@@ -215,7 +212,7 @@ impl TreeState {
                         .position(|&i| self.rows[i].turn_id == turn_id)
                 })
         {
-            self.selected = pos;
+            self.list.selected = pos;
         }
     }
 
@@ -225,7 +222,7 @@ impl TreeState {
         self.turn_count = data.nodes.len();
         self.rows = tree_rows(data);
         self.filter_changed();
-        self.selected = match focus {
+        self.list.selected = match focus {
             PageFocus::First => 0,
             PageFocus::Last => self.visible.len().saturating_sub(1),
             PageFocus::Current => self
@@ -243,17 +240,14 @@ impl TreeState {
         self.error = None;
     }
     pub fn current(&self) -> Option<&TreeRow> {
-        self.visible.get(self.selected).map(|&i| &self.rows[i])
+        self.visible.get(self.list.selected).map(|&i| &self.rows[i])
     }
     pub fn move_by(&mut self, delta: isize) {
-        self.selected = self
-            .selected
-            .saturating_add_signed(delta)
-            .min(self.visible.len().saturating_sub(1));
+        self.list.step_clamped(delta, self.visible.len());
     }
     pub fn filter_changed(&mut self) {
         let view_filter = self.effective_filter();
-        let query = self.filter.trim();
+        let query = self.list.filter.trim();
         self.visible = self
             .rows
             .iter()
@@ -267,7 +261,7 @@ impl TreeState {
                 (kind_ok && super::picker::fuzzy_match(&row.text, query)).then_some(i)
             })
             .collect();
-        self.selected = 0;
+        self.list.selected = 0;
     }
 }
 
@@ -555,11 +549,10 @@ impl App {
             parent: session.info.tree_parent.clone(),
             rows: Vec::new(),
             visible: Vec::new(),
-            selected: 0,
+            list: FilterList::new(),
             start_offset: 0,
             next_offset: None,
             turn_count: 0,
-            filter: String::new(),
             filtering: false,
             loading: false,
             load_task: None,
@@ -568,7 +561,6 @@ impl App {
             sheet_area: Rect::default(),
             area: Rect::default(),
             mode_tabs: Vec::new(),
-            first: 0,
             last_click: None,
         }));
         true
@@ -595,7 +587,7 @@ impl App {
         if let Some(task) = tree.load_task.take() {
             task.abort();
         }
-        let tx = self.tx.clone();
+        let tx = self.host.tx.clone();
         let task = tokio::spawn(async move {
             let result = async {
                 let page = client
@@ -673,11 +665,11 @@ impl App {
             return;
         };
         let edge = if delta < 0 {
-            tree.selected == 0
+            tree.list.selected == 0
         } else {
-            tree.selected + 1 >= tree.visible.len()
+            tree.list.selected + 1 >= tree.visible.len()
         };
-        if edge && tree.filter.trim().is_empty() {
+        if edge && tree.list.filter.trim().is_empty() {
             self.tree_page(delta > 0);
         } else {
             tree.move_by(delta);
@@ -697,7 +689,7 @@ impl App {
         tree.pending = true;
         let id = tree.id;
         let source = tree.target.clone();
-        let client = self.client.clone();
+        let client = self.host.client.clone();
         self.spawn_msg(async move {
             let result = async {
                 let session = client.session(source.clone());
@@ -754,34 +746,23 @@ impl App {
             self.tree_page(key.code == KeyCode::Right);
             return;
         }
-        let ctrl = super::keys::is_ctrl(key);
         let plain = super::keys::is_plain(key);
         let code = super::keys::ascii_key(key.code);
         if tree.filtering {
             match code {
                 KeyCode::Esc => {
-                    tree.filter.clear();
+                    tree.list.filter.clear();
                     tree.filter_changed();
                     tree.filtering = false;
                 }
                 KeyCode::Enter => tree.filtering = false,
-                KeyCode::Backspace => {
-                    tree.filter.pop();
-                    tree.filter_changed();
-                }
-                KeyCode::Char('u') if ctrl => {
-                    tree.filter.clear();
-                    tree.filter_changed();
-                }
-                KeyCode::Char(_) if !ctrl => {
-                    if let KeyCode::Char(ch) = key.code {
-                        tree.filter.push(ch);
+                KeyCode::Up => tree.move_by(-1),
+                KeyCode::Down => tree.move_by(1),
+                _ => {
+                    if tree.list.apply_filter_key(key).1 {
                         tree.filter_changed();
                     }
                 }
-                KeyCode::Up => tree.move_by(-1),
-                KeyCode::Down => tree.move_by(1),
-                _ => {}
             }
             return;
         }
@@ -794,7 +775,7 @@ impl App {
             KeyCode::PageUp => self.move_tree(-page),
             KeyCode::PageDown => self.move_tree(page),
             KeyCode::Home => {
-                tree.filter.clear();
+                tree.list.filter.clear();
                 tree.filter_changed();
                 if tree.start_offset != 0 {
                     self.load_tree_page(Some(0), PAGE, PageFocus::First);
@@ -807,7 +788,7 @@ impl App {
                 tree.set_view_filter(next);
             }
             KeyCode::Char('c') if plain => {
-                tree.filter.clear();
+                tree.list.filter.clear();
                 self.load_tree_page(None, PAGE, PageFocus::Current);
             }
             KeyCode::Char('r') if plain => {
@@ -857,13 +838,13 @@ impl App {
                     return true;
                 }
                 if tree.area.contains(pos) && !tree.visible.is_empty() {
-                    let row = (tree.first + usize::from(event.row - tree.area.y))
+                    let row = (tree.list.scroll + usize::from(event.row - tree.area.y))
                         .min(tree.visible.len().saturating_sub(1));
                     let now = Instant::now();
                     let double = tree.last_click.is_some_and(|(prev, at)| {
                         prev == row && now.duration_since(at) <= DOUBLE_CLICK
                     });
-                    tree.selected = row;
+                    tree.list.selected = row;
                     tree.last_click = if double { None } else { Some((row, now)) };
                     if double {
                         let placement = tree.mode.placement();
@@ -922,7 +903,7 @@ impl App {
         tree.error = None;
         let id = tree.id;
         let source = tree.target.clone();
-        let client = self.client.clone();
+        let client = self.host.client.clone();
         self.spawn_msg(async move {
             let result = async {
                 let session = client.session(target.clone());
@@ -1009,10 +990,6 @@ impl App {
             .map(|session| std::mem::take(&mut session.returned))
             .unwrap_or_default();
         self.resident.remove(&result.target);
-        if self.task_inspector.target.as_ref() == Some(&result.target) {
-            self.task_inspector.layout.clear();
-            self.task_inspector.scroll = super::Scroll::Follow;
-        }
         let draft = result.draft.or(previous_draft);
         match result.opened {
             Ok(opened) => {
@@ -1168,11 +1145,11 @@ mod tests {
         );
         assert_eq!(tree.current().unwrap().turn_id, Some(id(3)));
         assert_eq!(tree.rows[5].parent, Some(id(1)));
-        tree.filter = "reply 2".into();
+        tree.list.filter = "reply 2".into();
         tree.filter_changed();
         assert_eq!(tree.current().unwrap().turn_id, Some(id(2)));
         tree.mode = TreeMode::Fork;
-        tree.filter.clear();
+        tree.list.filter.clear();
         tree.filter_changed();
         assert_eq!(tree.visible, [0, 2, 4, 6]);
     }
@@ -1202,7 +1179,7 @@ mod tests {
         }
         let draw = began.elapsed();
         assert_eq!(tree.visible.as_ptr(), allocation);
-        let y = usize::from(tree.area.y) + tree.selected - tree.first;
+        let y = usize::from(tree.area.y) + tree.list.selected - tree.list.scroll;
         let line: String = terminal
             .backend()
             .buffer()
