@@ -13,7 +13,7 @@ use minicore_host_core::{
     ContextOccupancySource, SessionContextSnapshot, UsageAmount, UsageRangeKind, UsageScope,
     UsageTotalCoverage,
 };
-use minicore_host_protocol::{AgentId, SessionId, Timestamp};
+use minicore_host_protocol::Timestamp;
 
 pub use compute::{overall_stats_from_host, quantile_thresholds, session_stats_from_host};
 pub use format::{
@@ -391,7 +391,6 @@ pub struct HeatmapGrid {
     pub month_labels: Vec<(usize, &'static str)>,
     /// 7 rows (Mon..Sun), each of length `weeks`.
     pub rows: [Vec<HeatmapCell>; 7],
-    pub has_data: bool,
 }
 
 /// Today's local 24-hour activity sparkline.
@@ -439,13 +438,10 @@ pub struct KeyRow {
     pub sessions: u64,
 }
 
-/// One row in `TOP SESSIONS` for direct jump-to-session navigation.
+/// Display row in `TOP SESSIONS`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopSessionRow {
-    pub agent_id: AgentId,
-    pub session_id: SessionId,
     pub label: String,
-    pub model: String,
     pub tokens: u64,
     pub total_coverage: Option<UsageTotalCoverage>,
     pub share: f64,
@@ -462,9 +458,7 @@ pub struct OverallStats {
     pub sessions_count: u64,
     pub main_sessions: u64,
     pub delegated_sessions: u64,
-    pub active_days: u64,
     pub streak_days: u64,
-    pub longest_streak: u64,
     pub heatmap: HeatmapGrid,
     pub models: Vec<ModelRow>,
     pub keys: Vec<KeyRow>,

@@ -1,7 +1,10 @@
 use super::*;
 use crate::testing::{NativeHost, real_bounded};
-use minicore_host_core::StateEvent;
-use minicore_host_protocol::{AgentSource, MessageId, MessageInput, MessageMode, TurnIdentity};
+use minicore_host_core::{ObservationNotification, StateEvent};
+use minicore_host_protocol::{
+    AgentSource, EventCategory, MessageId, MessageInput, MessageMode, SubscribeRequest,
+    SubscriptionScope, TurnIdentity,
+};
 use minicore_host_runtime::model::Usage;
 
 async fn complete_turn(native: &mut NativeHost) {
@@ -19,13 +22,30 @@ async fn complete_turn(native: &mut NativeHost) {
         .await
         .unwrap();
     let call = real_bounded(native.calls.recv()).await.unwrap();
-    let turn = client
-        .state(CallOptions::default())
+    // The model gate keeps the active Turn stable until the subscription is ready.
+    let mut observation = native
+        .client
+        .subscribe(
+            SubscribeRequest {
+                scope: SubscriptionScope::Session {
+                    agent_id: native.target.agent_id.clone(),
+                    session_id: native.target.session_id.clone(),
+                },
+                categories: [EventCategory::State].into(),
+            },
+            CallOptions::default(),
+        )
         .await
-        .unwrap()
-        .data
-        .active_turn_id
         .unwrap();
+    let turn = observation
+        .result()
+        .initial_states
+        .iter()
+        .find_map(|state| match state {
+            StateEvent::Session { data, .. } => data.active_turn_id.clone(),
+            _ => None,
+        })
+        .expect("the gated model owns an active Turn");
     call.text("measured");
     call.usage(
         Usage::new(100, 20, 0)
@@ -35,16 +55,15 @@ async fn complete_turn(native: &mut NativeHost) {
     call.finish();
     real_bounded(async {
         loop {
-            let state = client.state(CallOptions::default()).await.unwrap();
-            if state.data.active_turn_id.as_ref() != Some(&turn)
-                && client
-                    .turn_result(turn.clone(), CallOptions::default())
-                    .await
-                    .is_ok()
+            let ObservationNotification::Event(push) = observation.recv().await.unwrap().unwrap()
+            else {
+                panic!("the bounded fixture must retain its Session state events");
+            };
+            if let ObservationEvent::State(StateEvent::Session { data, .. }) = &push.event
+                && data.last_result.as_ref().map(|result| &result.turn_id) == Some(&turn)
             {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -217,6 +236,657 @@ async fn resident_usage_uses_live_context_and_external_compaction_label() {
     call.finish();
     drop(app);
     native.finish().await;
+}
+
+mod external_compaction {
+    use std::{
+        collections::VecDeque,
+        future::Future,
+        pin::Pin,
+        sync::{Arc, Mutex},
+    };
+
+    use minicore_host::{ClientSubscription, HostClient, SessionClient};
+    use minicore_host_core::{
+        ActivityEvent, BoundHarnessResources, CompactionSource, HarnessCompactionFuture,
+        HarnessCompactionRequest, HarnessCompactionResult, HarnessResourceFuture, HarnessRunner,
+        HarnessTurnRequest, HistoryItemData, Host, PreparedTurnBinding, ResourceFuture,
+        ResourceResolver,
+    };
+    use minicore_host_protocol::{
+        AgentConfig, AgentCreate, CompactionOutcome, CompactionState, ExternalCompaction,
+        ExternalSessionRef, Fault, FaultKind, HostLifecycle, HostShutdownRequest,
+        HostShutdownStrategy, OperationId, Scheduling, SessionConfig, StorageMode, TurnOutcome,
+    };
+    use minicore_host_runtime::{
+        AssistantHistory, ExecutionOptions, HistoryItem,
+        model::{
+            AssistantPart, ModelDescriptor, ModelFinishReason, ModelUsageSource,
+            ReasoningPreference,
+        },
+    };
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
+    use crate::app::{Action, LaunchSettings, SessionOp, tasks};
+    use crate::history::HistoryWindow;
+    use crate::transcript::Block;
+    use crate::transcript::block::CompactionScope;
+
+    const MARKER: &str = "fixture-external-checkpoint";
+    const RESPONSE_TOKENS: u64 = 100;
+    const COMPACTION_TOKENS: u64 = 73;
+    const COMPACTION_FAILURE: &str = "fixture compaction failed after billing";
+
+    struct AgyTurn(ModelDescriptor);
+
+    struct AgyFixture {
+        turn: Arc<AgyTurn>,
+        compactions: Mutex<VecDeque<(CompactionOutcome, oneshot::Receiver<()>)>>,
+    }
+
+    fn external_session() -> ExternalSessionRef {
+        ExternalSessionRef {
+            harness: AgentSource::Agy,
+            session_id: "fixture-agy-session".into(),
+        }
+    }
+
+    impl HarnessRunner for AgyTurn {
+        fn descriptor(&self) -> &ModelDescriptor {
+            &self.0
+        }
+
+        fn usage_source(&self) -> Option<&ModelUsageSource> {
+            None
+        }
+
+        fn run_turn(
+            self: Arc<Self>,
+            request: HarnessTurnRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Fault>> + Send>> {
+            Box::pin(async move {
+                let sink = request.sink;
+                sink.record_external_session(external_session()).await?;
+                sink.begin_model_step(0);
+                sink.commit_history_items(vec![HistoryItem::Assistant(AssistantHistory {
+                    loop_id: request.loop_id,
+                    request_index: 0,
+                    model: self.0.model_ref.clone(),
+                    reasoning: ReasoningPreference::Auto,
+                    content: vec![AssistantPart::Text(Arc::from("retained answer"))],
+                    provider_replay: None,
+                    finish_reason: ModelFinishReason::Stop,
+                    usage: Usage::default().with_provider_total_tokens(Some(RESPONSE_TOKENS)),
+                    timing: None,
+                })])
+                .await
+            })
+        }
+    }
+
+    impl ResourceResolver for AgyFixture {
+        fn validate(&self, _: &SessionConfig) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn resolve<'a>(&'a self, _: &'a SessionConfig) -> ResourceFuture<'a> {
+            Box::pin(async {
+                Err(Fault::new(
+                    FaultKind::SessionResourceMissing,
+                    "AGY fixture has no native model",
+                ))
+            })
+        }
+
+        fn resolve_for_harness<'a>(
+            &'a self,
+            _: &'a SessionConfig,
+            _: PreparedTurnBinding,
+        ) -> HarnessResourceFuture<'a> {
+            Box::pin(async {
+                Ok(Some(BoundHarnessResources {
+                    runner: self.turn.clone(),
+                    options: ExecutionOptions::default(),
+                }))
+            })
+        }
+
+        fn compact_external_session(
+            self: Arc<Self>,
+            request: HarnessCompactionRequest,
+        ) -> HarnessCompactionFuture {
+            Box::pin(async move {
+                assert_eq!(request.external_session, external_session());
+                let (outcome, gate) = self.compactions.lock().unwrap().pop_front().unwrap();
+                gate.await.map_err(|_| {
+                    Fault::new(FaultKind::SessionCompactionFailed, "fixture gate closed")
+                })?;
+                Ok(HarnessCompactionResult {
+                    outcome,
+                    context: None,
+                    usage: Some(
+                        Usage::default().with_provider_total_tokens(Some(COMPACTION_TOKENS)),
+                    ),
+                    usage_source: None,
+                })
+            })
+        }
+    }
+
+    async fn until(app: &mut App, rx: &mut mpsc::Receiver<Msg>, ready: impl Fn(&App) -> bool) {
+        real_bounded(async {
+            while !ready(app) {
+                let msg = rx.recv().await.expect("App message stream ended");
+                let event = match &msg {
+                    Msg::HostObserved(event) => Some(event.as_ref()),
+                    Msg::Session(_, op) => match op.as_ref() {
+                        SessionOp::Observed { event, .. } => Some(event.as_ref()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                assert!(
+                    !matches!(
+                        event,
+                        Some(ObservationEvent::Activity(
+                            ActivityEvent::ModelFinished { .. }
+                                | ActivityEvent::TurnFinished { .. }
+                        ))
+                    ),
+                    "unexpected Turn activity in the manual compaction fixture"
+                );
+                app.on_msg(msg);
+                assert!(app.feedback.fatal.is_none(), "{:?}", app.feedback.fatal);
+            }
+        })
+        .await;
+    }
+
+    struct Fixture {
+        host: Arc<Host>,
+        client: HostClient,
+        target: SessionRef,
+        releases: VecDeque<oneshot::Sender<()>>,
+    }
+
+    impl Fixture {
+        async fn seeded(outcomes: impl IntoIterator<Item = CompactionOutcome>) -> Self {
+            let mut config = AgentConfig {
+                source: AgentSource::Agy,
+                ..AgentConfig::default()
+            };
+            config.session_defaults.model = "agy/fast".parse().unwrap();
+            let descriptor = ModelDescriptor::new(
+                config.session_defaults.model.clone(),
+                128_000,
+                [ReasoningPreference::Auto].into(),
+                false,
+            )
+            .unwrap();
+            let (releases, compactions) = outcomes
+                .into_iter()
+                .map(|outcome| {
+                    let (release, gate) = oneshot::channel();
+                    (release, (outcome, gate))
+                })
+                .unzip();
+            let host = Host::memory(Arc::new(AgyFixture {
+                turn: Arc::new(AgyTurn(descriptor)),
+                compactions: Mutex::new(compactions),
+            }))
+            .unwrap();
+            let client = HostClient::in_process(host.clone()).unwrap();
+            let receipt = client
+                .create_agent(
+                    AgentCreate {
+                        operation_id: OperationId::new().unwrap(),
+                        name: "AGY compaction fixture".into(),
+                        mode: StorageMode::Memory,
+                        config,
+                        default_session: None,
+                        initial_message: None,
+                    },
+                    CallOptions::default(),
+                )
+                .await
+                .unwrap();
+            let target = SessionRef {
+                agent_id: receipt.agent_id.unwrap(),
+                session_id: receipt.session_id.unwrap(),
+            };
+            let mut seed = tasks::subscribe_session(&client, target.clone())
+                .await
+                .unwrap();
+            client
+                .session(target.clone())
+                .send(
+                    MessageInput {
+                        message_id: MessageId::new().unwrap(),
+                        mode: MessageMode::FollowUp,
+                        text: "retain the original history".into(),
+                        in_reply_to: None,
+                    },
+                    CallOptions::default(),
+                )
+                .await
+                .unwrap();
+            real_bounded(async {
+                loop {
+                    let ObservationNotification::Event(push) = seed.recv().await.unwrap().unwrap()
+                    else {
+                        panic!("seed Session observation lost events");
+                    };
+                    if let ObservationEvent::State(StateEvent::Session { data, .. }) = &push.event
+                        && data.last_result.is_some()
+                    {
+                        assert_eq!(data.last_outcome, Some(TurnOutcome::Completed));
+                        break;
+                    }
+                }
+            })
+            .await;
+            Self {
+                host,
+                client,
+                target,
+                releases,
+            }
+        }
+
+        fn app(&self) -> (App, mpsc::Receiver<Msg>) {
+            let (tx, rx) = mpsc::channel(tasks::MESSAGE_CAPACITY);
+            (App::new(self.client.clone(), tx, std::env::temp_dir()), rx)
+        }
+
+        fn release_compaction(&mut self) {
+            self.releases.pop_front().unwrap().send(()).unwrap();
+        }
+
+        async fn finish(self, mut app: App, mut rx: mpsc::Receiver<Msg>) {
+            rx.close();
+            app.host.local_files.finish().await;
+            drop(app);
+            let control = self.host.process_control();
+            control
+                .shutdown(HostShutdownRequest {
+                    operation_id: OperationId::new().unwrap(),
+                    strategy: HostShutdownStrategy::Graceful,
+                })
+                .unwrap();
+            real_bounded(async {
+                let mut state = control.snapshot().unwrap();
+                while state.lifecycle != HostLifecycle::Stopped {
+                    assert!(state.shutdown_fault.is_none(), "{:?}", state.shutdown_fault);
+                    state = control.changed(&state).await.unwrap();
+                }
+            })
+            .await;
+            self.client.close();
+        }
+    }
+
+    async fn start_compaction(session: &SessionClient) -> OperationId {
+        let operation = OperationId::new().unwrap();
+        session
+            .compact(operation.clone(), CallOptions::default())
+            .await
+            .unwrap();
+        operation
+    }
+
+    // Subscribe while the utility gate is held, then observe the Host independently of App.
+    async fn wait_for_settlement(mut observation: ClientSubscription) {
+        real_bounded(async {
+            loop {
+                let notification = observation.recv().await.unwrap().unwrap();
+                let ObservationNotification::Event(push) = notification else {
+                    panic!("compaction observation lost events");
+                };
+                if let ObservationEvent::State(StateEvent::Session { data, .. }) = &push.event
+                    && data.owned_work.compaction.is_none()
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+
+    fn external_checkpoint() -> CompactionOutcome {
+        CompactionOutcome::ExternalCompacted {
+            compaction: ExternalCompaction {
+                compaction_id: MARKER.into(),
+                summary: Some("confirmed fixture summary".into()),
+                context_tokens: None,
+            },
+        }
+    }
+
+    fn usage(result: &minicore_host_core::UsageQueryResult) -> (u64, Option<u64>, Option<u64>) {
+        (
+            result.requests_total,
+            result.tokens.total,
+            result.compaction_usage.and_then(|amount| amount.total),
+        )
+    }
+
+    fn assert_refreshed(observed: (u64, Option<u64>, Option<u64>)) {
+        assert_eq!(
+            observed,
+            (
+                1,
+                Some(RESPONSE_TOKENS + COMPACTION_TOKENS),
+                Some(COMPACTION_TOKENS),
+            ),
+            "manual external compaction must refresh the open Usage cache"
+        );
+    }
+
+    async fn resident_compaction(outcome: CompactionOutcome) {
+        let succeeded = matches!(outcome, CompactionOutcome::ExternalCompacted { .. });
+        let mut fixture = Fixture::seeded([outcome]).await;
+        let target = fixture.target.clone();
+        let session = fixture.client.session(target.clone());
+        // Subscribe only after the seed Turn settles, to isolate utility work.
+        let opened = tasks::open(
+            fixture.client.clone(),
+            target.clone(),
+            LaunchSettings::default(),
+        )
+        .await
+        .unwrap();
+        let original = serde_json::to_value(&opened.history.items).unwrap();
+        let (mut app, mut rx) = fixture.app();
+        app.adopt(*opened);
+        app.on_action(Action::OpenUsage(UsageTab::Session));
+        until(&mut app, &mut rx, |app| app.usage_complete(&target)).await;
+        assert_eq!(
+            usage(app.session_usage_result(&target).unwrap()),
+            (1, Some(RESPONSE_TOKENS), None)
+        );
+
+        app.on_action(Action::Compact);
+        until(&mut app, &mut rx, |app| {
+            app.compacting() && !app.resident.current().unwrap().context_loading
+        })
+        .await;
+        let observation = tasks::subscribe_session(&fixture.client, target.clone())
+            .await
+            .unwrap();
+        fixture.release_compaction();
+        wait_for_settlement(observation).await;
+        // A Context read can reach the App before the corresponding state event.
+        // Exercise that refresh path without reducing the queued state events yet.
+        let epoch = app.resident.current().unwrap().epoch;
+        let context = session.context(CallOptions::default()).await.unwrap();
+        app.on_msg(Msg::Session(
+            epoch,
+            Box::new(SessionOp::Context(Ok(context))),
+        ));
+        let context = app.resident.current().unwrap().context.as_ref().unwrap();
+        let activity = context.data.compaction.as_ref().unwrap();
+        assert!(matches!(activity.source, CompactionSource::Manual { .. }));
+        assert!(context.data.active_turn.is_none());
+        match (&activity.state, succeeded) {
+            (
+                CompactionState::Finished {
+                    result: CompactionOutcome::ExternalCompacted { .. },
+                },
+                true,
+            ) => assert!(app.feedback.last_error.is_none()),
+            (
+                CompactionState::Finished {
+                    result: CompactionOutcome::Failed { .. },
+                },
+                false,
+            ) => assert!(
+                app.feedback
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(COMPACTION_FAILURE))
+            ),
+            (state, _) => panic!("unexpected compaction state: {state:?}"),
+        }
+        let refresh_started = app.usage_reading(&target);
+
+        until(&mut app, &mut rx, |app| {
+            !app.usage_reading(&target)
+                && (!succeeded
+                    || matches!(
+                        app.resident.current().unwrap().transcript.blocks().last(),
+                        Some(Block::Compaction {
+                            turn_id: None,
+                            scope: CompactionScope::External { compaction_id },
+                            ..
+                        }) if compaction_id == MARKER
+                    ))
+        })
+        .await;
+        let refreshed = usage(app.session_usage_result(&target).unwrap());
+        let history = HistoryWindow::forward(&session, 16).await.unwrap();
+        if succeeded {
+            let (marker, prefix) = history.items.split_last().unwrap();
+            assert_eq!(serde_json::to_value(prefix).unwrap(), original);
+            assert!(marker.turn_id.is_none());
+            assert!(matches!(
+                &marker.item,
+                HistoryItemData::ExternalCompaction { compaction }
+                    if compaction.compaction_id == MARKER
+            ));
+        } else {
+            assert_eq!(serde_json::to_value(history.items).unwrap(), original);
+        }
+
+        fixture.finish(app, rx).await;
+        assert_refreshed(refreshed);
+        assert!(
+            refresh_started,
+            "the finished Context must start that refresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_external_compaction_refreshes_open_session_usage() {
+        resident_compaction(external_checkpoint()).await;
+    }
+
+    #[tokio::test]
+    async fn failed_external_compaction_refreshes_billed_session_usage() {
+        resident_compaction(CompactionOutcome::Failed {
+            fault: Fault::new(FaultKind::SessionCompactionFailed, COMPACTION_FAILURE),
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn resident_usage_refreshes_when_context_already_shows_the_next_compaction() {
+        let mut fixture =
+            Fixture::seeded([external_checkpoint(), CompactionOutcome::Unchanged]).await;
+        let target = fixture.target.clone();
+        let session = fixture.client.session(target.clone());
+        let opened = tasks::open(
+            fixture.client.clone(),
+            target.clone(),
+            LaunchSettings::default(),
+        )
+        .await
+        .unwrap();
+        let (mut app, mut rx) = fixture.app();
+        app.adopt(*opened);
+        app.on_action(Action::OpenUsage(UsageTab::Session));
+        until(&mut app, &mut rx, |app| app.usage_complete(&target)).await;
+        assert_eq!(
+            usage(app.session_usage_result(&target).unwrap()),
+            (1, Some(RESPONSE_TOKENS), None)
+        );
+
+        let _ = start_compaction(&session).await;
+        until(&mut app, &mut rx, |app| {
+            app.compacting() && !app.resident.current().unwrap().context_loading
+        })
+        .await;
+        let observation = tasks::subscribe_session(&fixture.client, target.clone())
+            .await
+            .unwrap();
+        fixture.release_compaction();
+        wait_for_settlement(observation).await;
+        let next = start_compaction(&session).await;
+
+        // A state read can overtake queued events. Keep the second utility gated so
+        // every subsequent Context read sees the second, never the first terminal.
+        let epoch = app.resident.current().unwrap().epoch;
+        let newest = session.state(CallOptions::default()).await.unwrap();
+        app.on_msg(Msg::Session(epoch, Box::new(SessionOp::State(Ok(newest)))));
+        until(&mut app, &mut rx, |app| {
+            !app.usage_reading(&target)
+                && app
+                    .resident
+                    .current()
+                    .and_then(|session| session.context.as_ref())
+                    .and_then(|context| context.data.compaction.as_ref())
+                    .is_some_and(|activity| {
+                        matches!(activity.state, CompactionState::Summarizing {})
+                            && matches!(&activity.source, CompactionSource::Manual { operation_id }
+                                if operation_id == &next)
+                    })
+        })
+        .await;
+        assert!(app.compacting());
+        let refreshed = usage(app.session_usage_result(&target).unwrap());
+
+        fixture.release_compaction();
+        until(&mut app, &mut rx, |app| !app.compacting()).await;
+        fixture.finish(app, rx).await;
+        assert_refreshed(refreshed);
+    }
+
+    #[tokio::test]
+    async fn resident_eviction_waits_for_compaction_and_overall_usage_refreshes() {
+        let mut fixture = Fixture::seeded([external_checkpoint()]).await;
+        let target = fixture.target.clone();
+        let session = fixture.client.session(target.clone());
+        let opened = tasks::open(
+            fixture.client.clone(),
+            target.clone(),
+            LaunchSettings::default(),
+        )
+        .await
+        .unwrap();
+        let (mut app, mut rx) = fixture.app();
+        app.adopt(*opened);
+        app.on_action(Action::OpenUsage(UsageTab::Overall));
+        until(&mut app, &mut rx, |app| {
+            app.overall_usage_result().is_some()
+        })
+        .await;
+        assert_eq!(
+            usage(app.overall_usage_result().unwrap()),
+            (1, Some(RESPONSE_TOKENS), None)
+        );
+
+        let _ = start_compaction(&session).await;
+        until(&mut app, &mut rx, App::compacting).await;
+        assert!(!app.is_busy(), "the utility has no active Turn");
+        app.resident.select(None);
+        app.resident.evict_idle_except(&[], 0);
+        assert!(app.resident.find(&target).is_some(), "keep compacting view");
+
+        fixture.release_compaction();
+        until(&mut app, &mut rx, |app| {
+            app.resident
+                .find(&target)
+                .is_some_and(|session| !session.compacting())
+        })
+        .await;
+        // Evict before the finished Context can be reduced. The accepted state
+        // boundary must already have scheduled the Overall query.
+        app.resident.evict_idle_except(&[], 0);
+        assert!(app.resident.find(&target).is_none(), "evict settled view");
+        until(&mut app, &mut rx, |app| app.usage_cache.scan_task.is_none()).await;
+        let refreshed = usage(app.overall_usage_result().unwrap());
+        fixture.finish(app, rx).await;
+        assert_refreshed(refreshed);
+    }
+
+    #[tokio::test]
+    async fn compaction_of_never_opened_session_refreshes_overall_usage() {
+        let mut fixture = Fixture::seeded([external_checkpoint()]).await;
+        let target = fixture.target.clone();
+        let (mut app, mut rx) = fixture.app();
+        app.start_host_observation();
+        until(&mut app, &mut rx, |app| app.feedback.ready).await;
+        app.on_action(Action::OpenUsage(UsageTab::Overall));
+        until(&mut app, &mut rx, |app| {
+            app.overall_usage_result().is_some()
+        })
+        .await;
+        assert_eq!(
+            usage(app.overall_usage_result().unwrap()),
+            (1, Some(RESPONSE_TOKENS), None)
+        );
+        let generation = app.usage_cache.generation;
+
+        // The TUI stays subscribed but another connection owns operator control.
+        fixture.client.release_operator().unwrap();
+        let controller = HostClient::in_process(fixture.host.clone()).unwrap();
+        controller.reclaim_operator().unwrap();
+        let session = controller.session(target.clone());
+        let operation = start_compaction(&session).await;
+        until(&mut app, &mut rx, |app| {
+            app.nav
+                .pending_states
+                .get(&target)
+                .and_then(|snapshot| snapshot.data.owned_work.compaction.as_ref())
+                .is_some_and(|work| {
+                    matches!(&work.source, CompactionSource::Manual { operation_id }
+                        if operation_id == &operation)
+                })
+        })
+        .await;
+        assert_eq!(
+            app.usage_cache.generation, generation,
+            "active compaction must not refresh Usage"
+        );
+
+        fixture.release_compaction();
+        until(&mut app, &mut rx, |app| {
+            app.nav.pending_states[&target]
+                .data
+                .owned_work
+                .compaction
+                .is_none()
+        })
+        .await;
+        let refresh_started = app.usage_cache.scan_task.is_some();
+        until(&mut app, &mut rx, |app| app.usage_cache.scan_task.is_none()).await;
+        let refreshed = usage(app.overall_usage_result().unwrap());
+        let generation = app.usage_cache.generation;
+        session
+            .pause(OperationId::new().unwrap(), CallOptions::default())
+            .await
+            .unwrap();
+        until(&mut app, &mut rx, |app| {
+            app.nav.pending_states[&target].data.scheduling == Scheduling::Paused
+        })
+        .await;
+        assert_eq!(
+            app.usage_cache.generation, generation,
+            "an unrelated Session revision must not refresh Usage"
+        );
+        assert!(
+            app.resident.iter().next().is_none(),
+            "the target must never be opened in the TUI"
+        );
+        controller.close();
+        fixture.finish(app, rx).await;
+
+        assert_refreshed(refreshed);
+        assert!(
+            refresh_started,
+            "the settled Session state must start that refresh"
+        );
+    }
 }
 
 #[test]

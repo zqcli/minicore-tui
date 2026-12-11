@@ -7,6 +7,7 @@ use minicore_host_protocol::{CompactionContextTokens, TurnOutcome};
 use ratatui::text::{Line, Span};
 
 use super::{INSET, format_duration, padded, plural, text_width};
+use crate::transcript::block::CompactionScope;
 use crate::transcript::{Block, ChangeSummary};
 use crate::ui::markdown;
 use crate::ui::rails::{chrome, chrome_span, indent, rail_row};
@@ -155,22 +156,30 @@ pub fn turn_end_line(
     wrap::sanitize(&parts.join(" · ")).into_owned()
 }
 
-/// The committed marker's covered item count and source position.
-pub fn compaction_label(source_position: u64, covered_items: u64) -> String {
-    format!(
-        "{} · {}",
-        plural(covered_items, "item"),
-        plural(source_position, "position")
-    )
+/// The committed marker's native coverage or external backend compaction ID.
+pub fn compaction_label(scope: &CompactionScope) -> String {
+    match scope {
+        CompactionScope::Native {
+            source_position,
+            covered_items,
+        } => format!(
+            "{} · {}",
+            plural(*covered_items, "item"),
+            plural(*source_position, "position")
+        ),
+        CompactionScope::External { compaction_id } => {
+            let clean = compaction_id.replace('\n', " ");
+            format!("external · {}", wrap::sanitize(clean.trim()))
+        }
+    }
 }
 
 pub(super) fn compaction_heading(
-    source_position: u64,
-    covered_items: u64,
+    scope: &CompactionScope,
     context_tokens: Option<CompactionContextTokens>,
     width: usize,
 ) -> String {
-    let mut metrics = compaction_label(source_position, covered_items);
+    let mut metrics = compaction_label(scope);
     if let Some(tokens) = context_tokens {
         let _ = write!(
             metrics,

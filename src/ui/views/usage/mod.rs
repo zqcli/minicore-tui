@@ -7,10 +7,13 @@ mod overall;
 mod panes;
 mod session;
 
+use std::sync::Arc;
+
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+use crate::ui::chrome::ScrollLines;
 use crate::ui::theme::Styles;
 use crate::usage::{OverallPane, OverallStats, UsageMetric, UsageRange, UsageTab};
 
@@ -57,9 +60,8 @@ pub struct OverallRender<'a> {
 
 /// Cache key for laid-out `/usage` body lines.
 ///
-/// Scroll offset and loading badge are kept in view chrome; transient
-/// `✓ Copied` confirmations render on the shared bottom footer right edge.
-/// excluded so scroll frames and copy-badge decay reuse cached lines in O(1).
+/// Scroll offset and transient chrome are excluded so those frames reuse
+/// both the styled lines and their shared selection text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageLayoutKey {
     pub cache_revision: u64,
@@ -83,6 +85,7 @@ pub struct UsageLayoutKey {
 pub struct UsageLayout {
     key: Option<UsageLayoutKey>,
     lines: Vec<Line<'static>>,
+    copy_text: Arc<[String]>,
     clamped_selected: usize,
     #[cfg(test)]
     builds: usize,
@@ -99,22 +102,30 @@ impl UsageLayout {
         lines: Vec<Line<'static>>,
         clamped_selected: usize,
     ) {
-        self.key = Some(key);
+        self.copy_text = lines.iter().map(ToString::to_string).collect();
         self.lines = lines;
         self.clamped_selected = clamped_selected;
+        self.key = Some(key);
         #[cfg(test)]
         {
             self.builds += 1;
         }
     }
 
-    pub fn lines_and_selected(&self) -> (&[Line<'static>], usize) {
-        (&self.lines, self.clamped_selected)
+    pub fn lines_and_selected(&self) -> (ScrollLines<'_>, usize) {
+        (
+            ScrollLines {
+                styled: &self.lines,
+                copy_text: Some(&self.copy_text),
+            },
+            self.clamped_selected,
+        )
     }
 
     pub fn clear(&mut self) {
         self.key = None;
         self.lines.clear();
+        self.copy_text = Arc::default();
         self.clamped_selected = 0;
     }
 

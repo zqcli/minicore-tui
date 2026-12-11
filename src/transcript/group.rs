@@ -87,12 +87,12 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
             ..
         } => {
             let summary = crate::ui::delegated::summary(text)?;
-            let kind = if summary.outcome == "failed" || summary.fault.is_some() {
-                StepKind::Failed
-            } else if matches!(summary.outcome.as_str(), "cancelled" | "not executed") {
-                StepKind::Stopped
-            } else {
-                StepKind::Done
+            let kind = match summary.outcome {
+                _ if summary.fault.is_some() => StepKind::Failed,
+                "failed" => StepKind::Failed,
+                "cancelled" | "not executed" => StepKind::Stopped,
+                "completed" => StepKind::Done,
+                _ => StepKind::Note,
             };
             Some((
                 kind,

@@ -38,7 +38,8 @@ pub struct LocalInput {
     pub status: Status,
     pub retry_of: Option<u64>,
     pub entry: Entry,
-    draft_version: u64,
+    draft_version: Option<u64>,
+    refresh_inbox: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,29 +104,18 @@ impl App {
     pub(super) fn push_local_input(
         &mut self,
         epoch: u64,
-        mut entry: Entry,
+        entry: Entry,
         mode: MessageMode,
         retry_of: Option<u64>,
     ) -> bool {
-        if !self.local_input_room(entry.retained_bytes()) {
-            entry.discard_rollback();
-        }
-        if !self.local_input_room(entry.retained_bytes()) {
+        let Some(target) = self.resident.get(epoch).map(super::Session::target) else {
+            self.composer.restore_submission(entry);
             self.notice(
                 NoticeLevel::Error,
-                "Local input confirmation budget is full; F8 to resolve retained inputs",
+                "The original input target is unavailable; the draft is retained",
             );
-            if self.composer.is_empty() {
-                self.composer.restore_submission(entry);
-            }
             return false;
-        }
-        let session = self
-            .resident
-            .get(epoch)
-            .expect("local input has a resident session");
-        let target = session.target();
-        let id = self.next_operation();
+        };
         let message_id = match MessageId::new() {
             Ok(message_id) => message_id,
             Err(error) => {
@@ -138,6 +128,36 @@ impl App {
                 return false;
             }
         };
+        if let Err(entry) = self.queue_local_input(target, entry, mode, message_id, retry_of, false)
+        {
+            self.notice(
+                NoticeLevel::Error,
+                "Local input confirmation budget is full; F8 to resolve retained inputs",
+            );
+            if self.composer.is_empty() {
+                self.composer.restore_submission(entry);
+            }
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn queue_local_input(
+        &mut self,
+        target: Target,
+        mut entry: Entry,
+        mode: MessageMode,
+        message_id: MessageId,
+        retry_of: Option<u64>,
+        refresh_inbox: bool,
+    ) -> Result<(), Entry> {
+        if !self.local_input_room(entry.retained_bytes()) {
+            entry.discard_rollback();
+            if !self.local_input_room(entry.retained_bytes()) {
+                return Err(entry);
+            }
+        }
+        let id = self.next_operation();
         let message = MessageInput {
             message_id: message_id.clone(),
             mode,
@@ -145,7 +165,7 @@ impl App {
             in_reply_to: None,
         };
         let client = self.host.client.session(target.session.clone());
-        let draft_version = self.composer.version();
+        let draft_version = (!refresh_inbox && retry_of.is_none()).then(|| self.composer.version());
         self.dock.local_inputs.push_back(LocalInput {
             id,
             target,
@@ -155,11 +175,12 @@ impl App {
             retry_of,
             entry,
             draft_version,
+            refresh_inbox,
         });
         self.spawn_msg(async move {
             Msg::LocalPushed(id, client.send(message, super::tasks::options()).await)
         });
-        true
+        Ok(())
     }
 
     pub(super) fn on_local_pushed(&mut self, id: u64, result: Result<MessageAccepted, CallError>) {
@@ -176,7 +197,7 @@ impl App {
         }
         let target = self.dock.local_inputs[index].target.clone();
         let result = result.and_then(|receipt| {
-            if receipt.host_id != self.host.client.initial_info().host_id
+            if receipt.host_id != target.host_id
                 || receipt.host_incarnation != target.incarnation
                 || receipt.receiver() != target.session
                 || receipt.message_id != self.dock.local_inputs[index].message_id
@@ -193,6 +214,9 @@ impl App {
         match result {
             Ok(receipt) => {
                 let input = self.dock.local_inputs.remove(index).unwrap();
+                if input.refresh_inbox {
+                    self.refresh_inbox_target(target.session.clone());
+                }
                 if self.composer.remember(input.entry)
                     && let Some(home) = &self.host.config_directory
                 {
@@ -213,21 +237,26 @@ impl App {
                         )
                     });
                     self.set_last_error(detail);
+                } else if input.refresh_inbox && input.retry_of.is_none() {
+                    self.flash_text(match input.mode {
+                        MessageMode::FollowUp => "Re-queued as follow-up",
+                        MessageMode::Steer => "Re-queued as steer",
+                    });
                 }
-                if self
-                    .resident
-                    .get(target.epoch)
-                    .is_some_and(|session| session.target() == target)
+                if let Some(epoch) = target.epoch
+                    && self
+                        .resident
+                        .get(epoch)
+                        .is_some_and(|session| session.target() == target)
                 {
-                    self.refresh_control_for(target.epoch);
+                    self.refresh_control_for(epoch);
                 }
             }
             Err(CallError::Business(error)) => {
                 let input = &mut self.dock.local_inputs[index];
                 input.status = Status::Rejected;
-                let restore_main = input.retry_of.is_none()
+                let restore_main = input.draft_version == Some(self.composer.version())
                     && self.composer.is_empty()
-                    && self.composer.version() == input.draft_version
                     && self
                         .resident
                         .current()
@@ -240,7 +269,14 @@ impl App {
                 let detail =
                     super::tasks::session_error(&target.session, crate::fault::details(&error));
                 self.with_notice_for(&target.session, |app| {
-                    app.notice(NoticeLevel::Error, summary)
+                    app.notice(
+                        NoticeLevel::Error,
+                        if restore_main {
+                            summary
+                        } else {
+                            format!("{summary} · F8 to review retained input")
+                        },
+                    )
                 });
                 self.set_last_error(detail);
             }
@@ -296,11 +332,11 @@ impl App {
         let target = input.target.clone();
         let mode = input.mode;
         let retry_of = input.id;
+        let refresh_inbox = input.refresh_inbox;
+        let host = self.host.client.initial_info();
         if self.feedback.fatal.is_some()
-            || !self
-                .resident
-                .get(target.epoch)
-                .is_some_and(|session| session.target() == target)
+            || host.host_id != target.host_id
+            || host.host_incarnation != target.incarnation
         {
             self.notice(
                 NoticeLevel::Error,
@@ -308,21 +344,14 @@ impl App {
             );
             return;
         }
-        if !edited && !self.local_input_room(input.entry.retained_bytes()) {
-            self.notice(
-                NoticeLevel::Error,
-                "Local input confirmation budget is full; forget a retained input before resending",
-            );
-            return;
-        }
-        let entry = if edited {
-            self.dock.unconfirmed_editor.take_submission()
+        let (text, bytes) = if edited {
+            let editor = &self.dock.unconfirmed_editor;
+            (editor.text(), editor.submission_bytes())
         } else {
-            input.entry.clone()
+            (input.entry.text(), input.entry.retained_bytes())
         };
-        if entry.text().trim_end().is_empty() {
+        if text.trim_end().is_empty() {
             if edited {
-                self.dock.unconfirmed_editor.restore_submission(entry);
                 self.set_review_mode(ReviewMode::Edit(retry_of));
             }
             self.notice(
@@ -331,7 +360,33 @@ impl App {
             );
             return;
         }
-        if !self.local_input_room(entry.retained_bytes()) {
+        if !self.local_input_room(bytes) {
+            self.notice(
+                NoticeLevel::Error,
+                "Local input confirmation budget is full; forget a retained input before resending",
+            );
+            return;
+        }
+        let message_id = match MessageId::new() {
+            Ok(message_id) => message_id,
+            Err(error) => {
+                self.notice(NoticeLevel::Error, error.to_string());
+                return;
+            }
+        };
+        let entry = if edited {
+            self.dock.unconfirmed_editor.take_submission()
+        } else {
+            input.entry.clone()
+        };
+        if let Err(entry) = self.queue_local_input(
+            target,
+            entry,
+            mode,
+            message_id,
+            Some(retry_of),
+            refresh_inbox,
+        ) {
             if edited {
                 self.dock.unconfirmed_editor.restore_submission(entry);
             }
@@ -339,9 +394,6 @@ impl App {
                 NoticeLevel::Error,
                 "Local input confirmation budget is full; forget a retained input before resending",
             );
-            return;
-        }
-        if !self.push_local_input(target.epoch, entry, mode, Some(retry_of)) {
             return;
         }
         self.set_review_mode(ReviewMode::List);

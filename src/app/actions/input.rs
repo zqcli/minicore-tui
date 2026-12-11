@@ -4,6 +4,7 @@ use minicore_host_core::{ApprovalDecision, InteractionRequestData};
 use minicore_host_protocol::*;
 
 use super::Answer;
+use crate::app::workspace::WorkspaceLaunch;
 use crate::app::{
     App, LaunchSettings, Msg, NoticeLevel, Overlay, PendingCreation, Scroll, SessionOp, composer,
     tasks, unconfirmed,
@@ -91,22 +92,43 @@ impl App {
                 } else {
                     MessageMode::Steer
                 },
+                None,
             );
         }
     }
 
     pub(in crate::app) fn create_session(&mut self) {
-        self.start_session_creation(None, MessageMode::Steer);
+        self.start_session_creation(None, MessageMode::Steer, None);
     }
 
-    fn start_session_creation(&mut self, entry: Option<composer::Entry>, mode: MessageMode) {
+    pub(in crate::app) fn start_session_creation(
+        &mut self,
+        entry: Option<composer::Entry>,
+        mode: MessageMode,
+        workspace: Option<WorkspaceLaunch>,
+    ) {
         if !self.require_control() {
             if let Some(entry) = entry {
                 self.restore_creation_entry(entry);
             }
             return;
         }
-        let Some(agent) = self.current_agent_id().cloned() else {
+        let (agent, launch, workspace, generation) = match workspace {
+            Some(WorkspaceLaunch {
+                generation,
+                agent_id,
+                launch,
+                request,
+                path,
+            }) => (agent_id, launch, Some((request, path)), Some(generation)),
+            None => (
+                self.current_agent_id().cloned(),
+                self.catalog.launch.clone(),
+                None,
+                None,
+            ),
+        };
+        let Some(agent) = agent else {
             if let Some(entry) = entry {
                 self.restore_creation_entry(entry);
             }
@@ -126,17 +148,31 @@ impl App {
             );
             return;
         }
-        self.nav.open_generation += 1;
-        let generation = self.nav.open_generation;
-        self.nav.pending_restore = None;
-        self.nav.opening_target = None;
-        self.nav.loading_session = true;
-        self.dock
-            .pending_creations
-            .insert(generation, PendingCreation { entry, mode });
+        let generation = generation.unwrap_or_else(|| {
+            self.nav.cancel_navigation();
+            self.nav.open_generation
+        });
+        let overrides = launch.creation_overrides(
+            workspace
+                .as_ref()
+                .map(|(_, path)| path.as_path())
+                .or(self.nav.launch_workspace.as_deref()),
+        );
+        self.dock.pending_creations.insert(
+            generation,
+            PendingCreation {
+                entry,
+                mode,
+                workspace,
+            },
+        );
         let client = self.host.client.clone();
-        let overrides = self.creation_overrides();
-        self.catalog.launch = LaunchSettings::default();
+        if generation == self.nav.open_generation {
+            self.nav.loading_session = true;
+            if self.catalog.launch == launch {
+                self.catalog.launch = LaunchSettings::default();
+            }
+        }
         self.spawn_msg(async move {
             Msg::Created(
                 generation,

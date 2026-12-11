@@ -17,7 +17,17 @@
   old reads and observers while preserving drafts and in-flight navigation.
 - Reuse the waiting summary and working line within each dock render, and fix the
   strict Clippy failures in the existing session-open tests.
-- Pin the embedded Host to `59a86d7139e19b63a8ea22ed119366cd97cefeeb`.
+- Bind asynchronous workspace changes to their original Session and request,
+  retain `/new <path>` launch settings, and keep newer navigation in the foreground.
+- Retain failed Inbox edits in `F8`, including non-resident targets; save edits
+  across Session navigation without replacing another Session's draft.
+- Align model selection and completion with the active backend, propagate
+  clipboard write errors, and expire idle Usage notices without polling.
+- Reuse the shared Tree mouse hit areas and scrollbars, configuration snapshots,
+  borrowed task and Inbox projections, and cached Usage selection text.
+- Display and export confirmed external compaction without native history
+  replacement counts, and refresh Usage for settled billable utility work.
+- Pin the embedded Host to `aecac411e0d7d5a7abad899b14b2f21aeabee800`.
 
 ## 0.17.0 — 2026-12-11
 

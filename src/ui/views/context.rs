@@ -227,6 +227,7 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
         return;
     };
     let mut change = None;
+    let mut external = None;
     let label = match &activity.state {
         CompactionState::Preparing {} => "preparing",
         CompactionState::Summarizing {} => "summarizing",
@@ -235,10 +236,18 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
             change = Some(value);
             "committing"
         }
+        CompactionState::CommittingExternal { compaction } => {
+            external = Some(compaction);
+            "saving external compaction"
+        }
         CompactionState::Finished { result } => match result {
             CompactionOutcome::Compacted { change: value } => {
                 change = Some(value);
                 "completed"
+            }
+            CompactionOutcome::ExternalCompacted { compaction } => {
+                external = Some(compaction);
+                "external compacted"
             }
             CompactionOutcome::Unchanged => "nothing to compact",
             CompactionOutcome::Cancelled => "cancelled",
@@ -272,5 +281,108 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
             ),
             styles.dim(),
         ));
+    }
+    if let Some(compaction) = external {
+        let id = compaction.compaction_id.replace('\n', " ");
+        let id = crate::wrap::sanitize(id.trim());
+        let detail = match compaction.context_tokens {
+            Some(tokens) => format!(
+                "External compaction: {id} · {} → {} request tokens",
+                format_tokens(tokens.before_tokens),
+                format_tokens(tokens.after_tokens),
+            ),
+            None => format!("External compaction: {id}"),
+        };
+        lines.push(styled(&detail, styles.dim()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::Palette;
+    use minicore_host_core::{CompactionActivity, CompactionSource, ContextQueuedInputs};
+    use minicore_host_protocol::{
+        AgentSource, CompactionContextTokens, CompactionSettings, ExternalCompaction, OperationId,
+        ReasoningPreference, Residency,
+    };
+
+    fn context_with_compaction(state: CompactionState) -> SessionContextData {
+        SessionContextData {
+            controller_revision: 1,
+            residency: Residency::Loaded,
+            load_id: None,
+            history_loaded: true,
+            config_revision: 0,
+            model: "gpt-6-luna".parse().unwrap(),
+            source: AgentSource::Agy,
+            occupancy: None,
+            reasoning: ReasoningPreference::Auto,
+            compaction_settings: CompactionSettings::default(),
+            active_turn: None,
+            queued_inputs: ContextQueuedInputs {
+                next_step: 0,
+                next_turn: 0,
+                agent_next_step: 0,
+                agent_next_turn: 0,
+            },
+            history: None,
+            compaction: Some(CompactionActivity {
+                source: CompactionSource::Manual {
+                    operation_id: OperationId::new().unwrap(),
+                },
+                state,
+                cancellation_requested: false,
+                utility_usage: Vec::new(),
+            }),
+            block_reason: None,
+        }
+    }
+
+    #[test]
+    fn external_compaction_reports_id_and_tokens_without_covered_items() {
+        let styles = Styles::of(Palette::dark());
+
+        let committing = context_with_compaction(CompactionState::CommittingExternal {
+            compaction: ExternalCompaction {
+                compaction_id: "acp-cmp-1".into(),
+                summary: None,
+                context_tokens: None,
+            },
+        });
+        let mut lines = Vec::new();
+        compaction_lines(&committing, styles, &mut lines);
+        let text: Vec<_> = lines.iter().map(Line::to_string).collect();
+        assert_eq!(
+            text,
+            [
+                "Compaction: saving external compaction",
+                "External compaction: acp-cmp-1",
+            ]
+        );
+
+        let finished = context_with_compaction(CompactionState::Finished {
+            result: CompactionOutcome::ExternalCompacted {
+                compaction: ExternalCompaction {
+                    compaction_id: "acp-cmp-2".into(),
+                    summary: Some("backend summary".into()),
+                    context_tokens: Some(CompactionContextTokens {
+                        before_tokens: 48_000,
+                        after_tokens: 12_000,
+                    }),
+                },
+            },
+        });
+        let mut lines = Vec::new();
+        compaction_lines(&finished, styles, &mut lines);
+        let text: Vec<_> = lines.iter().map(Line::to_string).collect();
+        assert_eq!(
+            text,
+            [
+                "Compaction: external compacted",
+                "External compaction: acp-cmp-2 · 48k → 12k request tokens",
+            ]
+        );
+        assert!(text.iter().all(|row| !row.contains("covered items")));
     }
 }

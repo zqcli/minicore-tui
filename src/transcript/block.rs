@@ -3,9 +3,21 @@
 use std::time::Duration;
 
 use minicore_host_protocol::{MessageMode, MessageSource, Timestamp, TurnId, TurnOutcome};
-use minicore_host_runtime::model::Usage;
 
 use super::{ToolCall, WebSearchStep};
+
+/// Distinguishes Host native history replacement from a confirmed external
+/// backend compaction (which never claims replacement of Host history).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CompactionScope {
+    Native {
+        source_position: u64,
+        covered_items: u64,
+    },
+    External {
+        compaction_id: String,
+    },
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UserKind {
@@ -51,7 +63,6 @@ pub enum Block {
         duration: Option<Duration>,
         requests: u64,
         tool_rounds: u64,
-        usage: Usage,
         changes: Option<ChangeSummary>,
     },
     Summary {
@@ -60,8 +71,7 @@ pub enum Block {
     Compaction {
         /// Presentation owner, from native history boundaries when not explicit.
         turn_id: Option<TurnId>,
-        source_position: u64,
-        covered_items: u64,
+        scope: CompactionScope,
         context_tokens: Option<minicore_host_protocol::CompactionContextTokens>,
         summary: String,
         expanded: Option<bool>,

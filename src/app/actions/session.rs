@@ -1,9 +1,19 @@
 //! Session open, mutation, lifecycle control, interruption, compaction, and history paging.
 
+use minicore_host::SessionClient;
 use minicore_host_protocol::*;
 
 use super::Action;
+use crate::app::workspace::WorkspaceChange;
 use crate::app::{App, Msg, NoticeLevel, Overlay, Session, SessionOp, Sidebar, overlay, tasks};
+
+async fn read_config_revision(session: &SessionClient) -> Result<ConfigRevision, String> {
+    session
+        .info(tasks::options())
+        .await
+        .map(|info| info.config_revision)
+        .map_err(|e| crate::fault::call_error_details(&e))
+}
 
 impl App {
     pub(in crate::app) fn request_session_open(&mut self, target: SessionRef) {
@@ -259,28 +269,84 @@ impl App {
         }
         let client = self.host.client.clone();
         self.spawn_msg(async move {
+            let session = client.session(target.clone());
             let result = async {
-                let session = client.session(target.clone());
-                let info = session
-                    .info(tasks::options())
-                    .await
-                    .map_err(|e| crate::fault::call_error_details(&e))?;
+                let revision = read_config_revision(&session).await?;
                 tasks::update(
                     &session,
-                    info.config_revision,
+                    revision,
                     SessionUpdateChanges {
                         title: if title.trim().is_empty() {
                             NullablePatch::Clear
                         } else {
                             NullablePatch::Set(title)
                         },
-                        config: SessionConfigPatch::default(),
+                        ..Default::default()
                     },
                 )
                 .await
             }
             .await;
             Msg::SessionRenamed(target, result)
+        });
+    }
+
+    pub(in crate::app) fn update_workspace_target(
+        &self,
+        target: SessionRef,
+        change: WorkspaceChange,
+    ) {
+        let client = self.host.client.clone();
+        let tx = self.host.tx.clone();
+        let requests = self.nav.workspace_requests.clone();
+        self.host.tasks.spawn(async move {
+            let result = {
+                let _write = requests.write.lock().await;
+                if !requests.is_current(change.request) {
+                    return;
+                }
+                let session = client.session(target.clone());
+                let workspace = change.path.as_ref().map_or(NullablePatch::Clear, |path| {
+                    NullablePatch::Set(WorkspaceRef {
+                        path: path.to_string_lossy().into_owned(),
+                    })
+                });
+                let changes = SessionUpdateChanges {
+                    config: SessionConfigPatch {
+                        workspace,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let prepared = async {
+                    let state = session
+                        .state(tasks::options())
+                        .await
+                        .map_err(|e| crate::fault::call_error_details(&e))?;
+                    let busy =
+                        state.data.active_turn_id.is_some() || state.data.owned_work.preparing;
+                    let revision = read_config_revision(&session).await?;
+                    Ok((revision, busy))
+                }
+                .await;
+                // A newer request can supersede this one during either Host read.
+                if !requests.is_current(change.request) {
+                    return;
+                }
+                match prepared {
+                    Ok((revision, busy)) => tasks::update(&session, revision, changes)
+                        .await
+                        .map(|()| busy),
+                    Err(error) => Err(error),
+                }
+            };
+            let _ = tx
+                .send(Msg::SessionWorkspaceUpdated {
+                    target,
+                    change,
+                    result,
+                })
+                .await;
         });
     }
 

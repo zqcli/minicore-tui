@@ -598,6 +598,45 @@ fn usage_view_narrow_no_color_and_interactions() {
 }
 
 #[test]
+fn usage_scroll_shares_offscreen_copy_text_until_width_or_snapshot_changes() {
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(crate::usage::UsageTab::Overall);
+    complete_overall_fixture(&mut app);
+
+    let _ = render(&mut app, 100, 12);
+    let top = app.view.view_surface.clone().unwrap();
+    assert!(
+        top.lines
+            .iter()
+            .skip(usize::from(top.area.height))
+            .any(|line| line.contains("BY MODEL"))
+    );
+
+    app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    let _ = render(&mut app, 100, 12);
+    let scrolled = app.view.view_surface.as_ref().unwrap();
+    assert!(scrolled.scroll > top.scroll);
+    assert!(Arc::ptr_eq(&top.lines, &scrolled.lines));
+
+    let _ = render(&mut app, 52, 12);
+    let resized = app.view.view_surface.as_ref().unwrap().lines.clone();
+    assert!(!Arc::ptr_eq(&top.lines, &resized));
+
+    app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    let mut refreshed = overall_fixture();
+    refreshed.tokens.total = Some(42_000);
+    app.on_msg(Msg::UsageOverallLoaded {
+        generation: app.usage_cache.generation,
+        result: Ok(Box::new(refreshed)),
+    });
+    let _ = render(&mut app, 52, 12);
+    let changed = &app.view.view_surface.as_ref().unwrap().lines;
+    assert!(!Arc::ptr_eq(&resized, changed));
+    assert!(changed.iter().any(|line| line.contains("42k")));
+}
+
+#[test]
 fn usage_overall_uses_only_the_requested_host_snapshot() {
     let Fixture { mut app, _runtime } = usage_fixture();
     let _rt = _runtime.enter();

@@ -1,11 +1,11 @@
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_protocol::SessionTreeRequest;
 
 use super::harness::Harness;
 use crate::{
     app::{
         Action, App, Overlay, tasks,
-        tree::{RowKind, TreeMode},
+        tree::{RowKind, TreeFilter, TreeMode},
     },
     transcript::Block,
 };
@@ -442,5 +442,146 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         h.app.resident.find(&target).unwrap().draft.as_deref(),
         Some("Keep this draft during refresh")
     );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn tree_sheet_mouse_clicks_filter_tabs_and_drags_scrollbar_without_confirming() {
+    let mut h = Harness::opened().await;
+    for n in 1..=10 {
+        complete(&mut h, &format!("prompt {n}"), &format!("answer {n}")).await;
+    }
+    tree(&mut h, TreeMode::Browse).await;
+
+    let left_down = |column, row| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let left_drag = |column, row| MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let left_up = |column, row| MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let tab_rect = |app: &App, target_id: usize| {
+        app.hits
+            .sheet_hit
+            .tabs
+            .iter()
+            .find(|&&(_, id)| id == target_id)
+            .unwrap()
+            .0
+    };
+
+    h.screen(90, 22);
+    let filter_rect = h.app.hits.sheet_hit.filter.unwrap();
+    assert!(!h.app.hits.sheet_hit.contains(2, 0));
+    h.app.view.press = None;
+    assert!(!h.app.on_mouse(left_down(2, 0)));
+    assert!(!h.app.on_mouse(left_drag(3, 0)));
+    assert!(!h.app.on_mouse(left_up(3, 0)));
+    assert!(h.app.view.press.is_none());
+    assert!(h.app.view.selection.is_none());
+    assert_eq!(h.app.hits.sheet_hit.tabs.len(), 3);
+    assert!(
+        h.app.hits.sheet_hit.scrollbar.is_some(),
+        "overflowing tree sheet should expose a scrollbar hit rect"
+    );
+
+    // 1. Left-clicking the filter bar focuses in-page filtering.
+    assert!(h.app.on_mouse(left_down(filter_rect.x + 1, filter_rect.y)));
+    assert!(matches!(&h.app.overlay, Overlay::Tree(t) if t.filtering));
+    h.press(KeyCode::Esc);
+    assert!(matches!(&h.app.overlay, Overlay::Tree(t) if !t.filtering));
+
+    // 2. Left-clicking the User and Replies view tabs switches filters.
+    h.screen(90, 22);
+    let user_tab = tab_rect(&h.app, 1);
+    assert!(h.app.on_mouse(left_down(user_tab.x + 1, user_tab.y)));
+    let Overlay::Tree(t) = &h.app.overlay else {
+        panic!("tree missing")
+    };
+    assert_eq!(t.view_filter, TreeFilter::User);
+    assert!(
+        t.visible
+            .iter()
+            .all(|&i| t.rows[i].kind != RowKind::Assistant)
+    );
+
+    h.screen(90, 22);
+    let replies_tab = tab_rect(&h.app, 2);
+    assert!(h.app.on_mouse(left_down(replies_tab.x + 1, replies_tab.y)));
+    let Overlay::Tree(t) = &h.app.overlay else {
+        panic!("tree missing")
+    };
+    assert_eq!(t.view_filter, TreeFilter::Replies);
+    assert!(t.visible.iter().all(|&i| t.rows[i].kind != RowKind::User));
+
+    h.screen(90, 22);
+    let all_tab = tab_rect(&h.app, 0);
+    assert!(h.app.on_mouse(left_down(all_tab.x + 1, all_tab.y)));
+    if let Overlay::Tree(t) = &mut h.app.overlay {
+        assert_eq!(t.view_filter, TreeFilter::All);
+        t.list.selected = 0;
+    }
+
+    // 3. Clicking the bottom of the scrollbar track and dragging moves selection
+    // proportionally and never triggers double-click row confirmation.
+    h.screen(90, 22);
+    let sb = h.app.hits.sheet_hit.scrollbar.unwrap();
+    assert!(sb.height >= 3, "expected multi-row scrollbar: {sb:?}");
+    let total = match &h.app.overlay {
+        Overlay::Tree(t) => t.visible.len(),
+        _ => panic!("tree missing"),
+    };
+    let bottom_y = sb.bottom() - 1;
+    let mid_y = sb.y + sb.height / 2;
+    let top_y = sb.y;
+
+    assert!(h.app.on_mouse(left_down(sb.x, bottom_y)));
+    assert!(h.app.hits.sheet_scrollbar_dragging);
+    let Overlay::Tree(t) = &h.app.overlay else {
+        panic!("tree missing")
+    };
+    assert!(!t.pending);
+    assert_eq!(t.list.selected, total - 1);
+
+    assert!(h.app.on_mouse(left_drag(sb.x, mid_y)));
+    let Overlay::Tree(t) = &h.app.overlay else {
+        panic!("tree missing")
+    };
+    assert!(!t.pending);
+    assert!(t.list.selected > 0 && t.list.selected < total - 1);
+
+    assert!(h.app.on_mouse(left_drag(sb.x, top_y)));
+    let Overlay::Tree(t) = &h.app.overlay else {
+        panic!("tree missing")
+    };
+    assert!(!t.pending);
+    assert_eq!(t.list.selected, 0);
+
+    assert!(h.app.on_mouse(left_up(sb.x, top_y)));
+    assert!(!h.app.hits.sheet_scrollbar_dragging);
+
+    // Rapidly clicking the scrollbar track twice must never trigger choose_tree_row.
+    for _ in 0..2 {
+        assert!(h.app.on_mouse(left_down(sb.x, bottom_y)));
+        assert!(h.app.on_mouse(left_up(sb.x, bottom_y)));
+    }
+    assert!(h.app.hits.sheet_click.is_none());
+    let Overlay::Tree(t) = &h.app.overlay else {
+        panic!("tree missing")
+    };
+    assert!(!t.pending);
+    assert_eq!(t.list.selected, total - 1);
+
     h.finish().await;
 }

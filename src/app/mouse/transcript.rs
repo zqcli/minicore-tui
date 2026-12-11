@@ -103,7 +103,7 @@ impl App {
             match session.transcript.blocks().get(index)? {
                 Block::Tool(call) if call.agent_card.is_some() => {
                     let card = call.agent_card.as_deref()?;
-                    Some(card.key.child.session_id.to_string())
+                    Some(card.key.child.session_id.as_str())
                 }
                 Block::User {
                     kind: crate::transcript::UserKind::Delegated,
@@ -118,7 +118,7 @@ impl App {
                             ..
                         },
                     ..
-                } => Some(source.session_id.to_string()),
+                } => Some(source.session_id.as_str()),
                 _ => None,
             }
         });
@@ -152,7 +152,25 @@ impl App {
                 })
         });
         if let Some(session_id) = open_inspector {
-            self.open_delegation_for(&session_id);
+            let child_message = self.resident.current().and_then(|session| {
+                match session.transcript.blocks().get(index)? {
+                    Block::AgentMessage {
+                        source:
+                            minicore_host_protocol::MessageSource::Agent {
+                                source,
+                                relation: Some(minicore_host_protocol::AgentMessageRelation::Child),
+                                ..
+                            },
+                        ..
+                    } => Some(source.clone()),
+                    _ => None,
+                }
+            });
+            if let Some(child) = child_message {
+                self.open_task_child_message(child);
+            } else {
+                self.open_tasks_sidebar(None, Some(session_id.to_owned()));
+            }
             return true;
         }
         let following = matches!(self.view.scroll, Scroll::Follow);

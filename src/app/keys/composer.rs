@@ -42,7 +42,7 @@ impl App {
                 key.code,
                 KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
             );
-        self.sync_completion(edited, typed);
+        self.sync_completion(edited, typed && self.dock.inbox_edit.is_none());
         action
     }
 
@@ -244,7 +244,7 @@ impl App {
             return;
         }
         self.composer.insert(text);
-        self.sync_completion(true, true);
+        self.sync_completion(true, self.dock.inbox_edit.is_none());
     }
 
     /// Prompt templates expand for either queue; other slash text keeps the
@@ -259,6 +259,10 @@ impl App {
     /// A draft is a command only when its first word names one; anything else
     /// starting with `/` (a path, say) is a prompt.
     pub(super) fn submit_or_command(&mut self) -> Option<Action> {
+        // An Inbox edit is queued message text, including any leading slash.
+        if self.dock.inbox_edit.is_some() {
+            return Some(Action::Submit { follow: false });
+        }
         let text = self.composer.text().to_owned();
         if let Some(("cmd", argument)) = commands::parse(&text) {
             let (name, args) = argument

@@ -1,10 +1,14 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use minicore_host_protocol::{MessageMode, SessionRef};
+use minicore_host::SessionClient;
+use minicore_host_protocol::{
+    CallError, FaultKind, MessageAccepted, MessageId, MessageInput, MessageMode, SessionRef,
+};
 use serde_json::json;
 
 use super::harness::Harness;
-use crate::app::inbox::InboxTab;
-use crate::app::{Action, Overlay, Panel};
+use crate::app::inbox::{self, InboxTab};
+use crate::app::unconfirmed::{MAX_BYTES, MAX_OPERATIONS, ReviewMode, Status};
+use crate::app::{Action, Msg, Overlay, Panel, PendingCreation, composer::Entry, tasks};
 use crate::testing::{ModelCall, NativeHost, real_bounded};
 use crate::transcript::Block;
 
@@ -106,6 +110,563 @@ async fn inbox_child_navigation_suspends_and_restores_the_sessions_sidebar() {
     parent.finish();
     settle(&mut h).await;
     h.finish().await;
+}
+
+const OLD_DRAFT: &str = "Keep the original composer draft";
+const EDITED_BODY: &str = "  edited queue input\nwith the exact body\n";
+
+async fn queue_follow_up(client: &SessionClient, text: &str) -> MessageId {
+    client
+        .send(
+            MessageInput {
+                message_id: MessageId::new().unwrap(),
+                mode: MessageMode::FollowUp,
+                text: text.into(),
+                in_reply_to: None,
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap()
+        .message_id
+}
+
+async fn edit_nonresident_input(h: &mut Harness) -> SessionRef {
+    let target = h.another_session().await;
+    let client = h.native.client.session(target.clone());
+    client
+        .pause(tasks::operation_id().unwrap(), tasks::options())
+        .await
+        .unwrap();
+    queue_follow_up(&client, "Original queued input").await;
+    h.app.composer.set_text(OLD_DRAFT);
+    h.app.open_inbox(
+        InboxTab::Target {
+            session: target.clone(),
+            label: "Unopened target".into(),
+        },
+        None,
+    );
+    h.until(|app| {
+        app.dock
+            .inbox_queues
+            .get(&target)
+            .is_some_and(|queue| queue.next_turn.len() == 1)
+    })
+    .await;
+    let queued_revision = h.app.dock.inbox_queues[&target].controller_revision;
+    h.press(KeyCode::Char('e'));
+    h.until(|app| app.dock.inbox_edit.is_some()).await;
+    assert_eq!(h.app.composer.text(), "Original queued input");
+    assert!(h.app.resident.find(&target).is_none());
+    let removed = client.inputs(tasks::options()).await.unwrap();
+    assert!(removed.next_turn.is_empty());
+    h.until(|app| app.dock.inbox_queues[&target].controller_revision > queued_revision)
+        .await;
+    h.app.composer.set_text(EDITED_BODY);
+    target
+}
+
+async fn local_push(h: &mut Harness, id: u64) -> Result<MessageAccepted, CallError> {
+    real_bounded(async {
+        loop {
+            match h.messages.recv().await.unwrap() {
+                Msg::LocalPushed(done, result) if done == id => break result,
+                message => {
+                    h.app.on_msg(message);
+                }
+            }
+        }
+    })
+    .await
+}
+
+async fn finish_after_removing_paused_inputs(
+    h: Harness,
+    client: &SessionClient,
+    message_ids: impl IntoIterator<Item = MessageId>,
+) {
+    // Graceful shutdown drains accepted input, but the fixture keeps this Session paused.
+    for message_id in message_ids {
+        client
+            .remove_input(
+                tasks::operation_id().unwrap(),
+                message_id,
+                None,
+                tasks::options(),
+            )
+            .await
+            .expect("remove verified follow-up before graceful shutdown");
+    }
+    let queue = client.inputs(tasks::options()).await.unwrap();
+    assert!(queue.next_step.is_empty() && queue.next_turn.is_empty());
+    h.finish().await;
+}
+
+async fn open_paused_user_inbox(h: &mut Harness, messages: &[&str]) -> Vec<MessageId> {
+    let target = h.native.target.clone();
+    let client = h.native.client.session(target.clone());
+    client
+        .pause(tasks::operation_id().unwrap(), tasks::options())
+        .await
+        .unwrap();
+    let mut ids = Vec::with_capacity(messages.len());
+    for text in messages {
+        ids.push(queue_follow_up(&client, text).await);
+    }
+    h.app.composer.set_text(OLD_DRAFT);
+    h.app.open_inbox(InboxTab::User, None);
+    h.until(|app| {
+        app.resident
+            .find(&target)
+            .and_then(|session| session.queue.as_ref())
+            .is_some_and(|queue| queue.next_turn.len() == messages.len())
+    })
+    .await;
+    ids
+}
+
+async fn take_inbox_removal(h: &mut Harness, expected_id: &MessageId) -> Msg {
+    real_bounded(async {
+        loop {
+            let message = h.messages.recv().await.unwrap();
+            if let Msg::InboxRemoved {
+                message_id,
+                edit,
+                result,
+                ..
+            } = &message
+                && message_id == expected_id
+            {
+                assert!(edit.is_some());
+                assert!(result.is_ok(), "Host did not remove the input: {result:?}");
+                break message;
+            }
+            h.app.on_msg(message);
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn inbox_edit_enter_requeues_slash_text_without_running_commands() {
+    for text in ["/new", "/quit"] {
+        let mut h = Harness::opened().await;
+        let target = h.native.target.clone();
+        let client = h.native.client.session(target.clone());
+        client
+            .pause(tasks::operation_id().unwrap(), tasks::options())
+            .await
+            .unwrap();
+        h.app.composer.set_text(text);
+        h.key(KeyCode::Enter, KeyModifiers::ALT);
+        let id = h.app.dock.local_inputs[0].id;
+        let receipt = local_push(&mut h, id).await.unwrap();
+        let original_id = receipt.message_id.clone();
+        h.app.on_msg(Msg::LocalPushed(id, Ok(receipt)));
+        let initial_queue = client.inputs(tasks::options()).await.unwrap();
+        assert_eq!(initial_queue.next_turn.len(), 1);
+        assert_eq!(initial_queue.next_turn[0].input.text, text);
+        assert_eq!(initial_queue.next_turn[0].input.message_id, original_id);
+
+        let foreground = h.another_session().await;
+        h.open(&foreground).await;
+        h.app.composer.set_text(OLD_DRAFT);
+        h.app.open_inbox(
+            InboxTab::Target {
+                session: target.clone(),
+                label: "Original target".into(),
+            },
+            None,
+        );
+        h.until(|app| {
+            app.resident
+                .find(&target)
+                .and_then(|session| session.queue.as_ref())
+                .is_some_and(|queue| !queue.next_turn.is_empty())
+        })
+        .await;
+        h.press(KeyCode::Char('e'));
+        let removed = take_inbox_removal(&mut h, &original_id).await;
+        h.app.on_msg(removed);
+        assert!(h.app.dock.inbox_edit.is_some());
+        assert_eq!(h.app.composer.text(), text);
+        if text == "/quit" {
+            h.app.composer.clear();
+            h.type_text(text);
+            assert!(h.app.overlay.is_none(), "typing opened the command palette");
+            h.app.composer.clear();
+            h.app.on_paste(text);
+            assert!(
+                h.app.overlay.is_none(),
+                "pasting opened the command palette"
+            );
+        }
+
+        h.press(KeyCode::Enter);
+        assert!(!h.app.creating_session());
+        assert!(!h.app.feedback.quit);
+        assert!(h.app.dock.inbox_edit.is_none());
+        assert_eq!(h.app.current_ref().as_ref(), Some(&foreground));
+        assert_eq!(h.app.composer.text(), OLD_DRAFT);
+        let id = h.app.dock.local_inputs[0].id;
+        let receipt = local_push(&mut h, id).await.unwrap();
+        assert_eq!(receipt.receiver(), target);
+        let new_id = receipt.message_id.clone();
+        assert_ne!(new_id, original_id);
+        h.app.on_msg(Msg::LocalPushed(id, Ok(receipt)));
+        assert!(h.app.dock.local_inputs.is_empty());
+        let queue = client.inputs(tasks::options()).await.unwrap();
+        assert!(queue.next_turn.is_empty());
+        assert_eq!(queue.next_step.len(), 1);
+        assert_eq!(queue.next_step[0].input.message_id, new_id);
+        assert_eq!(queue.next_step[0].input.text, text);
+        assert_eq!(queue.next_step[0].input.mode, MessageMode::Steer);
+        finish_after_removing_paused_inputs(h, &client, [new_id]).await;
+    }
+}
+
+#[tokio::test]
+async fn switching_sessions_saves_inbox_edit_and_sends_new_draft_only_to_selected_session() {
+    let mut h = Harness::opened().await;
+    let a = h.native.target.clone();
+    let b = h.another_session().await;
+    let b_client = h.native.client.session(b.clone());
+    b_client
+        .pause(tasks::operation_id().unwrap(), tasks::options())
+        .await
+        .unwrap();
+    h.until(|app| app.sessions().any(|row| row.id == b.session_id))
+        .await;
+    open_paused_user_inbox(&mut h, &["Original queued input"]).await;
+    h.press(KeyCode::Char('e'));
+    h.until(|app| app.dock.inbox_edit.is_some()).await;
+    h.app.composer.set_text(EDITED_BODY);
+
+    h.ctrl(KeyCode::Char('r'));
+    assert!(h.app.sessions_sidebar_visible());
+    h.app.on_paste(b.session_id.as_str());
+    h.ctrl(KeyCode::Char('e'));
+    h.until(|app| app.current_ref().as_ref() == Some(&b) && !app.nav.loading_session)
+        .await;
+    assert!(h.app.dock.inbox_edit.is_none());
+    assert!(h.app.composer.is_empty());
+    h.type_text("A new draft for B only");
+    h.key(KeyCode::Enter, KeyModifiers::ALT);
+    let id = h.app.dock.local_inputs[0].id;
+    let receipt = local_push(&mut h, id).await.unwrap();
+    assert_eq!(receipt.receiver(), b);
+    let b_message = receipt.message_id.clone();
+    h.app.on_msg(Msg::LocalPushed(id, Ok(receipt)));
+
+    let a_client = h.native.client.session(a.clone());
+    let a_inputs = a_client.inputs(tasks::options()).await.unwrap();
+    assert!(a_inputs.next_step.is_empty() && a_inputs.next_turn.is_empty());
+    let b_inputs = b_client.inputs(tasks::options()).await.unwrap();
+    assert_eq!(b_inputs.next_turn.len(), 1);
+    assert_eq!(b_inputs.next_turn[0].input.message_id, b_message);
+    assert_eq!(b_inputs.next_turn[0].input.text, "A new draft for B only");
+
+    h.open(&a).await;
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    h.app.on_action(Action::OpenInbox(InboxTab::All));
+    let edit = h.app.dock.inbox_edit.as_ref().unwrap();
+    assert_eq!(edit.target.session, a);
+    assert_eq!(edit.previous_draft.text(), OLD_DRAFT);
+    assert_eq!(h.app.composer.text(), EDITED_BODY);
+    assert!(h.app.dock.local_inputs.is_empty());
+    finish_after_removing_paused_inputs(h, &b_client, [b_message]).await;
+}
+
+#[tokio::test]
+async fn second_inbox_edit_cannot_remove_another_input_while_first_edit_is_pending() {
+    let mut h = Harness::opened().await;
+    let ids = open_paused_user_inbox(&mut h, &["First queued input", "Second queued input"]).await;
+    let client = h.native.client.session(h.native.target.clone());
+    h.press(KeyCode::Char('e'));
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Char('e'));
+    assert_eq!(h.notices(), ["Finish the current Inbox edit first"]);
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+
+    let removed = take_inbox_removal(&mut h, &ids[0]).await;
+    h.app.on_msg(removed);
+    assert_eq!(h.app.composer.text(), "First queued input");
+    let edit = h.app.dock.inbox_edit.as_ref().unwrap();
+    assert_eq!(edit.previous_draft.text(), OLD_DRAFT);
+    let queue = client.inputs(tasks::options()).await.unwrap();
+    assert_eq!(queue.next_turn.len(), 1);
+    assert_eq!(queue.next_turn[0].input.message_id, ids[1]);
+    assert_eq!(queue.next_turn[0].input.text, "Second queued input");
+
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    h.app.on_action(Action::OpenInbox(InboxTab::All));
+    assert_eq!(h.app.composer.text(), "First queued input");
+    assert!(h.app.dock.local_inputs.is_empty());
+    finish_after_removing_paused_inputs(h, &client, [ids[1].clone()]).await;
+}
+
+#[tokio::test]
+async fn late_inbox_removal_preserves_new_composer_and_recovers_removed_body_for_original_target() {
+    let mut h = Harness::opened().await;
+    let a = h.native.target.clone();
+    let b = h.another_session().await;
+    let ids = open_paused_user_inbox(&mut h, &[EDITED_BODY]).await;
+    h.press(KeyCode::Char('e'));
+    let removed = take_inbox_removal(&mut h, &ids[0]).await;
+
+    // The Host has removed the input; only delivery of its reducer message is delayed.
+    h.open(&b).await;
+    let b_draft = "Draft typed in B after navigation";
+    h.app.composer.set_text(b_draft);
+    h.app.open_inbox(
+        InboxTab::Target {
+            session: b.clone(),
+            label: "B's inbox".into(),
+        },
+        None,
+    );
+    let version = h.app.composer.version();
+    h.app.on_msg(removed);
+    assert_eq!(h.app.current_ref().as_ref(), Some(&b));
+    assert_eq!(h.app.composer.text(), b_draft);
+    assert_eq!(h.app.composer.version(), version);
+    assert!(h.app.dock.inbox_edit.is_none());
+    assert!(matches!(
+        &h.app.overlay,
+        Overlay::Inbox { tab: InboxTab::Target { session, .. }, .. } if session == &b
+    ));
+    assert!(h.app.dock.local_inputs.is_empty());
+    let a_inputs = h
+        .native
+        .client
+        .session(a.clone())
+        .inputs(tasks::options())
+        .await
+        .unwrap();
+    assert!(a_inputs.next_step.is_empty() && a_inputs.next_turn.is_empty());
+
+    h.press(KeyCode::Esc);
+    h.app.on_action(Action::OpenInbox(InboxTab::All));
+    let edit = h.app.dock.inbox_edit.as_ref().unwrap();
+    assert_eq!(edit.target.session, a);
+    assert_eq!(edit.previous_draft.text(), b_draft);
+    assert_eq!(h.app.composer.text(), EDITED_BODY);
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.composer.text(), b_draft);
+    assert!(h.app.dock.local_inputs.is_empty());
+    h.open(&a).await;
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn reclaimed_nonresident_inbox_edit_retains_body_in_f8_and_restores_old_draft() {
+    let mut h = Harness::opened().await;
+    let target = edit_nonresident_input(&mut h).await;
+    let client = h.native.client.session(target.clone());
+    client
+        .delete(tasks::operation_id().unwrap(), true, tasks::options())
+        .await
+        .unwrap();
+    real_bounded(async {
+        loop {
+            match client.info(tasks::options()).await {
+                Ok(_) => tokio::task::yield_now().await,
+                Err(CallError::Business(fault))
+                    if fault.kind() == Some(FaultKind::AgentSessionNotFound) =>
+                {
+                    break;
+                }
+                Err(error) => panic!("unexpected Session lookup failure: {error}"),
+            }
+        }
+    })
+    .await;
+
+    h.key(KeyCode::Enter, KeyModifiers::ALT);
+    assert!(h.app.dock.inbox_edit.is_none());
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    assert_eq!(h.app.dock.local_inputs[0].status, Status::Sending);
+    let restored_version = h.app.composer.version();
+    let id = h.app.dock.local_inputs[0].id;
+    let result = local_push(&mut h, id).await;
+    assert!(matches!(
+        &result,
+        Err(CallError::Business(fault)) if fault.kind() == Some(FaultKind::AgentSessionNotFound)
+    ));
+    h.app.on_msg(Msg::LocalPushed(id, result));
+    assert_eq!(h.app.dock.local_inputs[0].status, Status::Rejected);
+    assert_eq!(h.app.composer.version(), restored_version);
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    assert!(h.app.resident.find(&target).is_none());
+
+    h.press(KeyCode::F(8));
+    let input = h.app.selected_local_input().unwrap();
+    assert_eq!(input.target.session, target);
+    assert_eq!(input.target.epoch, None);
+    assert_eq!(input.entry.text(), EDITED_BODY);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.active_editor().text(), EDITED_BODY);
+    assert_eq!(h.app.dock.local_inputs.len(), 1);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn full_local_input_budgets_leave_inbox_edit_and_old_draft_intact() {
+    let mut h = Harness::opened().await;
+    let target = edit_nonresident_input(&mut h).await;
+    let version = h.app.composer.version();
+    h.app.composer.place_cursor(2, false);
+    h.app.composer.place_cursor(6, true);
+    let current_generation = h.app.nav.open_generation;
+    for count in [MAX_OPERATIONS, 1] {
+        // Pending creation inputs share the same local budget. Reserve it without
+        // introducing unrelated Host sends that could race teardown.
+        h.app.dock.pending_creations.clear();
+        for offset in 1..=count as u64 {
+            let text = if count == 1 {
+                "x".repeat(MAX_BYTES)
+            } else {
+                "Budget filler".into()
+            };
+            h.app.dock.pending_creations.insert(
+                current_generation + offset,
+                PendingCreation {
+                    entry: Some(Entry::new(text)),
+                    mode: MessageMode::FollowUp,
+                    workspace: None,
+                },
+            );
+        }
+        h.key(KeyCode::Enter, KeyModifiers::ALT);
+        assert!(h.app.dock.local_inputs.is_empty());
+        assert_eq!(h.app.dock.pending_creations.len(), count);
+        let edit = h.app.dock.inbox_edit.as_ref().unwrap();
+        assert_eq!(edit.target.session, target);
+        assert_eq!(edit.previous_draft.text(), OLD_DRAFT);
+        assert_eq!(h.app.composer.text(), EDITED_BODY);
+        assert_eq!(h.app.composer.version(), version);
+        assert_eq!(h.app.composer.selection(), Some(2..6));
+        assert!(
+            h.notices()
+                .iter()
+                .any(|notice| notice.contains("budget is full"))
+        );
+    }
+    let queue = h
+        .native
+        .client
+        .session(target)
+        .inputs(tasks::options())
+        .await
+        .unwrap();
+    assert!(queue.next_step.is_empty() && queue.next_turn.is_empty());
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn accepted_nonresident_inbox_edit_clears_local_input_and_refreshes_projection() {
+    let mut h = Harness::opened().await;
+    let target = edit_nonresident_input(&mut h).await;
+    let client = h.native.client.session(target.clone());
+    let stale_snapshot = client.state(tasks::options()).await.unwrap();
+    assert!(stale_snapshot.data.next_turn.is_empty());
+    h.key(KeyCode::Enter, KeyModifiers::ALT);
+    let id = h.app.dock.local_inputs[0].id;
+    let message_id = h.app.dock.local_inputs[0].message_id.clone();
+    let receipt = local_push(&mut h, id).await.unwrap();
+    let accepted_revision = receipt.result.controller_revision;
+    h.app.on_msg(Msg::LocalPushed(id, Ok(receipt)));
+    assert!(h.app.dock.local_inputs.is_empty());
+    assert!(h.app.dock.inbox_queues[&target].next_turn.is_empty());
+    h.until(|app| {
+        app.dock.inbox_queues[&target]
+            .next_turn
+            .first()
+            .is_some_and(|record| record.input.message_id == message_id)
+    })
+    .await;
+
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    assert!(h.app.resident.find(&target).is_none());
+    assert_eq!(h.app.composer.history_records()[0].text, EDITED_BODY);
+    let cached = &h.app.dock.inbox_queues[&target];
+    assert!(cached.controller_revision >= accepted_revision);
+    let native_queue = client.inputs(tasks::options()).await.unwrap();
+    assert_eq!(cached.next_turn, native_queue.next_turn);
+    assert_eq!(cached.next_turn[0].input.text, EDITED_BODY);
+    assert_eq!(
+        inbox::session_pending_counts(&h.app, &target, Some(&stale_snapshot)),
+        (0, 1),
+    );
+    let scope = (target, "Unopened target".to_owned());
+    let items = inbox::collect_items(&h.app, Some(&scope));
+    assert_eq!(items.len(), 1);
+    assert!(std::ptr::eq(items[0].record, &cached.next_turn[0]));
+    finish_after_removing_paused_inputs(h, &client, [message_id]).await;
+}
+
+#[tokio::test]
+async fn nonresident_inbox_edit_resends_only_after_confirmation_with_a_new_message_id() {
+    let mut h = Harness::opened().await;
+    let target = edit_nonresident_input(&mut h).await;
+    let client = h.native.client.session(target.clone());
+    h.key(KeyCode::Enter, KeyModifiers::ALT);
+    let (id, message_id) = {
+        let input = &h.app.dock.local_inputs[0];
+        (input.id, input.message_id.clone())
+    };
+    let receipt = local_push(&mut h, id).await.unwrap();
+    assert_eq!(receipt.message_id, message_id);
+    // The real Host accepted the first request; simulate loss of its receipt at the TUI.
+    h.app.on_msg(Msg::LocalPushed(
+        id,
+        Err(CallError::WaitTimeout { wait_timeout_ms: 1 }),
+    ));
+    h.press(KeyCode::F(8));
+    h.press(KeyCode::Char('r'));
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Unconfirmed { mode: ReviewMode::Resend(pending), .. } if pending == id
+    ));
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.dock.local_inputs.len(), 1);
+    assert_eq!(
+        client
+            .inputs(tasks::options())
+            .await
+            .unwrap()
+            .next_turn
+            .len(),
+        1
+    );
+
+    h.press(KeyCode::Char('r'));
+    h.press(KeyCode::Char('y'));
+    assert_eq!(h.app.dock.local_inputs.len(), 2);
+    let retry = &h.app.dock.local_inputs[1];
+    let retry_message = retry.message_id.clone();
+    assert_eq!(retry.retry_of, Some(id));
+    assert_eq!(retry.target, h.app.dock.local_inputs[0].target);
+    assert_ne!(retry_message, message_id);
+    assert!(h.app.resident.find(&target).is_none());
+    h.until(|app| {
+        app.dock.local_inputs.len() == 1 && app.dock.inbox_queues[&target].next_turn.len() == 2
+    })
+    .await;
+    assert_eq!(h.app.dock.local_inputs[0].status, Status::Unconfirmed);
+    assert_eq!(h.app.dock.local_inputs[0].message_id, message_id);
+    assert_eq!(h.app.dock.local_inputs[0].entry.text(), EDITED_BODY);
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    let queue = client.inputs(tasks::options()).await.unwrap();
+    assert_eq!(queue.next_turn[0].input.message_id, message_id);
+    assert_eq!(queue.next_turn[1].input.message_id, retry_message);
+    assert_eq!(queue.next_turn[0].input.text, EDITED_BODY);
+    assert_eq!(queue.next_turn[1].input.text, EDITED_BODY);
+    assert_eq!(h.app.dock.inbox_queues[&target].next_turn, queue.next_turn);
+    finish_after_removing_paused_inputs(h, &client, [message_id, retry_message]).await;
 }
 
 #[tokio::test]
@@ -578,10 +1139,10 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
         "removed item must disappear immediately from the user queue bar:\n{edit_screen}"
     );
 
-    // Pressing Esc cancels edit mode WITHOUT silently re-sending, keeping text in composer!
+    // Esc saves the edited input outside the composer without sending it.
     h.press(KeyCode::Esc);
     assert!(h.app.dock.inbox_edit.is_none());
-    assert_eq!(h.app.composer.text(), "First queued item");
+    assert!(h.app.composer.is_empty());
     assert_eq!(
         h.app
             .resident
@@ -595,9 +1156,12 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
         0,
         "Esc must never auto-resend a removed message"
     );
+    h.app.composer.set_text("/inbox");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.composer.text(), "First queued item");
+    h.press(KeyCode::Esc);
 
-    // Clear composer, open `/inbox user`, remove the remaining item with `d` + `y`.
-    h.app.composer.clear();
+    // A scoped Inbox can still remove other queued messages while an edit is saved.
     h.app.composer.set_text("/inbox user");
     h.press(KeyCode::Enter);
     h.press(KeyCode::Char('d'));

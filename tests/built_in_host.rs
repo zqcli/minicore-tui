@@ -9,7 +9,8 @@ use std::{
 use minicore_host::{ClientSubscription, OutputBuffer, SessionClient};
 use minicore_host_core::{
     ActivityEvent, HistoryItemData, HostConfig, LogOutput, LogSettings, ModelSettings,
-    ObservationEvent, ObservationNotification, ProviderApi, ProviderSettings, TurnResultSnapshot,
+    ObservationEvent, ObservationNotification, ProviderApi, ProviderSettings, StateEvent,
+    TurnResultSnapshot,
 };
 use minicore_host_protocol::{
     AgentConfig, AgentRef, CallOptions, EventCategory, HistoryDirection, HistoryReadRequest,
@@ -240,25 +241,6 @@ async fn embedded_host_probe() {
         .data
         .active_turn_id
         .expect("the gated provider owns a real active Turn");
-    let mut reasoning_observation = if api == ProviderApi::Responses {
-        Some(
-            client
-                .subscribe(
-                    SubscribeRequest {
-                        scope: SubscriptionScope::Session {
-                            agent_id: target.agent_id.clone(),
-                            session_id: target.session_id.clone(),
-                        },
-                        categories: [EventCategory::Output, EventCategory::Completion].into(),
-                    },
-                    CallOptions::default(),
-                )
-                .await
-                .unwrap(),
-        )
-    } else {
-        None
-    };
     let mut reasoning = None;
     if case == "drain" {
         hosted
@@ -278,8 +260,30 @@ async fn embedded_host_probe() {
         stopped.await.unwrap();
         server.task.await.unwrap();
     } else {
+        let mut observation = client
+            .subscribe(
+                SubscribeRequest {
+                    scope: SubscriptionScope::Session {
+                        agent_id: target.agent_id.clone(),
+                        session_id: target.session_id.clone(),
+                    },
+                    categories: [
+                        EventCategory::State,
+                        EventCategory::Output,
+                        EventCategory::Completion,
+                    ]
+                    .into(),
+                },
+                CallOptions::default(),
+            )
+            .await
+            .unwrap();
         server.release.send(()).unwrap();
-        let result = wait_turn(&session, &turn).await;
+        // Reasoning completes at ModelFinished, before the Session publishes last_result.
+        if api == ProviderApi::Responses {
+            reasoning = Some(read_reasoning(&mut observation, &turn).await);
+        }
+        let result = wait_turn(&session, &turn, &mut observation).await;
         assert_eq!(
             result.data.info.as_ref().unwrap().state,
             TurnState::Finished
@@ -296,17 +300,15 @@ async fn embedded_host_probe() {
                 .iter()
                 .any(|entry| assistant_answer(&entry.item))
         );
-        if let Some(observation) = &mut reasoning_observation {
-            let observed = read_reasoning(observation, &turn).await;
+        if let Some(observed) = reasoning.as_deref() {
             assert_eq!(observed, REASONING);
             assert!(
                 result
                     .data
                     .history
                     .iter()
-                    .any(|entry| { assistant_reasoning(&entry.item) == Some(observed.as_str()) })
+                    .any(|entry| assistant_reasoning(&entry.item) == Some(observed))
             );
-            reasoning = Some(observed);
         }
         server.task.await.unwrap();
     }
@@ -468,26 +470,34 @@ fn assistant_reasoning(item: &HistoryItemData) -> Option<&str> {
     })
 }
 
-async fn wait_turn(session: &SessionClient, turn: &TurnId) -> TurnResultSnapshot {
+async fn wait_turn(
+    session: &SessionClient,
+    turn: &TurnId,
+    observation: &mut ClientSubscription,
+) -> TurnResultSnapshot {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let state = session.state(CallOptions::default()).await.unwrap();
-            if state.data.active_turn_id.as_ref() != Some(turn)
-                && let Ok(snapshot) = session
-                    .turn_result(turn.clone(), CallOptions::default())
-                    .await
+            let ObservationNotification::Event(push) = observation.recv().await.unwrap().unwrap()
+            else {
+                panic!("the bounded fixture must retain its Session state events");
+            };
+            if let ObservationEvent::State(StateEvent::Session { data, .. }) = &push.event
+                && data.last_result.as_ref().map(|result| &result.turn_id) == Some(turn)
             {
-                return snapshot;
+                break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        session
+            .turn_result(turn.clone(), CallOptions::default())
+            .await
+            .unwrap()
     })
     .await
     .expect("bounded native turn completion")
 }
 
 async fn read_reasoning(subscription: &mut ClientSubscription, turn: &TurnId) -> String {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         let mut buffer: Option<OutputBuffer> = None;
         loop {
             let ObservationNotification::Event(push) = subscription.recv().await.unwrap().unwrap()

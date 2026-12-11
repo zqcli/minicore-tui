@@ -73,9 +73,9 @@ impl App {
             )),
             Panel::Models => Overlay::Models(FilterList::with_selected(self.current_model_row())),
             Panel::Network => {
-                let choices = self.network_choices();
                 let active = self.effective_network();
-                let selected = choices
+                let selected = self
+                    .network_choices()
                     .iter()
                     .position(|choice| choice.name == active)
                     .unwrap_or(0);
@@ -161,8 +161,7 @@ impl App {
     /// The model picker opens on the current model.
     fn current_model_row(&self) -> usize {
         let current = self.model_id();
-        self.catalog
-            .models
+        self.selectable_models()
             .iter()
             .position(|model| Some(model.model.as_str()) == current)
             .unwrap_or(0)

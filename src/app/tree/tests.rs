@@ -150,15 +150,18 @@ fn fifty_thousand_turn_history_needs_only_one_hundred_render_rows() {
     let allocation = tree.visible.as_ptr();
     let mut terminal = Terminal::new(TestBackend::new(45, 18)).unwrap();
     let styles = Styles::of(Palette::dark());
+    let mut hit = crate::ui::panel::SheetHitArea::default();
     let began = std::time::Instant::now();
     for _ in 0..100 {
         terminal
-            .draw(|f| crate::ui::views::tree::render(f, f.area(), styles, &mut tree))
+            .draw(|f| {
+                hit = crate::ui::views::tree::render(f, f.area(), styles, &mut tree);
+            })
             .unwrap();
     }
     let draw = began.elapsed();
     assert_eq!(tree.visible.as_ptr(), allocation);
-    let y = usize::from(tree.area.y) + tree.list.selected - tree.list.scroll;
+    let y = usize::from(hit.list_y) + tree.list.selected - tree.list.scroll;
     let line: String = terminal
         .backend()
         .buffer()

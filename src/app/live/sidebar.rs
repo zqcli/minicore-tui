@@ -5,6 +5,12 @@ use minicore_host_protocol::*;
 
 use super::ReturnOverlay;
 use crate::app::{App, NoticeLevel, Overlay, Session, TaskFocus, overlay};
+use crate::transcript::Block;
+
+enum TaskLinkSelection {
+    Row(usize, Option<SessionRef>),
+    ChildMessage(SessionRef),
+}
 
 impl App {
     pub(crate) fn sync_sidebar_to_current_session(&mut self) {
@@ -141,64 +147,151 @@ impl App {
             self.notice(NoticeLevel::Info, "No session is open");
             return;
         };
+        let detail_open = select_child.is_some();
+        let (selected, selected_target) = if let Some(child_id) = select_child {
+            match self.task_link_selection(&root, &child_id) {
+                Some(TaskLinkSelection::Row(index, target)) => (index, target),
+                Some(TaskLinkSelection::ChildMessage(child)) => {
+                    self.open_task_child_message(child);
+                    return;
+                }
+                None => {
+                    self.cancel_navigation();
+                    self.notice(NoticeLevel::Info, "Selected child is unavailable");
+                    return;
+                }
+            }
+        } else {
+            (0, None)
+        };
+        self.show_tasks_sidebar(root, selected, selected_target, detail_open);
+    }
+
+    /// Inspect the exact sender of an incoming message Host marked as `Child`.
+    pub(crate) fn open_task_child_message(&mut self, child: SessionRef) {
+        if let Some(root) = self.resolve_tasks_root()
+            && overlay::task_card_for(&self.resident, &self.agent_cards, &root, &child).is_some()
+        {
+            self.show_tasks_sidebar(root, 0, Some(child), true);
+        } else if self
+            .resident
+            .find(&child)
+            .is_some_and(Session::is_reclaimed_memory)
+        {
+            self.notice(NoticeLevel::Info, "Selected child is unavailable");
+        } else {
+            // The message identifies a real Host Session even when the dispatch
+            // is outside the loaded history. Open it without synthesizing a row.
+            self.open_child(child);
+        }
+    }
+
+    fn show_tasks_sidebar(
+        &mut self,
+        root: SessionRef,
+        selected: usize,
+        selected_target: Option<SessionRef>,
+        detail_open: bool,
+    ) {
+        self.overlay = Overlay::None;
         if self.resident.find(&root).is_none() {
             self.sidebar = None;
-            let detail_open = select_child.is_some();
             self.restore_overlay_at(
                 root.clone(),
                 ReturnOverlay::Tasks {
                     root,
                     filter: String::new(),
-                    selected_child: None,
+                    selected_child: selected_target,
                     detail_open,
                     restore_sidebar: None,
                 },
             );
             return;
         }
-        if self.tasks_sidebar().is_some_and(|tb| tb.root == root) {
-            if let Some(child_id) = select_child {
-                let picked = {
-                    let all = overlay::async_tasks_for(self, &root);
-                    let idx = all
-                        .iter()
-                        .position(|item| item.session_id() == child_id)
-                        .unwrap_or(0);
-                    let target = all
-                        .get(idx)
-                        .and_then(|item| item.open_target().map(|(t, _)| t));
-                    (idx, target)
-                };
-                if let Some(tb) = self.tasks_sidebar_mut() {
-                    let changed = tb.selected_target != picked.1;
-                    tb.list.filter.clear();
-                    tb.list.select(picked.0);
-                    tb.selected_target = picked.1;
-                    tb.focus = TaskFocus::List;
-                    tb.detail_open = true;
-                    if changed {
-                        tb.fallback.reset();
-                    }
+        if let Some(tb) = self.tasks_sidebar_mut().filter(|tb| tb.root == root) {
+            if detail_open {
+                let changed = tb.selected_target != selected_target;
+                tb.list.filter.clear();
+                tb.list.select(selected);
+                tb.selected_target = selected_target;
+                tb.focus = TaskFocus::List;
+                tb.detail_open = true;
+                if changed {
+                    tb.fallback.reset();
                 }
             }
-            self.activate_tasks_selection();
-            return;
+        } else {
+            let mut tb = overlay::TasksSidebar::new(root);
+            tb.list.selected = selected;
+            tb.selected_target = selected_target;
+            tb.detail_open = detail_open;
+            self.clear_return_stack();
+            self.sidebar = Some(overlay::Sidebar::Tasks(tb));
         }
-        let all = overlay::async_tasks_for(self, &root);
-        let selected = select_child
-            .as_deref()
-            .and_then(|id| all.iter().position(|item| item.session_id() == id))
-            .unwrap_or(0);
-        let selected_target = all
-            .get(selected)
-            .and_then(|item| item.open_target().map(|(t, _)| t));
-        let mut tb = overlay::TasksSidebar::new(root);
-        tb.list.selected = selected;
-        tb.selected_target = selected_target;
-        tb.detail_open = select_child.is_some();
-        self.clear_return_stack();
-        self.sidebar = Some(overlay::Sidebar::Tasks(tb));
         self.activate_tasks_selection();
+    }
+
+    fn task_link_selection(&self, root: &SessionRef, child_id: &str) -> Option<TaskLinkSelection> {
+        if let Some((index, item)) = overlay::async_tasks_for(self, root)
+            .into_iter()
+            .enumerate()
+            .find(|(_, item)| item.session_id() == child_id)
+        {
+            return Some(TaskLinkSelection::Row(
+                index,
+                item.open_target().map(|(target, _)| target),
+            ));
+        }
+
+        // A transcript link carries only the Session ID. The foreground child
+        // or the original link can still supply its full identity before the
+        // root history is resident. Keep that identity through the pending open.
+        let linked = self.resident.current().and_then(|session| {
+            let current = session.address();
+            if current != *root {
+                if session.info.delegation_root.as_ref() != Some(root)
+                    && session.info.delegated_by.as_ref() != Some(root)
+                {
+                    return None;
+                }
+                if current.session_id.as_str() == child_id {
+                    return Some(TaskLinkSelection::Row(0, Some(current)));
+                }
+            }
+            session
+                .transcript
+                .blocks()
+                .iter()
+                .rev()
+                .find_map(|block| match block {
+                    Block::Tool(call) => {
+                        let child = &call.agent_card.as_ref()?.association.child;
+                        (child.session_id.as_str() == child_id)
+                            .then(|| TaskLinkSelection::Row(0, Some(child.clone())))
+                    }
+                    Block::AgentMessage {
+                        source:
+                            MessageSource::Agent {
+                                source,
+                                relation: Some(AgentMessageRelation::Child),
+                                ..
+                            },
+                        ..
+                    } if source.session_id.as_str() == child_id => {
+                        Some(TaskLinkSelection::ChildMessage(source.clone()))
+                    }
+                    _ => None,
+                })
+        });
+        linked.or_else(|| {
+            self.sessions()
+                .find(|row| {
+                    row.id.as_str() == child_id
+                        && (row.delegation_root.as_ref() == Some(root)
+                            || row.delegated_by.as_ref() == Some(root))
+                })
+                .map(|row| TaskLinkSelection::Row(0, Some(overlay::session_target(row))))
+        })
     }
 
     pub(crate) fn close_tasks_sidebar(&mut self) {
@@ -223,38 +316,30 @@ impl App {
     /// children switch into `app.resident.current()` (reusing `Ctrl+E` directly),
     /// while evicted/standalone/empty selections keep the read-only fallback view.
     pub(crate) fn activate_tasks_selection(&mut self) {
-        let Some((root, filter, selected, selected_target, unavailable_target)) =
-            self.tasks_sidebar().map(|tb| {
-                (
-                    tb.root.clone(),
-                    tb.list.filter.clone(),
-                    tb.list.selected,
-                    tb.selected_target.clone(),
-                    tb.fallback.unavailable_target.clone(),
-                )
-            })
-        else {
+        let Some(tb) = self.tasks_sidebar() else {
             return;
         };
-        let (idx, picked) = {
+        let root = tb.root.clone();
+        let unavailable_target = tb.fallback.unavailable_target.clone();
+        let (index, picked) = if tb.selected_target.is_some() {
+            // Keep the foreground and its draft when an anchored child vanishes.
+            let Some(item) = self.tasks_selected_item() else {
+                self.cancel_navigation();
+                return;
+            };
+            (None, item.open_target())
+        } else {
             let all = overlay::async_tasks_for(self, &root);
-            let matched = overlay::matching_async_tasks(self, &all, &filter);
-            let idx = self.tasks_sidebar_index(&matched, selected, selected_target.as_ref());
-            let picked = idx.and_then(|i| matched[i].open_target());
-            (idx, picked)
+            let matched = overlay::matching_async_tasks(self, &all, &tb.list.filter);
+            let index = tb.list.selected_clamped(matched.len());
+            let picked = index.and_then(|i| matched[i].open_target());
+            (Some(index.unwrap_or(0)), picked)
         };
-        // If an explicitly anchored child vanished in the background, keep the
-        // foreground session and any unsent draft untouched instead of jumping
-        // to another sibling.
-        if idx.is_none() && selected_target.is_some() {
-            self.cancel_navigation();
-            return;
-        }
-        if let Some(tb) = self.tasks_sidebar_mut() {
-            tb.list.selected = idx.unwrap_or(0);
-            if tb.selected_target.is_none() {
-                tb.selected_target = picked.as_ref().map(|(t, _)| t.clone());
-            }
+        if let Some(index) = index
+            && let Some(tb) = self.tasks_sidebar_mut()
+        {
+            tb.list.selected = index;
+            tb.selected_target = picked.as_ref().map(|(target, _)| target.clone());
         }
         match picked {
             Some((target, false)) if unavailable_target.as_ref() != Some(&target) => {

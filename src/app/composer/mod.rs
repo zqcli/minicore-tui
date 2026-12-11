@@ -300,6 +300,11 @@ impl Composer {
         self.text.is_empty()
     }
 
+    /// Allocations moved into a submission after its rollback history is dropped.
+    pub(in crate::app) fn submission_bytes(&self) -> usize {
+        self.text.capacity() + self.pastes.capacity() * std::mem::size_of::<Paste>()
+    }
+
     pub fn cursor(&self) -> usize {
         self.cursor
     }

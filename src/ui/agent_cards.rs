@@ -257,18 +257,10 @@ pub(crate) fn detail_lines(card: &AgentCard, styles: Styles, width: usize) -> Ve
 
 /// Plain text copied by `Ctrl+Y` in the `Ctrl+B` Async Tasks Inspector.
 pub(crate) fn copy_text(card: &AgentCard) -> String {
-    let delivered = card.result.as_deref().and_then(super::delegated::summary);
-    if let Some(summary) = delivered {
-        let mut parts = Vec::new();
-        if let Some(fault) = summary.fault {
-            parts.push(fault);
-        }
-        if let Some(answer) = summary.answer {
-            parts.push(answer);
-        }
-        if !parts.is_empty() {
-            return parts.join("\n\n");
-        }
+    if let Some(summary) = card.result.as_deref().and_then(super::delegated::summary)
+        && (summary.fault.is_some() || summary.answer.is_some())
+    {
+        return super::delegated::copy_text(&summary);
     }
     if let Some(answer) = card.transcript.last_answer() {
         return answer.to_owned();
@@ -402,11 +394,11 @@ fn answer(card: &AgentCard, width: usize, styles: Styles) -> (&'static str, Vec<
     let delivered = card.result.as_deref().and_then(super::delegated::summary);
     let fault = delivered
         .as_ref()
-        .and_then(|summary| summary.fault.clone())
-        .or_else(|| card.fault().map(str::to_owned));
+        .and_then(|summary| summary.fault)
+        .or_else(|| card.fault());
     if let Some(fault) = fault {
         body.extend(wrap::wrapped(
-            &wrap::sanitize(&fault),
+            &wrap::sanitize(fault),
             width,
             styles.failure(),
         ));
@@ -425,7 +417,7 @@ fn answer(card: &AgentCard, width: usize, styles: Styles) -> (&'static str, Vec<
         ));
     }
     if let Some(text) = text {
-        body.extend(markdown::render(&text, width, &styles, styles.text()));
+        body.extend(markdown::render(text, width, &styles, styles.text()));
     }
 
     (if settled { "Result" } else { "Latest response" }, body)

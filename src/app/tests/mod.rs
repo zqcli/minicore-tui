@@ -6,6 +6,7 @@ mod files;
 mod harness;
 mod inbox;
 mod management;
+mod models;
 mod native;
 mod native_tools;
 mod paste;

@@ -545,6 +545,9 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
         h.app.hits.composer_area.is_empty(),
         "evicted memory child fallback must hide the composer"
     );
+    h.ctrl(crossterm::event::KeyCode::Char('e'));
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     h.press(crossterm::event::KeyCode::Esc);
     assert!(!h.app.is_tasks_sidebar_visible());
     assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
@@ -911,6 +914,20 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     h.key(KeyCode::Enter, KeyModifiers::ALT);
     assert!(h.app.dock.local_inputs.is_empty());
     assert_eq!(h.app.composer.text(), "Keep alpha draft");
+    assert!(h.app.tasks_selected_item().is_none());
+    let foreground = h.app.resident.current().map(|session| session.address());
+    h.app.tasks_sidebar_mut().unwrap().focus = crate::app::TaskFocus::List;
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.app.active_split_focus(),
+        Some(crate::app::TaskFocus::List)
+    );
+    h.ctrl(KeyCode::Char('e'));
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(
+        h.app.resident.current().map(|session| session.address()),
+        foreground
+    );
 
     h.app.open_panel(crate::app::Panel::Help);
     h.ctrl(KeyCode::Esc);
@@ -1316,13 +1333,52 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         "Parent draft stays intact",
         "closing Ctrl+B must restore parent's saved draft verbatim"
     );
+
+    // Model a loaded history page containing Host's result but not its dispatch.
+    let transcript = &mut h.app.resident.current_mut().unwrap().transcript;
+    let delivered = transcript
+        .blocks()
+        .iter()
+        .find(|block| {
+            matches!(block, Block::User { kind: crate::transcript::UserKind::Delegated, text, .. }
+                if text.contains("Found 3 API routes in src/routes.rs"))
+        })
+        .unwrap()
+        .clone();
+    *transcript = crate::transcript::Transcript::default();
+    transcript.push(delivered);
+
+    h.ctrl(KeyCode::Char('b'));
+    h.type_text("routes");
+    let tb = h.app.tasks_sidebar_mut().unwrap();
+    assert!(tb.selected_target.is_none());
+    tb.list.selected = 5;
+    let item = h.app.tasks_selected_item().unwrap();
+    assert!(matches!(
+        &item,
+        crate::app::overlay::AsyncTaskItem::StandaloneDelegated { .. }
+    ));
+    assert!(
+        item.copy_text()
+            .contains("Found 3 API routes in src/routes.rs")
+    );
+    let list = h.render_text(62, 24);
+    assert!(!list.contains("Origin dispatch is in earlier unloaded history"));
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Detail));
+    let detail = h.render_text(62, 24);
+    assert!(detail.contains("Origin dispatch is in earlier unloaded history"));
+    assert!(detail.contains("Found 3 API routes"));
+    assert!(h.app.hits.composer_area.is_empty());
+    h.ctrl(KeyCode::Char('e'));
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     h.finish().await;
 }
 
 #[tokio::test]
 async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_with_names() {
     use crate::app::overlay::{async_tasks, matching_sessions};
-    use std::collections::HashMap;
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
     let root_addr = h.native.target.clone();
@@ -1416,12 +1472,6 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
 
     // 2. Flat Async Tasks list contains both L1 and L2 with names and dispatcher attribution.
     let tasks = async_tasks(&h.app);
-    let mut names: HashMap<String, String> = HashMap::new();
-    for item in &tasks {
-        if let Some(name) = item.task_name() {
-            names.insert(item.session_id().to_owned(), name.to_owned());
-        }
-    }
     let l1_item = tasks
         .iter()
         .find(|t| t.session_id() == l1_session_id.as_str())
@@ -1432,7 +1482,7 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
         .unwrap();
     assert_eq!(l1_item.task_name(), Some("worker-a"));
     assert_eq!(
-        l1_item.dispatched_by(Some(&root_addr), &names).as_deref(),
+        l1_item.dispatched_by(&root_addr, &tasks).as_deref(),
         Some("from main")
     );
     assert_eq!(l2_item.task_name(), Some("helper-b"));
@@ -1442,11 +1492,11 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
     assert_eq!(l2_card.task, "Check git log");
     assert!(
         l2_item
-            .dispatched_by(Some(&root_addr), &names)
+            .dispatched_by(&root_addr, &tasks)
             .as_deref()
             .is_some_and(|s| s.starts_with("from worker-a (")),
         "expected dispatcher attribution for grandchild, got: {:?}",
-        l2_item.dispatched_by(Some(&root_addr), &names)
+        l2_item.dispatched_by(&root_addr, &tasks)
     );
 
     // Opening L1 in the inspector moves L2's card from its detached observer
@@ -2208,6 +2258,180 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
 }
 
 #[tokio::test]
+async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_tail() {
+    use crossterm::event::KeyCode;
+    use minicore_host_core::HistoryItemData;
+    use minicore_host_protocol::{
+        AgentMessageKind, AgentMessageRelation, SessionLifecycle, StorageMode,
+    };
+
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let root = h.native.target.clone();
+    h.app.composer.set_text("Delegate work to a memory child");
+    h.press(KeyCode::Enter);
+    let start = h.next_call().await;
+    let parent_loop = start.context.loop_id;
+    start.tool(
+        "old-dispatch",
+        json!({"action":"create","member":"worker","mode":"memory","text":"Child task input"}),
+    );
+    let first = h.next_call().await;
+    let (parent, child_call) = if first.context.loop_id == parent_loop {
+        (first, None)
+    } else {
+        (h.next_call().await, Some(first))
+    };
+    assert_eq!(parent.context.loop_id, parent_loop);
+    let receipt = parent.tool_result().expect("agent create tool receipt");
+    assert_eq!(
+        receipt["result"]["delivery"], "accepted",
+        "agent create did not deliver the task: {receipt}"
+    );
+    let child = SessionRef {
+        agent_id: serde_json::from_value(receipt["agent_id"].clone()).unwrap(),
+        session_id: serde_json::from_value(receipt["session_id"].clone()).unwrap(),
+    };
+    let child_call = match child_call {
+        Some(child_call) => child_call,
+        None => h.next_call().await,
+    };
+    assert_ne!(child_call.context.loop_id, parent_loop);
+    let child_loop = child_call.context.loop_id;
+    let note = "Progress from the memory child";
+    child_call.tool(
+        "report",
+        json!({"action":"send","target":"parent","mode":"follow_up","text":note}),
+    );
+    let child_after_report = h.next_call().await;
+    assert_eq!(child_after_report.context.loop_id, child_loop);
+    let receipt = child_after_report
+        .tool_result()
+        .expect("agent send tool receipt");
+    assert_eq!(
+        receipt["result"]["delivery"], "accepted",
+        "agent send did not deliver the report: {receipt}"
+    );
+    parent.text("Dispatch accepted");
+    parent.finish();
+    let report_turn = h.next_call().await;
+    assert!(
+        report_turn
+            .users()
+            .iter()
+            .any(|input| input.ends_with(note))
+    );
+    report_turn.text("Report received");
+    report_turn.finish();
+    h.until(|app| {
+        app.resident.current().is_some_and(|session| {
+            !session.is_busy() && session.transcript.last_answer() == Some("Report received")
+        })
+    })
+    .await;
+
+    // Install only the native tail beginning at the ordinary message. Its
+    // source is the Child, and the originating dispatch is on an earlier page.
+    let root_client = h.native.client.session(root.clone());
+    let window = crate::history::HistoryWindow::tail(&root_client, 50)
+        .await
+        .unwrap();
+    let position = window
+        .items
+        .iter()
+        .find(|record| {
+            matches!(&record.item, HistoryItemData::User {
+                text,
+                source: Some(MessageSource::Agent {
+                    source,
+                    relation: Some(AgentMessageRelation::Child),
+                    message_kind: Some(AgentMessageKind::Message),
+                    ..
+                }),
+                ..
+            } if text == note && source == &child)
+        })
+        .unwrap()
+        .position;
+    let mut tail = crate::history::HistoryWindow::tail(&root_client, window.upper_bound - position)
+        .await
+        .unwrap();
+    assert!(tail.has_more());
+    let records = std::mem::take(&mut tail.items);
+    let parent = h.app.resident.current_mut().unwrap();
+    parent.transcript = crate::transcript::Transcript::default();
+    parent.history = Some(tail);
+    let epoch = parent.epoch;
+    h.app.retire_agent_observers();
+    h.app.install_records(epoch, &records);
+    assert!(card(&h.app, "old-dispatch").is_none());
+    assert!(crate::app::overlay::async_tasks_for(&h.app, &root).is_empty());
+    assert!(h.app.resident.find(&child).is_none());
+    h.app.composer.set_text("Keep the parent draft");
+    h.app.view.groups_expanded = true;
+    h.app.view.tools_expanded = true;
+
+    let screen = h.render_text(114, 38);
+    let link = "Inspect full child session";
+    let (row, column) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let byte = line.find(link)?;
+            Some((row as u16, crate::wrap::width(&line[..byte]) as u16))
+        })
+        .unwrap_or_else(|| panic!("missing child inspect link:\n{screen}"));
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        assert!(h.app.on_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|session| session.address() == child)
+    })
+    .await;
+    let session = h.app.resident.current().unwrap();
+    assert_eq!(session.state.data.mode, StorageMode::Memory);
+    assert_eq!(session.state.data.lifecycle, SessionLifecycle::Open);
+    assert!(
+        session
+            .transcript
+            .blocks()
+            .iter()
+            .any(|block| matches!(block,
+                Block::AgentMessage { source: MessageSource::Agent {
+                    source, relation: Some(AgentMessageRelation::Parent), ..
+                }, .. } if source == &root
+            ))
+    );
+    assert_eq!(h.app.return_target(), Some(&root));
+    assert!(h.app.composer.is_empty());
+    h.app.view.groups_expanded = true;
+    h.app.view.tools_expanded = true;
+    let child_screen = h.render_text(114, 38);
+    assert!(child_screen.contains("Child task input"));
+    assert!(!child_screen.contains(link));
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.resident.current().unwrap().address(), root);
+    assert_eq!(h.app.composer.text(), "Keep the parent draft");
+
+    child_after_report.text("Child work finished");
+    child_after_report.finish();
+    let result_turn = h.next_call().await;
+    result_turn.text("Child result received");
+    result_turn.finish();
+    settle(&mut h).await;
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn tasks_window_keeps_global_selection_and_mouse_identity() {
     let mut h = Harness::opened().await;
     let root = h.app.resident.current().unwrap().address();
@@ -2260,7 +2484,7 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     h.app.composer.set_text("Launch two workers");
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
-    let (parent, alpha_call, _alpha) = launch(&mut h, root, "alpha-worker", "Audit auth").await;
+    let (parent, alpha_call, alpha) = launch(&mut h, root, "alpha-worker", "Audit auth").await;
     alpha_call.text("Alpha done");
     alpha_call.finish();
     let (parent, beta_call, beta) = launch(&mut h, parent, "beta-worker", "Audit billing").await;
@@ -2306,8 +2530,42 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     assert!(!h.app.is_tasks_sidebar_visible());
     assert_eq!(
         h.app.resident.current().map(|s| s.address()),
-        Some(root_addr)
+        Some(root_addr.clone())
     );
+
+    let outside_scope = h.another_session().await;
+    h.app.open_delegation_for(outside_scope.session_id.as_str());
+    assert!(!h.app.is_tasks_sidebar_visible());
+    assert!(h.notices().contains(&"Selected child is unavailable"));
+    assert_eq!(h.app.resident.current().unwrap().address(), root_addr);
+
+    // Open the older task while its root is evicted. The foreground child
+    // supplies its exact address until the root history is resident again.
+    h.open(&alpha).await;
+    h.app.composer.set_text("Keep alpha's draft during reload");
+    h.app.resident.remove(&root_addr);
+    h.app.retire_agent_observers();
+    h.app.open_delegation_for(alpha.session_id.as_str());
+    assert!(matches!(
+        &h.app.nav.pending_restore,
+        Some((pending, crate::app::ReturnOverlay::Tasks { selected_child: Some(child), .. }))
+            if pending == &root_addr && child == &alpha
+    ));
+    h.until(|app| {
+        app.tasks_sidebar()
+            .is_some_and(|tb| tb.root == root_addr && tb.detail_open)
+            && app.resident.current().is_some_and(|s| s.address() == alpha)
+            && !app.tasks_fallback_active()
+    })
+    .await;
+    assert_eq!(h.app.composer.text(), "Keep alpha's draft during reload");
+    h.app.open_delegation_for(outside_scope.session_id.as_str());
+    assert_eq!(
+        h.app.tasks_sidebar().unwrap().selected_target.as_ref(),
+        Some(&alpha)
+    );
+    assert_eq!(h.app.resident.current().unwrap().address(), alpha);
+    assert_eq!(h.app.composer.text(), "Keep alpha's draft during reload");
     h.finish().await;
 }
 

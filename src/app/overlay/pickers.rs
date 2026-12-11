@@ -1,45 +1,34 @@
 //! Model, network, agent, and command-palette filtering and completion rows.
 
-use minicore_host_core::{AgentSummary, ModelDescription};
+use minicore_host_core::{AgentSummary, DIRECT_NETWORK, ModelDescription, NetworkDescription};
 
 use crate::app::picker::fuzzy_match;
 use crate::app::{App, commands};
 use crate::ui::sheets;
 
-/// One selectable entry inside the `/network` bottom sheet.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NetworkChoice {
-    pub name: String,
-    pub description: Option<String>,
-    pub proxy: Option<String>,
-    pub no_proxy: Option<String>,
-    pub has_ca_cert: bool,
-    pub connect_timeout_ms: Option<u64>,
-    pub is_direct: bool,
-    pub available: bool,
-    pub unavailable_reason: Option<String>,
+pub fn network_description(network: &NetworkDescription) -> Option<&str> {
+    network
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|desc| !desc.is_empty())
+        .or((network.name == DIRECT_NETWORK).then_some("Direct connection (no proxy)"))
 }
 
 /// The outbound network choices matching `filter` (by name, description, or proxy).
-pub fn matching_networks<'a>(choices: &'a [NetworkChoice], filter: &str) -> Vec<&'a NetworkChoice> {
+pub fn matching_networks<'a>(
+    choices: &'a [NetworkDescription],
+    filter: &str,
+) -> impl Iterator<Item = &'a NetworkDescription> {
     let query = filter.trim();
-    choices
-        .iter()
-        .filter(|choice| {
-            if query.is_empty() {
-                return true;
-            }
-            fuzzy_match(&choice.name, query)
-                || choice
-                    .description
-                    .as_deref()
-                    .is_some_and(|desc| fuzzy_match(desc, query))
-                || choice
-                    .proxy
-                    .as_deref()
-                    .is_some_and(|proxy| fuzzy_match(proxy, query))
-        })
-        .collect()
+    choices.iter().filter(move |choice| {
+        fuzzy_match(&choice.name, query)
+            || network_description(choice).is_some_and(|desc| fuzzy_match(desc, query))
+            || choice
+                .proxy
+                .as_deref()
+                .is_some_and(|proxy| fuzzy_match(proxy, query))
+    })
 }
 
 /// The models whose id fuzzy-matches `filter`, in catalog order.
@@ -149,47 +138,25 @@ impl App {
             .collect()
     }
 
-    /// Every selectable outbound network profile (`direct` plus every named
-    /// profile reported by Host `network.list`).
-    pub fn network_choices(&self) -> Vec<NetworkChoice> {
-        if self.catalog.networks.is_empty() {
-            return vec![NetworkChoice {
-                name: minicore_host_core::DIRECT_NETWORK.to_owned(),
-                description: Some("Direct connection (no proxy)".to_owned()),
-                proxy: None,
-                no_proxy: None,
-                has_ca_cert: false,
-                connect_timeout_ms: None,
-                is_direct: true,
-                available: true,
-                unavailable_reason: None,
-            }];
+    /// Borrow Host profiles; an empty catalog keeps the built-in direct choice.
+    pub fn network_choices(&self) -> &[NetworkDescription] {
+        use std::sync::LazyLock;
+
+        static DIRECT: LazyLock<NetworkDescription> = LazyLock::new(|| NetworkDescription {
+            name: DIRECT_NETWORK.to_owned(),
+            description: None,
+            is_default: true,
+            proxy: None,
+            no_proxy: None,
+            has_ca_cert: false,
+            connect_timeout_ms: None,
+            available: true,
+            unavailable_reason: None,
+        });
+        match self.catalog.networks.as_slice() {
+            [] => std::slice::from_ref(&*DIRECT),
+            networks => networks,
         }
-        self.catalog
-            .networks
-            .iter()
-            .map(|net| {
-                let is_direct = net.name == minicore_host_core::DIRECT_NETWORK;
-                let description = net
-                    .description
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| is_direct.then(|| "Direct connection (no proxy)".to_owned()));
-                NetworkChoice {
-                    name: net.name.clone(),
-                    description,
-                    proxy: net.proxy.clone(),
-                    no_proxy: net.no_proxy.clone(),
-                    has_ca_cert: net.has_ca_cert,
-                    connect_timeout_ms: net.connect_timeout_ms,
-                    is_direct,
-                    available: net.available,
-                    unavailable_reason: net.unavailable_reason.clone(),
-                }
-            })
-            .collect()
     }
 
     /// The value a setting command would change, shown before it runs.
@@ -224,8 +191,7 @@ impl App {
         };
         let mut rows: Vec<(String, String)> = match name {
             "model" => self
-                .catalog
-                .models
+                .selectable_models()
                 .iter()
                 .map(|model| (model.model.to_string(), sheets::model_details(model)))
                 .collect(),
@@ -241,13 +207,12 @@ impl App {
                 .collect(),
             "network" => self
                 .network_choices()
-                .into_iter()
+                .iter()
                 .map(|choice| {
-                    let detail = choice
-                        .description
-                        .or(choice.proxy)
-                        .unwrap_or_else(|| "Configured outbound profile".to_owned());
-                    (choice.name, detail)
+                    let detail = network_description(choice)
+                        .or(choice.proxy.as_deref())
+                        .unwrap_or("Configured outbound profile");
+                    (choice.name.clone(), detail.to_owned())
                 })
                 .collect(),
             "theme" => described(&[

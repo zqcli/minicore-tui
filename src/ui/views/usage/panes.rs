@@ -8,6 +8,8 @@ use crate::usage::{ActiveHours, KeyRow, ModelRow, ToolRow, TopSessionRow, format
 
 use super::{line_display_width, pad_right_trunc};
 
+const SPLIT_MIN_WIDTH: usize = 68;
+
 pub(super) enum LeftPane<'a> {
     Models(&'a str, &'a [ModelRow]),
     Keys(&'a str, &'a [KeyRow]),
@@ -26,43 +28,48 @@ pub(super) fn push_bottom_columns(
     width: usize,
     styles: Styles,
 ) {
-    let stacked = width < 68;
-    if stacked {
-        lines.extend(render_left_pane(left, width, width >= 42, styles));
+    let min_bar_width = if width < SPLIT_MIN_WIDTH { 42 } else { 36 };
+    push_columns(
+        lines,
+        width,
+        styles,
+        |w| render_left_pane(left, w, w >= min_bar_width, styles),
+        |w| render_right_pane(right, w, styles),
+    );
+}
+
+pub(super) fn push_columns(
+    lines: &mut Vec<Line<'static>>,
+    width: usize,
+    styles: Styles,
+    left: impl FnOnce(usize) -> Vec<Line<'static>>,
+    right: impl FnOnce(usize) -> Vec<Line<'static>>,
+) {
+    if width < SPLIT_MIN_WIDTH {
+        lines.extend(left(width));
         lines.push(Line::default());
-        lines.extend(render_right_pane(right, width, styles));
+        lines.extend(right(width));
         return;
     }
 
     // Two-column split separated by a native `│` divider (`  │  ` = 5 cols).
-    let sep_w = 5usize;
-    let avail = width.saturating_sub(sep_w);
+    let avail = width - 5;
     let left_w = ((avail * 52) / 100).max(28);
     let right_w = avail.saturating_sub(left_w).max(24);
-    let show_bar = left_w >= 36;
-
-    let left_lines = render_left_pane(left, left_w, show_bar, styles);
-    let right_lines = render_right_pane(right, right_w, styles);
-    let rows = left_lines.len().max(right_lines.len());
-
-    for i in 0..rows {
-        let mut combined = Vec::new();
-        if let Some(l) = left_lines.get(i) {
-            let l_w = line_display_width(l);
-            combined.extend(l.spans.iter().cloned());
-            if l_w < left_w {
-                combined.push(Span::raw(" ".repeat(left_w - l_w)));
-            }
-        } else {
-            combined.push(Span::raw(" ".repeat(left_w)));
+    let mut left = left(left_w).into_iter();
+    let mut right = right(right_w).into_iter();
+    for _ in 0..left.len().max(right.len()) {
+        let line = left.next().unwrap_or_default();
+        let padding = left_w.saturating_sub(line_display_width(&line));
+        let mut spans = line.spans;
+        if padding > 0 {
+            spans.push(Span::raw(" ".repeat(padding)));
         }
-        combined.push(Span::raw("  "));
-        combined.push(Span::styled("│", styles.card_rail()));
-        combined.push(Span::raw("  "));
-        if let Some(r) = right_lines.get(i) {
-            combined.extend(r.spans.iter().cloned());
-        }
-        lines.push(Line::from(combined));
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled("│", styles.card_rail()));
+        spans.push(Span::raw("  "));
+        spans.extend(right.next().unwrap_or_default().spans);
+        lines.push(Line::from(spans));
     }
 }
 

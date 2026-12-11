@@ -4,11 +4,12 @@
 mod actions;
 
 use minicore_host_protocol::{
-    AgentMessageKind, InputChannel, InputQueue, MessageId, MessageMode, MessageSource,
+    AgentMessageKind, InputChannel, InputList, InputQueue, MessageId, MessageMode, MessageSource,
     QueuedInputRecord, SessionRef,
 };
 
 use super::overlay::{AsyncTaskItem, Overlay, async_tasks, short_session_id};
+use super::resident::Target;
 use super::{App, composer};
 
 /// Scope tab inside the unified bottom `Inbox` sheet.
@@ -33,17 +34,16 @@ pub struct InboxEntryKey {
 
 /// One queued input projected from Host's `InputList` for display in `/inbox`.
 #[derive(Clone, Debug)]
-pub struct InboxItem {
+pub struct InboxItem<'a> {
     pub target: SessionRef,
     pub target_label: String,
     pub channel: InputChannel,
     pub queue: InputQueue,
-    pub order: u64,
-    pub record: QueuedInputRecord,
+    pub record: &'a QueuedInputRecord,
     pub wait_reason: &'static str,
 }
 
-impl InboxItem {
+impl InboxItem<'_> {
     pub fn key(&self) -> InboxEntryKey {
         InboxEntryKey {
             target: self.target.clone(),
@@ -80,14 +80,17 @@ impl InboxItem {
     }
 
     pub fn preview(&self) -> String {
-        if self.is_result_notification()
-            && let Some(summary) = crate::ui::delegated::summary(&self.record.input.text)
+        if matches!(
+            &self.record.source,
+            MessageSource::Agent {
+                message_kind: Some(AgentMessageKind::Result) | None,
+                ..
+            }
+        ) && let Some(summary) = crate::ui::delegated::summary(&self.record.input.text)
         {
             let who = summary
                 .member
-                .as_deref()
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| short_session_id(&summary.session_id));
+                .unwrap_or_else(|| short_session_id(summary.session_id));
             return format!("[result] {who} · {}", summary.outcome);
         }
         crate::wrap::sanitize(&self.record.input.text.replace('\n', " "))
@@ -100,11 +103,26 @@ impl InboxItem {
 /// Active composer edit session for a queued inbox message removed via `e`.
 #[derive(Debug)]
 pub struct InboxEditTarget {
-    pub target: SessionRef,
+    pub target: Target,
     pub target_label: String,
     pub original_mode: MessageMode,
-    pub previous_draft: Option<composer::Entry>,
+    pub previous_draft: composer::Entry,
     pub return_to: Option<Box<Overlay>>,
+}
+
+/// The single edit outside the composer, awaiting removal or saved for recovery.
+pub(super) enum InboxEditHandoff {
+    Removing {
+        target: Target,
+        composer_epoch: Option<u64>,
+        draft_version: u64,
+        navigation: u64,
+    },
+    Saved {
+        target: Target,
+        original_mode: MessageMode,
+        entry: composer::Entry,
+    },
 }
 
 /// Payload carried across the async `input.remove` round-trip when editing.
@@ -241,14 +259,14 @@ fn child_agent_inbox_counts(
     if let Some(session) = app.resident.find(target) {
         return resident_agent_counts(session);
     }
+    if let Some(list) = nonresident_queue(app, target, card_state) {
+        return (list.agent_next_step.len(), list.agent_next_turn.len());
+    }
     if let Some(state) = card_state {
         return (
             state.data.agent_next_step.len(),
             state.data.agent_next_turn.len(),
         );
-    }
-    if let Some(list) = app.dock.inbox_queues.get(target) {
-        return (list.agent_next_step.len(), list.agent_next_turn.len());
     }
     if let Some(summary) = app.session_summary(target) {
         return (summary.agent_next_step, summary.agent_next_turn);
@@ -266,17 +284,17 @@ pub fn session_pending_counts(
     if let Some(session) = app.resident.find(target) {
         return resident_total_counts(session);
     }
+    if let Some(list) = nonresident_queue(app, target, card_state) {
+        return (
+            list.next_step.len() + list.agent_next_step.len(),
+            list.next_turn.len() + list.agent_next_turn.len(),
+        );
+    }
     if let Some(state) = card_state {
         let d = &state.data;
         return (
             d.next_step.len() + d.agent_next_step.len(),
             d.next_turn.len() + d.agent_next_turn.len(),
-        );
-    }
-    if let Some(list) = app.dock.inbox_queues.get(target) {
-        return (
-            list.next_step.len() + list.agent_next_step.len(),
-            list.next_turn.len() + list.agent_next_turn.len(),
         );
     }
     if let Some(summary) = app.session_summary(target) {
@@ -288,9 +306,22 @@ pub fn session_pending_counts(
     (0, 0)
 }
 
+fn nonresident_queue<'a>(
+    app: &'a App,
+    target: &SessionRef,
+    card_state: Option<&minicore_host_core::SessionSnapshot>,
+) -> Option<&'a InputList> {
+    app.dock.inbox_queues.get(target).filter(|list| {
+        card_state.is_none_or(|state| list.controller_revision >= state.data.controller_revision)
+    })
+}
+
 /// Collects all queued items from Host `InputList` caches across the active
 /// collaboration scope (plus an optional extra `target_scope` if not already included).
-pub fn collect_items(app: &App, target_scope: Option<&(SessionRef, String)>) -> Vec<InboxItem> {
+pub fn collect_items<'a>(
+    app: &'a App,
+    target_scope: Option<&(SessionRef, String)>,
+) -> Vec<InboxItem<'a>> {
     let mut scopes = scope_sessions(app);
     if let Some((target, label)) = target_scope
         && !scopes.iter().any(|(existing, _)| existing == target)
@@ -308,8 +339,8 @@ pub fn collect_items(app: &App, target_scope: Option<&(SessionRef, String)>) -> 
             continue;
         };
         let wait_reason = wait_reason_for(app, &target);
-        let push_lane = |out: &mut Vec<InboxItem>,
-                         records: &[QueuedInputRecord],
+        let push_lane = |out: &mut Vec<InboxItem<'a>>,
+                         records: &'a [QueuedInputRecord],
                          channel: InputChannel,
                          queue: InputQueue| {
             for rec in records {
@@ -318,8 +349,7 @@ pub fn collect_items(app: &App, target_scope: Option<&(SessionRef, String)>) -> 
                     target_label: target_label.clone(),
                     channel,
                     queue,
-                    order: rec.order,
-                    record: rec.clone(),
+                    record: rec,
                     wait_reason,
                 });
             }
@@ -361,18 +391,18 @@ pub fn collect_items(app: &App, target_scope: Option<&(SessionRef, String)>) -> 
                 InputChannel::Agent => 1u8,
             },
             item.record.received_at,
-            item.order,
+            item.record.order,
         )
     });
     items
 }
 
 /// Filters collected items by active `InboxTab` and free-text query.
-pub fn filter_items<'a>(
-    items: &'a [InboxItem],
+pub fn filter_items<'a, 'record>(
+    items: &'a [InboxItem<'record>],
     tab: &InboxTab,
     filter: &str,
-) -> Vec<&'a InboxItem> {
+) -> Vec<&'a InboxItem<'record>> {
     let tokens: Vec<String> = filter
         .split_whitespace()
         .map(str::to_lowercase)
@@ -412,7 +442,7 @@ pub fn filter_items<'a>(
 
 /// Available tabs in cycle order along with their label and unfiltered count.
 pub fn tabs_for(
-    items: &[InboxItem],
+    items: &[InboxItem<'_>],
     target_scope: Option<&(SessionRef, String)>,
 ) -> Vec<(InboxTab, String, usize)> {
     let mut tabs = Vec::with_capacity(4);

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::records::preview_parts;
 use super::{request_key, to_markdown};
+use crate::transcript::block::CompactionScope;
 use crate::transcript::tokens::run_usage;
 use crate::transcript::{
     Block, RequestKey, RunUsage, TokenTotals, Transcript, UserKind, WebSearchKey,
@@ -186,11 +187,86 @@ fn summaries_and_compactions_keep_all_prior_transcript_content() {
     assert!(matches!(
         transcript.blocks()[2],
         Block::Compaction {
-            source_position: 2,
-            covered_items: 2,
+            scope: CompactionScope::Native {
+                source_position: 2,
+                covered_items: 2,
+            },
             ..
         }
     ));
+}
+
+#[test]
+fn external_compactions_preserve_backend_id_and_export_without_native_coverage() {
+    let detailed = record(
+        2,
+        json!({
+            "kind": "external_compaction",
+            "compaction": {
+                "compaction_id": "acp-cmp-1",
+                "summary": "Backend continuation summary",
+                "context_tokens": {
+                    "before_tokens": 14300,
+                    "after_tokens": 8300
+                }
+            }
+        }),
+    );
+    let minimal = record(
+        3,
+        json!({
+            "kind": "external_compaction",
+            "compaction": {
+                "compaction_id": "acp-cmp-2"
+            }
+        }),
+    );
+    let records = [
+        record(0, json!({"kind":"user","text":"keep me"})),
+        detailed.clone(),
+        minimal.clone(),
+    ];
+    let transcript = Transcript::from_history(&records);
+    assert_eq!(transcript.len(), 3);
+    assert_eq!(transcript.latest_compaction_position, Some(3));
+    assert!(matches!(
+        &transcript.blocks()[1],
+        Block::Compaction {
+            scope: CompactionScope::External { compaction_id },
+            context_tokens: Some(tokens),
+            summary,
+            expanded: None,
+            ..
+        } if compaction_id == "acp-cmp-1"
+            && tokens.before_tokens == 14300
+            && tokens.after_tokens == 8300
+            && summary == "Backend continuation summary"
+    ));
+    assert!(matches!(
+        &transcript.blocks()[2],
+        Block::Compaction {
+            scope: CompactionScope::External { compaction_id },
+            context_tokens: None,
+            summary,
+            expanded: None,
+            ..
+        } if compaction_id == "acp-cmp-2" && summary.is_empty()
+    ));
+
+    let detailed_md = to_markdown(&[detailed]);
+    assert!(
+        detailed_md.contains(
+            "---\n\n**External context compacted** · `acp-cmp-1` · 14300 → 8300 tokens\n\nBackend continuation summary\n"
+        ),
+        "{detailed_md}"
+    );
+    let minimal_md = to_markdown(&[minimal]);
+    assert!(
+        minimal_md.ends_with("---\n\n**External context compacted** · `acp-cmp-2`\n\n"),
+        "{minimal_md}"
+    );
+    assert!(!minimal_md.contains("tokens"), "{minimal_md}");
+    assert!(!minimal_md.contains("source position"), "{minimal_md}");
 }
 
 #[test]

@@ -2,10 +2,11 @@
 
 use minicore_host_core::{HistoryItemData, HistoryRecordData};
 use minicore_host_protocol::{MessageMode, MessageSource};
-use minicore_host_runtime::model::{AssistantPart, Usage};
+use minicore_host_runtime::model::AssistantPart;
 
 use super::merge::HistoryIndex;
 use super::{request_key, source, tool_key};
+use crate::transcript::block::CompactionScope;
 use crate::transcript::tokens::run_usage;
 use crate::transcript::{
     Block, ToolCall, Transcript, UserKind, WebSearchKey, WebSearchStep, agent_card, elapsed,
@@ -124,10 +125,27 @@ pub(super) fn append_record(
             }
             let at = transcript.push(Block::Compaction {
                 turn_id: record.turn_id.clone(),
-                source_position: *source_position,
-                covered_items: *covered_items,
+                scope: CompactionScope::Native {
+                    source_position: *source_position,
+                    covered_items: *covered_items,
+                },
                 context_tokens: *context_tokens,
                 summary: text.clone(),
+                expanded: None,
+            });
+            index.source(transcript, at, source(record, 0));
+        }
+        HistoryItemData::ExternalCompaction { compaction } => {
+            if !preview {
+                transcript.record_compaction_position(record.position);
+            }
+            let at = transcript.push(Block::Compaction {
+                turn_id: record.turn_id.clone(),
+                scope: CompactionScope::External {
+                    compaction_id: compaction.compaction_id.clone(),
+                },
+                context_tokens: compaction.context_tokens,
+                summary: compaction.summary.clone().unwrap_or_default(),
                 expanded: None,
             });
             index.source(transcript, at, source(record, 0));
@@ -147,7 +165,6 @@ pub(super) fn append_record(
                     .and_then(|start| elapsed(*start, terminal.finished_at)),
                 requests: terminal.requests,
                 tool_rounds: terminal.tool_rounds,
-                usage: Usage::default(),
                 changes: turn_changes(&transcript.blocks, turn_id),
             };
             let at = match index.turns.get(turn_id).copied() {

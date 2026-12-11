@@ -45,33 +45,33 @@ impl App {
             }
             return None;
         }
-        let has_selection = if is_tasks {
-            self.has_selected_delegation()
-        } else {
-            self.selected_session().is_some()
+        let has_selection = |app: &Self| {
+            if is_tasks {
+                app.tasks_selected_item().is_some()
+            } else {
+                app.selected_session().is_some()
+            }
         };
-        let can_focus_composer = if is_tasks {
-            !self.tasks_fallback_active()
-                && self
-                    .resident
-                    .current()
-                    .is_some_and(|s| s.status().can_send() || s.interaction.is_some())
-        } else {
-            self.selected_session().is_some_and(|info| {
-                let target = session_target(info);
-                self.resident.current().is_some_and(|s| {
+        let enter_focus = |app: &Self| {
+            let target = if is_tasks {
+                app.tasks_selected_item()?
+                    .live_target(app.tasks_sidebar()?.fallback.unavailable_target.as_ref())
+                    .cloned()
+            } else {
+                Some(session_target(app.selected_session()?))
+            };
+            let can_send = target.is_some_and(|target| {
+                app.resident.current().is_some_and(|s| {
                     s.address() == target && (s.status().can_send() || s.interaction.is_some())
                 })
+            });
+            Some(if can_send {
+                TaskFocus::Composer
+            } else {
+                TaskFocus::Detail
             })
         };
-        let fallback_active = is_tasks && self.tasks_fallback_active();
-        let page = if fallback_active {
-            self.tasks_sidebar()
-                .map_or(1, |tb| tb.fallback.layout.viewport.height.saturating_sub(2))
-                .max(1) as isize
-        } else {
-            self.page_rows()
-        };
+        let fallback_active = |app: &Self| is_tasks && app.tasks_fallback_active();
         match code {
             KeyCode::Esc | KeyCode::Left if focus == TaskFocus::Detail && plain => {
                 if let Some(sb) = &mut self.sidebar {
@@ -102,65 +102,62 @@ impl App {
                 }
             }
             KeyCode::Up | KeyCode::Char('k') if focus == TaskFocus::Detail && plain => {
-                if fallback_active {
+                if fallback_active(self) {
                     self.tasks_fallback_scroll_by(-3);
                 } else {
                     self.scroll_by(-3);
                 }
             }
             KeyCode::Down | KeyCode::Char('j') if focus == TaskFocus::Detail && plain => {
-                if fallback_active {
+                if fallback_active(self) {
                     self.tasks_fallback_scroll_by(3);
                 } else {
                     self.scroll_by(3);
                 }
             }
-            KeyCode::PageUp => {
-                if fallback_active {
-                    self.tasks_fallback_scroll_by(-page);
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let direction = if code == KeyCode::PageUp { -1 } else { 1 };
+                if let Some(tb) = self.tasks_sidebar().filter(|_| fallback_active(self)) {
+                    let page = tb.fallback.layout.viewport.height.saturating_sub(2).max(1) as isize;
+                    self.tasks_fallback_scroll_by(direction * page);
                 } else {
-                    self.scroll_by(-page);
-                }
-            }
-            KeyCode::PageDown => {
-                if fallback_active {
-                    self.tasks_fallback_scroll_by(page);
-                } else {
-                    self.scroll_by(page);
+                    self.scroll_by(direction * self.page_rows());
                 }
             }
             KeyCode::Home => {
-                if fallback_active {
+                if fallback_active(self) {
                     self.tasks_fallback_jump_to_top();
                 } else {
                     self.jump_to_top();
                 }
             }
             KeyCode::End => {
-                if fallback_active {
+                if fallback_active(self) {
                     self.tasks_fallback_scroll_by(isize::MAX);
                 } else {
                     self.scroll_by(isize::MAX);
                 }
             }
             KeyCode::Enter | KeyCode::Tab if focus == TaskFocus::Detail && !ctrl => {
-                if can_focus_composer && let Some(sb) = &mut self.sidebar {
+                if enter_focus(self) == Some(TaskFocus::Composer)
+                    && let Some(sb) = &mut self.sidebar
+                {
                     sb.set_focus(TaskFocus::Composer);
                 }
             }
             KeyCode::Right | KeyCode::Tab if focus == TaskFocus::List && !ctrl => {
-                if has_selection && let Some(sb) = &mut self.sidebar {
+                if has_selection(self)
+                    && let Some(sb) = &mut self.sidebar
+                {
                     sb.set_focus(TaskFocus::Detail);
                     sb.set_detail_open(true);
                 }
             }
             KeyCode::Enter if focus == TaskFocus::List && !ctrl => {
-                if has_selection && let Some(sb) = &mut self.sidebar {
-                    sb.set_focus(if can_focus_composer {
-                        TaskFocus::Composer
-                    } else {
-                        TaskFocus::Detail
-                    });
+                if let Some(focus) = enter_focus(self)
+                    && let Some(sb) = &mut self.sidebar
+                {
+                    sb.set_focus(focus);
                     sb.set_detail_open(true);
                 }
             }
@@ -191,12 +188,12 @@ impl App {
                     self.copy_selected_session();
                 }
             }
-            KeyCode::Char('f') if ctrl && !fallback_active => {
+            KeyCode::Char('f') if ctrl && !fallback_active(self) => {
                 self.open_panel(crate::app::Panel::Find);
             }
             KeyCode::Char('x') if ctrl => self.interrupt_active(),
             KeyCode::Char('o') if ctrl => {
-                if fallback_active {
+                if fallback_active(self) {
                     self.tasks_fallback_pin_view();
                 } else {
                     self.pin_view();
@@ -205,7 +202,7 @@ impl App {
                 self.flash_text(format!("Conversation details: {state}"));
             }
             KeyCode::Char('t') if ctrl => {
-                if fallback_active {
+                if fallback_active(self) {
                     self.tasks_fallback_pin_view();
                 } else {
                     self.pin_view();
@@ -315,36 +312,17 @@ impl App {
     }
 
     pub(crate) fn open_inbox_for_selected_task(&mut self) {
-        let Some((root, filter, selected, selected_target, unavailable_target)) =
-            self.tasks_sidebar().map(|tb| {
-                (
-                    tb.root.clone(),
-                    tb.list.filter.clone(),
-                    tb.list.selected,
-                    tb.selected_target.clone(),
-                    tb.fallback.unavailable_target.clone(),
-                )
-            })
-        else {
+        let Some(tb) = self.tasks_sidebar() else {
             return;
         };
-        let picked = {
-            let all = async_tasks_for(self, &root);
-            let matched = matching_async_tasks(self, &all, &filter);
-            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
-                .and_then(|idx| {
-                    let item = matched[idx];
-                    let (session, unavailable) = item.open_target()?;
-                    if unavailable || unavailable_target.as_ref() == Some(&session) {
-                        return None;
-                    }
-                    let label = item
-                        .task_name()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("#{}", item.short_id()));
-                    Some((session, label))
-                })
-        };
+        let picked = self.tasks_selected_item().and_then(|item| {
+            let session = item.live_target(tb.fallback.unavailable_target.as_ref())?;
+            let label = item
+                .task_name()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("#{}", item.short_id()));
+            Some((session.clone(), label))
+        });
         let Some((session, label)) = picked else {
             self.notice(
                 crate::app::NoticeLevel::Info,
@@ -360,38 +338,15 @@ impl App {
         );
     }
 
-    fn has_selected_delegation(&self) -> bool {
-        let Some(tb) = self.tasks_sidebar() else {
-            return false;
-        };
-        let all = async_tasks_for(self, &tb.root);
-        let matched = matching_async_tasks(self, &all, &tb.list.filter);
-        self.tasks_sidebar_index(&matched, tb.list.selected, tb.selected_target.as_ref())
-            .is_some()
-    }
-
     pub(crate) fn open_selected_delegation(&mut self) {
-        let Some((root, filter, selected, selected_target, unavailable_target)) =
-            self.tasks_sidebar().map(|tb| {
-                (
-                    tb.root.clone(),
-                    tb.list.filter.clone(),
-                    tb.list.selected,
-                    tb.selected_target.clone(),
-                    tb.fallback.unavailable_target.clone(),
-                )
-            })
-        else {
+        let Some(tb) = self.tasks_sidebar() else {
             return;
         };
-        let picked = {
-            let all = async_tasks_for(self, &root);
-            let matched = matching_async_tasks(self, &all, &filter);
-            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
-                .and_then(|idx| matched[idx].open_target())
-        };
+        let picked = self
+            .tasks_selected_item()
+            .and_then(|item| item.open_target());
         match picked {
-            Some((child, false)) if unavailable_target.as_ref() != Some(&child) => {
+            Some((child, false)) if tb.fallback.unavailable_target.as_ref() != Some(&child) => {
                 let Some(Sidebar::Tasks(tb)) = self.sidebar.take() else {
                     return;
                 };
@@ -420,44 +375,19 @@ impl App {
     }
 
     pub(crate) fn copy_selected_delegation(&mut self) {
-        let Some((root, filter, selected, selected_target)) = self.tasks_sidebar().map(|tb| {
-            (
-                tb.root.clone(),
-                tb.list.filter.clone(),
-                tb.list.selected,
-                tb.selected_target.clone(),
-            )
-        }) else {
-            return;
-        };
-        let text = {
-            let all = async_tasks_for(self, &root);
-            let matched = matching_async_tasks(self, &all, &filter);
-            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
-                .map(|idx| matched[idx].copy_text())
-        };
+        let text = self.tasks_selected_item().map(|item| item.copy_text());
         if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
             self.copy(text);
         }
     }
 
     fn goto_selected_delegation(&mut self) {
-        let Some((root, filter, selected, selected_target)) = self.tasks_sidebar().map(|tb| {
-            (
-                tb.root.clone(),
-                tb.list.filter.clone(),
-                tb.list.selected,
-                tb.selected_target.clone(),
-            )
-        }) else {
+        if self.tasks_sidebar().is_none() {
             return;
-        };
-        let origin = {
-            let all = async_tasks_for(self, &root);
-            let matched = matching_async_tasks(self, &all, &filter);
-            self.tasks_sidebar_index(&matched, selected, selected_target.as_ref())
-                .and_then(|idx| matched[idx].origin_target())
-        };
+        }
+        let origin = self
+            .tasks_selected_item()
+            .and_then(|item| item.origin_target());
         if let Some((parent, origin_ref)) = origin {
             self.sidebar = None;
             self.overlay = Overlay::None;

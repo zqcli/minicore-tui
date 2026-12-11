@@ -1,12 +1,11 @@
 //! Inbox sheet lifecycle and Host input queue mutations.
 
-use minicore_host_protocol::{
-    CallError, FaultKind, InputList, MessageId, MessageInput, MessageMode, SessionRef,
-};
+use minicore_host_protocol::{CallError, FaultKind, InputList, MessageId, MessageMode, SessionRef};
 
-use super::{InboxEditTarget, InboxTab, PendingInboxEdit, scope_sessions};
+use super::{InboxEditHandoff, InboxEditTarget, InboxTab, PendingInboxEdit, scope_sessions};
 use crate::app::overlay::{Overlay, short_session_id};
-use crate::app::{App, FilterList, Msg, NoticeLevel, tasks};
+use crate::app::resident::Target;
+use crate::app::{App, FilterList, Msg, NoticeLevel, composer, tasks};
 
 impl App {
     pub(crate) fn open_inbox_for_selected_session(&mut self) {
@@ -27,7 +26,23 @@ impl App {
 
     /// Opens the unified bottom `Inbox` sheet on `tab`, optionally remembering
     /// a parent overlay (`return_to`, e.g. `Ctrl+B` Tasks) to restore on `Esc`.
+    /// The unscoped `/inbox` also recovers an edit saved outside the composer.
     pub fn open_inbox(&mut self, tab: InboxTab, return_to: Option<Box<Overlay>>) {
+        if tab == InboxTab::All
+            && let Some(InboxEditHandoff::Saved {
+                target,
+                original_mode,
+                entry,
+            }) = self
+                .dock
+                .inbox_edit_handoff
+                .take_if(|handoff| matches!(handoff, InboxEditHandoff::Saved { .. }))
+        {
+            // A label such as "current" was relative to the original view.
+            let label = format!("Session {}", target.session.session_id);
+            self.begin_inbox_edit(target, label, original_mode, entry, return_to);
+            return;
+        }
         let target_scope = match &tab {
             InboxTab::Target { session, label } => Some((session.clone(), label.clone())),
             _ => None,
@@ -59,16 +74,20 @@ impl App {
             if let Some(epoch) = self.resident.find(&target).map(|s| s.epoch) {
                 self.refresh_inputs(epoch);
             } else {
-                let client = self.host.client.session(target.clone());
-                self.spawn_msg(async move {
-                    let result = client
-                        .inputs(tasks::options())
-                        .await
-                        .map_err(|error| error.to_string());
-                    Msg::InboxInputs(target, result)
-                });
+                self.refresh_inbox_target(target);
             }
         }
+    }
+
+    pub(in crate::app) fn refresh_inbox_target(&self, target: SessionRef) {
+        let client = self.host.client.session(target.clone());
+        self.spawn_msg(async move {
+            let result = client
+                .inputs(tasks::options())
+                .await
+                .map_err(|error| crate::fault::call_error(&error));
+            Msg::InboxInputs(target, result)
+        });
     }
 
     pub(in crate::app) fn on_inbox_inputs(
@@ -78,6 +97,19 @@ impl App {
     ) {
         match result {
             Ok(list) => {
+                let host = self.host.client.initial_info();
+                if list.host_id != host.host_id
+                    || list.host_incarnation != host.host_incarnation
+                    || list.agent_id != target.agent_id
+                    || list.session_id != target.session_id
+                    || self
+                        .dock
+                        .inbox_queues
+                        .get(&target)
+                        .is_some_and(|old| old.controller_revision > list.controller_revision)
+                {
+                    return;
+                }
                 if let Some(session) = self.resident.find_mut(&target)
                     && session
                         .queue
@@ -97,8 +129,8 @@ impl App {
     }
 
     /// Removes one queued message from Host via `input.remove`. When `edit` is
-    /// `Some`, loads the removed message into the bottom multi-line Composer on
-    /// confirmed removal (preventing races or duplicate execution).
+    /// `Some`, retains the text on confirmed removal and only attaches it to
+    /// the composer that requested it.
     pub(crate) fn remove_inbox_item(
         &mut self,
         target: SessionRef,
@@ -107,6 +139,40 @@ impl App {
     ) {
         if !self.require_control() {
             return;
+        }
+        if edit.is_some() {
+            if matches!(
+                self.dock.inbox_edit_handoff,
+                Some(InboxEditHandoff::Saved { .. })
+            ) {
+                self.notice(
+                    NoticeLevel::Info,
+                    "Resume the saved edit with /inbox before editing another message",
+                );
+                return;
+            }
+            if self.dock.inbox_edit.is_some() || self.dock.inbox_edit_handoff.is_some() {
+                self.notice(NoticeLevel::Info, "Finish the current Inbox edit first");
+                return;
+            }
+            let delivery = self.resident.find(&target).map_or_else(
+                || {
+                    let host = self.host.client.initial_info();
+                    Target {
+                        session: target.clone(),
+                        host_id: host.host_id.clone(),
+                        incarnation: host.host_incarnation.clone(),
+                        epoch: None,
+                    }
+                },
+                crate::app::Session::target,
+            );
+            self.dock.inbox_edit_handoff = Some(InboxEditHandoff::Removing {
+                target: delivery,
+                composer_epoch: self.resident.current().map(|session| session.epoch),
+                draft_version: self.composer.version(),
+                navigation: self.nav.open_generation,
+            });
         }
         let client = self.host.client.session(target.clone());
         let id = message_id.clone();
@@ -134,6 +200,22 @@ impl App {
         edit: Option<PendingInboxEdit>,
         result: Result<(), CallError>,
     ) {
+        let edit = edit.map(|pending| {
+            let Some(InboxEditHandoff::Removing {
+                target: delivery,
+                composer_epoch,
+                draft_version,
+                navigation,
+            }) = self.dock.inbox_edit_handoff.take()
+            else {
+                unreachable!("Inbox edit removal owns its in-flight context");
+            };
+            debug_assert_eq!(delivery.session, target);
+            let can_attach = composer_epoch == self.resident.current().map(|session| session.epoch)
+                && navigation == self.nav.open_generation
+                && draft_version == self.composer.version();
+            (pending, delivery, can_attach)
+        });
         self.refresh_inbox_queues(Some(&target));
         match result {
             Ok(()) => {
@@ -153,24 +235,22 @@ impl App {
                 if let Some(queue) = self.dock.inbox_queues.get_mut(&target) {
                     prune(queue);
                 }
-                if let Some(pending) = edit {
-                    let return_to = match std::mem::replace(&mut self.overlay, Overlay::None) {
-                        Overlay::Inbox { return_to, .. } => return_to,
-                        other => {
-                            self.overlay = other;
-                            None
-                        }
-                    };
-                    let previous_draft =
-                        (!self.composer.is_empty()).then(|| self.composer.take_submission());
-                    self.composer.restore_text(&pending.text);
-                    self.dock.inbox_edit = Some(InboxEditTarget {
-                        target,
-                        target_label: pending.target_label,
-                        original_mode: pending.original_mode,
-                        previous_draft,
-                        return_to,
-                    });
+                if let Some((pending, delivery, can_attach)) = edit {
+                    let mut editor = composer::Composer::new();
+                    editor.set_text(&pending.text);
+                    let entry = editor.take_submission();
+                    if can_attach && let Overlay::Inbox { return_to, .. } = &mut self.overlay {
+                        let return_to = return_to.take();
+                        self.begin_inbox_edit(
+                            delivery,
+                            pending.target_label,
+                            pending.original_mode,
+                            entry,
+                            return_to,
+                        );
+                    } else {
+                        self.save_inbox_edit(delivery, pending.original_mode, entry);
+                    }
                 } else {
                     self.flash_text("Removed from inbox");
                 }
@@ -194,140 +274,102 @@ impl App {
         }
     }
 
+    fn begin_inbox_edit(
+        &mut self,
+        target: Target,
+        target_label: String,
+        original_mode: MessageMode,
+        entry: composer::Entry,
+        return_to: Option<Box<Overlay>>,
+    ) {
+        let previous_draft = self.composer.take_submission();
+        self.composer.restore_submission(entry);
+        self.dock.inbox_edit = Some(InboxEditTarget {
+            target,
+            target_label,
+            original_mode,
+            previous_draft,
+            return_to,
+        });
+        self.overlay = Overlay::None;
+    }
+
+    fn save_inbox_edit(
+        &mut self,
+        target: Target,
+        original_mode: MessageMode,
+        entry: composer::Entry,
+    ) {
+        debug_assert!(self.dock.inbox_edit_handoff.is_none());
+        self.dock.inbox_edit_handoff = Some(InboxEditHandoff::Saved {
+            target,
+            original_mode,
+            entry,
+        });
+        self.notice(NoticeLevel::Info, "Inbox edit saved · /inbox to resume");
+    }
+
     /// Submits the bottom composer while in `inbox_edit` mode to the edited
     /// item's target session (`Enter` → steer, `Alt+Enter` → follow-up).
     pub(in crate::app) fn submit_inbox_edit(&mut self, follow: bool) -> bool {
-        let Some(edit) = self.dock.inbox_edit.take() else {
+        let Some(edit) = &self.dock.inbox_edit else {
             return false;
         };
-        let text = self.composer.take_submission();
-        if let Some(prev) = edit.previous_draft {
-            self.composer.restore_submission(prev);
-        }
-        if edit.return_to.is_some() {
-            self.restore_parent_overlay(edit.return_to);
-        }
-        if text.text().trim_end().is_empty() {
-            self.flash_text("Edit discarded");
-            return true;
-        }
-        let mode = if follow {
-            MessageMode::FollowUp
+        let empty = self.composer.text().trim_end().is_empty();
+        if empty {
+            self.composer.take_submission();
         } else {
-            MessageMode::Steer
-        };
-        if let Some(epoch) = self.resident.find(&edit.target).map(|s| s.epoch) {
-            self.push_local_input(epoch, text, mode, None);
-            self.flash_text(if follow {
-                "Re-queued as follow-up"
-            } else {
-                "Re-queued as steer"
-            });
-        } else {
-            // Send directly to non-resident child session via HostClient.
+            let budget_full =
+                "Local input confirmation budget is full; F8 to review retained inputs";
+            if !self.local_input_room(self.composer.submission_bytes()) {
+                self.notice(NoticeLevel::Error, budget_full);
+                return true;
+            }
+            let message_id = match MessageId::new() {
+                Ok(message_id) => message_id,
+                Err(error) => {
+                    self.notice(NoticeLevel::Error, error.to_string());
+                    return true;
+                }
+            };
             let target = edit.target.clone();
-            let client = self.host.client.session(target.clone());
-            let body = text.text().to_owned();
-            self.spawn_msg(async move {
-                let message_id = match MessageId::new() {
-                    Ok(id) => id,
-                    Err(error) => {
-                        return Msg::InboxEditSent {
-                            target,
-                            follow,
-                            result: Err(error.to_string()),
-                        };
-                    }
-                };
-                match client
-                    .send(
-                        MessageInput {
-                            message_id,
-                            mode,
-                            text: body,
-                            in_reply_to: None,
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                {
-                    Ok(receipt) => {
-                        let list = client
-                            .inputs(tasks::options())
-                            .await
-                            .map_err(|e| crate::fault::call_error(&e));
-                        Msg::InboxEditSent {
-                            target,
-                            follow,
-                            result: Ok((receipt.result.start_error, list)),
-                        }
-                    }
-                    Err(error) => Msg::InboxEditSent {
-                        target,
-                        follow,
-                        result: Err(format!(
-                            "Send edited message: {}",
-                            crate::fault::call_error(&error)
-                        )),
-                    },
-                }
-            });
-        }
-        true
-    }
-
-    pub(in crate::app) fn on_inbox_edit_sent(
-        &mut self,
-        target: SessionRef,
-        follow: bool,
-        result: Result<
-            (
-                Option<minicore_host_protocol::Fault>,
-                Result<InputList, String>,
-            ),
-            String,
-        >,
-    ) {
-        match result {
-            Ok((start_error, list)) => {
-                self.on_inbox_inputs(target.clone(), list);
-                if let Some(fault) = start_error {
-                    let summary = crate::fault::summary(&fault);
-                    let detail = tasks::session_error(&target, crate::fault::details(&fault));
-                    self.with_notice_for(&target, |app| {
-                        app.notice(
-                            NoticeLevel::Error,
-                            format!("Edited message was accepted; {summary}"),
-                        );
-                    });
-                    self.set_last_error(detail);
-                } else {
-                    self.flash_text(if follow {
-                        "Re-queued as follow-up"
-                    } else {
-                        "Re-queued as steer"
-                    });
-                }
-            }
-            Err(error) => {
-                self.with_notice_for(&target, |app| app.notice(NoticeLevel::Error, error));
+            let mode = if follow {
+                MessageMode::FollowUp
+            } else {
+                MessageMode::Steer
+            };
+            let entry = self.composer.take_submission();
+            if let Err(entry) = self.queue_local_input(target, entry, mode, message_id, None, true)
+            {
+                self.composer.restore_submission(entry);
+                self.notice(NoticeLevel::Error, budget_full);
+                return true;
             }
         }
-    }
-
-    /// Cancels `inbox_edit` mode on `Esc`: never silently re-sends; keeps text
-    /// safely in the composer so nothing is lost.
-    pub(in crate::app) fn cancel_inbox_edit(&mut self) -> bool {
-        let Some(edit) = self.dock.inbox_edit.take() else {
-            return false;
-        };
+        let edit = self.dock.inbox_edit.take().unwrap();
+        self.composer.restore_submission(edit.previous_draft);
         if edit.return_to.is_some() {
             self.restore_parent_overlay(edit.return_to);
         }
-        self.notice(
-            NoticeLevel::Info,
-            "Original queued message was removed · edited text kept in composer (enter to send, ctrl+u to clear)",
-        );
+        if empty {
+            self.flash_text("Edit discarded");
+        }
         true
+    }
+
+    /// Leaves the edit on `Esc`, keeping the removed input separately from the draft.
+    pub(in crate::app) fn cancel_inbox_edit(&mut self) {
+        if let Some(return_to) = self.suspend_inbox_edit() {
+            self.restore_parent_overlay(Some(return_to));
+        }
+    }
+
+    /// Preserve this edit and restore the outgoing composer before changing contexts.
+    pub(in crate::app) fn suspend_inbox_edit(&mut self) -> Option<Box<Overlay>> {
+        let edit = self.dock.inbox_edit.take()?;
+        let entry = self.composer.take_submission();
+        self.composer.restore_submission(edit.previous_draft);
+        self.save_inbox_edit(edit.target, edit.original_mode, entry);
+        edit.return_to
     }
 }

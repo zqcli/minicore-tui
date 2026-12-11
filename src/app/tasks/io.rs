@@ -59,8 +59,8 @@ pub(super) async fn catch_up_history(
         return Ok(tail);
     }
     let floor = previous_upper.saturating_sub(1);
-    let mut latest_tail = tail.clone();
     let mut records = std::mem::take(&mut tail.items);
+    let mut latest_tail = tail.clone();
     while tail.lower_bound > floor && tail.next_cursor.is_some() {
         records.extend(
             tail.older(client, PAGE)

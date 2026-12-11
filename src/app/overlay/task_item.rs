@@ -1,5 +1,7 @@
 //! Generalized async task view item projected from native Host state.
 
+use std::borrow::Cow;
+
 use minicore_host_protocol::SessionRef;
 
 use super::short_session_id;
@@ -12,7 +14,7 @@ use crate::app::picker::fuzzy_match;
 pub enum AsyncTaskItem<'a> {
     Agent(&'a crate::transcript::agent_card::AgentCard),
     StandaloneDelegated {
-        summary: crate::ui::delegated::Summary,
+        summary: crate::ui::delegated::Summary<'a>,
     },
 }
 
@@ -23,10 +25,10 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
-    pub fn session_id(&self) -> &str {
+    pub fn session_id(&self) -> &'a str {
         match self {
             Self::Agent(card) => card.key.child.session_id.as_str(),
-            Self::StandaloneDelegated { summary } => summary.session_id.as_str(),
+            Self::StandaloneDelegated { summary } => summary.session_id,
         }
     }
 
@@ -53,17 +55,17 @@ impl<'a> AsyncTaskItem<'a> {
         }
     }
 
-    pub fn dispatched_by(
-        &self,
-        root: Option<&SessionRef>,
-        names: &std::collections::HashMap<String, String>,
-    ) -> Option<String> {
+    pub fn dispatched_by(&self, root: &SessionRef, tasks: &[Self]) -> Option<String> {
         let parent = self.parent_session()?;
-        if root.is_some_and(|r| r == parent) {
+        if root == parent {
             return Some("from main".to_owned());
         }
         let short = short_session_id(parent.session_id.as_str());
-        if let Some(name) = names.get(parent.session_id.as_str()) {
+        if let Some(name) = tasks
+            .iter()
+            .find(|item| item.session_id() == parent.session_id.as_str())
+            .and_then(Self::task_name)
+        {
             Some(format!("from {name} ({short})"))
         } else {
             Some(format!("from #{short}"))
@@ -74,11 +76,10 @@ impl<'a> AsyncTaskItem<'a> {
         match self {
             Self::Agent(card) => crate::ui::agent_cards::task(card),
             Self::StandaloneDelegated { summary, .. } => {
-                if let Some(member) = summary.member.as_deref().filter(|m| !m.trim().is_empty()) {
-                    crate::wrap::sanitize(member.trim()).into_owned()
+                if let Some(member) = summary.member {
+                    crate::wrap::sanitize(member).into_owned()
                 } else if let Some(answer) = summary
                     .answer
-                    .as_deref()
                     .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
                 {
                     crate::wrap::sanitize(answer.trim()).into_owned()
@@ -124,7 +125,7 @@ impl<'a> AsyncTaskItem<'a> {
                         .and_then(|s| s.last_outcome)
                 })
                 .or_else(|| card.outcome()),
-            Self::StandaloneDelegated { summary, .. } => match summary.outcome.as_str() {
+            Self::StandaloneDelegated { summary, .. } => match summary.outcome {
                 "completed" => Some(minicore_host_protocol::TurnOutcome::Completed),
                 "failed" => Some(minicore_host_protocol::TurnOutcome::Failed),
                 "cancelled" => Some(minicore_host_protocol::TurnOutcome::Cancelled),
@@ -148,7 +149,7 @@ impl<'a> AsyncTaskItem<'a> {
                     self.effective_last_outcome(app),
                 )
             }
-            Self::StandaloneDelegated { summary, .. } => match summary.outcome.as_str() {
+            Self::StandaloneDelegated { summary, .. } => match summary.outcome {
                 "failed" => "released · failed".to_owned(),
                 "cancelled" => "released · cancelled".to_owned(),
                 _ => "released".to_owned(),
@@ -384,17 +385,17 @@ impl<'a> AsyncTaskItem<'a> {
             Self::Agent(card) => (
                 card.association.name.as_deref().unwrap_or(""),
                 card.task.as_str(),
-                format!(
+                Cow::Owned(format!(
                     "{} {} {}",
                     card.key.child.session_id,
                     card.key.child.agent_id,
                     card.association.parent.session_id,
-                ),
+                )),
             ),
             Self::StandaloneDelegated { summary } => (
-                summary.member.as_deref().unwrap_or(""),
-                summary.answer.as_deref().unwrap_or(""),
-                summary.session_id.clone(),
+                summary.member.unwrap_or(""),
+                summary.answer.unwrap_or(""),
+                Cow::Borrowed(summary.session_id),
             ),
         };
         let agent_id = match self {
@@ -460,6 +461,17 @@ impl<'a> AsyncTaskItem<'a> {
         match self {
             Self::Agent(card) => Some((card.association.child.clone(), card.history_unavailable)),
             Self::StandaloneDelegated { .. } => None,
+        }
+    }
+
+    pub(crate) fn live_target(&self, unavailable: Option<&SessionRef>) -> Option<&SessionRef> {
+        match self {
+            Self::Agent(card)
+                if !card.history_unavailable && unavailable != Some(&card.association.child) =>
+            {
+                Some(&card.association.child)
+            }
+            _ => None,
         }
     }
 

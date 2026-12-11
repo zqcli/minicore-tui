@@ -119,10 +119,8 @@ pub(crate) fn task_items_for<'a>(app: &'a App, root: &SessionRef) -> Vec<AsyncTa
     let mut items: Vec<_> = agent_tasks_for(app, root)
         .map(AsyncTaskItem::Agent)
         .collect();
-    let mut seen_sessions: std::collections::HashSet<_> = items
-        .iter()
-        .map(|item| item.session_id().to_owned())
-        .collect();
+    let mut seen_sessions: std::collections::HashSet<_> =
+        items.iter().map(AsyncTaskItem::session_id).collect();
     if let Some(session) = app.resident.find(root) {
         for block in session.transcript.blocks().iter().rev() {
             if let crate::transcript::Block::User {
@@ -131,7 +129,7 @@ pub(crate) fn task_items_for<'a>(app: &'a App, root: &SessionRef) -> Vec<AsyncTa
                 ..
             } = block
                 && let Some(summary) = crate::ui::delegated::summary(text)
-                && seen_sessions.insert(summary.session_id.clone())
+                && seen_sessions.insert(summary.session_id)
             {
                 items.push(AsyncTaskItem::StandaloneDelegated { summary });
             }
@@ -190,31 +188,32 @@ impl App {
         (!matched.is_empty()).then(|| selected.min(matched.len() - 1))
     }
 
+    /// Resolve an anchored child by identity. Only a selection without a
+    /// target (including standalone history results) uses the filtered row index.
+    pub(crate) fn tasks_selected_item(&self) -> Option<AsyncTaskItem<'_>> {
+        let tb = self.tasks_sidebar()?;
+        if let Some(target) = &tb.selected_target {
+            let item = AsyncTaskItem::Agent(task_card_for(
+                &self.resident,
+                &self.agent_cards,
+                &tb.root,
+                target,
+            )?);
+            return item.matches_filter(&tb.list.filter, self).then_some(item);
+        }
+        async_tasks_for(self, &tb.root)
+            .into_iter()
+            .filter(|item| item.matches_filter(&tb.list.filter, self))
+            .take(tb.list.selected.saturating_add(1))
+            .last()
+    }
+
     /// Live/retained child target selected in `Sidebar::Tasks`, if backed by an
     /// openable Host Session (returns `None` for evicted/standalone/empty/vanished items).
     pub fn tasks_selected_live_target(&self) -> Option<SessionRef> {
-        let tb = self.tasks_sidebar()?;
-        if let Some(target) = &tb.selected_target {
-            if tb.fallback.unavailable_target.as_ref() == Some(target) {
-                return None;
-            }
-            let card = task_card_for(&self.resident, &self.agent_cards, &tb.root, target)?;
-            if card.history_unavailable
-                || !AsyncTaskItem::Agent(card).matches_filter(&tb.list.filter, self)
-            {
-                return None;
-            }
-            return Some(target.clone());
-        }
-        let all = async_tasks_for(self, &tb.root);
-        let matched = matching_async_tasks(self, &all, &tb.list.filter);
-        let (target, unavailable) = self
-            .tasks_sidebar_index(&matched, tb.list.selected, None)
-            .and_then(|idx| matched[idx].open_target())?;
-        if unavailable || tb.fallback.unavailable_target.as_ref() == Some(&target) {
-            return None;
-        }
-        Some(target)
+        self.tasks_selected_item()?
+            .live_target(self.tasks_sidebar()?.fallback.unavailable_target.as_ref())
+            .cloned()
     }
 
     /// Whether `Sidebar::Tasks` is visible and rendering the read-only fallback

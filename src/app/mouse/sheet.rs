@@ -1,10 +1,18 @@
 //! Mouse selection and clicks on bottom sheets, completion popups, and `/diff`.
 
+use crate::app::tree::TreeFilter;
 use crate::app::{Action, Answer, App, DOUBLE_CLICK, Overlay, inbox};
 
 impl App {
     pub(super) fn select_sheet_index(&mut self, index: usize) -> bool {
         let tasks_fallback = self.tasks_fallback_active();
+        let model_count = if let Overlay::Models(list) = &self.overlay {
+            Some(
+                crate::app::overlay::matching_models(&self.selectable_models(), &list.filter).len(),
+            )
+        } else {
+            None
+        };
         match &mut self.overlay {
             Overlay::Palette { selected }
             | Overlay::AgentDelete { selected, .. }
@@ -13,10 +21,14 @@ impl App {
                 *selected = index;
                 true
             }
-            Overlay::Models(list)
-            | Overlay::Network(list)
-            | Overlay::Agents(list)
-            | Overlay::Inbox { list, .. } => {
+            Overlay::Models(list) => {
+                if index >= model_count.unwrap_or(0) {
+                    return false;
+                }
+                list.select(index);
+                true
+            }
+            Overlay::Network(list) | Overlay::Agents(list) | Overlay::Inbox { list, .. } => {
                 list.select(index);
                 true
             }
@@ -26,6 +38,13 @@ impl App {
             }
             Overlay::Workspace(picker) => {
                 picker.list.select(index);
+                true
+            }
+            Overlay::Tree(tree) => {
+                if tree.pending || tree.loading || tree.visible.is_empty() {
+                    return false;
+                }
+                tree.list.select(index.min(tree.visible.len() - 1));
                 true
             }
             Overlay::None if !tasks_fallback => {
@@ -47,6 +66,10 @@ impl App {
     /// popup: toolbar tab switches, filter focus, right-edge scrollbar scrub,
     /// and single-click select / double-click confirm on rows.
     pub(super) fn click_sheet(&mut self, (column, row): (u16, u16)) -> bool {
+        if matches!(&self.overlay, Overlay::Tree(tree) if tree.pending || tree.loading) {
+            self.hits.sheet_click = None;
+            return true;
+        }
         if self.hits.sheet_hit.in_scrollbar(column, row) {
             self.hits.sheet_click = None;
             self.hits.sheet_scrollbar_dragging = true;
@@ -57,35 +80,48 @@ impl App {
         }
         if let Some(tab_id) = self.hits.sheet_hit.tab_at(column, row) {
             self.hits.sheet_click = None;
-            if let Overlay::Inbox { target_scope, .. } = &mut self.overlay {
-                let scope_clone = target_scope.clone();
-                let all = inbox::collect_items(self, scope_clone.as_ref());
-                let tabs = inbox::tabs_for(&all, scope_clone.as_ref());
-                if let Some((next_tab, _, _)) = tabs.into_iter().nth(tab_id)
-                    && let Overlay::Inbox {
-                        tab,
-                        list,
-                        confirm_delete,
-                        ..
-                    } = &mut self.overlay
-                {
-                    *tab = next_tab;
-                    list.reset_selection();
-                    *confirm_delete = None;
+            match &mut self.overlay {
+                Overlay::Tree(tree) => {
+                    if let Some(&filter) = TreeFilter::ALL.get(tab_id) {
+                        tree.set_view_filter(filter);
+                    }
                 }
+                Overlay::Inbox { target_scope, .. } => {
+                    let scope_clone = target_scope.clone();
+                    let all = inbox::collect_items(self, scope_clone.as_ref());
+                    let tabs = inbox::tabs_for(&all, scope_clone.as_ref());
+                    if let Some((next_tab, _, _)) = tabs.into_iter().nth(tab_id)
+                        && let Overlay::Inbox {
+                            tab,
+                            list,
+                            confirm_delete,
+                            ..
+                        } = &mut self.overlay
+                    {
+                        *tab = next_tab;
+                        list.reset_selection();
+                        *confirm_delete = None;
+                    }
+                }
+                _ => {}
             }
             return true;
         }
         if self.hits.sheet_hit.in_filter(column, row) {
             self.hits.sheet_click = None;
-            if let Overlay::Inbox {
-                filtering,
-                confirm_delete,
-                ..
-            } = &mut self.overlay
-            {
-                *filtering = true;
-                *confirm_delete = None;
+            match &mut self.overlay {
+                Overlay::Inbox {
+                    filtering,
+                    confirm_delete,
+                    ..
+                } => {
+                    *filtering = true;
+                    *confirm_delete = None;
+                }
+                Overlay::Tree(tree) => {
+                    tree.filtering = true;
+                }
+                _ => {}
             }
             return true;
         }
@@ -122,6 +158,10 @@ impl App {
                 if let Some(action) = self.on_overlay_accept() {
                     self.on_action(action);
                 }
+            }
+            Overlay::Tree(ref tree) => {
+                let placement = tree.mode.placement();
+                self.choose_tree_row(placement);
             }
             Overlay::Inbox {
                 ref tab,

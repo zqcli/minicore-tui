@@ -6,10 +6,45 @@ mod browse;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use minicore_host_protocol::{DirectoryEntry, NullablePatch, SessionConfigPatch, WorkspaceRef};
+use minicore_host_protocol::{AgentId, DirectoryEntry, MessageMode, SessionRef};
 
 use crate::app::filter_list::FilterList;
-use crate::app::{App, Msg, NoticeLevel, Overlay, picker};
+use crate::app::{App, LaunchSettings, Msg, Overlay, picker};
+
+/// Ownership captured when an asynchronous workspace validation starts.
+pub enum WorkspaceOrigin {
+    Draft,
+    Session(SessionRef),
+    NewSession {
+        generation: u64,
+        agent_id: Option<AgentId>,
+        launch: LaunchSettings,
+    },
+}
+
+pub struct WorkspaceChange {
+    pub(in crate::app) request: u64,
+    picker_id: Option<u64>,
+    pub(in crate::app) path: Option<PathBuf>,
+}
+
+impl WorkspaceChange {
+    fn confirmation(&self) -> String {
+        self.path.as_deref().map_or_else(
+            || "Workspace cleared".into(),
+            |path| format!("Workspace set to {}", workspace_label(path)),
+        )
+    }
+}
+
+/// Validated `/new <path>` input for the shared Session creation path.
+pub(in crate::app) struct WorkspaceLaunch {
+    pub generation: u64,
+    pub agent_id: Option<AgentId>,
+    pub launch: LaunchSettings,
+    pub request: u64,
+    pub path: PathBuf,
+}
 
 #[derive(Clone, Copy)]
 pub enum WorkspaceRow<'a> {
@@ -138,6 +173,13 @@ pub fn display_path(path: &str) -> String {
         .to_string()
 }
 
+fn workspace_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 impl App {
     /// Active workspace path for the current Session, or draft launch workspace when no Session is open.
     pub fn active_workspace_path(&self) -> Option<&str> {
@@ -152,6 +194,65 @@ impl App {
         }
     }
 
+    fn begin_workspace_change(&mut self) -> (u64, Option<u64>) {
+        let request = self.next_operation();
+        self.nav.workspace_requests.begin(request);
+        let picker_id = if let Overlay::Workspace(picker) = &mut self.overlay {
+            picker.pending = Some(request);
+            picker.error = None;
+            Some(picker.id)
+        } else {
+            None
+        };
+        (request, picker_id)
+    }
+
+    fn workspace_picker_for(
+        &mut self,
+        request: u64,
+        picker_id: Option<u64>,
+    ) -> Option<&mut WorkspacePicker> {
+        match &mut self.overlay {
+            Overlay::Workspace(picker)
+                if Some(picker.id) == picker_id && picker.pending == Some(request) =>
+            {
+                Some(picker)
+            }
+            _ => None,
+        }
+    }
+
+    fn current_workspace_response(&mut self, request: u64, picker_id: Option<u64>) -> bool {
+        let current = self.nav.workspace_requests.is_current(request);
+        if !current && let Some(picker) = self.workspace_picker_for(request, picker_id) {
+            picker.pending = None;
+        }
+        current
+    }
+
+    fn close_workspace_picker_for(&mut self, request: u64, picker_id: Option<u64>) {
+        if self.workspace_picker_for(request, picker_id).is_some() {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    fn workspace_error(
+        &mut self,
+        request: u64,
+        picker_id: Option<u64>,
+        target: Option<&SessionRef>,
+        error: String,
+    ) {
+        if let Some(picker) = self.workspace_picker_for(request, picker_id) {
+            picker.pending = None;
+            picker.error = Some(error);
+        } else if let Some(target) = target {
+            self.with_notice_for(target, |app| app.error(error));
+        } else {
+            self.error(error);
+        }
+    }
+
     pub(in crate::app) fn request_workspace_change(
         &mut self,
         raw: String,
@@ -160,6 +261,18 @@ impl App {
         if !self.require_control() {
             return;
         }
+        let origin = if start_new_session {
+            // Claim navigation order before validation can finish out of order.
+            self.nav.cancel_navigation();
+            WorkspaceOrigin::NewSession {
+                generation: self.nav.open_generation,
+                agent_id: self.current_agent_id().cloned(),
+                launch: self.catalog.launch.clone(),
+            }
+        } else {
+            self.current_ref()
+                .map_or(WorkspaceOrigin::Draft, WorkspaceOrigin::Session)
+        };
         let base = if let Overlay::Workspace(picker) = &self.overlay
             && !picker.directory.is_empty()
         {
@@ -170,7 +283,7 @@ impl App {
                 .unwrap_or_else(|| self.nav.workspace.clone())
         };
         let resolved = resolve_workspace_path(&raw, &base);
-        let request = self.next_operation();
+        let (request, origin_picker_id) = self.begin_workspace_change();
         let embedded = self.host.client.host().is_some();
         self.spawn_msg(async move {
             let result = if embedded {
@@ -193,7 +306,8 @@ impl App {
             };
             Msg::WorkspaceValidated {
                 request,
-                start_new_session,
+                origin_picker_id,
+                origin,
                 result,
             }
         });
@@ -201,73 +315,148 @@ impl App {
 
     pub(in crate::app) fn on_workspace_validated(
         &mut self,
-        _request: u64,
-        start_new_session: bool,
+        request: u64,
+        picker_id: Option<u64>,
+        origin: WorkspaceOrigin,
         result: Result<PathBuf, String>,
     ) {
-        let canonical = match result {
+        if !self.current_workspace_response(request, picker_id) {
+            return;
+        }
+        let path = match result {
             Ok(path) => path,
             Err(error) => {
-                if let Overlay::Workspace(picker) = &mut self.overlay {
-                    picker.error = Some(error);
-                } else {
-                    self.notice(NoticeLevel::Error, error);
-                }
+                let target = match &origin {
+                    WorkspaceOrigin::Session(target) => Some(target),
+                    _ => None,
+                };
+                self.workspace_error(request, picker_id, target, error);
                 return;
             }
         };
-        let label = canonical
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| canonical.display().to_string());
-        let path_str = canonical.to_string_lossy().into_owned();
-        self.nav.launch_workspace = Some(canonical.clone());
-        self.nav.workspace = canonical;
-        if matches!(self.overlay, Overlay::Workspace(_)) {
-            self.overlay = Overlay::None;
-        }
-        if start_new_session {
-            self.create_session();
-            self.flash_text(format!("New session in {label}"));
+        if !self.require_control() {
+            if let Some(picker) = self.workspace_picker_for(request, picker_id) {
+                picker.pending = None;
+            }
             return;
         }
-        if let Some(session) = self.resident.current() {
-            let busy = session.is_busy();
-            self.update_session(SessionConfigPatch {
-                workspace: NullablePatch::Set(WorkspaceRef { path: path_str }),
-                ..Default::default()
-            });
-            self.flash_text(if busy {
-                format!("Workspace set to {label} (next turn)")
-            } else {
-                format!("Workspace set to {label}")
-            });
-        } else {
-            self.flash_text(format!("Workspace set to {label}"));
+        match origin {
+            WorkspaceOrigin::NewSession {
+                generation,
+                agent_id,
+                launch,
+            } => {
+                self.close_workspace_picker_for(request, picker_id);
+                self.start_session_creation(
+                    None,
+                    MessageMode::Steer,
+                    Some(WorkspaceLaunch {
+                        generation,
+                        agent_id,
+                        launch,
+                        request,
+                        path,
+                    }),
+                );
+            }
+            origin => {
+                let change = WorkspaceChange {
+                    request,
+                    picker_id,
+                    path: Some(path),
+                };
+                if let WorkspaceOrigin::Session(target) = origin {
+                    self.update_workspace_target(target, change);
+                } else {
+                    self.apply_draft_workspace(change);
+                }
+            }
         }
+    }
+
+    pub(in crate::app) fn on_workspace_session_created(
+        &mut self,
+        request: u64,
+        path: PathBuf,
+        selected: bool,
+    ) {
+        if self.nav.workspace_requests.is_current(request) {
+            self.flash_text(format!("New session in {}", workspace_label(&path)));
+            if selected {
+                self.nav.launch_workspace = Some(path);
+            }
+        }
+    }
+
+    pub(in crate::app) fn on_session_workspace_updated(
+        &mut self,
+        target: SessionRef,
+        change: WorkspaceChange,
+        result: Result<bool, String>,
+    ) {
+        if result.is_ok() {
+            if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
+                self.refresh_session_details_for(epoch);
+            }
+            self.refresh_catalogs();
+        }
+        if !self.current_workspace_response(change.request, change.picker_id) {
+            return;
+        }
+        match result {
+            Ok(busy) => {
+                self.close_workspace_picker_for(change.request, change.picker_id);
+                let mut message = change.confirmation();
+                if self.current_ref().as_ref() != Some(&target) {
+                    let name = self
+                        .resident
+                        .find(&target)
+                        .map(|session| self.session_label(session.epoch))
+                        .or_else(|| self.catalog.session_summary(&target)?.title.clone())
+                        .unwrap_or_else(|| target.session_id.to_string());
+                    message.push_str(&format!(" for \"{name}\""));
+                } else if let Some(path) = change.path {
+                    self.nav.launch_workspace = Some(path);
+                }
+                if busy {
+                    message.push_str(" (next turn)");
+                }
+                self.flash_text(message);
+            }
+            Err(error) => {
+                self.workspace_error(change.request, change.picker_id, Some(&target), error);
+            }
+        }
+    }
+
+    fn apply_draft_workspace(&mut self, change: WorkspaceChange) {
+        self.close_workspace_picker_for(change.request, change.picker_id);
+        self.flash_text(change.confirmation());
+        if self.resident.current().is_none()
+            && !self.nav.loading_session
+            && let Some(path) = &change.path
+        {
+            self.nav.workspace = path.clone();
+        }
+        self.nav.launch_workspace = change.path;
     }
 
     pub(in crate::app) fn clear_workspace(&mut self) {
         if !self.require_control() {
             return;
         }
-        self.nav.launch_workspace = None;
-        if matches!(self.overlay, Overlay::Workspace(_)) {
-            self.overlay = Overlay::None;
-        }
-        if let Some(session) = self.resident.current() {
-            let busy = session.is_busy();
-            self.update_session(SessionConfigPatch {
-                workspace: NullablePatch::Clear,
-                ..Default::default()
-            });
-            self.flash_text(if busy {
-                "Workspace cleared (next turn)"
-            } else {
-                "Workspace cleared"
-            });
+        let (request, picker_id) = self.begin_workspace_change();
+        let change = WorkspaceChange {
+            request,
+            picker_id,
+            path: None,
+        };
+        if let Some(target) = self.current_ref() {
+            // A plain /new uses the cleared default even while the Host write is pending.
+            self.nav.launch_workspace = None;
+            self.update_workspace_target(target, change);
         } else {
-            self.flash_text("Workspace cleared");
+            self.apply_draft_workspace(change);
         }
     }
 }

@@ -139,7 +139,6 @@ fn each_run_of_work_folds_with_its_notes_and_failures_and_keeps_its_answer() {
         duration: None,
         requests: 2,
         tool_rounds: 3,
-        usage: Default::default(),
         changes: None,
     });
     transcript.regroup(&turn);
@@ -217,7 +216,6 @@ fn live_run_folds_from_the_first_thinking_step_and_finishes_into_worked() {
         duration: Some(std::time::Duration::from_secs(4)),
         requests: 1,
         tool_rounds: 0,
-        usage: Default::default(),
         changes: None,
     });
     transcript.regroup(&turn);

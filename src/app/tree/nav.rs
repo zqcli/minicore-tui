@@ -1,14 +1,10 @@
-//! Tree filtering, selection, and keyboard/mouse navigation.
+//! Tree filtering, selection, and keyboard navigation.
 
-use std::time::{Duration, Instant};
-
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_protocol::SessionForkPlacement;
 
 use super::{PAGE, PageFocus, RowKind, TreeFilter, TreeMode, TreeState};
 use crate::app::{App, NoticeLevel, Overlay, keys, picker};
-
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 impl TreeState {
     pub fn set_view_filter(&mut self, filter: TreeFilter) {
@@ -58,7 +54,7 @@ impl TreeState {
 }
 
 impl App {
-    fn move_tree(&mut self, delta: isize) {
+    pub(in crate::app) fn move_tree(&mut self, delta: isize) {
         let Overlay::Tree(tree) = &mut self.overlay else {
             return;
         };
@@ -111,7 +107,7 @@ impl App {
             }
             return;
         }
-        let page = tree.area.height.max(1) as isize;
+        let page = self.hits.sheet_hit.list_rows.max(1) as isize;
         match code {
             KeyCode::Esc => self.close_overlay(),
             KeyCode::Char('q') if plain => self.close_overlay(),
@@ -165,47 +161,7 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn on_tree_mouse(&mut self, event: MouseEvent) -> bool {
-        let Overlay::Tree(tree) = &mut self.overlay else {
-            return false;
-        };
-        if tree.pending || tree.loading {
-            return false;
-        }
-        match event.kind {
-            MouseEventKind::ScrollUp => self.move_tree(-1),
-            MouseEventKind::ScrollDown => self.move_tree(1),
-            MouseEventKind::Down(MouseButton::Left) => {
-                let pos = (event.column, event.row).into();
-                if let Some(&(_, filter)) =
-                    tree.mode_tabs.iter().find(|(rect, _)| rect.contains(pos))
-                {
-                    tree.set_view_filter(filter);
-                    return true;
-                }
-                if tree.area.contains(pos) && !tree.visible.is_empty() {
-                    let row = (tree.list.scroll + usize::from(event.row - tree.area.y))
-                        .min(tree.visible.len().saturating_sub(1));
-                    let now = Instant::now();
-                    let double = tree.last_click.is_some_and(|(prev, at)| {
-                        prev == row && now.duration_since(at) <= DOUBLE_CLICK
-                    });
-                    tree.list.selected = row;
-                    tree.last_click = if double { None } else { Some((row, now)) };
-                    if double {
-                        let placement = tree.mode.placement();
-                        self.choose_tree_row(placement);
-                    }
-                    return true;
-                }
-                return false;
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    fn choose_tree_row(&mut self, placement: Option<SessionForkPlacement>) {
+    pub(in crate::app) fn choose_tree_row(&mut self, placement: Option<SessionForkPlacement>) {
         let Overlay::Tree(tree) = &self.overlay else {
             return;
         };

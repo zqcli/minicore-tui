@@ -225,7 +225,6 @@ fn conversation(app: &mut App) {
         duration: Some(std::time::Duration::from_secs(12)),
         requests: 2,
         tool_rounds: 1,
-        usage: Default::default(),
         changes: Some(ChangeSummary {
             files: 2,
             lines: Some((40, 7)),
@@ -1469,7 +1468,6 @@ fn failed_turn(app: &mut App, reason: &str) {
         duration: Some(std::time::Duration::from_secs(47)),
         requests: 1,
         tool_rounds: 2,
-        usage: Default::default(),
         changes: None,
     });
 }
@@ -2095,7 +2093,6 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
             duration: Some(Duration::from_secs(12)),
             requests: 2,
             tool_rounds: 2,
-            usage: Default::default(),
             changes: None,
         });
         t.regroup(&turn);

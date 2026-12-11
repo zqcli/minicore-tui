@@ -92,6 +92,28 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
                     "---\n\n**Context compacted** · {covered_items} items · source position {source_position}\n\n{text}\n"
                 )?;
             }
+            HistoryItemData::ExternalCompaction { compaction } => {
+                write!(
+                    writer,
+                    "---\n\n**External context compacted** · `{}`",
+                    compaction.compaction_id
+                )?;
+                if let Some(tokens) = compaction.context_tokens {
+                    write!(
+                        writer,
+                        " · {} → {} tokens",
+                        tokens.before_tokens, tokens.after_tokens
+                    )?;
+                }
+                writeln!(writer, "\n")?;
+                if let Some(summary) = compaction
+                    .summary
+                    .as_deref()
+                    .filter(|summary| !summary.trim().is_empty())
+                {
+                    writeln!(writer, "{summary}\n")?;
+                }
+            }
             HistoryItemData::TurnFinished { terminal } => {
                 writeln!(
                     writer,

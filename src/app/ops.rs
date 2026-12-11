@@ -4,7 +4,7 @@ use super::{App, NoticeLevel, Session, SessionOp, tasks};
 use minicore_host_core::CompactionSource;
 use minicore_host_protocol::*;
 
-fn compaction_key(source: &CompactionSource) -> String {
+pub(super) fn compaction_key(source: &CompactionSource) -> String {
     match source {
         CompactionSource::Manual { operation_id } => format!("m:{operation_id}"),
         CompactionSource::Automatic {
@@ -225,19 +225,13 @@ impl App {
                                             None
                                         } else {
                                             session.reported_compaction = Some(key);
-                                            Some((
-                                                session.address(),
-                                                matches!(
-                                                    result,
-                                                    CompactionOutcome::Compacted { .. }
-                                                ),
-                                                match result {
-                                                    CompactionOutcome::Failed { fault } => {
-                                                        Some(fault.clone())
-                                                    }
-                                                    _ => None,
-                                                },
-                                            ))
+                                            let failed = match result {
+                                                CompactionOutcome::Failed { fault } => {
+                                                    Some(fault.clone())
+                                                }
+                                                _ => None,
+                                            };
+                                            Some((session.address(), failed))
                                         }
                                     }
                                     _ => None,
@@ -247,10 +241,8 @@ impl App {
                             if info_stale {
                                 self.refresh_session_info_for(epoch);
                             }
-                            if let Some((target, compacted, failed)) = finished_compaction {
-                                if compacted {
-                                    self.refresh_usage_for(&target);
-                                }
+                            if let Some((target, failed)) = finished_compaction {
+                                self.refresh_usage_for(&target);
                                 self.refresh_history(epoch);
                                 if let Some(fault) = failed {
                                     self.with_notice_for(&target, |app| {

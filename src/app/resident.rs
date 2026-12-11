@@ -1,20 +1,23 @@
 //! Resident terminal views, with immutable operation addresses.
 
 use super::Session;
-use minicore_host_protocol::{HostIncarnation, SessionRef};
+use minicore_host_protocol::{HostId, HostIncarnation, SessionRef};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub session: SessionRef,
+    pub host_id: HostId,
     pub incarnation: HostIncarnation,
-    pub epoch: u64,
+    /// Only for results tied to the original resident view.
+    pub epoch: Option<u64>,
 }
 impl Session {
     pub fn target(&self) -> Target {
         Target {
             session: self.address(),
+            host_id: self.state.host_id.clone(),
             incarnation: self.state.host_incarnation.clone(),
-            epoch: self.epoch,
+            epoch: Some(self.epoch),
         }
     }
 }
@@ -70,6 +73,7 @@ impl Sessions {
                 !self.is_current(session.epoch)
                     && !keep.iter().any(|target| &session.address() == *target)
                     && !session.is_busy()
+                    && !session.compacting()
                     && session.interaction.is_none()
                     && session.draft.is_none()
                     && session.returned.is_empty()

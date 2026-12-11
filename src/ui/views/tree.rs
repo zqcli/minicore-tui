@@ -41,12 +41,14 @@ pub fn sheet_height(tree: &TreeState, room: u16, screen_height: u16) -> u16 {
     }
 }
 
-pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeState) {
-    tree.sheet_area = area;
-    tree.area = Rect::default();
-    tree.mode_tabs.clear();
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    tree: &mut TreeState,
+) -> panel::SheetHitArea {
     if area.is_empty() {
-        return;
+        return panel::SheetHitArea::default();
     }
 
     let range_start = if tree.turn_count == 0 {
@@ -164,9 +166,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
             .body(body)
             .notes(notes)
             .footer(footer);
-        let hit = panel::render_hit(frame, area, styles, &sheet);
-        sync_tree_tabs(tree, &hit);
-        return;
+        return panel::render_hit(frame, area, styles, &sheet);
     }
 
     if tree.visible.is_empty() {
@@ -181,8 +181,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
             )])
             .footer(footer);
         let hit = panel::render_hit(frame, area, styles, &sheet);
-        sync_tree_tabs(tree, &hit);
-        return;
+        tree.list.scroll = hit.first;
+        return hit;
     }
 
     let selected = tree.list.selected.min(tree.visible.len() - 1);
@@ -381,25 +381,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, tree: &mut TreeStat
         .footer(footer);
 
     let hit = panel::render_hit(frame, area, styles, &sheet);
-    tree.area = hit.list_rect();
     tree.list.scroll = hit.first;
-    sync_tree_tabs(tree, &hit);
-}
-
-fn sync_tree_tabs(tree: &mut TreeState, hit: &panel::SheetHitArea) {
-    tree.mode_tabs = hit
-        .tabs
-        .iter()
-        .filter_map(|&(rect, id)| {
-            let filter = match id {
-                0 => TreeFilter::All,
-                1 => TreeFilter::User,
-                2 => TreeFilter::Replies,
-                _ => return None,
-            };
-            Some((rect, filter))
-        })
-        .collect();
+    hit
 }
 
 fn footer_items(tree: &TreeState) -> Vec<FooterItem> {
@@ -486,8 +469,11 @@ mod tests {
             next_offset: None,
         };
         let mut state = TreeState::for_view_test(target(), TreeMode::Browse, data);
+        let mut hit = panel::SheetHitArea::default();
         let lines = capture(
-            |frame| render(frame, frame.area(), styles, &mut state),
+            |frame| {
+                hit = render(frame, frame.area(), styles, &mut state);
+            },
             90,
             18,
         );
@@ -507,7 +493,9 @@ mod tests {
             lines[3].starts_with("  ─"),
             "header divider separates controls from tree body: {lines:?}"
         );
-        assert_eq!(state.mode_tabs.len(), 3);
+        assert_eq!(hit.tabs.len(), 3);
+        assert!(hit.filter.is_some());
+        assert!(hit.scrollbar.is_some());
         assert!(
             lines.iter().any(|l| l.contains("├─ ")),
             "middle branch uses ├─ connector: {lines:?}"
@@ -546,7 +534,9 @@ mod tests {
         };
         let mut state = TreeState::for_view_test(target(), TreeMode::Browse, data);
         let lines = capture(
-            |frame| render(frame, frame.area(), styles, &mut state),
+            |frame| {
+                let _ = render(frame, frame.area(), styles, &mut state);
+            },
             60,
             16,
         );
@@ -569,7 +559,9 @@ mod tests {
         };
         let mut state = TreeState::for_view_test(target(), TreeMode::Browse, data);
         let lines = capture(
-            |frame| render(frame, frame.area(), styles, &mut state),
+            |frame| {
+                let _ = render(frame, frame.area(), styles, &mut state);
+            },
             80,
             12,
         );

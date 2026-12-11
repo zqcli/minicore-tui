@@ -107,7 +107,6 @@ fn turn_end(index: usize) -> Block {
         duration: Some(Duration::from_secs(9)),
         requests: 2,
         tool_rounds: 2,
-        usage: Default::default(),
         changes: None,
     }
 }

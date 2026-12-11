@@ -132,22 +132,15 @@ pub fn overall_stats_from_host(
                 .as_deref()
                 .filter(|t| !t.trim().is_empty())
                 .or_else(|| s.preview.as_deref().filter(|t| !t.trim().is_empty()));
-            let short_id: String = s.session_id.as_str().chars().take(8).collect();
             let label = match raw_label {
                 Some(text) => text.lines().next().unwrap_or(text).trim().to_owned(),
-                None => format!("#{short_id}"),
+                None => {
+                    let short_id: String = s.session_id.as_str().chars().take(8).collect();
+                    format!("#{short_id}")
+                }
             };
-            let model = s
-                .model
-                .rsplit('/')
-                .next()
-                .unwrap_or(s.model.as_str())
-                .to_owned();
             TopSessionRow {
-                agent_id: s.agent_id.clone(),
-                session_id: s.session_id.clone(),
                 label,
-                model,
                 tokens: s.total,
                 total_coverage: s.total_coverage,
                 share: model_share(s.total, max_sess_tokens),
@@ -177,9 +170,7 @@ pub fn overall_stats_from_host(
         sessions_count: result.sessions_total,
         main_sessions: result.main_sessions,
         delegated_sessions: result.delegated_sessions,
-        active_days: result.active_days,
         streak_days: result.current_streak,
-        longest_streak: result.longest_streak,
         heatmap,
         models,
         keys,
@@ -314,7 +305,6 @@ fn build_heatmap(today: Date, weeks: usize, values: &HashMap<Date, u64>) -> Heat
     }
 
     non_zero.sort_unstable();
-    let has_data = !non_zero.is_empty();
     let thresholds = quantile_thresholds(&non_zero);
 
     let rows: [Vec<HeatmapCell>; 7] = std::array::from_fn(|row| {
@@ -332,7 +322,6 @@ fn build_heatmap(today: Date, weeks: usize, values: &HashMap<Date, u64>) -> Heat
         weeks,
         month_labels,
         rows,
-        has_data,
     }
 }
 

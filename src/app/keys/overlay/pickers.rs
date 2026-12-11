@@ -60,8 +60,7 @@ impl App {
                 matching_models(&models, &list.filter).len()
             }
             Overlay::Network(list) => {
-                let choices = self.network_choices();
-                matching_networks(&choices, &list.filter).len()
+                matching_networks(self.network_choices(), &list.filter).count()
             }
             Overlay::Agents(list) => matching_agents(&self.catalog.agents, &list.filter).len(),
             Overlay::Reasoning { .. } => self.reasoning_levels().len(),
@@ -82,10 +81,11 @@ impl App {
             Overlay::Palette { selected }
             | Overlay::AgentDelete { selected, .. }
             | Overlay::Reasoning { selected } => *selected = picker::step(*selected, delta, len),
-            Overlay::Models(list)
-            | Overlay::Network(list)
-            | Overlay::Agents(list)
-            | Overlay::Inbox { list, .. } => {
+            Overlay::Models(list) => {
+                list.clamp(len);
+                list.step(delta, len);
+            }
+            Overlay::Network(list) | Overlay::Agents(list) | Overlay::Inbox { list, .. } => {
                 list.step(delta, len);
             }
             Overlay::Files(browser) => {
@@ -173,16 +173,13 @@ impl App {
             }
             Overlay::Models(list) => {
                 let models = self.selectable_models();
-                matching_models(&models, &list.filter)
-                    .get(list.selected)
-                    .map(|model| Action::SwitchModel(model.model.to_string()))
+                let shown = matching_models(&models, &list.filter);
+                let selected = list.selected_clamped(shown.len())?;
+                Some(Action::SwitchModel(shown[selected].model.to_string()))
             }
-            Overlay::Network(list) => {
-                let choices = self.network_choices();
-                matching_networks(&choices, &list.filter)
-                    .get(list.selected)
-                    .map(|choice| Action::SetNetwork(Some(choice.name.clone())))
-            }
+            Overlay::Network(list) => matching_networks(self.network_choices(), &list.filter)
+                .nth(list.selected)
+                .map(|choice| Action::SetNetwork(Some(choice.name.clone()))),
             Overlay::Agents(list) => matching_agents(&self.catalog.agents, &list.filter)
                 .get(list.selected)
                 .map(|agent| Action::SelectAgent(agent.id.clone())),

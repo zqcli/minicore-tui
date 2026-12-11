@@ -409,13 +409,7 @@ impl App {
         let outbound = {
             let default_name = provider_desc
                 .map(|p| p.default_network.as_str())
-                .or_else(|| {
-                    self.catalog
-                        .host_resources
-                        .as_ref()
-                        .map(|r| r.default_network.as_str())
-                })
-                .unwrap_or(minicore_host_core::DIRECT_NETWORK);
+                .unwrap_or_else(|| self.host_default_network());
             let name = provider_desc
                 .map(|p| p.active_network.as_str())
                 .unwrap_or(default_name);

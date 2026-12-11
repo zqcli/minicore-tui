@@ -122,32 +122,30 @@ impl App {
             .iter()
             .find(|provider| provider.name == name)
     }
-    /// Configured default outbound network for the active model's provider
-    /// (`provider.network > host.default_network > "direct"`).
+    /// Host marks `selected_network` (its configured default) in the network catalog.
+    pub(super) fn host_default_network(&self) -> &str {
+        self.catalog
+            .networks
+            .iter()
+            .find(|network| network.is_default)
+            .map_or(minicore_host_core::DIRECT_NETWORK, |network| {
+                network.name.as_str()
+            })
+    }
+    /// Configured default outbound network for the active model's provider.
     pub fn model_default_network(&self) -> &str {
-        self.current_provider()
-            .map(|provider| provider.default_network.as_str())
-            .or_else(|| {
-                self.catalog
-                    .host_resources
-                    .as_ref()
-                    .map(|resources| resources.default_network.as_str())
-            })
-            .or_else(|| {
-                self.catalog
-                    .networks
-                    .iter()
-                    .find(|network| network.is_default)
-                    .map(|network| network.name.as_str())
-            })
-            .unwrap_or(minicore_host_core::DIRECT_NETWORK)
+        self.current_provider().map_or_else(
+            || self.host_default_network(),
+            |provider| provider.default_network.as_str(),
+        )
     }
     /// Currently effective outbound network for the active model's provider
     /// (`provider runtime override > configured default`).
     pub fn effective_network(&self) -> &str {
-        self.current_provider()
-            .map(|provider| provider.active_network.as_str())
-            .unwrap_or_else(|| self.model_default_network())
+        self.current_provider().map_or_else(
+            || self.host_default_network(),
+            |provider| provider.active_network.as_str(),
+        )
     }
     /// True when the active provider's effective outbound network differs from
     /// its configured default.
@@ -156,6 +154,10 @@ impl App {
             .is_some_and(|provider| provider.active_network != provider.default_network)
     }
     pub(super) fn set_network(&mut self, profile: Option<String>) {
+        if !self.feedback.ready {
+            self.notice(super::NoticeLevel::Info, "Host is starting");
+            return;
+        }
         let provider = self
             .current_provider()
             .map(|provider| provider.name.clone());
@@ -173,6 +175,7 @@ impl App {
         self.host.tasks.spawn(super::tasks::select_network(
             self.host.client.clone(),
             self.host.tx.clone(),
+            self.catalog.configuration_reads.clone(),
             request,
         ));
     }
@@ -180,47 +183,40 @@ impl App {
         &mut self,
         outcome: Result<Box<super::NetworkSelected>, String>,
     ) {
-        match outcome {
-            Ok(updated) => {
-                if let Some(providers) = updated.providers {
-                    self.catalog.providers = providers;
-                }
-                if let Some(networks) = updated.networks {
-                    self.catalog.networks = networks;
-                }
-                if let Some(resources) = updated.host_resources {
-                    self.catalog.host_resources = Some(resources);
-                }
-                let result = &updated.result;
-                let scope = match &result.provider {
-                    Some(provider) => format!(" ({provider})"),
-                    None => String::new(),
-                };
-                if result.active_network.is_none() {
-                    self.flash_text(format!(
-                        "Network{scope}: {} (default)",
-                        result.effective_network
-                    ));
-                } else {
-                    let desc = self
-                        .catalog
-                        .networks
-                        .iter()
-                        .find(|net| net.name == result.effective_network)
-                        .and_then(|net| net.description.as_deref())
-                        .map(str::trim)
-                        .filter(|desc| !desc.is_empty());
-                    let msg = match desc {
-                        Some(desc) => {
-                            format!("Network{scope}: {} · {desc}", result.effective_network)
-                        }
-                        None => format!("Network{scope}: {}", result.effective_network),
-                    };
-                    self.flash_text(msg);
-                }
-            }
-            Err(error) => self.notice(super::NoticeLevel::Error, error),
+        let updated = match outcome {
+            Ok(updated) => updated,
+            Err(error) => return self.error(error),
+        };
+        let result = updated.result;
+        let scope = result
+            .provider
+            .map_or_else(String::new, |provider| format!(" ({provider})"));
+        let effective = result.effective_network;
+        let mut message = format!("Network{scope}: {effective}");
+        if result.active_network.is_none() {
+            message.push_str(" (default)");
         }
+        match updated.config {
+            Ok(config) => self.install_configuration(config),
+            Err(error) => {
+                return self.error(format!(
+                    "Network updated; config refresh failed\n{message}\n{error}"
+                ));
+            }
+        }
+        if result.active_network.is_some()
+            && let Some(desc) = self
+                .catalog
+                .networks
+                .iter()
+                .find(|net| net.name == effective)
+                .and_then(|net| net.description.as_deref().map(str::trim))
+                .filter(|desc| !desc.is_empty())
+        {
+            message.push_str(" · ");
+            message.push_str(desc);
+        }
+        self.flash_text(message);
     }
     pub fn web_search(&self) -> Option<WebSearchMode> {
         let current = self.resident.current();
@@ -269,18 +265,9 @@ impl App {
     }
 
     pub(super) fn creation_overrides(&self) -> SessionOverrides {
-        SessionOverrides(SessionConfigPatch {
-            model: self.catalog.launch.model.clone(),
-            reasoning: self.catalog.launch.reasoning,
-            web_search: self.catalog.launch.web_search,
-            workspace: match &self.nav.launch_workspace {
-                Some(path) => NullablePatch::Set(WorkspaceRef {
-                    path: path.to_string_lossy().into_owned(),
-                }),
-                None => NullablePatch::Clear,
-            },
-            ..Default::default()
-        })
+        self.catalog
+            .launch
+            .creation_overrides(self.nav.launch_workspace.as_deref())
     }
 }
 

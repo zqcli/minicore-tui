@@ -518,7 +518,7 @@ async fn default_session_change_keeps_the_original_agent_after_navigation() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_catalog_read() {
+async fn config_refresh_after_reload_or_resubscribe_survives_an_active_agent_catalog_read() {
     use minicore_host_core::ModelDescription;
 
     for resubscribe in [false, true] {
@@ -535,12 +535,13 @@ async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_cata
             web_search: None,
         };
         h.app.catalog.models = vec![cached.clone()];
+        h.app.catalog.networks.clear();
         h.app.refresh_catalogs();
         let ordinary = real_bounded(async {
             loop {
                 let message = h.messages.recv().await.unwrap();
                 if let Msg::Catalogs(result) = &message {
-                    assert!(result.as_ref().unwrap().models.is_none());
+                    assert!(result.as_ref().unwrap().config.is_none());
                     break message;
                 }
                 h.app.on_msg(message);
@@ -580,14 +581,106 @@ async fn model_refresh_after_reload_or_resubscribe_survives_an_active_agent_cata
             [cached],
             "Agent-only reads retain models"
         );
+        assert!(h.app.catalog.networks.is_empty());
         h.until(|app| !app.catalog.loading).await;
-        assert_eq!(
-            h.app.catalog.models,
-            h.native.client.models(tasks::options()).await.unwrap(),
-            "the pending full refresh must replace even a removed model"
-        );
+        let config = h.native.client.config(tasks::options()).await.unwrap();
+        assert_eq!(h.app.catalog.models, config.models);
+        assert_eq!(h.app.catalog.providers, config.providers);
+        assert_eq!(h.app.catalog.networks, config.networks);
         h.finish().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn network_selection_preserves_the_last_snapshot_when_its_refresh_fails() {
+    use minicore_host_core::{
+        HostConfig, ModelSettings, NetworkProfile, PreparedHostConfiguration, ProviderApi,
+        ProviderSettings,
+    };
+    use std::collections::BTreeMap;
+
+    let model: ModelRef = "fixture/network".parse().unwrap();
+    let config = HostConfig {
+        default_network: Some("edge".into()),
+        network: BTreeMap::from([("edge".into(), NetworkProfile::default())]),
+        providers: BTreeMap::from([(
+            "fixture".into(),
+            ProviderSettings {
+                baseurl: "http://127.0.0.1".into(),
+                api: ProviderApi::ChatCompletions,
+                api_key_env: "MINICORE_UNUSED_FIXTURE_KEY".into(),
+                request_timeout_ms: None,
+                stream: None,
+                network: Some("direct".into()),
+                headers: Vec::new(),
+            },
+        )]),
+        models: vec![ModelSettings {
+            model: model.clone(),
+            provider: "fixture".into(),
+            provider_model: "network".into(),
+            context_window: 8192,
+            supported_reasoning: vec![ReasoningPreference::Auto],
+            default_reasoning: None,
+            supports_tools: false,
+            web_search: None,
+        }],
+        ..HostConfig::default()
+    };
+    let resources = Arc::new(GatedPreparationDouble {
+        entered: Notify::new(),
+        release: Semaphore::new(0),
+    });
+    let prepared = PreparedHostConfiguration::new(config, resources, Vec::new(), None).unwrap();
+    let host = Host::memory_configured(prepared).unwrap();
+    let client = HostClient::in_process(host.clone()).unwrap();
+    let (tx, mut messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(client.clone(), tx.clone(), std::env::temp_dir());
+    tasks::bootstrap(client.clone(), tx, None).await;
+    until(&mut app, &mut messages, |app| app.feedback.ready).await;
+    assert_eq!(
+        app.effective_network(),
+        "edge",
+        "Host default without a model"
+    );
+    app.catalog.launch.model = Some(model);
+    app.on_action(Action::SetNetwork(Some("edge".into())));
+    until(&mut app, &mut messages, |app| app.has_network_override()).await;
+    let known = client.config(tasks::options()).await.unwrap();
+    assert_eq!(known.selected_network, "edge");
+    assert_eq!(app.model_default_network(), "direct");
+    assert_eq!(app.effective_network(), "edge");
+
+    // Close the connection between a confirmed native mutation and its read.
+    let result = client
+        .select_network(
+            NetworkSelectRequest {
+                provider: Some("fixture".into()),
+                network: None,
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.effective_network, "direct");
+    client.close();
+    let error = client.config(tasks::options()).await.unwrap_err();
+    let details = crate::fault::call_error_details(&error);
+    app.feedback.flash = None;
+    let updated = crate::app::NetworkSelected {
+        result,
+        config: Err(details.clone()),
+    };
+    app.on_msg(Msg::NetworkSelected(Ok(Box::new(updated))));
+    assert_eq!(app.catalog.models, known.models);
+    assert_eq!(app.catalog.providers, known.providers);
+    assert_eq!(app.catalog.networks, known.networks);
+    assert!(app.feedback.flash.is_none());
+    let error = app.feedback.last_error.as_deref().unwrap();
+    assert!(error.contains("Network updated; config refresh failed"));
+    assert!(error.contains("Network (fixture): direct (default)"));
+    assert!(error.contains(&details));
+    finish_host(app, messages, host, client).await;
 }
 
 #[tokio::test(start_paused = true)]

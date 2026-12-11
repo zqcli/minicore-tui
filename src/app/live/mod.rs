@@ -114,6 +114,7 @@ impl App {
     }
 
     pub(super) fn select_session(&mut self, epoch: Option<u64>) {
+        let _ = self.suspend_inbox_edit();
         self.cancel_navigation();
         let text = self.composer.text().to_owned();
         match self.resident.current_mut() {

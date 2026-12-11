@@ -164,16 +164,14 @@ async fn write_program(adapter: Adapter, text: &str) -> io::Result<()> {
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("clipboard stdin is unavailable"))?;
-    let payload = text.as_bytes().to_vec();
     // One future owns stdin: dropping it at the deadline closes our write end,
     // so a child that never drains the pipe cannot hold the caller.
-    let deadline = timeout(WRITE_TIMEOUT, async move {
-        stdin.write_all(&payload).await?;
+    timeout(WRITE_TIMEOUT, async move {
+        stdin.write_all(text.as_bytes()).await?;
         stdin.shutdown().await
-    });
-    if deadline.await.is_err() {
-        return Err(io::Error::other("clipboard program did not read its input"));
-    }
+    })
+    .await
+    .map_err(|_| io::Error::other("clipboard program did not read its input"))??;
     match timeout(WRITE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         Ok(Ok(status)) => Err(io::Error::other(format!(
@@ -290,6 +288,22 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Ok(Err(_))), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_successful_exit_cannot_mask_a_closed_clipboard_pipe() {
+        // A valid clipboard payload that cannot fit in the pipe unread.
+        let error = write_program(
+            Adapter {
+                program: "sh",
+                args: &["-c", "exec 0<&-; exit 0"],
+            },
+            &"x".repeat(MAX_CLIPBOARD_BYTES),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[cfg(windows)]

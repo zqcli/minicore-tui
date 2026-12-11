@@ -42,7 +42,9 @@ fn compaction_label(session: &Session) -> Option<&'static str> {
         CompactionState::Preparing {} => "Preparing compaction",
         CompactionState::Summarizing {} => "Summarizing context",
         CompactionState::Merging {} => "Merging summary",
-        CompactionState::Committing { .. } => "Saving compaction",
+        CompactionState::Committing { .. } | CompactionState::CommittingExternal { .. } => {
+            "Saving compaction"
+        }
         CompactionState::Finished { .. } => return None,
     })
 }

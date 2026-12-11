@@ -153,7 +153,7 @@ impl App {
         }
     }
 
-    /// Refresh only at committed usage boundaries, not for streaming tokens.
+    /// Refresh at response and Turn completion; compaction settles via Session state and Context.
     pub(in crate::app) fn observe_usage_event(&mut self, event: &ObservationEvent) {
         if !matches!(
             event,
@@ -177,6 +177,9 @@ impl App {
         });
     }
 
+    /// Invalidate at a usage boundary and refresh affected views through Host queries.
+    /// Settled utility work can be billable regardless of outcome; only the Host
+    /// ledger knows what was committed.
     pub(in crate::app) fn refresh_usage_for(&mut self, target: &SessionRef) {
         let visible = (self.is_tasks_sidebar_visible()
             && self

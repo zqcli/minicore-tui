@@ -2,7 +2,6 @@
 
 use minicore_host_core::*;
 use minicore_host_protocol::*;
-use minicore_host_runtime::model::Usage;
 
 use crate::app::{App, Scroll};
 use crate::transcript::{Block, HistorySource, RequestKey, ToolKey, WebSearchKey};
@@ -105,7 +104,6 @@ impl App {
                 duration,
                 requests: data.requests,
                 tool_rounds: data.tool_rounds,
-                usage: Usage::default(),
                 changes,
             });
             true

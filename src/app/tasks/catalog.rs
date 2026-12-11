@@ -1,8 +1,11 @@
 //! Host-level catalog fetches, agent/session creation, and Host observation.
 
+use std::sync::Arc;
+
 use minicore_host::HostClient;
 use minicore_host_core::*;
 use minicore_host_protocol::*;
+use tokio::sync::Mutex;
 
 use super::{Tx, operation_id, options};
 use crate::app::{App, Msg, NetworkSelected, Ready};
@@ -10,19 +13,12 @@ use crate::app::{App, Msg, NetworkSelected, Ready};
 pub async fn catalogs(
     client: &HostClient,
     selected: Option<AgentId>,
-    include_models: bool,
+    include_config: bool,
 ) -> Result<Ready, String> {
-    let (models, providers, networks, host_resources) = if include_models {
-        let models = client
-            .models(options())
-            .await
-            .map_err(|e| crate::fault::call_error_details(&e))?;
-        let providers = client.providers(options()).await.ok();
-        let networks = client.networks(options()).await.ok();
-        let host_resources = client.info(options()).await.ok().map(|info| info.resources);
-        (Some(models), providers, networks, host_resources)
+    let config = if include_config {
+        Some(Box::new(read_config(client).await?))
     } else {
-        (None, None, None, None)
+        None
     };
     let agents = client
         .agents(options())
@@ -30,28 +26,31 @@ pub async fn catalogs(
         .map_err(|e| crate::fault::call_error_details(&e))?;
     let selected_agent = selected.or_else(|| agents.first().map(|agent| agent.id.clone()));
     Ok(Ready {
-        models,
-        providers,
-        networks,
-        host_resources,
+        config,
         agents,
         selected_agent,
     })
 }
 
-pub async fn select_network(client: HostClient, tx: Tx, request: NetworkSelectRequest) {
+async fn read_config(client: &HostClient) -> Result<HostConfigDescription, String> {
+    client
+        .config(options())
+        .await
+        .map_err(|error| crate::fault::call_error_details(&error))
+}
+
+pub async fn select_network(
+    client: HostClient,
+    tx: Tx,
+    configuration_reads: Arc<Mutex<()>>,
+    request: NetworkSelectRequest,
+) {
+    let _read_slot = configuration_reads.lock().await;
     let msg = match client.select_network(request, options()).await {
-        Ok(result) => {
-            let providers = client.providers(options()).await.ok();
-            let networks = client.networks(options()).await.ok();
-            let host_resources = client.info(options()).await.ok().map(|info| info.resources);
-            Ok(Box::new(NetworkSelected {
-                result,
-                providers,
-                networks,
-                host_resources,
-            }))
-        }
+        Ok(result) => Ok(Box::new(NetworkSelected {
+            result,
+            config: read_config(&client).await,
+        })),
         Err(error) => Err(crate::fault::call_error_details(&error)),
     };
     let _ = tx.send(Msg::NetworkSelected(msg)).await;
@@ -154,15 +153,23 @@ impl App {
             return;
         }
         self.catalog.loading = true;
-        let include_models = std::mem::take(&mut self.catalog.model_due);
+        let include_config = std::mem::take(&mut self.catalog.config_due);
         let client = self.host.client.clone();
         let selected = self.catalog.selected_agent.clone();
-        self.spawn_msg(
-            async move { Msg::Catalogs(catalogs(&client, selected, include_models).await) },
-        );
+        let configuration_reads = Arc::clone(&self.catalog.configuration_reads);
+        let tx = self.host.tx.clone();
+        self.host.tasks.spawn(async move {
+            let _read_slot = if include_config {
+                Some(configuration_reads.lock().await)
+            } else {
+                None
+            };
+            let result = catalogs(&client, selected, include_config).await;
+            let _ = tx.send(Msg::Catalogs(result)).await;
+        });
     }
     pub(in crate::app) fn refresh_configuration_catalogs(&mut self) {
-        self.catalog.model_due = true;
+        self.catalog.config_due = true;
         self.refresh_catalogs();
     }
     pub(in crate::app) fn start_host_observation(&self) {

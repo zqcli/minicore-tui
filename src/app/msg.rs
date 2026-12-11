@@ -3,15 +3,14 @@
 use std::path::PathBuf;
 
 use minicore_host_core::{
-    ActivityEvent, AgentSummary, HostResourceSummary, ModelDescription, NetworkDescription,
-    ObservationEvent, ProviderDescription, SessionContextSnapshot, SessionInfo, StateEvent,
+    ActivityEvent, AgentSummary, ObservationEvent, SessionContextSnapshot, SessionInfo, StateEvent,
     UsageQueryResult, UsageQuotaResult,
 };
 use minicore_host_protocol::*;
 
 use super::{
     App, Fatal, LaunchSettings, NoticeLevel, Overlay, ReturnEntry, Session, SessionOp, TaskFocus,
-    agent_cards, control, inbox, overlay, paste, tasks, templates, tree,
+    agent_cards, control, inbox, overlay, paste, tasks, templates, tree, workspace,
 };
 
 pub enum Msg {
@@ -19,6 +18,11 @@ pub enum Msg {
     Catalogs(Result<Ready, String>),
     RefreshCatalogs(Result<(), String>),
     SessionRenamed(SessionRef, Result<(), String>),
+    SessionWorkspaceUpdated {
+        target: SessionRef,
+        change: workspace::WorkspaceChange,
+        result: Result<bool, String>,
+    },
     HostObserved(Box<ObservationEvent>),
     HostBaseline(SubscribeResult<StateEvent>),
     HostObservationError(String),
@@ -49,7 +53,8 @@ pub enum Msg {
     },
     WorkspaceValidated {
         request: u64,
-        start_new_session: bool,
+        origin_picker_id: Option<u64>,
+        origin: workspace::WorkspaceOrigin,
         result: Result<PathBuf, String>,
     },
     ClipboardPasted(
@@ -85,11 +90,6 @@ pub enum Msg {
         context: Option<Box<SessionContextSnapshot>>,
     },
     InboxInputs(SessionRef, Result<InputList, String>),
-    InboxEditSent {
-        target: SessionRef,
-        follow: bool,
-        result: Result<(Option<Fault>, Result<InputList, String>), String>,
-    },
     InboxRemoved {
         target: SessionRef,
         message_id: MessageId,
@@ -101,16 +101,11 @@ pub enum Msg {
 
 pub struct NetworkSelected {
     pub result: NetworkSelectResult,
-    pub providers: Option<Vec<ProviderDescription>>,
-    pub networks: Option<Vec<NetworkDescription>>,
-    pub host_resources: Option<HostResourceSummary>,
+    pub config: Result<HostConfigDescription, String>,
 }
 
 pub struct Ready {
-    pub models: Option<Vec<ModelDescription>>,
-    pub providers: Option<Vec<ProviderDescription>>,
-    pub networks: Option<Vec<NetworkDescription>>,
-    pub host_resources: Option<HostResourceSummary>,
+    pub config: Option<Box<HostConfigDescription>>,
     pub agents: Vec<AgentSummary>,
     pub selected_agent: Option<AgentId>,
 }
@@ -170,6 +165,11 @@ impl App {
                     app.on_msg(Msg::RefreshCatalogs(result));
                 });
             }
+            Msg::SessionWorkspaceUpdated {
+                target,
+                change,
+                result,
+            } => self.on_session_workspace_updated(target, change, result),
             Msg::RefreshCatalogs(result) => {
                 if let Err(error) = result {
                     self.error(error);
@@ -277,6 +277,9 @@ impl App {
                     }
                     let epoch = self.install_opened(*opened, select);
                     debug_assert_eq!(self.resident.get(epoch).unwrap().address(), target);
+                    if let Some((request, path)) = creation.workspace {
+                        self.on_workspace_session_created(request, path, select);
+                    }
                     if let Some(entry) = creation.entry {
                         self.push_local_input(epoch, entry, creation.mode, None);
                     }
@@ -312,19 +315,15 @@ impl App {
             Msg::WorkspaceCreated { request, result } => self.on_workspace_created(request, result),
             Msg::WorkspaceValidated {
                 request,
-                start_new_session,
+                origin_picker_id,
+                origin,
                 result,
-            } => self.on_workspace_validated(request, start_new_session, result),
+            } => self.on_workspace_validated(request, origin_picker_id, origin, result),
             Msg::ClipboardPasted(target, result) => self.on_clipboard_pasted(target, result),
             Msg::Notice(level, text) => self.notice(level, text),
             Msg::DraftEdited(draft) => self.composer.restore_text(&draft),
             Msg::Flash(text) => self.flash_text(text),
             Msg::InboxInputs(target, result) => self.on_inbox_inputs(target, result),
-            Msg::InboxEditSent {
-                target,
-                follow,
-                result,
-            } => self.on_inbox_edit_sent(target, follow, result),
             Msg::InboxRemoved {
                 target,
                 message_id,
@@ -456,18 +455,15 @@ impl App {
         }
     }
 
+    pub(super) fn install_configuration(&mut self, config: HostConfigDescription) {
+        self.catalog.models = config.models;
+        self.catalog.providers = config.providers;
+        self.catalog.networks = config.networks;
+    }
+
     fn install_catalogs(&mut self, ready: Ready) {
-        if let Some(models) = ready.models {
-            self.catalog.models = models;
-        }
-        if let Some(providers) = ready.providers {
-            self.catalog.providers = providers;
-        }
-        if let Some(networks) = ready.networks {
-            self.catalog.networks = networks;
-        }
-        if let Some(resources) = ready.host_resources {
-            self.catalog.host_resources = Some(resources);
+        if let Some(config) = ready.config {
+            self.install_configuration(*config);
         }
         self.catalog.agents = ready.agents;
         if self

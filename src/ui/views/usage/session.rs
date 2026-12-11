@@ -10,7 +10,7 @@ use crate::usage::{
     segment_widths, usage_notes,
 };
 
-use super::panes::{LeftPane, RightPane, push_bottom_columns};
+use super::panes::{LeftPane, RightPane, push_bottom_columns, push_columns};
 use super::{line_display_width, pad_right_trunc, push_kpi_card, truncate_plain, two_sided_header};
 
 pub fn build_session_lines(
@@ -133,55 +133,16 @@ pub fn build_session_lines_scoped(
         if !compact_v {
             lines.push(Line::default());
         }
-        push_features_section(&mut lines, features, width, styles);
+        push_columns(
+            &mut lines,
+            width,
+            styles,
+            |w| render_features_left(features, w, styles),
+            |w| render_tools_right(features, w, styles),
+        );
     }
 
     lines
-}
-
-/// Renders the current Session's enabled features & bound tools below `BY MODEL | TOP TOOLS`.
-fn push_features_section(
-    lines: &mut Vec<Line<'static>>,
-    features: &SessionFeatures,
-    width: usize,
-    styles: Styles,
-) {
-    let stacked = width < 68;
-    if stacked {
-        lines.extend(render_features_left(features, width, styles));
-        lines.push(Line::default());
-        lines.extend(render_tools_right(features, width, styles));
-        return;
-    }
-
-    let sep_w = 5usize;
-    let avail = width.saturating_sub(sep_w);
-    let left_w = ((avail * 52) / 100).max(28);
-    let right_w = avail.saturating_sub(left_w).max(24);
-
-    let left_lines = render_features_left(features, left_w, styles);
-    let right_lines = render_tools_right(features, right_w, styles);
-    let rows = left_lines.len().max(right_lines.len());
-
-    for i in 0..rows {
-        let mut combined = Vec::new();
-        if let Some(l) = left_lines.get(i) {
-            let l_w = line_display_width(l);
-            combined.extend(l.spans.iter().cloned());
-            if l_w < left_w {
-                combined.push(Span::raw(" ".repeat(left_w - l_w)));
-            }
-        } else {
-            combined.push(Span::raw(" ".repeat(left_w)));
-        }
-        combined.push(Span::raw("  "));
-        combined.push(Span::styled("│", styles.card_rail()));
-        combined.push(Span::raw("  "));
-        if let Some(r) = right_lines.get(i) {
-            combined.extend(r.spans.iter().cloned());
-        }
-        lines.push(Line::from(combined));
-    }
 }
 
 fn render_features_left(

@@ -3,6 +3,8 @@
 //! notification; people read the outcome and the child's final answer instead
 //! of raw envelope tags.
 
+use std::borrow::Cow;
+
 use minicore_host_protocol::Timestamp;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -19,8 +21,18 @@ use crate::wrap;
 const XML_OPEN_PREFIX: &str = "<delegation-result ";
 const XML_CLOSE_TAG: &str = "</delegation-result>";
 
+/// What a result notification says, borrowed from Host's XML payload.
+pub struct Summary<'a> {
+    pub member: Option<&'a str>,
+    pub session_id: &'a str,
+    pub outcome: &'a str,
+    pub fault: Option<&'a str>,
+    /// The final answer, or a partial response marked as such.
+    pub answer: Option<&'a str>,
+}
+
 /// Parses Host's `<delegation-result ...>...</delegation-result>` XML envelope.
-fn parse_xml(text: &str) -> Option<Summary> {
+pub fn summary(text: &str) -> Option<Summary<'_>> {
     let trimmed = text.trim_end();
     let without_close = trimmed.strip_suffix(XML_CLOSE_TAG)?;
     let (first_line, rest_raw) = match without_close.split_once('\n') {
@@ -30,35 +42,28 @@ fn parse_xml(text: &str) -> Option<Summary> {
             "",
         ),
     };
-    let attrs_str = first_line
+    let mut cursor = first_line
         .strip_prefix(XML_OPEN_PREFIX)?
         .strip_suffix('>')?
         .trim();
-    let mut member: Option<String> = None;
-    let mut outcome: Option<String> = None;
-    let mut session_id: Option<String> = None;
-    let mut cursor = attrs_str;
+    let mut member = None;
+    let mut outcome = None;
+    let mut session_id = None;
     while !cursor.is_empty() {
-        cursor = cursor.trim_start();
-        if cursor.is_empty() {
-            break;
-        }
         let (key, after_eq) = cursor.split_once("=\"")?;
         let (val, rest) = after_eq.split_once('"')?;
-        match key.trim() {
-            "member" if !val.trim().is_empty() => member = Some(val.trim().to_owned()),
-            "outcome" if !val.trim().is_empty() => outcome = Some(val.trim().to_owned()),
-            "status" if !val.trim().is_empty() => {
-                let label = match val.trim() {
-                    "not_executed" => "not executed",
-                    other => other,
-                };
-                outcome = Some(label.to_owned());
+        let val = val.trim();
+        if !val.is_empty() {
+            match key.trim() {
+                "member" => member = Some(val),
+                "outcome" => outcome = Some(val),
+                "status" if val == "not_executed" => outcome = Some("not executed"),
+                "status" => outcome = Some(val),
+                "session" => session_id = Some(val),
+                _ => {}
             }
-            "session" if !val.trim().is_empty() => session_id = Some(val.trim().to_owned()),
-            _ => {}
         }
-        cursor = rest;
+        cursor = rest.trim_start();
     }
     let session_id = session_id?;
     let outcome = outcome?;
@@ -70,17 +75,16 @@ fn parse_xml(text: &str) -> Option<Summary> {
     Some(Summary {
         member,
         session_id,
-        task_message_id: None,
         outcome,
         fault,
         answer,
     })
 }
 
-fn parse_meta_and_body(after_header: &str) -> (Option<String>, Option<String>) {
-    let mut fault: Option<String> = None;
+fn parse_meta_and_body(after_header: &str) -> (Option<&str>, Option<&str>) {
+    let mut fault = None;
     let mut cursor = after_header;
-    let mut body: Option<&str> = None;
+    let mut body = None;
     while !cursor.is_empty() {
         let (line, rest) = match cursor.split_once('\n') {
             Some((line, rest)) => (line.strip_suffix('\r').unwrap_or(line), rest),
@@ -93,7 +97,7 @@ fn parse_meta_and_body(after_header: &str) -> (Option<String>, Option<String>) {
         if let Some(msg) = line.strip_prefix("fault: ") {
             let trimmed = msg.trim();
             if !trimmed.is_empty() {
-                fault = Some(trimmed.to_owned());
+                fault = Some(trimmed);
             }
             cursor = rest;
         } else {
@@ -101,40 +105,18 @@ fn parse_meta_and_body(after_header: &str) -> (Option<String>, Option<String>) {
             break;
         }
     }
-    let answer = body
-        .filter(|text| !text.trim().is_empty())
-        .map(ToOwned::to_owned);
-    (fault, answer)
+    (fault, body.filter(|text| !text.trim().is_empty()))
 }
 
 /// Whether an Agent-sourced input is a delegation result notification.
 pub fn is_result(text: &str) -> bool {
-    parse_xml(text).is_some()
-}
-
-/// What a result notification says, for the Agent card it belongs to.
-pub struct Summary {
-    pub member: Option<String>,
-    pub session_id: String,
-    pub task_message_id: Option<String>,
-    pub outcome: String,
-    pub fault: Option<String>,
-    /// The final answer, or a partial response marked as such.
-    pub answer: Option<String>,
-}
-
-pub fn summary(text: &str) -> Option<Summary> {
-    parse_xml(text)
+    summary(text).is_some()
 }
 
 /// First readable single line from a child's final answer or fault, for compact
 /// tool-row headers and live `Working` step previews.
-pub fn preview_line(summary: &Summary) -> String {
-    let source = summary
-        .answer
-        .as_deref()
-        .or(summary.fault.as_deref())
-        .unwrap_or("");
+pub fn preview_line(summary: &Summary<'_>) -> String {
+    let source = summary.answer.or(summary.fault).unwrap_or("");
     let raw = source
         .lines()
         .map(str::trim)
@@ -148,7 +130,7 @@ pub fn preview_line(summary: &Summary) -> String {
 
 /// Compact communication label mirroring `→ To <member> [steer] · …`:
 /// `← From <member> [final] · <preview>`.
-pub fn step_subject(summary: &Summary) -> String {
+pub fn step_subject(summary: &Summary<'_>) -> String {
     let sender = sender_handle(summary);
     let preview = preview_line(summary);
     if preview.is_empty() {
@@ -158,11 +140,12 @@ pub fn step_subject(summary: &Summary) -> String {
     }
 }
 
-fn sender_handle(summary: &Summary) -> String {
-    let short: String = summary.session_id.chars().take(6).collect();
-    match summary.member.as_deref() {
-        Some(member) if !member.trim().is_empty() => wrap::sanitize(member.trim()).into_owned(),
-        _ => format!("#{short}"),
+fn sender_handle<'a>(summary: &Summary<'a>) -> Cow<'a, str> {
+    if let Some(member) = summary.member {
+        wrap::sanitize(member)
+    } else {
+        let short: String = summary.session_id.chars().take(6).collect();
+        format!("#{short}").into()
     }
 }
 
@@ -178,7 +161,8 @@ pub fn render(
 ) -> Option<Vec<Line<'static>>> {
     let parsed = summary(text)?;
     let failed = parsed.outcome == "failed" || parsed.fault.is_some();
-    let cancelled = matches!(parsed.outcome.as_str(), "cancelled" | "not executed");
+    let cancelled = matches!(parsed.outcome, "cancelled" | "not executed");
+    let completed = parsed.outcome == "completed";
     let (glyph, glyph_style, status_style, rail, surface) = if failed {
         (
             "✗",
@@ -187,21 +171,21 @@ pub fn render(
             styles.card_failure_rail(),
             styles.card_failure(),
         )
-    } else if cancelled {
-        (
-            "⊘",
-            styles.meta(),
-            styles.meta(),
-            styles.card_rail(),
-            styles.card(),
-        )
-    } else {
+    } else if completed {
         (
             "✓",
             styles.success(),
             styles.success(),
             styles.card_success_rail(),
             styles.card_success(),
+        )
+    } else {
+        (
+            if cancelled { "⊘" } else { "○" },
+            styles.meta(),
+            styles.meta(),
+            styles.card_rail(),
+            styles.card(),
         )
     };
 
@@ -210,9 +194,12 @@ pub fn render(
     let mut right: Vec<Span<'static>> = Vec::new();
     if failed {
         right.push(Span::styled("failed", styles.failure()));
-    } else if cancelled {
-        right.push(Span::styled(parsed.outcome.clone(), styles.meta()));
-    } else if let Some(answer) = parsed.answer.as_deref() {
+    } else if !completed {
+        right.push(Span::styled(
+            wrap::sanitize(parsed.outcome).into_owned(),
+            styles.meta(),
+        ));
+    } else if let Some(answer) = parsed.answer {
         let count = answer.lines().count();
         if count > 0 {
             right.push(Span::styled(plural(count as u64, "line"), styles.meta()));
@@ -254,16 +241,16 @@ pub fn render(
     lines.push(spacer());
 
     let short: String = parsed.session_id.chars().take(6).collect();
-    let from_text = match parsed.member.as_deref() {
-        Some(member) if !member.trim().is_empty() => {
-            let clean = wrap::sanitize(member.trim());
+    let from_text = match parsed.member {
+        Some(member) => {
+            let clean = wrap::sanitize(member);
             if clean.contains(&short) {
-                clean.into_owned()
+                clean
             } else {
-                format!("{clean} (#{short})")
+                format!("{clean} (#{short})").into()
             }
         }
-        _ => format!("#{short}"),
+        None => format!("#{short}").into(),
     };
     let mut header_spans = vec![
         Span::styled(
@@ -281,10 +268,13 @@ pub fn render(
         header_spans.push(Span::styled(clock_label(at, local_zone()), styles.meta()));
     }
     header_spans.push(Span::styled(" · ", styles.meta()));
-    header_spans.push(Span::styled(parsed.outcome.clone(), status_style));
+    header_spans.push(Span::styled(
+        wrap::sanitize(parsed.outcome).into_owned(),
+        status_style,
+    ));
     lines.push(row(padded(header_spans)));
 
-    if let Some(fault) = parsed.fault.as_deref() {
+    if let Some(fault) = parsed.fault {
         lines.push(spacer());
         for line in wrap::wrapped(&wrap::sanitize(fault), inner, styles.failure())
             .into_iter()
@@ -294,7 +284,7 @@ pub fn render(
         }
     }
 
-    if let Some(answer) = parsed.answer.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(answer) = parsed.answer {
         lines.push(spacer());
         let wrapped = wrap::wrapped(&wrap::sanitize(answer), inner, styles.tool_output());
         let clipped = wrapped.len().saturating_sub(EXPANDED_ROWS);
@@ -326,18 +316,13 @@ pub fn render(
 
 /// Full scrollable detail lines for a standalone delegated result shown inside
 /// the `Ctrl+B` Async Tasks Inspector when its origin dispatch call is unloaded.
-pub fn detail_lines(summary: &Summary, styles: Styles, width: usize) -> Vec<Line<'static>> {
+pub fn detail_lines(summary: &Summary<'_>, styles: Styles, width: usize) -> Vec<Line<'static>> {
     let width = width.max(12);
-    let tone = match summary.outcome.as_str() {
-        "completed" => styles.success(),
-        "failed" => styles.failure(),
-        _ => styles.meta(),
-    };
-    let glyph = match summary.outcome.as_str() {
-        "completed" => "✓",
-        "failed" => "✗",
-        "cancelled" => "⊘",
-        _ => "○",
+    let (glyph, tone) = match summary.outcome {
+        "completed" => ("✓", styles.success()),
+        "failed" => ("✗", styles.failure()),
+        "cancelled" => ("⊘", styles.meta()),
+        _ => ("○", styles.meta()),
     };
     let short: String = summary.session_id.chars().take(6).collect();
     let mut lines = vec![
@@ -345,7 +330,7 @@ pub fn detail_lines(summary: &Summary, styles: Styles, width: usize) -> Vec<Line
             Span::styled(format!("{glyph} "), tone),
             Span::styled("agent", styles.tool_title()),
             Span::styled(format!(" · Session {short} · "), styles.meta()),
-            Span::styled(summary.outcome.clone(), tone),
+            Span::styled(wrap::sanitize(summary.outcome).into_owned(), tone),
         ]),
         Line::styled(
             "Origin dispatch is in earlier unloaded history · showing delivered result",
@@ -354,14 +339,14 @@ pub fn detail_lines(summary: &Summary, styles: Styles, width: usize) -> Vec<Line
         Line::raw(""),
         Line::styled("Result", styles.heading()),
     ];
-    if let Some(fault) = &summary.fault {
+    if let Some(fault) = summary.fault {
         lines.extend(wrap::wrapped(
             &wrap::sanitize(fault),
             width,
             styles.failure(),
         ));
     }
-    match &summary.answer {
+    match summary.answer {
         Some(answer) => lines.extend(markdown::render(answer, width, &styles, styles.text())),
         None if summary.fault.is_none() => {
             lines.push(Line::styled("No final answer", styles.dim()));
@@ -372,15 +357,12 @@ pub fn detail_lines(summary: &Summary, styles: Styles, width: usize) -> Vec<Line
 }
 
 /// Plain text copied by `Ctrl+Y` for a standalone delegated result.
-pub fn copy_text(summary: &Summary) -> String {
-    let mut parts = Vec::new();
-    if let Some(fault) = &summary.fault {
-        parts.push(fault.clone());
+pub fn copy_text(summary: &Summary<'_>) -> String {
+    match (summary.fault, summary.answer) {
+        (Some(fault), Some(answer)) => format!("{fault}\n\n{answer}"),
+        (Some(text), None) | (None, Some(text)) => text.to_owned(),
+        (None, None) => String::new(),
     }
-    if let Some(answer) = &summary.answer {
-        parts.push(answer.clone());
-    }
-    parts.join("\n\n")
 }
 
 #[cfg(test)]
@@ -477,7 +459,7 @@ mod tests {
     fn member_tagged_result_shows_member_handle_in_banner_and_summary() {
         let tagged = "<delegation-result member=\"auth-api\" outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\nok\n</delegation-result>";
         let parsed = summary(tagged).unwrap();
-        assert_eq!(parsed.member.as_deref(), Some("auth-api"));
+        assert_eq!(parsed.member, Some("auth-api"));
         let styles = Styles::of(super::super::theme::Palette::dark());
         let rows = text(&render(tagged, None, styles, 80, false).unwrap());
         assert_eq!(rows.len(), 1);
@@ -502,12 +484,12 @@ mod tests {
         let completed = "<delegation-result member=\"auth-api\" outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\n已新增 docs/API.md。\n\n检查结果：23 项通过。\n</delegation-result>";
         assert!(is_result(completed));
         let parsed = summary(completed).unwrap();
-        assert_eq!(parsed.member.as_deref(), Some("auth-api"));
+        assert_eq!(parsed.member, Some("auth-api"));
         assert_eq!(parsed.session_id, "js4v6g27e0es9cmaksxk");
         assert_eq!(parsed.outcome, "completed");
         assert!(parsed.fault.is_none());
         assert_eq!(
-            parsed.answer.as_deref(),
+            parsed.answer,
             Some("已新增 docs/API.md。\n\n检查结果：23 项通过。")
         );
         let styles = Styles::of(super::super::theme::Palette::dark());
@@ -521,19 +503,66 @@ mod tests {
         assert!(parsed.member.is_none());
         assert_eq!(parsed.session_id, "s123456");
         assert_eq!(parsed.outcome, "failed");
-        assert_eq!(parsed.fault.as_deref(), Some("upstream timeout"));
-        assert_eq!(parsed.answer.as_deref(), Some("partial info"));
+        assert_eq!(parsed.fault, Some("upstream timeout"));
+        assert_eq!(parsed.answer, Some("partial info"));
 
         let not_executed = "<delegation-result member=\"worker-2\" status=\"not_executed\" session=\"s999\">\n</delegation-result>";
         let parsed = summary(not_executed).unwrap();
-        assert_eq!(parsed.member.as_deref(), Some("worker-2"));
+        assert_eq!(parsed.member, Some("worker-2"));
         assert_eq!(parsed.session_id, "s999");
         assert_eq!(parsed.outcome, "not executed");
         assert!(parsed.fault.is_none());
         assert!(parsed.answer.is_none());
 
-        assert!(!is_result(
-            "<delegation-result missing=\"fields\">\n</delegation-result>"
+        for incomplete in [
+            "<delegation-result missing=\"fields\">\n</delegation-result>",
+            "<delegation-result session=\"s999\" outcome=\"   \">\n</delegation-result>",
+            "<delegation-result outcome=\"completed\">\n</delegation-result>",
+        ] {
+            assert!(
+                !is_result(incomplete),
+                "unexpected parse for {incomplete:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_crlf_summary_borrows_trimmed_fields_and_preserves_body() {
+        let payload = String::from(concat!(
+            "<delegation-result member=\" worker \" session=\" s123 \" ",
+            "outcome=\"completed\" status=\" failed \" extra=\"ignored\" >\r\n",
+            "fault: obsolete\r\nfault:  exact problem \r\nfault:  \r\n\r\n",
+            "  partial\r\n\r\n(partial response)\r\n</delegation-result> \r\n",
         ));
+        let parsed = summary(&payload).unwrap();
+        let body = "  partial\r\n\r\n(partial response)";
+        for (actual, expected) in [
+            (parsed.member.unwrap(), "worker"),
+            (parsed.session_id, "s123"),
+            (parsed.outcome, "failed"),
+            (parsed.fault.unwrap(), "exact problem"),
+            (parsed.answer.unwrap(), body),
+        ] {
+            let start = payload.find(expected).unwrap();
+            assert!(std::ptr::eq(
+                actual,
+                &payload[start..start + expected.len()]
+            ));
+        }
+        assert_eq!(copy_text(&parsed), format!("exact problem\n\n{body}"));
+    }
+
+    #[test]
+    fn unknown_outcome_is_displayed_without_a_success_marker() {
+        let notice = "<delegation-result session=\"s999\" status=\"other\">\n</delegation-result>";
+        let parsed = summary(notice).unwrap();
+        assert_eq!(parsed.outcome, "other");
+        assert!(parsed.member.is_none());
+        assert!(parsed.fault.is_none());
+        assert!(parsed.answer.is_none());
+        let styles = Styles::of(super::super::theme::Palette::dark());
+        let rows = text(&render(notice, None, styles, 80, false).unwrap());
+        assert!(rows[0].contains("○ ← From #s999 [final]"), "{rows:?}");
+        assert!(rows[0].contains("other"), "{rows:?}");
     }
 }

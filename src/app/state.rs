@@ -2,16 +2,19 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use minicore_host::HostClient;
 use minicore_host_core::{
-    AgentSummary, HostResourceSummary, HostStateData, ModelDescription, NetworkDescription,
-    ProviderDescription, SessionSnapshot, SessionSummary,
+    AgentSummary, HostStateData, ModelDescription, NetworkDescription, ProviderDescription,
+    SessionSnapshot, SessionSummary,
 };
 use minicore_host_protocol::{
-    AgentId, InputList, MessageMode, ModelRef, ReasoningPreference, SessionRef, WebSearchMode,
+    AgentId, InputList, MessageMode, ModelRef, NullablePatch, ReasoningPreference,
+    SessionConfigPatch, SessionOverrides, SessionRef, WebSearchMode, WorkspaceRef,
 };
 use ratatui::layout::Rect;
 
@@ -36,6 +39,22 @@ pub struct LaunchSettings {
     pub model: Option<ModelRef>,
     pub reasoning: Option<ReasoningPreference>,
     pub web_search: Option<WebSearchMode>,
+}
+
+impl LaunchSettings {
+    pub(super) fn creation_overrides(&self, workspace: Option<&Path>) -> SessionOverrides {
+        SessionOverrides(SessionConfigPatch {
+            model: self.model.clone(),
+            reasoning: self.reasoning,
+            web_search: self.web_search,
+            workspace: workspace.map_or(NullablePatch::Clear, |path| {
+                NullablePatch::Set(WorkspaceRef {
+                    path: path.to_string_lossy().into_owned(),
+                })
+            }),
+            ..Default::default()
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +96,7 @@ pub struct Fatal {
 pub(super) struct PendingCreation {
     pub entry: Option<composer::Entry>,
     pub mode: MessageMode,
+    pub workspace: Option<(u64, PathBuf)>,
 }
 
 /// Embedded Host connection, background tasks, config directory, and remote server runtime.
@@ -129,11 +149,12 @@ pub struct CatalogState {
     pub selected_agent: Option<AgentId>,
     pub(super) loading: bool,
     pub(super) due: bool,
-    pub(super) model_due: bool,
+    pub(super) config_due: bool,
+    /// Order configuration snapshots and their reducer messages with network selections.
+    pub(super) configuration_reads: Arc<tokio::sync::Mutex<()>>,
     pub models: Vec<ModelDescription>,
     pub providers: Vec<ProviderDescription>,
     pub networks: Vec<NetworkDescription>,
-    pub host_resources: Option<HostResourceSummary>,
     pub templates: Vec<templates::Template>,
     pub launch: LaunchSettings,
 }
@@ -158,6 +179,23 @@ impl CatalogState {
     }
 }
 
+#[derive(Default)]
+pub(super) struct WorkspaceRequests {
+    latest: AtomicU64,
+    /// Serialize writes so new updates read the revision after any admitted write.
+    pub write: tokio::sync::Mutex<()>,
+}
+
+impl WorkspaceRequests {
+    pub(super) fn begin(&self, request: u64) {
+        self.latest.store(request, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_current(&self, request: u64) -> bool {
+        self.latest.load(Ordering::Relaxed) == request
+    }
+}
+
 /// Workspace binding, session navigation, return stack, and in-flight open state.
 pub struct NavState {
     pub workspace: PathBuf,
@@ -165,6 +203,7 @@ pub struct NavState {
     /// New Sessions use it (`None` = cleared / no workspace); opening another
     /// Session only changes `workspace`.
     pub launch_workspace: Option<PathBuf>,
+    pub(super) workspace_requests: Arc<WorkspaceRequests>,
     pub return_stack: Vec<ReturnEntry>,
     pub(super) pending_restore: Option<(SessionRef, ReturnOverlay)>,
     pub loading_session: bool,
@@ -179,6 +218,7 @@ impl NavState {
         Self {
             launch_workspace: Some(workspace.clone()),
             workspace,
+            workspace_requests: Arc::default(),
             return_stack: Vec::new(),
             pending_restore: None,
             loading_session: false,
@@ -213,6 +253,7 @@ pub struct DockState {
     pub(super) pending_creations: HashMap<u64, PendingCreation>,
     pub inbox_queues: HashMap<SessionRef, InputList>,
     pub inbox_edit: Option<inbox::InboxEditTarget>,
+    pub(super) inbox_edit_handoff: Option<inbox::InboxEditHandoff>,
     pub edit_request: Option<String>,
     pub editor: Vec<String>,
     pub armed_unknown: Option<String>,
@@ -387,7 +428,7 @@ impl FeedbackState {
     ) -> Option<tokio::time::Instant> {
         self.notices
             .iter()
-            .filter(|n| n.level == NoticeLevel::Info)
+            .filter(|n| n.level != NoticeLevel::Error)
             .map(|n| n.at + NOTICE_TTL)
             .chain(self.flash.iter().map(|(_, at)| *at + FLASH_TTL))
             .chain(scrolled_at.map(|at| at + FLASH_TTL))

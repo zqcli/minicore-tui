@@ -304,6 +304,9 @@ not trigger `c` or `s`.
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
   filters; `e` removes a User message from Host and loads it into the bottom
   multi-line Composer for editing without ever auto-resending on `Esc`.
+  Switching Sessions or pressing `Esc` saves the edit and restores the old draft;
+  `/inbox` resumes it with its original target. Failed or uncertain submissions
+  retain their text in `F8`, including targets that are not open in the TUI.
   Agent messages cannot be edited; `d` + `y` removes; `c` copies either origin;
   `Enter` jumps to the target Session). Clicking the 1-line User queue preview
   above the editor opens `User`; clicking the status bar Agent inbox badge
@@ -362,7 +365,7 @@ the same keys to switch between list and detail.
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
-| `/compact`, `/context` | Trigger native manual compaction, or inspect context occupancy, latest response usage scope, and compaction status (`external` when the harness manages it) |
+| `/compact`, `/context` | Trigger manual compaction through the Session's backend, or inspect context occupancy, latest response usage scope, and compaction status (`external` when the harness manages it) |
 | `/usage [overall]` | Open full-screen `Session` (`Main`/subagent/`All (+N)` switcher via `←`/`→`, `[`/`]`, `0`–`9`, `a`, click) & Host-backed `Overall` telemetry and heatmap view (`Tab`, `1`–`5`/`t`, `m`, `k`, `d`, `Enter`, `r`, `c`) |
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |

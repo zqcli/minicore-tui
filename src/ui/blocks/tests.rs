@@ -1,6 +1,7 @@
 use super::tool::card_body;
 use super::*;
 use crate::transcript::UserKind;
+use crate::transcript::block::CompactionScope;
 use crate::transcript::{ChangeSummary, EXPANDED_ROWS, RequestKey, RunUsage, ToolCall, ToolState};
 use crate::ui::rails::content_cells;
 use crate::ui::theme::Palette;
@@ -638,7 +639,6 @@ fn a_turn_end_line_is_quiet_and_names_the_change_size() {
         duration: Some(Duration::from_secs(187)),
         requests: 12,
         tool_rounds: 11,
-        usage: Default::default(),
         changes: Some(ChangeSummary {
             files: 3,
             lines: Some((40, 7)),
@@ -662,7 +662,6 @@ fn ended(outcome: TurnOutcome, files: usize) -> Block {
         duration: Some(Duration::from_secs(31)),
         requests: 3,
         tool_rounds: 6,
-        usage: Default::default(),
         changes: (files > 0).then_some(ChangeSummary { files, lines: None }),
     }
 }
@@ -699,8 +698,10 @@ fn a_turn_end_line_that_changed_files_points_to_the_diff_when_it_fits() {
 fn compaction_block(summary: Option<&str>) -> Block {
     Block::Compaction {
         turn_id: None,
-        source_position: 190,
-        covered_items: 177,
+        scope: CompactionScope::Native {
+            source_position: 190,
+            covered_items: 177,
+        },
         context_tokens: None,
         summary: summary.unwrap_or_default().into(),
         expanded: None,
@@ -735,9 +736,59 @@ fn a_compaction_marker_is_one_divider_row_that_opens_its_summary() {
 }
 
 #[test]
+fn an_external_compaction_marker_renders_backend_id_and_optional_tokens() {
+    let bare = Block::Compaction {
+        turn_id: None,
+        scope: CompactionScope::External {
+            compaction_id: "acp-cmp-1".into(),
+        },
+        context_tokens: None,
+        summary: String::new(),
+        expanded: None,
+    };
+    let bare_rows = render(&bare, styles(), 90, fold());
+    assert_eq!(bare_rows.len(), 1);
+    let bare_line = bare_rows[0].to_string();
+    assert!(
+        bare_line.contains(" Context compacted · external · acp-cmp-1 "),
+        "{bare_line}"
+    );
+    assert!(!bare_line.contains("items"), "{bare_line}");
+    assert!(!bare_line.contains("position"), "{bare_line}");
+
+    let detailed = Block::Compaction {
+        turn_id: None,
+        scope: CompactionScope::External {
+            compaction_id: "acp-cmp-2".into(),
+        },
+        context_tokens: Some(minicore_host_protocol::CompactionContextTokens {
+            before_tokens: 20_000,
+            after_tokens: 8_300,
+        }),
+        summary: "Retained backend checkpoint".into(),
+        expanded: None,
+    };
+    let folded = render(&detailed, styles(), 90, fold());
+    assert_eq!(folded.len(), 1);
+    let row = folded[0].to_string();
+    assert!(
+        row.contains(" Context compacted · external · acp-cmp-2 · 8.3k −58.5% "),
+        "{row}"
+    );
+    let open = text(&render(&detailed, styles(), 90, expanded()));
+    assert_eq!(open[1], "▎ Retained backend checkpoint", "{open:?}");
+}
+
+#[test]
 fn compaction_dividers_center_by_display_columns_without_overflow() {
     for heading in [
-        compaction_label(2153, 2042),
+        compaction_label(&CompactionScope::Native {
+            source_position: 2153,
+            covered_items: 2042,
+        }),
+        compaction_label(&CompactionScope::External {
+            compaction_id: "acp-cmp-42".into(),
+        }),
         "历史摘要 · e\u{301} · 🚀".to_owned(),
     ] {
         for width in [8, 9, 16, 45, 64, 80, 90, 120, 180] {

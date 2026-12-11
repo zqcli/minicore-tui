@@ -9,7 +9,7 @@ use crate::ui::panel::{
 };
 use crate::ui::theme::Styles;
 
-fn compact_inbox_sender(item: &InboxItem) -> String {
+fn compact_inbox_sender(item: &InboxItem<'_>) -> String {
     let raw = item.sender_label();
     raw.strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
@@ -17,7 +17,7 @@ fn compact_inbox_sender(item: &InboxItem) -> String {
         .to_owned()
 }
 
-fn compact_inbox_target(app: &App, item: &InboxItem) -> String {
+fn compact_inbox_target(app: &App, item: &InboxItem<'_>) -> String {
     if app
         .resident
         .current()
@@ -117,20 +117,17 @@ pub(super) fn inbox_sheet(
                 item.target_label, item.wait_reason
             );
             let mut lines = vec![Line::styled(meta, styles.meta())];
-            let body = if item.is_result_notification() {
-                item.preview()
-            } else {
-                item.record.input.text.clone()
-            };
-            let body_lines: Vec<&str> = body.lines().collect();
-            if let Some(first) = body_lines.first() {
+            let preview = item.is_result_notification().then(|| item.preview());
+            let body = preview.as_deref().unwrap_or(&item.record.input.text);
+            let mut body_lines = body.lines();
+            if let Some(first) = body_lines.next() {
                 lines.push(Line::styled(
                     format!("  › {}", truncate(first.trim(), 108)),
                     styles.text(),
                 ));
             }
-            if let Some(second) = body_lines.get(1) {
-                let extra = body_lines.len().saturating_sub(2);
+            if let Some(second) = body_lines.next() {
+                let extra = body_lines.count();
                 if extra > 0 {
                     lines.push(Line::from(vec![
                         Span::styled(

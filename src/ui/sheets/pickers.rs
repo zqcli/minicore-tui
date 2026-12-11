@@ -1,4 +1,4 @@
-use minicore_host_core::{ModelDescription, ProviderApi};
+use minicore_host_core::{DIRECT_NETWORK, ModelDescription, ProviderApi};
 use minicore_host_protocol::{AgentLifecycle, ReasoningPreference};
 use ratatui::text::Line;
 
@@ -113,7 +113,7 @@ pub(super) fn models_sheet(app: &App, filter: &str, selected: usize, styles: Sty
 
 pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: Styles) -> Sheet {
     let all = app.network_choices();
-    let shown = overlay::matching_networks(&all, filter);
+    let shown: Vec<_> = overlay::matching_networks(all, filter).collect();
     let effective = app.effective_network();
     let default_name = app.model_default_network();
     let has_override = app.has_network_override();
@@ -133,9 +133,8 @@ pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: St
         .map(|choice| {
             let is_active = choice.name == effective;
             let is_default = choice.name == default_name;
-            let desc = choice
-                .description
-                .as_deref()
+            let description = overlay::network_description(choice);
+            let desc = description
                 .or(choice.proxy.as_deref())
                 .unwrap_or("Configured outbound profile");
             let tag_cell = if !choice.available {
@@ -144,7 +143,7 @@ pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: St
                 Cell::with_glyph("● ", Tone::Accent, "override", Tone::Accent)
             } else if is_default {
                 Cell::new("default", Tone::Faint)
-            } else if choice.proxy.is_some() && choice.description.is_some() {
+            } else if choice.proxy.is_some() && description.is_some() {
                 Cell::new(
                     truncate(choice.proxy.as_deref().unwrap_or_default(), 28),
                     Tone::Faint,
@@ -170,8 +169,8 @@ pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: St
     let notes = match clamped.and_then(|idx| shown.get(idx)) {
         Some(choice) => {
             let mut summary_parts = vec![choice.name.clone()];
-            if let Some(desc) = &choice.description {
-                summary_parts.push(desc.clone());
+            if let Some(desc) = overlay::network_description(choice) {
+                summary_parts.push(desc.to_owned());
             }
             if !choice.available {
                 summary_parts.push("unavailable".to_owned());
@@ -187,7 +186,7 @@ pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: St
 
             let (detail, detail_style) = if let Some(reason) = &choice.unavailable_reason {
                 (reason.clone(), styles.failure())
-            } else if choice.is_direct {
+            } else if choice.name == DIRECT_NETWORK {
                 (
                     "OS system + webpki roots · no proxy".to_owned(),
                     styles.dim(),

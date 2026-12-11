@@ -38,20 +38,17 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
         } => match crate::ui::delegated::summary(text) {
             Some(summary) => {
                 let short: String = summary.session_id.chars().take(6).collect();
-                let header = match summary.member.as_deref() {
+                let mut text = match summary.member {
                     Some(member) => {
                         format!("← From {member} (#{short}) [final] · {}", summary.outcome)
                     }
                     None => format!("← From #{short} [final] · {}", summary.outcome),
                 };
-                let mut parts = vec![header];
-                if let Some(fault) = &summary.fault {
-                    parts.push(fault.clone());
+                for part in [summary.fault, summary.answer].into_iter().flatten() {
+                    text.push('\n');
+                    text.push_str(part);
                 }
-                if let Some(answer) = &summary.answer {
-                    parts.push(answer.clone());
-                }
-                vec![(Field::Text, parts.join("\n").into())]
+                vec![(Field::Text, text.into())]
             }
             None => vec![(Field::Text, text.as_str().into())],
         },
@@ -69,56 +66,45 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
         }
         Block::Tool(call) if call.agent_card.is_some() => {
             let card = call.agent_card.as_deref().expect("checked");
-            let mut fields = vec![(Field::Detail, card.task.as_str().into())];
-            let mut body = Vec::new();
-            if let Some(name) = &card.agent_name {
-                body.push(name.clone());
+            let mut body: Vec<Cow<'_, str>> = Vec::new();
+            if let Some(name) = card.agent_name.as_deref() {
+                body.push(name.into());
             }
-            body.push(card.key.child.session_id.to_string());
+            body.push(card.key.child.session_id.as_str().into());
             let delivered = card
                 .result
                 .as_deref()
                 .and_then(crate::ui::delegated::summary);
-            if let Some(summary) = delivered {
-                if let Some(fault) = summary.fault {
-                    body.push(fault);
-                }
-                if let Some(answer) = summary.answer {
-                    body.push(answer);
-                }
-            } else {
-                if let Some(fault) = card.fault() {
-                    body.push(fault.to_owned());
-                }
-                if let Some(answer) = card.transcript.last_answer() {
-                    body.push(answer.to_owned());
-                }
-            }
+            let result = match delivered {
+                Some(summary) => [summary.fault, summary.answer],
+                None => [card.fault(), card.transcript.last_answer()],
+            };
+            body.extend(result.into_iter().flatten().map(Cow::Borrowed));
             for step in card.transcript.blocks() {
                 match step {
                     Block::Tool(child_call) => {
                         if child_call.detail.is_empty() {
-                            body.push(child_call.name.clone());
+                            body.push(child_call.name.as_str().into());
                         } else {
-                            body.push(format!("{} {}", child_call.name, child_call.detail));
+                            body.push(format!("{} {}", child_call.name, child_call.detail).into());
                         }
                     }
                     Block::Assistant {
                         text, reasoning, ..
                     } => {
                         if !text.trim().is_empty() {
-                            body.push(text.clone());
+                            body.push(text.as_str().into());
                         } else if show_reasoning && !reasoning.trim().is_empty() {
-                            body.push(reasoning.clone());
+                            body.push(reasoning.as_str().into());
                         }
                     }
                     _ => {}
                 }
             }
-            if !body.is_empty() {
-                fields.push((Field::Output, body.join("\n").into()));
-            }
-            fields
+            vec![
+                (Field::Detail, card.task.as_str().into()),
+                (Field::Output, body.join("\n").into()),
+            ]
         }
         Block::Tool(call) => {
             let mut fields = vec![
@@ -142,16 +128,8 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
             fields
         }
         Block::Summary { text } => vec![(Field::Text, text.as_str().into())],
-        Block::Compaction {
-            source_position,
-            covered_items,
-            summary,
-            ..
-        } => {
-            let label = format!(
-                "[compaction] {}",
-                blocks::compaction_label(*source_position, *covered_items)
-            );
+        Block::Compaction { scope, summary, .. } => {
+            let label = format!("[compaction] {}", blocks::compaction_label(scope));
             vec![
                 (Field::Text, label.into()),
                 (Field::Text, summary.as_str().into()),
@@ -455,21 +433,40 @@ mod tests {
 
     #[test]
     fn a_compaction_marker_is_found_by_its_label_and_its_summary() {
-        let marker = |summary: &str| {
+        use crate::transcript::block::CompactionScope;
+
+        let marker = |scope: CompactionScope, summary: &str| {
             transcript([Block::Compaction {
                 turn_id: None,
-                source_position: 4,
-                covered_items: 3,
+                scope,
                 context_tokens: None,
                 summary: summary.into(),
                 expanded: None,
             }])
         };
-        assert_eq!(find_matches(&marker(""), "compaction", true).len(), 1);
-        assert_eq!(
-            find_matches(&marker("kept the plan"), "the plan", true).len(),
-            1
+        let native_empty = marker(
+            CompactionScope::Native {
+                source_position: 4,
+                covered_items: 3,
+            },
+            "",
         );
+        let native_summary = marker(
+            CompactionScope::Native {
+                source_position: 4,
+                covered_items: 3,
+            },
+            "kept the plan",
+        );
+        let external = marker(
+            CompactionScope::External {
+                compaction_id: "acp-cmp-9".into(),
+            },
+            "retained externally",
+        );
+        assert_eq!(find_matches(&native_empty, "compaction", true).len(), 1);
+        assert_eq!(find_matches(&native_summary, "the plan", true).len(), 1);
+        assert_eq!(find_matches(&external, "acp-cmp-9", true).len(), 1);
     }
 
     #[test]

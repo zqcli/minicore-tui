@@ -232,15 +232,15 @@ impl<S> Layout<S> {
             .take_while(|(cached, revision)| cached.revision == *revision)
             .count();
         let moved = self.cached.split_off(kept);
-        let by_revision: HashMap<u64, &Cached> = moved
-            .iter()
+        let mut by_revision: HashMap<u64, Cached> = moved
+            .into_iter()
             .enumerate()
             .filter(|(offset, _)| kept + offset > 0)
             .map(|(_, cached)| (cached.revision, cached))
             .collect();
         for (index, (block, revision)) in blocks.iter().zip(revisions).enumerate().skip(kept) {
-            let entry = match by_revision.get(&revision) {
-                Some(cached) if index > 0 => (*cached).clone(),
+            let entry = match by_revision.remove(&revision) {
+                Some(cached) if index > 0 => cached,
                 _ => self.render_entry(index, block, revision, grouped(index), render_block),
             };
             self.cached.push(entry);

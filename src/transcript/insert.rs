@@ -15,26 +15,19 @@ impl Transcript {
     /// delivers belong to the card of the call that started it, when that card
     /// is loaded. Otherwise they keep their own blocks.
     pub fn link_delegations(&mut self) {
-        let mut by_session: HashMap<String, usize> = HashMap::new();
-        let mut by_member: HashMap<String, usize> = HashMap::new();
-        // A task message names its card only within the same child Session.
-        let mut by_task: HashMap<(String, String), usize> = HashMap::new();
+        let mut by_session: HashMap<&str, usize> = HashMap::new();
+        let mut by_member: HashMap<&str, usize> = HashMap::new();
         let mut by_turn: HashMap<TurnId, Vec<usize>> = HashMap::new();
         let mut all_cards: Vec<usize> = Vec::new();
         let mut settled: HashSet<usize> = HashSet::new();
         let mut parent: HashMap<usize, ParentActions> = HashMap::new();
-        let mut results: HashMap<usize, String> = HashMap::new();
+        let mut results: HashMap<usize, usize> = HashMap::new();
         let mut absorbed = vec![false; self.blocks.len()];
         for (index, block) in self.blocks.iter().enumerate() {
             match block {
                 Block::Tool(call) if call.agent_card.is_some() => {
                     let card = call.agent_card.as_deref().expect("checked");
-                    let session = card.key.child.session_id.to_string();
-                    by_task.insert(
-                        (session.clone(), card.key.task_message_id.to_string()),
-                        index,
-                    );
-                    by_session.insert(session, index);
+                    by_session.insert(card.key.child.session_id.as_str(), index);
                     if let Some(member) = card
                         .association
                         .name
@@ -48,7 +41,7 @@ impl Transcript {
                         .map(str::trim)
                         .filter(|member| !member.is_empty())
                     {
-                        by_member.insert(member.to_owned(), index);
+                        by_member.insert(member, index);
                     }
                     all_cards.push(index);
                     if let Some(turn) = call.key.turn_id() {
@@ -59,7 +52,7 @@ impl Transcript {
                     let Some(card) = call
                         .delegations
                         .first()
-                        .and_then(|first| by_session.get(&first.child.session_id.to_string()))
+                        .and_then(|first| by_session.get(first.child.session_id.as_str()))
                         .copied()
                     else {
                         continue;
@@ -68,15 +61,6 @@ impl Transcript {
                     // sender's transcript rather than being absorbed into the card.
                     settled.remove(&card);
                     parent.entry(card).or_default().sends += 1;
-                    for association in &call.delegations {
-                        by_task.insert(
-                            (
-                                association.child.session_id.to_string(),
-                                association.task_message_id.to_string(),
-                            ),
-                            card,
-                        );
-                    }
                 }
                 // The parent's other dealings with a child: shown in its card
                 // when they worked, as their own rows when they failed.
@@ -209,13 +193,9 @@ impl Transcript {
                     let Some(summary) = crate::ui::delegated::summary(text) else {
                         continue;
                     };
-                    let card = summary
-                        .task_message_id
-                        .and_then(|task| by_task.get(&(summary.session_id.clone(), task)))
-                        .or_else(|| by_session.get(&summary.session_id));
-                    if let Some(&card) = card {
+                    if let Some(&card) = by_session.get(summary.session_id) {
                         settled.insert(card);
-                        results.insert(card, text.clone());
+                        results.insert(card, index);
                     }
                 }
                 _ => {}
@@ -224,14 +204,24 @@ impl Transcript {
         for (index, absorbed) in absorbed.into_iter().enumerate() {
             let mut changed = self.metadata[index].absorbed != absorbed;
             self.metadata[index].absorbed = absorbed;
-            if let Block::Tool(call) = &mut self.blocks[index]
+            // A result links only to a card that preceded it in the scan.
+            let (through_card, later) = self.blocks.split_at_mut(index + 1);
+            if let Block::Tool(call) = &mut through_card[index]
                 && let Some(card) = call.agent_card.as_deref_mut()
             {
                 let actions = parent.remove(&index).unwrap_or_default();
-                let result = results.remove(&index);
-                if card.parent != actions || card.result != result {
+                let result = results.remove(&index).map(|at| {
+                    let Block::User { text, .. } = &later[at - index - 1] else {
+                        unreachable!("indexed delegation result")
+                    };
+                    text.as_str()
+                });
+                if card.parent != actions {
                     card.parent = actions;
-                    card.result = result;
+                    changed = true;
+                }
+                if card.result.as_deref() != result {
+                    card.result = result.map(str::to_owned);
                     changed = true;
                 }
             }

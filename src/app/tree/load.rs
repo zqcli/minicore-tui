@@ -5,7 +5,6 @@ use minicore_host_protocol::{
     SessionForkPlacement, SessionForkRequest, SessionRef, SessionTreeRequest,
     SessionTreeSelectRequest, TurnId,
 };
-use ratatui::layout::Rect;
 
 use super::{PAGE, PageFocus, TreeFilter, TreeMode, TreeOpened, TreeState};
 use crate::app::filter_list::FilterList;
@@ -40,10 +39,6 @@ impl App {
             load_task: None,
             pending: false,
             error: None,
-            sheet_area: Rect::default(),
-            area: Rect::default(),
-            mode_tabs: Vec::new(),
-            last_click: None,
         }));
         true
     }
@@ -310,6 +305,7 @@ impl App {
         // Route history has changed. A new epoch drops old subscriptions, reads,
         // cursors, tools, usage/layout caches and the old transcript together.
         let previous_draft = if current {
+            let _ = self.suspend_inbox_edit();
             let text = self.composer.text().to_owned();
             self.composer.set_text("");
             (!text.is_empty()).then_some(text)

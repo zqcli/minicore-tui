@@ -180,14 +180,13 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             summary("History summary", text, styles, width, fold.expanded, false)
         }
         Block::Compaction {
-            source_position,
-            covered_items,
+            scope,
             context_tokens,
             summary: body,
             expanded,
             ..
         } => summary(
-            &turn_end::compaction_heading(*source_position, *covered_items, *context_tokens, width),
+            &turn_end::compaction_heading(scope, *context_tokens, width),
             body,
             styles,
             width,

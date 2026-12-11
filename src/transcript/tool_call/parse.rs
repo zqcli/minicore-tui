@@ -75,8 +75,10 @@ impl ToolCall {
 
     /// What an `agent` wait returned, in words; other results keep their body.
     fn agent_wait_text(&self, content: &str) -> Option<&'static str> {
+        if !(self.name == "agent" && self.detail.starts_with("wait")) {
+            return None;
+        }
         let value: Value = serde_json::from_str(content).ok()?;
-        (self.name == "agent" && self.detail.starts_with("wait")).then_some(())?;
         match value["status"].as_str()? {
             "input_available" => Some("A delegated result or new input arrived\n"),
             "timed_out" => Some("Nothing arrived before the wait timed out\n"),

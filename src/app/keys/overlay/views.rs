@@ -221,24 +221,28 @@ impl App {
                         original_mode: item.record.input.mode,
                         text: item.record.input.text.clone(),
                     };
-                    self.remove_inbox_item(item.target, item.record.input.message_id, Some(edit));
+                    self.remove_inbox_item(
+                        item.target,
+                        item.record.input.message_id.clone(),
+                        Some(edit),
+                    );
                 }
             }
             KeyCode::Char('d') if plain => {
-                if let Some(item) = current_item
+                if let Some(key) = current_item.map(|item| item.key())
                     && let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay
                 {
-                    *confirm_delete = Some(item.key());
+                    *confirm_delete = Some(key);
                 }
             }
             KeyCode::Char('c') if plain => {
                 if let Some(item) = current_item {
-                    self.copy(item.record.input.text);
+                    self.copy(item.record.input.text.clone());
                 }
             }
             KeyCode::Char('y') if ctrl => {
                 if let Some(item) = current_item {
-                    self.copy(item.record.input.text);
+                    self.copy(item.record.input.text.clone());
                 }
             }
             KeyCode::Enter => {

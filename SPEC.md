@@ -250,7 +250,9 @@ One row directly above the editor, present only with content.
   recalls only user-authored queued messages. Agent-origin messages never appear
   in this lane and live in `/inbox`. Inbox editing is User-only; Agent messages
   retain their source and queue until consumed or explicitly removed, and can
-  still be copied.
+  still be copied. Switching Sessions or pressing Esc saves an in-progress Inbox
+  edit separately and restores the original draft; `/inbox` resumes that edit
+  with its original target. Rejected or uncertain submissions remain in `F8`.
 
 Elapsed time is whole minutes (`0m`, `42m`, `1h5m`). The line redraws with the
 spinner; there is no per-second timer and no timer when idle.
@@ -312,7 +314,7 @@ spinner; there is no per-second timer and no timer when idle.
 | Agent | Dispatch step (`agent <task> · ctrl+b`), outgoing `agent send`, mid-Turn incoming `AgentMessage`, and settled `[final]` feedback fold together inside the Turn's unified `Working`/`Worked` group, preserving distinct outgoing/incoming direction and color cues when expanded |
 | Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file changed (+39 −0) · /diff` in meta colour |
 | Failed Turn | `failed · 47s · 2 tool rounds` and the message behind a quote rail `│`, three rows until expanded |
-| Context compaction | Thin divider with `Context compacted · 177 items · 190 positions · 42k −67.2%` centered by display columns. At narrow widths the metrics stay on one row without the heading. Clicking the divider toggles just this summary; clicking its open body closes it without interfering with drag-to-select |
+| Context compaction | Thin divider with `Context compacted · 177 items · 190 positions · 42k −67.2%` centered by display columns. Confirmed external compaction shows `external · <backend ID>` and optional context tokens, retaining all Host history without replacement counts. At narrow widths the metrics stay on one row without the heading. Clicking the divider toggles just this summary; clicking its open body closes it without interfering with drag-to-select |
 | Imported history summary | Left-aligned `History summary` divider; opened, the summary follows behind a neutral rail |
 
 ### Step rows

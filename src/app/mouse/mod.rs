@@ -20,9 +20,6 @@ impl App {
         if matches!(self.overlay, Overlay::Mermaid(_)) {
             return self.on_mermaid_mouse(mouse);
         }
-        if matches!(self.overlay, Overlay::Tree(_)) {
-            return self.on_tree_mouse(mouse);
-        }
         if matches!(self.overlay, Overlay::Usage(_)) {
             return match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
@@ -93,7 +90,7 @@ impl App {
         }
         // Single-click selects and double-click confirms on any bottom sheet
         // (Models, Agents, Reasoning, Approval, Unconfirmed, Inbox,
-        // Workspace) and on the floating `/` command and `@` file semi-popups.
+        // Workspace, Tree) and on the floating `/` command and `@` file semi-popups.
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             && self.hits.sheet_hit.contains(cell.0, cell.1)
         {
@@ -106,6 +103,16 @@ impl App {
                 sb.set_detail_open(true);
             }
             return self.click_sheet(cell);
+        }
+        // Tree navigation owns pointer input while its sheet is open. Only
+        // its shared sheet hit areas and paging wheel may act on that input.
+        if matches!(self.overlay, Overlay::Tree(_))
+            && !matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        {
+            return false;
         }
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && self.overlay.is_none() {
             let pos = ratatui::layout::Position::new(cell.0, cell.1);
@@ -234,6 +241,12 @@ impl App {
                         } else {
                             self.scroll_view(delta);
                         }
+                    }
+                    Overlay::Tree(ref tree) => {
+                        if tree.pending || tree.loading {
+                            return false;
+                        }
+                        self.move_tree(delta.signum());
                     }
                     Overlay::Error { .. }
                     | Overlay::Help(_)

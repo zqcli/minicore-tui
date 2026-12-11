@@ -6,11 +6,9 @@ mod nav;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 
 use minicore_host_core::{SessionTreeData, SessionTreeNode};
 use minicore_host_protocol::{SessionForkOrigin, SessionForkPlacement, SessionRef, TurnId};
-use ratatui::layout::Rect;
 
 use crate::app::filter_list::FilterList;
 use crate::app::tasks;
@@ -102,7 +100,6 @@ pub struct TreeRow {
     /// Single-line whitespace-collapsed preview precomputed when the page loads
     /// so `ui::views::tree::render` performs zero string splitting per frame.
     pub preview: String,
-    pub depth: usize,
     pub current: bool,
     pub on_active_path: bool,
     pub detached_parent: bool,
@@ -141,10 +138,6 @@ pub struct TreeState {
     load_task: Option<tokio::task::AbortHandle>,
     pub pending: bool,
     pub error: Option<String>,
-    pub sheet_area: Rect,
-    pub area: Rect,
-    pub mode_tabs: Vec<(Rect, TreeFilter)>,
-    last_click: Option<(usize, Instant)>,
 }
 
 impl Drop for TreeState {
@@ -180,10 +173,6 @@ impl TreeState {
             load_task: None,
             pending: false,
             error: None,
-            sheet_area: Rect::default(),
-            area: Rect::default(),
-            mode_tabs: Vec::new(),
-            last_click: None,
         };
         tree.install(data, PageFocus::Current);
         tree
@@ -293,7 +282,6 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
             parent: None,
             text: "Start of conversation".into(),
             preview: "Start of conversation".into(),
-            depth: 0,
             current: data.selected.is_none(),
             on_active_path: root_active,
             detached_parent: false,
@@ -353,7 +341,6 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
             EmitKind::RootLinear | EmitKind::Detached => RowBranch::Linear,
             EmitKind::InBranchLinear | EmitKind::Fork { .. } => RowBranch::Continuation,
         };
-        let depth = ancestors.len();
 
         let has_prompt = node.prompt.is_some();
         if let Some(prompt) = &node.prompt {
@@ -365,7 +352,6 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
                 parent: node.parent.clone(),
                 text,
                 preview,
-                depth,
                 current: false,
                 on_active_path: on_active,
                 detached_parent,
@@ -402,7 +388,6 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
             parent: node.parent.clone(),
             text: reply_text,
             preview: reply_preview,
-            depth,
             stems: reply_stems,
             branch: reply_branch,
             turn_stems,

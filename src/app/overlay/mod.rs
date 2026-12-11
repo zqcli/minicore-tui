@@ -15,7 +15,7 @@ use super::filter_list::FilterList;
 use super::find;
 
 pub(crate) use pickers::approval_label;
-pub use pickers::{NetworkChoice, matching_agents, matching_models, matching_networks};
+pub use pickers::{matching_agents, matching_models, matching_networks, network_description};
 pub use sessions::{
     matching_sessions, session_label, session_target, session_title, short_session_id,
     workspace_name,

@@ -5,7 +5,7 @@ use minicore_host_core::*;
 use minicore_host_protocol::*;
 
 use super::{session_snapshot, source_is_canonical};
-use crate::app::{App, NoticeLevel, Overlay, Scroll, session};
+use crate::app::{App, NoticeLevel, Overlay, Scroll, ops::compaction_key, session};
 
 impl App {
     pub(in crate::app) fn on_host_state(&mut self, event: StateEvent) {
@@ -49,7 +49,9 @@ impl App {
                 if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
                     self.apply_snapshot(epoch, snapshot);
                 } else {
-                    let old_catalog = self.nav.pending_states.get(&target).map(catalog_facts);
+                    let previous = self.nav.pending_states.get(&target);
+                    let old_catalog = previous.map(catalog_facts);
+                    let previous_compaction = previous.and_then(active_compaction_key);
                     let changed = match self.nav.pending_states.get_mut(&target) {
                         Some(current) => session::merge_snapshot(current, snapshot),
                         None => {
@@ -59,6 +61,9 @@ impl App {
                     };
                     if changed {
                         let snapshot = self.nav.pending_states[&target].clone();
+                        if settled_compaction_key(previous_compaction, &snapshot).is_some() {
+                            self.refresh_usage_for(&target);
+                        }
                         self.project_catalog_state(&snapshot);
                         if old_catalog.as_ref() != Some(&catalog_facts(&snapshot))
                             || !self.sessions().any(|session| {
@@ -123,28 +128,29 @@ impl App {
     }
 
     pub(in crate::app) fn apply_snapshot(&mut self, epoch: u64, snapshot: SessionSnapshot) {
-        let old_catalog = self
-            .resident
-            .get(epoch)
-            .map(|session| catalog_facts(&session.state));
-        let old_revision = self
-            .resident
-            .get(epoch)
-            .map(|session| session.state.data.controller_revision);
+        let previous = self.resident.get(epoch).map(|session| &session.state);
+        let old_catalog = previous.map(catalog_facts);
+        let old_revision = previous.map(|state| state.data.controller_revision);
+        let previous_compaction_key = previous.and_then(active_compaction_key);
         let previous_interaction = self
             .resident
             .get(epoch)
             .and_then(|session| session.interaction.as_ref())
             .map(|pending| pending.data.interaction_id.clone());
-        let previous_compaction = self
-            .resident
-            .get(epoch)
-            .and_then(|session| session.state.data.owned_work.compaction.as_ref())
+        let previous_compaction = previous
+            .and_then(|snapshot| snapshot.data.owned_work.compaction.as_ref())
             .map(|activity| serde_json::to_value(activity).expect("native compaction serializes"));
         if !self.session_mut(epoch).apply_state(snapshot) {
             return;
         }
         let snapshot = self.session_mut(epoch).state.clone();
+        if let Some(key) = settled_compaction_key(previous_compaction_key, &snapshot)
+            && self.session_mut(epoch).reported_compaction.as_ref() != Some(&key)
+        {
+            // Context only shows the latest compaction and can miss this completion.
+            let target = self.session_mut(epoch).address();
+            self.refresh_usage_for(&target);
+        }
         self.project_catalog_state(&snapshot);
         if old_catalog.as_ref() != Some(&catalog_facts(&snapshot)) {
             self.refresh_catalogs();
@@ -295,6 +301,9 @@ impl App {
             .collect();
         for (epoch, target, snapshot) in removed {
             let current = self.resident.is_current(epoch);
+            if current {
+                let _ = self.suspend_inbox_edit();
+            }
             let session = self.session_mut(epoch);
             let drafts = session
                 .draft
@@ -374,6 +383,22 @@ impl App {
             );
         }
     }
+}
+
+fn active_compaction_key(snapshot: &SessionSnapshot) -> Option<String> {
+    snapshot
+        .data
+        .owned_work
+        .compaction
+        .as_ref()
+        .filter(|work| !work.state.finished())
+        .map(|work| compaction_key(&work.source))
+}
+
+// A settled operation leaves the Host's active work after its ledger append has
+// been handled. A newer operation can already own the slot in the next snapshot.
+fn settled_compaction_key(previous: Option<String>, snapshot: &SessionSnapshot) -> Option<String> {
+    previous.filter(|key| active_compaction_key(snapshot).as_ref() != Some(key))
 }
 
 fn catalog_facts(

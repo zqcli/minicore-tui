@@ -82,8 +82,18 @@ pub fn render_with_reserve(
         height: area.height.saturating_sub(top),
         ..area
     };
-    let list_visible = !body.is_empty()
-        && (split::is_split(body.width, body.height) || (!detail_open && focus == TaskFocus::List));
+    let list_col = list_column_width(area.width);
+    let detail_focused = focus != TaskFocus::List;
+    let panes = split::layout_panes_with_detail_bottom(
+        frame,
+        body,
+        list_col,
+        detail_open || detail_focused,
+        detail_focused,
+        detail_bottom_reserve,
+        styles,
+    );
+    let detail_area = panes.detail.filter(|area| !area.is_empty());
 
     let (
         title,
@@ -144,20 +154,11 @@ pub fn render_with_reserve(
         }
         let title = format!("Async Tasks · {}", summary.join(" · "));
 
-        let task_names: std::collections::HashMap<String, String> = all
-            .iter()
-            .filter_map(|item| {
-                item.task_name()
-                    .map(|name| (item.session_id().to_owned(), name.to_owned()))
-            })
-            .collect();
-
         let selected = app.tasks_sidebar_index(&matched, selected_raw, selected_target.as_ref());
-        let current = selected.map(|index| matched[index]);
+        let current = detail_area.and(selected).map(|index| matched[index]);
 
-        let list_col = list_column_width(area.width);
         let list_body_h = usize::from(body.height.saturating_sub(2));
-        let (list_first, visible_slots) = if list_visible {
+        let (list_first, visible_slots) = if panes.list.is_some() {
             let (first, slots) = if list_free_scroll {
                 let slots = (list_body_h / ITEM_HEIGHT.max(1)).max(1);
                 let max_first = matched.len().saturating_sub(slots);
@@ -185,7 +186,7 @@ pub fn render_with_reserve(
         });
 
         let header_line = current.map(|item| header::detail_header(app, item, focus, styles));
-        let dispatched_by = current.and_then(|item| item.dispatched_by(Some(&root), &task_names));
+        let dispatched_by = current.and_then(|item| item.dispatched_by(&root, &all));
         let target_ref = current.and_then(|item| item.open_target());
         let (preview_usage, preview_mode) = match current {
             Some(AsyncTaskItem::Agent(card)) => (
@@ -202,7 +203,10 @@ pub fn render_with_reserve(
         let selected_role = current.and_then(|item| item.role_name(app));
         let selected_inbox = current.map_or((0, 0), |item| item.pending_inbox(app));
         let fallback_lines = current.and_then(|item| match item {
-            AsyncTaskItem::StandaloneDelegated { summary, .. } => {
+            // A standalone preview has at least the title and divider above its body.
+            AsyncTaskItem::StandaloneDelegated { summary, .. }
+                if detail_area.is_some_and(|area| area.height > 2) =>
+            {
                 Some(crate::ui::delegated::detail_lines(
                     summary,
                     styles,
@@ -211,7 +215,7 @@ pub fn render_with_reserve(
                         .max(20),
                 ))
             }
-            AsyncTaskItem::Agent(_) => None,
+            _ => None,
         });
 
         (
@@ -237,17 +241,6 @@ pub fn render_with_reserve(
     };
 
     super::top_chrome(frame, area, styles, &title);
-
-    let detail_focused = focus != TaskFocus::List;
-    let panes = split::layout_panes_with_detail_bottom(
-        frame,
-        body,
-        list_column_width(area.width),
-        detail_open || detail_focused,
-        detail_focused,
-        detail_bottom_reserve,
-        styles,
-    );
 
     if let Some(list_area) = panes.list {
         let rendered_first = list::render_list(

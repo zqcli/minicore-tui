@@ -4,21 +4,27 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::ui::chrome;
+use crate::ui::chrome::{self, ScrollLines};
 use crate::ui::theme::Styles;
 use crate::usage::{OverallPane, UsageTab};
 
 use super::{UsageChrome, UsageHitAreas, truncate_plain};
 
+impl<'a, const N: usize> From<&'a [Line<'static>; N]> for ScrollLines<'a> {
+    fn from(lines: &'a [Line<'static>; N]) -> Self {
+        lines.as_slice().into()
+    }
+}
+
 /// Renders the full-screen `/usage` view chrome and pre-built scrollable body
 /// `lines` inside `area` (already inset by the standard transcript gutter),
 /// returning click hit areas and the clamped scroll offset.
-pub fn render_lines(
+pub fn render_lines<'a>(
     frame: &mut Frame,
     area: Rect,
     styles: Styles,
     chrome: &UsageChrome<'_>,
-    lines: &[Line<'static>],
+    lines: impl Into<ScrollLines<'a>>,
     selection: Option<crate::app::selection::Drag>,
 ) -> (UsageHitAreas, usize, crate::app::selection::ViewSurface) {
     if area.width < 12 || area.height < 4 {
