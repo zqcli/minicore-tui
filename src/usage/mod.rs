@@ -342,7 +342,7 @@ pub struct ToolRow {
 
 /// Active native configuration & bound tools for the current Session shown in
 /// the `/usage` `Session` tab.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SessionFeatures {
     pub model: String,
     pub model_api: Option<&'static str>,

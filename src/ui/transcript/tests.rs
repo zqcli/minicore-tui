@@ -1,0 +1,495 @@
+use std::sync::Arc;
+
+use minicore_host_core::HistoryRecordData;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use serde_json::json;
+
+use super::{RenderState, highlight, inner};
+use crate::app::selection;
+use crate::transcript::layout::{Fold, Layout, Viewport};
+use crate::transcript::{Block, Grouping, RequestKey, Transcript};
+use crate::ui::blocks;
+use crate::ui::theme::{Palette, Styles};
+
+fn reversed(style: Style) -> bool {
+    style.add_modifier.contains(Modifier::REVERSED)
+}
+
+fn text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+fn assistant(index: u64, text: &str, reasoning: &str, streaming: bool) -> Block {
+    Block::Assistant {
+        key: RequestKey::response("00000000000000000001".parse().unwrap(), index),
+        reasoning: reasoning.into(),
+        text: text.into(),
+        streaming,
+        partial: false,
+        expanded: None,
+    }
+}
+
+fn tool_history() -> Vec<HistoryRecordData> {
+    let mut records = Vec::new();
+    for (index, name) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+        let mut content = vec![json!({"type":"tool_call","data":{
+            "tool_call_id":name,"name":name,"arguments":{},"call_index":0
+        }})];
+        if index == 2 {
+            content.insert(
+                0,
+                json!({"type":"reasoning","data":{
+                    "text":"First step\nSecond step\nThird step\nLast step"
+                }}),
+            );
+        }
+        let common = json!({
+            "recorded_at":"2026-11-15T10:00:00Z",
+            "turn_id":"00000000000000000001","response_index":index
+        });
+        for (position, item) in [
+            (
+                index * 2,
+                json!({"kind":"assistant","response":{
+                    "content":content,"finish_reason":"tool_calls","usage":{}
+                }}),
+            ),
+            (
+                index * 2 + 1,
+                json!({"kind":"tool_result","tool_call_id":name,
+                    "name":name,"result":{"outcome":"success","output":{
+                        "content":format!("{name}-before\n\n\n{name}-after")
+                    }}
+                }),
+            ),
+        ] {
+            let mut record = common.clone();
+            record["position"] = json!(position);
+            record
+                .as_object_mut()
+                .unwrap()
+                .extend(item.as_object().unwrap().clone());
+            records.push(serde_json::from_value(record).unwrap());
+        }
+    }
+    records
+}
+
+fn prepare_layout(
+    layout: &mut Layout<RenderState>,
+    transcript: &Transcript,
+    width: u16,
+    fold: Fold,
+) -> Vec<Line<'static>> {
+    let styles = Styles::of(Palette::dark());
+    let blocks = transcript.blocks();
+    layout.state.prepare((width, styles), blocks);
+    let mut render = |state: &mut RenderState, index: usize, block: &Block| {
+        state.render(block, transcript.grouping(index), (width, fold, styles))
+    };
+    layout.prepare(
+        blocks,
+        transcript.revisions(),
+        |index| !matches!(transcript.grouping(index), Grouping::None),
+        width,
+        fold,
+        &mut render,
+    );
+    while layout.settle(blocks, 0, 1000, &mut render) {}
+    layout.viewport = Viewport {
+        top: 0,
+        height: layout.total_rows(),
+        width,
+        origin: (0, 0),
+        scrollbar_x: width.saturating_sub(1),
+    };
+    layout
+        .visible(0, layout.total_rows())
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn empty_assistants_stay_invisible_at_narrow_and_normal_widths() {
+    let styles = Styles::of(Palette::dark());
+    for width in (0..=10).chain([60]) {
+        for blank in ["", " \n\t"] {
+            for streaming in [true, false] {
+                let block = assistant(0, blank, blank, streaming);
+                let mut state = RenderState::default();
+                let rows = state.render(&block, &Grouping::None, (width, Fold::default(), styles));
+                assert_eq!(
+                    rows.iter_from(0).count(),
+                    0,
+                    "width {width}, streaming {streaming}"
+                );
+            }
+        }
+        let mut partial = assistant(0, "", "", false);
+        if let Block::Assistant { partial, .. } = &mut partial {
+            *partial = true;
+        }
+        assert!(!blocks::render(&partial, styles, width, Fold::default()).is_empty());
+    }
+}
+
+#[test]
+fn native_tool_only_responses_keep_one_gap_during_streaming_and_history_reload() {
+    let records = tool_history();
+    for width in [24, 72] {
+        for (expanded, show_reasoning) in
+            [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let fold = Fold {
+                expanded,
+                groups_expanded: expanded,
+                show_reasoning,
+            };
+            let canonical = Transcript::from_history(&records);
+            let mut live = Transcript::default();
+            for block in canonical.blocks() {
+                let mut block = block.clone();
+                if let Block::Assistant { streaming, .. } = &mut block {
+                    *streaming = true;
+                }
+                live.push(block);
+            }
+            // The app folds a live run as it goes.
+            live.regroup(&"00000000000000000001".parse().unwrap());
+            let mut layout = Layout::<RenderState>::default();
+            let streamed = prepare_layout(&mut layout, &live, width, fold);
+            live.install_history_records(&records);
+            let finalized = prepare_layout(&mut layout, &live, width, fold);
+            assert_eq!(streamed, finalized, "width {width}, fold {fold:?}");
+            let mut reloaded = Transcript::from_history(&records);
+            let mut reload_layout = Layout::<RenderState>::default();
+            assert_eq!(
+                finalized,
+                prepare_layout(&mut reload_layout, &reloaded, width, fold)
+            );
+            for index in 0..3 {
+                let key = RequestKey::response("00000000000000000001".parse().unwrap(), index);
+                assert!(live.has_canonical_response(&key));
+                assert!(reloaded.has_canonical_response(&key));
+            }
+            assert_eq!(live.len(), 6, "empty canonical identities remain installed");
+
+            let mut next = 0;
+            for (index, block) in live.blocks().iter().enumerate() {
+                let body = blocks::render_with(
+                    block,
+                    live.grouping(index),
+                    Styles::of(Palette::dark()),
+                    width,
+                    fold,
+                );
+                if body.is_empty() {
+                    continue;
+                }
+                if next > 0 {
+                    assert_eq!(
+                        finalized[next].to_string(),
+                        "",
+                        "one separator before block {index}"
+                    );
+                    assert_eq!(layout.hit(2, next as u16), None);
+                    next += 1;
+                }
+                assert_eq!(&finalized[next..next + body.len()], body.as_slice());
+                for offset in 0..body.len() {
+                    assert_eq!(layout.hit(2, (next + offset) as u16), Some((index, offset)));
+                    let (anchor, row) = layout.anchor(next + offset);
+                    assert_eq!(layout.anchor_row(anchor, row), next + offset);
+                }
+                next += body.len();
+            }
+            assert_eq!(next, finalized.len(), "no trailing separator");
+            let copied = selection::text(
+                |row| {
+                    layout
+                        .doc_line(row)
+                        .map(|line| (line.to_string(), super::super::rails::content_cells(line)))
+                },
+                layout.viewport.width,
+                selection::Drag {
+                    from: selection::Point { col: 0, row: 0 },
+                    to: selection::Point {
+                        col: width - 1,
+                        row: next - 1,
+                    },
+                },
+            );
+            // A closed run shows only its newest step.
+            assert_eq!(
+                copied.contains("alpha") && copied.contains("beta"),
+                expanded,
+                "{copied:?}"
+            );
+            assert!(copied.contains("gamma"), "{copied:?}");
+            assert!(
+                !copied.contains('▎')
+                    && !copied.contains("Thinking...")
+                    && !copied.contains("to expand")
+            );
+            assert_eq!(
+                copied.contains("Last step"),
+                show_reasoning && expanded,
+                "{fold:?} {width}: {copied:?}"
+            );
+
+            let rendered = reload_layout.stats.blocks_rendered;
+            reloaded.install_history_records(&records);
+            assert_eq!(
+                prepare_layout(&mut reload_layout, &reloaded, width, fold),
+                finalized
+            );
+            assert_eq!(
+                reload_layout.stats.blocks_rendered, rendered,
+                "unchanged history reuses rows"
+            );
+        }
+    }
+}
+
+#[test]
+fn layout_preserves_blank_lines_inside_tool_output_and_fenced_code() {
+    let mut transcript = Transcript::from_history(&tool_history());
+    transcript.push(assistant(3, "", "", false));
+    transcript.push(assistant(
+        4,
+        "```text\ncode-before\n\n\ncode-after\n```",
+        "",
+        false,
+    ));
+    let rows = prepare_layout(
+        &mut Layout::default(),
+        &transcript,
+        72,
+        Fold {
+            expanded: true,
+            groups_expanded: true,
+            show_reasoning: true,
+        },
+    );
+    for name in ["alpha", "code"] {
+        let before = rows
+            .iter()
+            .position(|line| line.to_string().contains(&format!("{name}-before")))
+            .unwrap();
+        let after = rows
+            .iter()
+            .position(|line| line.to_string().contains(&format!("{name}-after")))
+            .unwrap();
+        assert_eq!(after - before, 3, "two content blank lines in {name}");
+    }
+}
+
+#[test]
+fn a_stream_follows_its_request_when_the_blocks_around_it_move() {
+    let live = |request_index, text: &str| Block::Assistant {
+        key: RequestKey::response("00000000000000000001".parse().unwrap(), request_index),
+        reasoning: String::new(),
+        text: text.into(),
+        streaming: true,
+        partial: false,
+        expanded: None,
+    };
+    let fold = Fold {
+        expanded: false,
+        groups_expanded: false,
+        show_reasoning: true,
+    };
+    let key = (60, fold, Styles::of(Palette::dark()));
+    let first = live(0, "one\n\ntwo is long enough to leave a prefix\n\nthree");
+    let second = live(1, "beta");
+    let mut state = RenderState::default();
+    state.prepare((key.0, key.2), &[first.clone(), second.clone()]);
+    state.render(&first, &Grouping::None, key);
+    state.render(&second, &Grouping::None, key);
+    state.prepare((key.0, key.2), std::slice::from_ref(&second));
+    let rendered = state.render(&second, &Grouping::None, key);
+    let rows: Vec<String> = rendered.iter_from(0).map(Line::to_string).collect();
+    let want: Vec<String> = blocks::render(&second, key.2, 60, fold)
+        .iter()
+        .map(Line::to_string)
+        .collect();
+    assert_eq!(rows, want);
+}
+
+#[test]
+fn folding_keeps_streamed_markdown_and_matches_a_full_render() {
+    let request = RequestKey::response("00000000000000000001".parse().unwrap(), 0);
+    let block = Block::Assistant {
+        key: request.clone(),
+        reasoning: "# Plan\n\nFirst step\nSecond step\nThird step\nFourth step".into(),
+        text: "Stable **paragraph**.\n\nA changing tail.".into(),
+        streaming: true,
+        partial: false,
+        expanded: None,
+    };
+    let styles = Styles::of(Palette::dark());
+    for shape in 0..3 {
+        let mut transcript = Transcript::default();
+        if shape == 2 {
+            transcript.push(Transcript::from_history(&tool_history()).blocks()[1].clone());
+        }
+        transcript.push(block.clone());
+        let index = transcript.len() - 1;
+        if shape != 0 {
+            transcript.regroup(request.turn_id().unwrap());
+        }
+        let block = &transcript.blocks()[index];
+        let grouping = transcript.grouping(index);
+        for width in [8, 24, 60] {
+            let mut state = RenderState::default();
+            state.prepare((width, styles), transcript.blocks());
+            // The first delta can turn an ungrouped response into a member.
+            state.render(block, &Grouping::None, (width, Fold::default(), styles));
+            let (mut reply_prefix, mut reasoning_prefix) = (None, None);
+            for (expanded, show_reasoning) in [
+                (true, false),
+                (true, true),
+                (false, true),
+                (false, false),
+                (true, false),
+                (true, true),
+            ] {
+                let fold = Fold {
+                    expanded,
+                    groups_expanded: expanded,
+                    show_reasoning,
+                };
+                let rendered = state.render(block, grouping, (width, fold, styles));
+                let expected = blocks::render_with(block, grouping, styles, width, fold);
+                assert_eq!(
+                    rendered.iter_from(0).collect::<Vec<_>>(),
+                    expected.iter().collect::<Vec<_>>(),
+                    "shape {shape}, width {width}, fold {fold:?}"
+                );
+                let stream = state.streams.get_mut(&request).expect("seeded stream");
+                let reply = &stream.text.rows(&styles)[0];
+                assert!(Arc::ptr_eq(
+                    reply_prefix.get_or_insert_with(|| reply.clone()),
+                    reply
+                ));
+                let reasoning = stream.reasoning.rows(&styles).first();
+                if let Some(prefix) = &reasoning_prefix {
+                    assert!(reasoning.is_some_and(|chunk| Arc::ptr_eq(prefix, chunk)));
+                } else if show_reasoning && (shape == 0 || expanded && width >= 24) {
+                    reasoning_prefix = Some(reasoning.expect("visible streamed reasoning").clone());
+                } else {
+                    // Hidden reasoning and the narrow grouped fallback do
+                    // not warm a stream's reasoning cache.
+                    assert!(reasoning.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hidden_reasoning_skips_layout_and_expanded_chunks_survive_tail_updates() {
+    let key = RequestKey::response("00000000000000000001".parse().unwrap(), 0);
+    let mut block = Block::Assistant {
+        key: key.clone(),
+        reasoning: "# Plan\n\nStable **reasoning**.\n\nNext step.".into(),
+        text: String::new(),
+        streaming: true,
+        partial: false,
+        expanded: None,
+    };
+    let styles = Styles::of(Palette::dark());
+    let mut state = RenderState::default();
+    let mut fold = Fold {
+        expanded: true,
+        groups_expanded: true,
+        show_reasoning: false,
+    };
+    let hidden = state.render(&block, &Grouping::None, (60, fold, styles));
+    assert!(
+        hidden
+            .iter_from(0)
+            .any(|line| line.to_string().contains("Thinking..."))
+    );
+    assert!(
+        state
+            .streams
+            .get_mut(&key)
+            .unwrap()
+            .reasoning
+            .rows(&styles)
+            .is_empty()
+    );
+    fold.show_reasoning = true;
+    state.render(&block, &Grouping::None, (60, fold, styles));
+    let first = state.streams[&key].thinking[0].1.clone();
+    if let Block::Assistant { reasoning, .. } = &mut block {
+        reasoning.push_str(" More details.");
+    }
+    let actual = state.render(&block, &Grouping::None, (60, fold, styles));
+    assert!(Arc::ptr_eq(&first, &state.streams[&key].thinking[0].1));
+    let expected = blocks::render(&block, styles, 60, fold);
+    assert_eq!(
+        actual.iter_from(0).collect::<Vec<_>>(),
+        expected.iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_selection_keeps_the_row_text_and_styles_only_its_cells() {
+    let line = Line::from(vec![
+        Span::raw("abcd"),
+        Span::styled("efgh", Style::default().fg(Color::Red)),
+    ]);
+    let marked = highlight(&line, 2, 6);
+    let parts: Vec<(&str, bool)> = marked
+        .spans
+        .iter()
+        .map(|span| (span.content.as_ref(), reversed(span.style)))
+        .collect();
+    assert_eq!(text(&marked), "abcdefgh");
+    assert_eq!(
+        parts,
+        vec![("ab", false), ("cd", true), ("ef", true), ("gh", false),],
+        "only the dragged cells are reversed"
+    );
+    assert_eq!(
+        marked.spans[2].style.fg,
+        Some(Color::Red),
+        "a selected span keeps its colours"
+    );
+    assert_eq!(marked.spans[3].style.fg, Some(Color::Red));
+}
+
+#[test]
+fn a_selection_over_a_whole_row_styles_it_without_splitting() {
+    let line = Line::raw("row");
+    let marked = highlight(&line, 0, 3);
+    assert_eq!(marked.spans.len(), 1);
+    assert_eq!(marked.spans[0].content, "row");
+    assert!(reversed(marked.spans[0].style));
+}
+
+#[test]
+fn a_selection_never_splits_a_wide_character() {
+    let line = Line::raw("日本");
+    let marked = highlight(&line, 0, 2);
+    assert_eq!(text(&marked), "日本");
+    assert_eq!(marked.spans[0].content, "日");
+    assert!(reversed(marked.spans[0].style));
+    assert!(!reversed(marked.spans[1].style));
+}
+
+#[test]
+fn the_gutter_is_one_column_when_there_is_room() {
+    assert_eq!(inner(Rect::new(0, 2, 80, 10)), Rect::new(1, 2, 78, 10));
+    assert_eq!(inner(Rect::new(0, 2, 19, 10)), Rect::new(1, 2, 18, 10));
+    assert_eq!(inner(Rect::new(0, 0, 0, 10)).width, 0);
+}

@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.16.8` · **Updated**: `2026-12-10`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -261,27 +261,27 @@ not trigger `c` or `s`.
   mouse click. Type to filter paths, `→`/`Enter` enters hunks, `F5`/`r`
   refreshes, `Ctrl+Y`/`c` copies. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
-- **Interactive `Ctrl+B` / `/tasks` workspace**: searchable two-pane split
-  (`≥96` cols; adaptive `38..=46` left pane with 3-line cards aggregated per
-  unique Child Session showing full task name + elapsed time, `Agent/Role · #short_id · source`,
-  and live authoritative status — `working`, `paused (parent)`, `compacting`,
-  `idle`, `idle · failed`, `closed`, `released` · tool rounds · inbox badges)
-  or toggleable list ↔ child conversation (`<96` cols), ordered by urgency
-  (`needs input` → `running` → `paused` → `idle (failed)` → `idle` → `closed`),
-  with multi-word AND and `agent:`/`a:`, `role:`/`r:`, `status:`/`s:` prefix
-  filters (`idle`, `running`, `paused`, `waiting_input`, `closed`, `failed`),
-  `Ctrl+Esc` to interrupt the selected child, `Ctrl+T` to toggle thinking in
-  list and detail, and child slash commands including `/close`. Press `Ctrl+I`
-  (or click the Detail `Inbox` row)
-  to inspect that task's pending queue in the unified bottom `Inbox` sheet (`Esc`
-  returns to Tasks), answer child tool approvals or `ask_user` prompts inline,
-  or use the standard 4-row bottom composer (`@` file browser, `Alt+↑` recall,
-  `↑/↓` history) to `Steer`/`FollowUp` directly or run child-scoped `/` commands
-  (`/pause`, `/continue`, `/stop`, `/compact`, `/model`, `/reasoning`,
-  `/search`, `/approval`, `/inbox`, `/usage`, `/context`, `/diff`, `/session`,
-  `/rename`, `/copy`, `/export`, `/open`, `/theme`, `/help`, `/error`) with the
-  floating autocomplete popup (`Esc` returns from sub-views to Tasks). `Ctrl+E` opens the full child Session (`Esc`
-  returns to Tasks), `Ctrl+G` jumps to origin, and `Ctrl+Y` copies the result.
+- **Interactive `Ctrl+B` / `/tasks` workspace**: shares the unified `Sidebar`
+  two-pane split engine with `/sessions` (`≥96×12`; adaptive `28..=36` left pane
+  with compact 2-line cards aggregated per unique Child Session showing task
+  name + elapsed time, Agent/Role, live authoritative status — `working`,
+  `paused (parent)`, `compacting`, `idle`, `idle · failed`, `closed`,
+  `released` — tool rounds, and inbox badges; toggleable list ↔ conversation on
+  smaller terminals), ordered by urgency (`needs input` → `running` → `paused` →
+  `idle (failed)` → `idle` → `closed`), with multi-word AND and
+  `agent:`/`a:`, `role:`/`r:`, `status:`/`s:` prefix filters (`idle`, `running`,
+  `paused`, `waiting_input`, `closed`, `failed`). Selecting a live or retained
+  child activates it directly in the full foreground `Ctrl+E` conversation
+  engine (per-Session draft preservation, standard 4-row composer, `@` file
+  browser, `Alt+↑` recall, `↑/↓` history, inline tool approvals, all `/`
+  commands including `/usage`, `/context`, `/diff`, `/tree`, `/session`,
+  `/inbox`, `/pause`, `/continue`, `/stop`, `/compact`, `/close`, and `F8`;
+  `Esc` returns from sub-views to Tasks), while reclaimed ephemeral `memory`
+  children render in a read-only preview fallback. `Ctrl+R ↔ Ctrl+B` switch
+  globally at any time; `Ctrl+Esc` interrupts the selected child, `Ctrl+T`
+  toggles thinking, `Ctrl+I` opens that task's Inbox, `Ctrl+E` closes the
+  sidebar on the selected child (`Esc` returns to Tasks), `Ctrl+G` jumps to
+  origin, and `Ctrl+Y` copies the result.
 - **Usage telemetry (`/usage [overall]`)**: full-screen `Session` and
   Host-backed `Overall` tabs (`Tab` switches tabs). On the `Session` tab, `Main`
   is shown by default; whenever delegated subagents exist (live, persistent, or
@@ -308,10 +308,9 @@ not trigger `c` or `s`.
   `Enter` jumps to the target Session). Clicking the 1-line User queue preview
   above the editor opens `User`; clicking the status bar Agent inbox badge
   (`N⇥ M↳ · /inbox`) opens `Agent`.
-- **Approvals & tool questions**: 250 ms arming guard for approval (`y` allow
-  once / `n` or `Esc` deny) and single-choice (`↑↓` + `Enter`, `Esc` cancels
-  Turn); text questions use a separate answer editor preserving the main draft.
-  `Ctrl+R` and `Ctrl+B` remain available globally from any view, focus, or pending interaction.
+- **Tool approvals**: 250 ms arming guard for tool approval (`y` allow once /
+  `n` or `Esc` deny). `Ctrl+R` and `Ctrl+B` remain available globally from any
+  view, focus, or pending approval.
 
 ## Sessions workspace
 
@@ -320,7 +319,7 @@ sessions with status, relative age, Agent, short ID, workspace when different,
 and child task badges (mouse wheel scrolls the sidebar viewport without changing
 selection). Selecting a session activates it directly in the right column, which
 reuses the full `Ctrl+E` conversation engine (all `/` commands, `@` file
-browser, inline tool approvals & questions, bottom picker sheets docked in the
+browser, inline tool approvals, bottom picker sheets docked in the
 right column, and full-screen sub-views returning to `/sessions` on `Esc`)
 beneath a compact 4-row session header. Below 96 columns or 12 body rows, use
 the same keys to switch between list and detail.
@@ -332,7 +331,7 @@ the same keys to switch between list and detail.
 | List | `↑`/`↓`, click a row | Switch active session (saving per-session drafts); double-click closes sidebar into full view |
 | List | `Shift+Tab`, click scope tab | Cycle `All`, `Running`, and the current workspace when multiple workspaces are present |
 | List | `→`, `Tab` | Focus the selected session’s transcript (`Detail`) |
-| List or detail | `Enter` (also `Tab` in detail) | Focus the right-pane `Ctrl+E` composer (or answer pending approval/input inline) |
+| List or detail | `Enter` (also `Tab` in detail) | Focus the right-pane `Ctrl+E` composer (or answer pending approval inline) |
 | Detail | `↑`/`↓`, `j`/`k`, wheel | Scroll the transcript |
 | List, detail or composer | `PgUp`/`PgDn` | Page through the transcript |
 | List or detail | `Home`/`End` | Load earlier history or jump to the latest message |
@@ -354,7 +353,7 @@ the same keys to switch between list and detail.
 | `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
 | `/workspace [path\|clear]` | Open the interactive workspace switcher sheet (also clickable on footer `◆ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
-| `/tasks` (`Ctrl+B`) | Open the searchable Async Tasks workspace (3-line cards, child-scoped `/` commands + autocomplete, `Ctrl+I` opens selected task's Inbox) |
+| `/tasks` (`Ctrl+B`) | Open the unified Async Tasks sidebar (2-line cards, full `Ctrl+E` child conversation engine, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
 | `/stop` | Interrupt the active Turn or compaction while keeping queued inputs (terminal-independent alternative to `Ctrl+Esc`) |

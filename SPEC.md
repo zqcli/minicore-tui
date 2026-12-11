@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.16.8` · **Updated**: `2026-12-10`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -136,7 +136,7 @@ place and the title the name's.
 | Layer | Rows | Content |
 |---|---|---|
 | Transcript | rest | Welcome card in front of block 0, then blocks; scrollbar; the jump bar when scrolled up |
-| Dock | 1 + special rows + 0 or 2+ | The gap row; approval, question or warning rows when present; the activity line, queued messages and a blank row when there is activity |
+| Dock | 1 + special rows + 0 or 2+ | The gap row; approval or warning rows when present; the activity line, queued messages and a blank row when there is activity |
 | Editor | 4–12 | Rail `▎` on the composer surface, a pad row, the draft from the second row; grows with content up to about a third of the height |
 | Footer | 1 | Where you are (left) and what runs (right) |
 
@@ -210,7 +210,7 @@ and Session ID.
 
 The right detail pane runs the full `Ctrl+E` foreground conversation engine
 (preserving standard `MIN_ROWS = 4..=12` composer geometry regardless of focus,
-all `/` slash commands, `@` file browser, inline tool approvals and questions,
+all `/` slash commands, `@` file browser, inline tool approvals,
 queued user bar, bottom picker sheets docked in the right column, and sub-views
 returning to `/sessions` on `Esc`) beneath a compact 4-row header: Row 1 shows
 the title, state badge, `#short_id`, and focus badge (`· scrolling` /
@@ -419,11 +419,15 @@ buried in earlier collapsed runs when the user steers or starts later turns:
 - **Single-line Dock status:** whenever any async task exists in the current
   conversation, the Activity Line right side shows color-coded aggregate counts
   without adding extra rows: `⚠ N needs input · M running · K failed · C completed · ctrl+b`.
-- **`Ctrl+B` / `/tasks` Async Tasks workspace:** a full-screen searchable
-  two-pane view (`≥96` columns; single-pane list ↔ child conversation on
-  narrower terminals) ordered by urgency (`needs input` → `running` → `failed`
-  → completed):
-  - **Left pane (List focus):** adaptive compact width (`28..=36` cols, ~24% of
+- **`Ctrl+B` / `/tasks` Async Tasks workspace (unified `Sidebar`):** shares the
+  same two-pane sidebar engine as `/sessions` (`Sidebar::Sessions` /
+  `Sidebar::Tasks`; `≥96×12` side-by-side split, single-pane list ↔ conversation
+  on smaller terminals; `Ctrl+R ↔ Ctrl+B` switch seamlessly from any view or
+  focus state), ordered by urgency (`needs input` → `running` → `failed` →
+  completed):
+  - **Left pane (List focus):** anchors the originating `root: SessionRef` (so
+    root scope stays visible and protected from resident eviction while browsing
+    children), using the shared adaptive compact width (`28..=36` cols, ~24% of
     viewport) spanning full height to the footer in wide split mode, with
     stateful smooth scrolling, a right-edge scrollbar when overflowing, and
     2-line cards (`ITEM_HEIGHT = 2`): Row 1 carries the `▎` selection rail,
@@ -433,44 +437,34 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     inbox badges. Type or paste to filter across task text, kind, Agent name,
     Session ID and status (`Ctrl+U` clears); `↑↓` selects a task; `→`/`Tab`
     focuses the right conversation pane; `Enter` focuses the right-column
-    message composer for that child; `Ctrl+E` opens the full-screen child
-    Session and `Esc` returns to Tasks; `Ctrl+Esc` interrupts the selected
+    composer for that child; `Ctrl+E` closes the sidebar on the selected child
+    Session (`Esc` returns to Tasks); `Ctrl+Esc` interrupts the selected
     child’s active Turn or compaction; `Ctrl+G` jumps to the origin dispatch;
     `Ctrl+Y` copies the answer.
-  - **Right pane (Detail focus):** loads the selected child `Session` in the
-    background without switching away from the parent. A compact 4-row pinned
-    header above the transcript shows: Row 1 member/task title, `#short_id`,
-    status, and focus badge (`· scrolling` / `· messaging`); Row 2 `Agent (Role)
-    · Model (reasoning) · dispatch source` (plus non-default `mem`/`unloaded`);
-    Row 3 input/output/cache token totals for the selected Session (not across
-    children; incomplete history is labeled observed with `+` on partial
-    counts; missing facts are not shown as zero) and inline clickable
+  - **Right pane (Detail & Composer focus):** for any live or retained child
+    Session, selecting it activates that child directly in the foreground
+    `Ctrl+E` conversation engine (the exact same `Working`/`Worked` transcript
+    renderer, collapsible groups, live thinking spinners, indented tool cards,
+    Markdown, scrollbar, `Jump to latest message · End`, inline tool approvals,
+    per-Session draft preservation, full `/` slash commands, `@` file browser,
+    `/usage`, `/diff`, `/tree`, `Ctrl+I`, `F8`, and bottom picker sheets docked
+    in the right column; sub-views return to Tasks on `Esc`). A compact 4-row
+    pinned header above the transcript shows: Row 1 member/task title,
+    `#short_id`, status, and focus badge (`· scrolling` / `· messaging`); Row 2
+    `Agent (Role) · Model (reasoning) · dispatch source` (plus non-default
+    `mem`/`unloaded`); Row 3 Host-backed session token totals for the selected
+    Session (missing facts are never shown as zero) and inline clickable
     `⚠ … · ctrl+i` inbox badge when queued messages exist; Row 4 a
     focus-colored divider rule below metadata (highlighted in both `Detail` and
-    `Composer` focus). Older pages are counted in the background without adding
-    rows to the viewport. The pane renders the child's real conversation
-    through the same `Working`/`Worked` transcript renderer (collapsible work
-    groups, live thinking spinners, indented tool cards, Markdown, scrollbar
-    and `Jump to latest message · End`). Scroll with `↑↓`/`j`/`k`/`PgUp`/
-    `PgDn`/`Home`/`End`, mouse wheel, or hovering, clicking and dragging the
-    right-edge scrollbar (auto-hides after 1 s of idle just like the main
-    transcript; `┃` thickens to `█` while grabbed); click `Working`, `Worked`,
-    tool or thinking rows (or press `Ctrl+O`) to toggle folds in place;
-    `←`/`Esc` returns to the task list.
-  - **Right-column composer (Composer focus):** lives inside the right detail
-    column in wide split mode (full-width on narrow screens) directly beneath
-    the single unified status + shortcut row, compacts to 2 rows when unfocused
-    and empty (expanding to 4–12 rows on focus or draft input), and hides
-    completely on closed/read-only children. Directly sends `Steer` (`Enter`)
-    or `FollowUp` (`Alt+Enter`) messages to the selected child `Session` using
-    an isolated draft buffer so the parent's draft is never disturbed (`Esc`
-    returns to the task list). Leading `/` commands target the inspected child
-    session (`/pause`, `/continue`, `/stop`, `/compact`, `/model`,
-    `/reasoning`, `/search`, `/approval`, `/inbox`, `/rename`, `/copy`,
-    `/export`, `/open`, `/theme`, `/help`, `/error`) with the unified
-    `ui::panel::Sheet` autocomplete popup floating above the composer; unknown
-    or main-view-only `/commands` show a usage notice and are never forwarded to
-    the child model.
+    `Composer` focus). Scroll with `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`Home`/`End`,
+    mouse wheel, or the auto-hiding right-edge scrollbar (`┃` thickens to `█`
+    while grabbed); click `Working`, `Worked`, tool or thinking rows (or press
+    `Ctrl+O`) to toggle folds in place; `←`/`Esc` returns to the task list.
+  - **Reclaimed ephemeral fallback:** when a temporary `memory` child Session
+    has already been evicted by Host and can no longer be opened live, the right
+    pane falls back cleanly to a read-only `EvictedPreviewState` card preview
+    (hiding the composer) so its captured output and result remain readable and
+    copyable (`Ctrl+Y`).
 - The parent's later dealings with the child are part of the card, not rows of
   their own: sends, `inspect`, `update` and `control` calls aimed at it and
   the parent's `wait` calls in the same Turn. The facts line counts them:
@@ -672,7 +666,7 @@ confirms; Enter, `n` and Esc cancel.
 
 - **Esc** closes the innermost popup or view, clears selection, returns to the
   originating workspace or conversation, or clears an idle draft (`Ctrl+Z`
-  restores it). An active approval or input prompt retains its own Esc action.
+  restores it). An active tool approval retains its own Esc action.
 - **Ctrl+Esc** interrupts the active or inspected session’s Turn or compaction
   while keeping the queue. It requires CSI u keyboard enhancement; older
   terminals can use `/stop`.

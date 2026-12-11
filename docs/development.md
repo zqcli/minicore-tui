@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -34,7 +34,7 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
 - **macOS open-file limit**: Raise `ulimit -n 8192` before running the full test
   suite on macOS to avoid `EMFILE` (`Too many open files`).
 - **Test fixtures**: Reducer and integration tests live in `src/testing.rs`,
-  `src/app/tests/`, and `tests/built_in_host.rs` using real in-process `Host`
+  `src/testing/`, `src/app/tests/`, and `tests/built_in_host.rs` using real in-process `Host`
   instances; renderer fixtures cover CJK/multiline paste, keyboard, selection,
   scroll, and performance regressions.
 - **Local cross-repo verification**: When testing against uncommitted local
@@ -94,7 +94,9 @@ from `Cargo.lock`.
 
 1. Land, verify and push `../minicore-host` first so the target commit exists
    on GitHub.
-2. Update `version` and every `minicore-host-*` `rev` + `version` pin in
+2. Update `version` and every consolidated `minicore-host*` crate (`minicore-host`,
+   `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, and
+   dev `minicore-host-provider`) `rev` + `version` pin in
    `Cargo.toml` to that exact pushed `minicore-host` commit SHA (never commit
    local `[patch]` path overrides in `.cargo/config.toml`).
 3. Refresh `Cargo.lock` against GitHub (verify `git diff --stat Cargo.lock`

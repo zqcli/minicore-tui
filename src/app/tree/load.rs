@@ -1,0 +1,345 @@
+//! Async Host page loading and tree history mutations (select, fork, duplicate).
+
+use minicore_host_core::SessionTreeData;
+use minicore_host_protocol::{
+    SessionForkPlacement, SessionForkRequest, SessionRef, SessionTreeRequest,
+    SessionTreeSelectRequest, TurnId,
+};
+use ratatui::layout::Rect;
+
+use super::{PAGE, PageFocus, TreeFilter, TreeMode, TreeOpened, TreeState};
+use crate::app::filter_list::FilterList;
+use crate::app::{App, LaunchSettings, Msg, NoticeLevel, Overlay, SessionOp, tasks};
+
+impl App {
+    fn prepare_tree(&mut self, mode: TreeMode) -> bool {
+        let id = self.next_operation();
+        let Some(session) = self.resident.current() else {
+            self.notice(NoticeLevel::Info, "No session is open");
+            return false;
+        };
+        self.overlay = Overlay::Tree(Box::new(TreeState {
+            id,
+            target: session.address(),
+            mode,
+            view_filter: if mode == TreeMode::Browse {
+                TreeFilter::All
+            } else {
+                TreeFilter::Replies
+            },
+            source: session.info.forked_from.clone(),
+            parent: session.info.tree_parent.clone(),
+            rows: Vec::new(),
+            visible: Vec::new(),
+            list: FilterList::new(),
+            start_offset: 0,
+            next_offset: None,
+            turn_count: 0,
+            filtering: false,
+            loading: false,
+            load_task: None,
+            pending: false,
+            error: None,
+            sheet_area: Rect::default(),
+            area: Rect::default(),
+            mode_tabs: Vec::new(),
+            last_click: None,
+        }));
+        true
+    }
+
+    pub(in crate::app) fn open_tree(&mut self, mode: TreeMode) {
+        if self.prepare_tree(mode) {
+            self.load_tree_page(None, PAGE, PageFocus::Current);
+        }
+    }
+
+    pub(super) fn load_tree_page(&mut self, offset: Option<u64>, limit: u16, focus: PageFocus) {
+        let id = self.next_operation();
+        let Overlay::Tree(tree) = &mut self.overlay else {
+            return;
+        };
+        let Some(session) = self.resident.find(&tree.target) else {
+            return;
+        };
+        let epoch = session.epoch;
+        let expected = session.state.clone();
+        let client = session.client.clone();
+        tree.id = id;
+        tree.loading = true;
+        tree.error = None;
+        if let Some(task) = tree.load_task.take() {
+            task.abort();
+        }
+        let tx = self.host.tx.clone();
+        let task = tokio::spawn(async move {
+            let result = async {
+                let page = client
+                    .tree(SessionTreeRequest { offset, limit }, tasks::options())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if page.source.host_id != expected.host_id
+                    || page.source.host_incarnation != expected.host_incarnation
+                    || page.source.agent_id != expected.agent_id
+                    || page.source.session_id != expected.session_id
+                {
+                    return Err(
+                        "Tree page belongs to a different Session or Host incarnation".into(),
+                    );
+                }
+                if page
+                    .data
+                    .next_offset
+                    .is_some_and(|next| next <= page.data.start_offset)
+                {
+                    return Err("Tree pagination did not advance".into());
+                }
+                Ok(page.data)
+            }
+            .await;
+            let _ = tx
+                .send(Msg::Session(
+                    epoch,
+                    Box::new(SessionOp::Tree(id, focus, result)),
+                ))
+                .await;
+        });
+        tree.load_task = Some(task.abort_handle());
+    }
+
+    pub(in crate::app) fn on_tree(
+        &mut self,
+        id: u64,
+        focus: PageFocus,
+        result: Result<SessionTreeData, String>,
+    ) {
+        let Overlay::Tree(tree) = &mut self.overlay else {
+            return;
+        };
+        if tree.id != id {
+            return;
+        }
+        tree.loading = false;
+        match result {
+            Ok(page) => tree.install(page, focus),
+            Err(error) => tree.error = Some(error),
+        }
+    }
+
+    pub(super) fn tree_page(&mut self, forward: bool) {
+        let Overlay::Tree(tree) = &self.overlay else {
+            return;
+        };
+        if tree.loading || tree.pending {
+            return;
+        }
+        let request = if forward {
+            tree.next_offset
+                .map(|offset| (offset, PAGE, PageFocus::First))
+        } else if tree.start_offset > 0 {
+            let count = tree.start_offset.min(u64::from(PAGE)) as u16;
+            Some((tree.start_offset - u64::from(count), count, PageFocus::Last))
+        } else {
+            None
+        };
+        if let Some((offset, limit, focus)) = request {
+            self.load_tree_page(Some(offset), limit, focus);
+        }
+    }
+
+    pub(in crate::app) fn duplicate_session(&mut self) {
+        if !self.require_control() {
+            return;
+        }
+        if !self.prepare_tree(TreeMode::Duplicate) {
+            return;
+        }
+        let Overlay::Tree(tree) = &mut self.overlay else {
+            return;
+        };
+        tree.loading = false;
+        tree.pending = true;
+        let id = tree.id;
+        let source = tree.target.clone();
+        let client = self.host.client.clone();
+        self.spawn_msg(async move {
+            let result = async {
+                let session = client.session(source.clone());
+                let selected = session
+                    .tree(
+                        SessionTreeRequest {
+                            offset: None,
+                            limit: 1,
+                        },
+                        tasks::options(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .data
+                    .selected;
+                let target = session
+                    .fork_session(
+                        SessionForkRequest {
+                            operation_id: tasks::operation_id()?,
+                            turn_id: selected,
+                            placement: SessionForkPlacement::Sibling,
+                        },
+                        tasks::options(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .data;
+                let opened = tasks::open(client, target.clone(), LaunchSettings::default()).await;
+                Ok(TreeOpened {
+                    target,
+                    draft: None,
+                    opened,
+                })
+            }
+            .await;
+            Msg::TreeChanged { id, source, result }
+        });
+    }
+
+    pub(super) fn change_tree(
+        &mut self,
+        target: SessionRef,
+        turn_id: Option<TurnId>,
+        edit_prompt: bool,
+        placement: Option<SessionForkPlacement>,
+    ) {
+        if !self.require_control() {
+            return;
+        }
+        let Overlay::Tree(tree) = &mut self.overlay else {
+            return;
+        };
+        tree.pending = true;
+        tree.error = None;
+        let id = tree.id;
+        let source = tree.target.clone();
+        let client = self.host.client.clone();
+        self.spawn_msg(async move {
+            let result = async {
+                let session = client.session(target.clone());
+                let (target, draft) = if let Some(placement) = placement {
+                    (
+                        session
+                            .fork_session(
+                                SessionForkRequest {
+                                    operation_id: tasks::operation_id()?,
+                                    turn_id,
+                                    placement,
+                                },
+                                tasks::options(),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .data,
+                        None,
+                    )
+                } else {
+                    let selection = session
+                        .tree_select(
+                            SessionTreeSelectRequest {
+                                turn_id,
+                                edit_prompt,
+                            },
+                            tasks::options(),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    (target, selection.data.draft)
+                };
+                let opened = tasks::open(client, target.clone(), LaunchSettings::default()).await;
+                Ok(TreeOpened {
+                    target,
+                    draft,
+                    opened,
+                })
+            }
+            .await;
+            Msg::TreeChanged { id, source, result }
+        });
+    }
+
+    pub(in crate::app) fn on_tree_changed(
+        &mut self,
+        id: u64,
+        source: SessionRef,
+        result: Result<TreeOpened, String>,
+    ) {
+        let owns_view = matches!(&self.overlay, Overlay::Tree(tree) if tree.id == id);
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                if let Overlay::Tree(tree) = &mut self.overlay
+                    && tree.id == id
+                {
+                    tree.pending = false;
+                    tree.error = Some(error);
+                } else {
+                    self.with_notice_for(&source, |app| app.error(error));
+                }
+                return;
+            }
+        };
+        let current = self
+            .resident
+            .current()
+            .is_some_and(|s| s.address() == result.target);
+        // Route history has changed. A new epoch drops old subscriptions, reads,
+        // cursors, tools, usage/layout caches and the old transcript together.
+        let previous_draft = if current {
+            let text = self.composer.text().to_owned();
+            self.composer.set_text("");
+            (!text.is_empty()).then_some(text)
+        } else {
+            self.resident
+                .find(&result.target)
+                .and_then(|s| s.draft.clone())
+        };
+        let returned = self
+            .resident
+            .find_mut(&result.target)
+            .map(|session| std::mem::take(&mut session.returned))
+            .unwrap_or_default();
+        self.resident.remove(&result.target);
+        let draft = result.draft.or(previous_draft);
+        match result.opened {
+            Ok(opened) => {
+                let epoch = self.install_opened(*opened, false);
+                self.session_mut(epoch).draft = draft;
+                self.session_mut(epoch).returned = returned;
+                if owns_view || current {
+                    self.select_session(Some(epoch));
+                    if result.target != source {
+                        self.clear_return_stack();
+                    }
+                }
+                self.refresh_catalogs();
+            }
+            Err(error) => {
+                if owns_view {
+                    self.overlay = Overlay::None;
+                }
+                if current {
+                    let draft = draft
+                        .into_iter()
+                        .chain(returned)
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    self.composer.set_text(&draft);
+                }
+                self.notice(
+                    NoticeLevel::Error,
+                    format!(
+                        "History change saved, but opening Session {} failed: {error}. Reopen it from /sessions without repeating the action.",
+                        result.target.session_id
+                    ),
+                );
+                self.refresh_catalogs();
+            }
+        }
+    }
+}

@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -37,12 +37,14 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
   tracked scrollbars and fixed preview heights), incremental Markdown streaming
   with chrome-free code-block rails, foldable `Working`/`Worked` groups,
   anchored scrolling and dark/light Catppuccin themes.
-- **Full-screen workspaces**: searchable `Ctrl+B` Async Tasks inspector (3-line
-  cards, live child conversations, direct messaging and child-scoped `/`
-  commands with floating completion), `/diff` live Git & Session diff split
-  view, `/usage` telemetry & activity heatmap dashboard (`Session` tab with
-  `Main` / subagent / `All (+N)` switcher + Host-backed `Overall` tab),
-  `/remote` listener control, `/context`, `/session` and categorized `F1` Help.
+- **Unified sidebar & full-screen workspaces**: searchable `Ctrl+R` Sessions and
+  `Ctrl+B` Async Tasks sidebars (`28..=36` cols, compact 2-line cards) sharing
+  the full `Ctrl+E` foreground conversation engine (with read-only card preview
+  fallback for reclaimed `memory` subagents and seamless `Ctrl+R ↔ Ctrl+B`
+  switching), `/diff` live Git & Session diff split view, `/usage` telemetry &
+  activity heatmap dashboard (`Session` tab with `Main` / subagent / `All (+N)`
+  switcher + Host-backed `Overall` tab), `/remote` listener control, `/context`,
+  `/session` and categorized `F1` Help.
 - **Safe native operations**: `Enter` steer vs `Alt+Enter`/`Ctrl+Enter`
   follow-up, `/pause` & `/continue` (cascading to delegated subagents),
   explicit `F8` confirmation review for uncertain sends, `@` Host file picker,

@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -12,10 +12,8 @@
 
 ### P1 — Target Ownership & Draft Safety
 
-- [ ] **`T1` [P1] Tasks list live reordering can send a child draft to the wrong child Session**
-  - **Location**: `src/app/mod.rs` (`Overlay::Delegations` submit path)
-  - **Problem**: `Overlay::Delegations` tracks selection by numeric index `selected`; if another child's status changes and reorders the list right before submit, the draft can be sent to the newly shifted child at that index.
-  - **Plan**: Anchor selection and draft targets by full `AgentId + SessionId`, recompute index after reordering, and verify target identity match before dispatch.
+- [x] **`T1` [P1] Tasks list live reordering can send a child draft to the wrong child Session**
+  - **Resolution**: Resolved by unifying `Ctrl+R` and `Ctrl+B` onto `Sidebar { Sessions, Tasks }` (`src/app/overlay/sidebar.rs`), anchoring `TasksSidebar` selection by full `SessionRef` (`selected_target`) and activating the selected child directly in `app.resident.current()` with per-Session drafts (deleting `Overlay::Delegations` and `TaskInspector`).
 
 - [ ] **`T2` [P1] Inspector resident LRU eviction (>8) drops unsent drafts and breaks F8 resend context**
   - **Location**: `src/app/resident.rs`, `src/app/mod.rs`
@@ -25,8 +23,8 @@
 ### P2 — Views, Markdown & Remote Control
 
 - [ ] **`T20` [P2] Secondary TUI error presentation & diagnostic hygiene (`F8`, `/diff`, `/context`, `/session`, `Ctrl+B`, clipboard, startup/panic)**
-  - **Location**: `src/app/{unconfirmed,workspace,tasks,commands,live,tree,mod,templates,local_files}.rs`, `src/ui/{sheets,agent_cards,delegated}.rs`, `src/ui/views/{diff,context,tree,tasks,mod}.rs`, `src/host/{diagnostics,remote}.rs`, `src/{host,main,clipboard,editor}.rs`, `src/transcript/history.rs`
-  - **Problem**: Secondary views and local operations still drop or clip diagnostic context: `F8` unconfirmed/rejected inputs do not retain per-item failure reasons; `/diff`, `/context`, `/tree`, and `Files`/`Agents`/`Workspace` bottom sheets clip unwrapped errors; `/session` omits `block_reason`/`metadata_fault`/`observation_error`; `Ctrl+B` preview transcripts for failed children can omit `card.fault()` while `agent_cards::detail_lines` duplicates `observation_error` and `delegated.rs` merges `persistence_fault` into `fault` or clips at 8 lines without a hint; `workspace_roots()` RPC errors are masked by `unwrap_or_default()`; `host/diagnostics.rs` and `main.rs` panic hook drop paths/causes; clipboard OSC 52 fallback flashes `"Copied!"` identically to native copy; and minor command usage wording, `Usage` notice expiry, and Markdown export `{:?}` enum labels remain inconsistent.
+  - **Location**: `src/app/{unconfirmed,commands,templates,local_files}.rs`, `src/app/{workspace,tasks,live,tree}/`, `src/ui/{agent_cards,delegated}.rs`, `src/ui/sheets/`, `src/ui/views/{diff,context,tree,mod}.rs`, `src/ui/views/tasks/`, `src/host/{diagnostics,remote}.rs`, `src/{host,main,clipboard,editor}.rs`, `src/transcript/history/`
+  - **Problem**: Secondary views and local operations still drop or clip diagnostic context: `F8` unconfirmed/rejected inputs do not retain per-item failure reasons; `/diff`, `/context`, `/tree`, and `Files`/`Agents`/`Workspace` bottom sheets clip unwrapped errors; `/session` omits `block_reason`/`observation_error`; `Ctrl+B` preview transcripts for failed children can omit `card.fault()` while `agent_cards::detail_lines` duplicates `observation_error` and `delegated.rs` clips at 8 lines without a hint; `workspace_roots()` RPC errors are masked by `unwrap_or_default()`; `host/diagnostics.rs` and `main.rs` panic hook drop paths/causes; clipboard OSC 52 fallback flashes `"Copied!"` identically to native copy; and minor command usage wording, `Usage` notice expiry, and Markdown export `{:?}` enum labels remain inconsistent.
   - **Plan**: Record per-item error reasons on `LocalInput`, wrap/sanitize errors across views and sheets, surface session/child fault state cleanly without duplication, preserve underlying errors in startup/workspace/diagnostics/panic paths, distinguish OSC 52 clipboard feedback, and clean up minor command wording and Markdown export labels.
 
 - [ ] **`T19` [P2] On-demand shutdown wait output with draining blocker reasons & clean `Resume:` exit hygiene**
@@ -35,30 +33,30 @@
   - **Plan**: Issue `HostShutdownStrategy::Graceful` and wait briefly (~150ms) before printing any wait banner (exiting silently when already `Stopped`); when still `Draining`/`Stopping`, print the concrete Host blocker summary (explicitly flagging `WaitingForInput` / paused-with-input cases so the user knows `Ctrl+C` forces shutdown); and ensure `Resume:` starts on a clean line without stray cooked-mode echo prefixing it.
 
 - [ ] **`T18` [P2] Review how Usage errors expose their details**
-  - **Location**: `src/app/usage.rs`, TUI notices.
+  - **Location**: `src/app/usage/`, TUI notices.
   - **Problem**: A failed Overall query shows a retry hint while the exact Host fault is shown in the standard app notice. When the notice is replaced or dismissed, the failure reason and error code are no longer visible.
   - **Decision**: Keep existing Usage error presentation in 0.15.9. Revisit how to find the actual error code and reason after the notice is no longer visible; do not add permanent in-page error details without a design decision.
 
 - [x] **`T17` [P2] Show failed single-Session usage reads without displaying false zeros**
-  - **Location**: `src/app/usage.rs`
+  - **Location**: `src/app/usage/`
   - **Problem**: If history loading fails and the Host usage fallback also errors, the view can discard the error and present an empty rollup as zero or display a partial rollup without a warning.
   - **Plan**: Use the scoped Host query for all cumulative Usage data. Retain the existing notice and retry affordance, and present unknown or incomplete usage without substituting zero.
 
 - [ ] **`T4` [P2] In-place `/diff` refresh retains stale file selection and content when changed files disappear**
-  - **Location**: `src/app/diff.rs`, `src/ui/views/diff.rs`
+  - **Location**: `src/app/diff/`, `src/ui/views/diff.rs`
   - **Plan**: Validate selected path on refresh; fall back to first file or clear preview and scroll state immediately when the change list becomes empty.
 
 - [ ] **`T5` [P2] `/diff` scroll ceiling uses logical row count instead of wrapped visual row count**
-  - **Location**: `src/app/diff.rs`, `src/ui/views/diff.rs`
+  - **Location**: `src/app/diff/`, `src/ui/views/diff.rs`
   - **Plan**: Compute and cache wrapped visual row count for the current pane width (recomputing on resize) so wrapped file tails remain reachable.
 
 - [ ] **`T6` [P2] Markdown CJK emphasis preprocessor leaks `U+E000` into 4-space indented code blocks**
-  - **Location**: `src/ui/markdown.rs`
+  - **Location**: `src/ui/markdown/`
   - **Plan**: Skip 4-space/tab indented code blocks during CJK emphasis preprocessing and strip any sentinel defensively before emission.
 
-- [ ] **`T7` [P2] `/remote off` during startup does not cancel in-flight listener startup**
-  - **Location**: `src/app/actions.rs`
-  - **Plan**: Track remote startup generation/cancellation; discard stale `RemoteStarted` completions and immediately stop the listener without handing off control.
+- [x] **`T7` [P2] `/remote off` during startup does not cancel in-flight listener startup**
+  - **Location**: `src/app/actions/host.rs`
+  - **Resolution**: Implemented `RemoteStartup::{Idle, Pending, Cancelling}` state machine so `/remote off` during startup transitions to `Cancelling` and drops late `RemoteStarted` completions without handing off operator control.
 
 ### P3 — Polish, Shortcuts & Selection Details
 
@@ -83,6 +81,8 @@
 ---
 
 ## Completed Milestones
+
+- [x] **Host `0.17.0` adaptation, unified `Sidebar`, `App` decomposition & full `>600` LOC modularization** — Migrated to the consolidated 5-crate `minicore-host 0.17.0` workspace; removed obsolete two-phase persistence UI/state (`save pending`/`save failed`), legacy `ToolInput`/`RequestInput` interactions (retaining tool `Approval` only), and legacy delegated result parsers; unified `Ctrl+R` (`/sessions`) and `Ctrl+B` (`/tasks`) onto `Sidebar { Sessions, Tasks }` sharing the foreground `Ctrl+E` conversation engine (deleting `TaskInspector` / `Overlay::Delegations` and closing `T1`); decomposed `App` from 89 fields to 13 domain state groups; extracted shared `FilterList` across 11 filtered views; simplified `/usage` fingerprinting via `SessionFeatures: Hash`; and split all 28 `>600` LOC pure-production files across `src/app/`, `src/ui/`, `src/transcript/`, and `src/main/`.
 
 - [x] **Case-insensitive keyboard shortcuts, shortcut audit fixes & unified Main + Subagent Session lifecycle** — Normalized all Ctrl/Alt and single-key shortcuts case-insensitively (`ascii_key` / `is_plain`) while keeping text/filter typing case-preserving; wired global `F4` theme toggle and `F1` help toggle; fixed `Ctrl+Shift+P` vs Caps Lock; guarded all single-key view handlers against Ctrl/Alt misfires and unified readonly full-screen view controls (`q`/`Esc`, `j`/`k`, `r`, `c`); added `Ctrl+X`/`Ctrl+T` in `Ctrl+B` list & detail and full word-editing + clipboard paste in `edit_text`; unified Main Session and delegated child Session lifecycle rendering on Host's authoritative `SessionStatus` + `last_outcome` across `/sessions`, `/session`, `Ctrl+B` (per-child-session aggregation, live updates after follow-ups, `needs input · running · paused · idle · closed` summary/filters, and child `/close` command), inline `AgentCard`, and footer/activity status.
 

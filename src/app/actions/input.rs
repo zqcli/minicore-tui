@@ -1,0 +1,282 @@
+//! User input submission, session creation, approval answers, and queued-input recall.
+
+use minicore_host_core::{ApprovalDecision, InteractionRequestData};
+use minicore_host_protocol::*;
+
+use super::Answer;
+use crate::app::{
+    App, LaunchSettings, Msg, NoticeLevel, Overlay, PendingCreation, Scroll, SessionOp, composer,
+    tasks, unconfirmed,
+};
+
+impl App {
+    pub(super) fn submit_composer(&mut self, follow: bool) {
+        if let Overlay::Unconfirmed { mode, .. } = &mut self.overlay {
+            if let unconfirmed::ReviewMode::Edit(id) = *mode {
+                *mode = unconfirmed::ReviewMode::ResendEdited(id);
+            }
+            return;
+        }
+        if !self.feedback.ready || self.nav.loading_session || !self.require_control() {
+            return;
+        }
+        if self.dock.inbox_edit.is_some() {
+            self.submit_inbox_edit(follow);
+            return;
+        }
+        if !self.composer.text().trim_end().is_empty() {
+            if !self.local_input_room(
+                self.composer.text().len() + std::mem::size_of_val(self.composer.pastes()),
+            ) {
+                self.notice(
+                    NoticeLevel::Error,
+                    "Local input confirmation budget is full; F8 to review retained inputs",
+                );
+                return;
+            }
+            let entry = self.composer.take_submission();
+            self.submit_entry(entry, follow, None);
+        }
+    }
+
+    pub(in crate::app) fn submit_entry(
+        &mut self,
+        entry: composer::Entry,
+        follow: bool,
+        retry_of: Option<u64>,
+    ) {
+        if !self.require_control() {
+            self.composer.restore_submission(entry);
+            return;
+        }
+        if let Some(session) = self.resident.current() {
+            if session.state.data.lifecycle != SessionLifecycle::Open {
+                self.composer.restore_submission(entry);
+                self.notice(
+                    NoticeLevel::Error,
+                    "This Session is closed; create a new Session to send input",
+                );
+                return;
+            }
+            let epoch = session.epoch;
+            if !session.is_busy() {
+                self.view.scroll = Scroll::Follow;
+            }
+            self.push_local_input(
+                epoch,
+                entry,
+                if follow {
+                    MessageMode::FollowUp
+                } else {
+                    MessageMode::Steer
+                },
+                retry_of,
+            );
+        } else {
+            if !self.local_input_room(entry.retained_bytes() + entry.text().len()) {
+                self.composer.restore_submission(entry);
+                self.notice(
+                    NoticeLevel::Error,
+                    "Local input confirmation budget is full; F8 to review retained inputs",
+                );
+                return;
+            }
+            self.start_session_creation(
+                Some(entry),
+                if follow {
+                    MessageMode::FollowUp
+                } else {
+                    MessageMode::Steer
+                },
+            );
+        }
+    }
+
+    pub(in crate::app) fn create_session(&mut self) {
+        self.start_session_creation(None, MessageMode::Steer);
+    }
+
+    fn start_session_creation(&mut self, entry: Option<composer::Entry>, mode: MessageMode) {
+        if !self.require_control() {
+            if let Some(entry) = entry {
+                self.restore_creation_entry(entry);
+            }
+            return;
+        }
+        let Some(agent) = self.current_agent_id().cloned() else {
+            if let Some(entry) = entry {
+                self.restore_creation_entry(entry);
+            }
+            self.notice(
+                NoticeLevel::Error,
+                "Select an Agent, or add agents/*.json and run /reload first",
+            );
+            return;
+        };
+        if self.dock.pending_creations.len() >= unconfirmed::MAX_OPERATIONS {
+            if let Some(entry) = entry {
+                self.restore_creation_entry(entry);
+            }
+            self.notice(
+                NoticeLevel::Error,
+                "Wait for pending Session creation to finish",
+            );
+            return;
+        }
+        self.nav.open_generation += 1;
+        let generation = self.nav.open_generation;
+        self.nav.pending_restore = None;
+        self.nav.opening_target = None;
+        self.nav.loading_session = true;
+        self.dock
+            .pending_creations
+            .insert(generation, PendingCreation { entry, mode });
+        let client = self.host.client.clone();
+        let overrides = self.creation_overrides();
+        self.catalog.launch = LaunchSettings::default();
+        self.spawn_msg(async move {
+            Msg::Created(
+                generation,
+                tasks::create_session(&client, agent, overrides).await,
+            )
+        });
+    }
+
+    pub(in crate::app) fn creation_failed(&mut self, generation: u64, error: String) {
+        if generation == self.nav.open_generation {
+            self.nav.loading_session = false;
+        }
+        let creation = self
+            .dock
+            .pending_creations
+            .remove(&generation)
+            .expect("creation owns its failed result");
+        if let Some(entry) = creation.entry {
+            self.restore_creation_entry(entry);
+        }
+        self.notice(NoticeLevel::Error, error);
+    }
+
+    fn restore_creation_entry(&mut self, entry: composer::Entry) {
+        if self.resident.current().is_none() {
+            if self.composer.is_empty() {
+                self.composer.restore_submission(entry);
+            } else {
+                self.composer.insert(&format!("\n\n{}", entry.text()));
+            }
+        } else {
+            if !self.dock.draft_text.is_empty() {
+                self.dock.draft_text.push_str("\n\n");
+            }
+            self.dock.draft_text.push_str(entry.text());
+        }
+    }
+
+    pub(in crate::app) fn answer(&mut self, answer: Answer) {
+        if !self.require_control() || self.tasks_fallback_active() {
+            return;
+        }
+        let Some(session) = self.resident.current_mut() else {
+            return;
+        };
+        let Some(pending) = session.interaction.as_mut() else {
+            return;
+        };
+        if pending.submitted {
+            return;
+        }
+        let decision = match (&pending.data.request, answer) {
+            (InteractionRequestData::Approval { .. }, Answer::Allow) => ApprovalDecision::AllowOnce,
+            (InteractionRequestData::Approval { .. }, Answer::Deny) => ApprovalDecision::Deny,
+        };
+        let operation_id = match tasks::operation_id() {
+            Ok(id) => id,
+            Err(e) => {
+                self.error(e);
+                return;
+            }
+        };
+        let turn_id = pending.turn_id.clone();
+        let load_id = pending.load_id.clone();
+        let interaction_id = pending.data.interaction_id.clone();
+        pending.submitted = true;
+        let epoch = session.epoch;
+        let client = session.client.clone();
+        self.spawn_for(epoch, async move {
+            let result = client
+                .answer_interaction(
+                    operation_id,
+                    interaction_id.clone(),
+                    decision,
+                    tasks::options(),
+                )
+                .await
+                .map(drop)
+                .map_err(|e| crate::fault::call_error_details(&e));
+            SessionOp::Answered {
+                turn_id,
+                load_id,
+                interaction_id,
+                result,
+            }
+        });
+    }
+
+    pub(super) fn recall_queued(&mut self) {
+        if !self.require_control() || self.tasks_fallback_active() {
+            return;
+        }
+        if !self.composer.is_empty() {
+            self.notice(
+                NoticeLevel::Info,
+                "Clear the draft before recalling queued input",
+            );
+            return;
+        }
+        let Some(session) = self.resident.current() else {
+            return;
+        };
+        let epoch = session.epoch;
+        let client = session.client.clone();
+        self.spawn_for(epoch, async move {
+            let mut removed = Vec::new();
+            let result = async {
+                let inputs = client
+                    .inputs(tasks::options())
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
+                for input in inputs
+                    .next_step
+                    .into_iter()
+                    .chain(inputs.next_turn)
+                    .filter(|input| matches!(input.source, MessageSource::User))
+                {
+                    client
+                        .remove_input(
+                            tasks::operation_id()?,
+                            input.input.message_id.clone(),
+                            None,
+                            tasks::options(),
+                        )
+                        .await
+                        .map_err(|e| crate::fault::call_error_details(&e))?;
+                    removed.push(input);
+                }
+                Ok::<_, String>(())
+            }
+            .await;
+            SessionOp::Recalled {
+                removed,
+                error: result.err(),
+            }
+        });
+    }
+
+    pub(in crate::app) fn restore_to_composer(&mut self, text: &str) {
+        if self.composer.is_empty() {
+            self.composer.restore_text(text);
+        } else {
+            self.composer.insert(text);
+        }
+    }
+}

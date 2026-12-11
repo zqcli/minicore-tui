@@ -1,7 +1,7 @@
 # Engineering Rules
 
 > - **Purpose**: Single authoritative source of engineering, UI architecture, simplification/performance, verification, and Git rules for `minicore-tui`.
-> - **Baseline**: `0.15.11` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Any engineering principle, UI/interaction engineering rule, simplification/performance rule, verification gate, or cross-repo workflow rule changes. Keep visual/layout specs in [SPEC.md](../SPEC.md) and test/Visual QA/CI/release commands in [docs/development.md](development.md).
 
 Read this document before non-trivial implementation work. [AGENTS.md](../AGENTS.md) stays a concise navigation map with top-level red lines; this document consolidates the rules that previously lived across multiple files.

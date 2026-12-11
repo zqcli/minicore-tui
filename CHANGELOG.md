@@ -1,8 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.16.0` · **Updated**: `2026-12-07`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
+
+## 0.17.0 — 2026-12-11
+
+- **Embed MiniCore Host `0.17.0`**: migrate to the consolidated 5-crate Host workspace (`minicore-host`, `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, and dev `minicore-host-provider`), Host's event-push `UsageLedger` and `UsageRateTotals`, simplified `DelegationAssociation` (with `outcome`), flat `agent send` `member`/`target` payloads, and `<delegation-result ...>` XML parsing.
+- **Remove superseded persistence & interaction paths**: drop two-phase persistence UI/state (`save pending`/`save failed`, `history_save`, `metadata_save`) in favor of single-phase Host persistence and `SessionContextSnapshot.data.compaction`-driven compaction notices, and remove the obsolete `ToolInput`/`RequestInput` interaction flow (retaining tool `Approval` only).
+- **Unify `Sidebar` (`Ctrl+R` Sessions & `Ctrl+B` Async Tasks)**: replace the duplicate `TaskInspector` / `Overlay::Delegations` implementation with a single `Sidebar { Sessions, Tasks }` architecture sharing the foreground `Ctrl+E` conversation engine (per-Session draft persistence, full `/` commands, `@`, `/usage`, `/diff`, `/tree`, `Ctrl+I`, `F8`, inline approvals, and seamless `Ctrl+R ↔ Ctrl+B` switching), keeping read-only `EvictedPreviewState` preview fallback solely for reclaimed ephemeral `memory` subagents.
+- **App domain decomposition & codebase modularization**: decompose `App` from 89 fields into 13 domain state groups, introduce a shared `FilterList` primitive across 11 filtered views, simplify `/usage` layout fingerprinting via `SessionFeatures: Hash`, and modularize all `>600` LOC pure-production files across `src/app/`, `src/ui/`, `src/transcript/`, and `src/main/` with zero visual or behavioral regressions.
 
 ## 0.16.0 — 2026-12-07
 

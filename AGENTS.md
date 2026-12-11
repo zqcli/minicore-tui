@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)
@@ -23,14 +23,14 @@ version and pinned Host revision live in `Cargo.toml`.
 
 | Path | Responsibility |
 |---|---|
-| `src/main.rs`, `src/host/`, `src/fault.rs` | Startup, terminal loop, frame pacing, embedded Host wiring, `Scope::Client` diagnostics, unified `Fault`/`CallError` formatting, shutdown |
+| `src/main.rs`, `src/main/`, `src/host/`, `src/fault.rs` | Startup & CLI session selection, terminal loop, frame pacing, embedded Host wiring, `Scope::Client` diagnostics, unified `Fault`/`CallError` formatting, shutdown |
 | `src/config/`, `src/cli.rs` | Shared config paths, local `tui.json` preferences, CLI flags |
-| `src/app/` | Reducer, async Host operations, session projection, input & overlays |
-| `src/history.rs`, `src/transcript/` | Native paged history/export, positioned blocks, tools & layout cache |
-| `src/usage/`, `src/app/usage.rs` | Telemetry projection & native `HostClient::usage_query` snapshots |
-| `src/ui/` | Rendering, theme, sheets, full-screen views, Markdown (pure — no I/O) |
+| `src/app/` (`mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `overlay/`, `actions/`, `agent_cards/`, `control/`, `composer/`, `keys/`, `mouse/`, `tasks/`, `tree/`, `diff/`, `inbox/`, `live/`, `workspace/`, `session/`) | 13-field domain `App` reducer, unified `Sidebar` (`Sessions` / `Tasks`), shared `FilterList` primitive, async Host operations, session projection, input & overlays |
+| `src/history.rs`, `src/transcript/` (`mod.rs`, `group.rs`, `insert.rs`, `tokens.rs`, `history/`, `tool_call/`, `layout.rs`, `block.rs`, `agent_card.rs`, `web_search.rs`) | Native paged history/export, positioned blocks, tools, grouping & layout cache |
+| `src/usage/`, `src/app/usage/` | Telemetry projection & native `HostClient::usage_query` snapshots |
+| `src/ui/` (`panel/`, `sheets/`, `status/`, `blocks/`, `markdown/`, `transcript/`, `views/{sessions,tasks,usage}/`, `chrome.rs`, `theme.rs`) | Rendering, theme, sheets, full-screen & sidebar views, Markdown (pure — no I/O) |
 | `src/terminal/` | Platform input decoding and frame batching |
-| `src/testing.rs`, `src/app/tests/`, `tests/` | Real in-process Host reducer tests, snapshots & production integration |
+| `src/testing.rs`, `src/testing/`, `src/app/tests/`, `tests/` | Real in-process Host reducer tests, snapshots & production integration |
 
 ## Documentation (Read On Demand)
 

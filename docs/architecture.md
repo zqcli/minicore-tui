@@ -1,11 +1,13 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.15.10` · **Updated**: `2026-12-06`
+> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
-It links `minicore-host` at the immutable Git revision in `Cargo.toml`; all
+It links the consolidated 5-crate `minicore-host` workspace (`minicore-host`,
+`minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
+dev `minicore-host-provider`) at the immutable Git revision in `Cargo.toml`; all
 native components come from that revision. The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
@@ -28,23 +30,23 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 
 | Module / Path | Responsibility |
 |---|---|
-| `src/main.rs`, `src/lib.rs`, `src/cli.rs` | Binary startup, session selection, terminal event loop, frame scheduling, CLI flags, graceful shutdown |
+| `src/main.rs`, `src/main/` (`startup.rs`, `tests.rs`), `src/lib.rs`, `src/cli.rs` | Binary startup, session selection, terminal event loop, frame scheduling, CLI flags, graceful shutdown |
 | `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError` formatting (codes in [`../minicore-host/docs/error-codes.md`](../minicore-host/docs/error-codes.md)), `/remote` WSS exposure |
 | `src/config/` (`directory.rs`, `settings.rs`, `scaffold.rs`) | Shared config directory resolution, `tui.json` preferences and initial config scaffolding |
 | `src/editor.rs`, `src/prompt_history.rs`, `src/wrap.rs`, `src/title.rs` | Multiline editor buffer, accepted-input history, Unicode wrapping cache and terminal title |
-| `src/app/mod.rs`, `actions.rs`, `ops.rs`, `tasks.rs` | Terminal reducer, captured user intents, async Host reads/mutations and bounded subscription pumps |
-| `src/app/resident.rs`, `live.rs`, `session/`, `control/` (`mod.rs`, `catalog.rs`), `unconfirmed.rs` | Session addresses, local epochs, native snapshot/catalog projection, revisions, interactions and `F8` unconfirmed queue |
-| `src/app/composer/`, `draft.rs`, `keys/`, `mouse.rs`, `selection.rs`, `scrollbar.rs`, `find.rs` | Key/mouse dispatch, multiline composer, per-Session drafts, text selection, scrollbar dragging and transcript search |
+| `src/app/mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `ops.rs`, `actions/`, `tasks/` | 13-field domain `App` reducer (`host`, `resident`, `catalog`, `nav`, `composer`, `dock`, `view`, `hits`, `feedback`, `overlay`, `sidebar`, `usage_cache`, `agent_cards`), message dispatch, shared `FilterList` primitive across 11 filtered views, captured user intents, async Host reads/mutations and bounded subscription pumps |
+| `src/app/resident.rs`, `live/`, `session/`, `control/` (`mod.rs`, `events.rs`, `output.rs`, `records.rs`, `catalog.rs`), `unconfirmed.rs` | Session addresses, local epochs, native snapshot/catalog projection, revisions, tool approvals and `F8` unconfirmed queue |
+| `src/app/composer/` (`mod.rs`, `edit.rs`, `motion.rs`, `history.rs`), `draft.rs`, `keys/` (`mod.rs`, `composer.rs`, `completion.rs`, `overlay/`), `mouse/`, `selection.rs`, `scrollbar.rs`, `find.rs` | Key/mouse dispatch, multiline composer, per-Session drafts, text selection, scrollbar dragging and transcript search |
 | `src/app/paste.rs`, `src/clipboard.rs` | Explicit native clipboard reads, temporary screenshot PNGs and original-editor delivery |
-| `src/app/commands.rs`, `picker.rs`, `overlay.rs`, `diff.rs`, `tree.rs`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
-| `src/app/agent_cards.rs`, `src/transcript/agent_card.rs`, `src/ui/agent_cards.rs`, `src/ui/delegated.rs` | Native delegation observation, bounded child previews and original-startup card rendering |
-| `src/history.rs`, `src/transcript/` (`block.rs`, `layout.rs`, `tool_call.rs`, `history.rs`) | Native history pagination/export, positioned blocks, tool cards, revisions and layout caching |
-| `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage.rs`, `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall & scoped delegation (`root_session`/`session`) snapshots, per-session/subagent rollups and cached `/usage` view |
-| `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `status.rs`, `panel.rs`, `rails.rs`, `sheets.rs`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and main/Tasks `/` & `@` popups) |
-| `src/ui/` (`transcript.rs`, `blocks/` (`mod.rs`, `tool.rs`), `composer.rs`, `markdown.rs`, `markdown/stream.rs`) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
-| `src/ui/views/` (`help.rs`, `diff.rs`, `tree.rs`, `context.rs`, `tasks.rs`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & adaptive sheets (`/help`, `/diff`, `/tree`, `/context`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
+| `src/app/commands.rs`, `picker.rs`, `overlay/` (`mod.rs`, `sidebar.rs`, `sessions.rs`, `tasks.rs`, `task_item.rs`, `pickers.rs`, `panel.rs`), `diff/`, `tree/`, `inbox/`, `workspace/`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, unified `Sidebar` (`Sessions` / `Tasks`), pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `/inbox`, `/workspace`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
+| `src/app/agent_cards/` (`mod.rs`, `observer.rs`, `output.rs`, `history.rs`), `src/transcript/agent_card.rs`, `src/ui/agent_cards.rs`, `src/ui/delegated.rs` | Native delegation observation, bounded child previews, `<delegation-result ...>` XML parsing and original-startup card rendering |
+| `src/history.rs`, `src/transcript/` (`mod.rs`, `group.rs`, `insert.rs`, `tokens.rs`, `block.rs`, `layout.rs`, `tool_call/`, `history/`, `web_search.rs`) | Native history pagination/export, positioned blocks, work-run grouping, tool cards, revisions and layout caching |
+| `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage/` (`mod.rs`, `cache.rs`, `query.rs`, `input.rs`, `view.rs`), `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall & scoped delegation (`root_session`/`session`) snapshots backed by Host's event-push `UsageLedger`, per-session/subagent rollups and cached `/usage` view |
+| `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `rails.rs`, `panel/`, `sheets/`, `status/`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and `/` & `@` popups) |
+| `src/ui/` (`transcript/`, `blocks/` (`mod.rs`, `user.rs`, `assistant.rs`, `turn_end.rs`, `group.rs`, `search.rs`, `tool/`), `composer.rs`, `markdown/` (`mod.rs`, `blocks.rs`, `inline.rs`, `stream.rs`)) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
+| `src/ui/views/` (`help.rs`, `diff.rs`, `tree.rs`, `context.rs`, `sessions/`, `tasks/`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & unified split sidebar views (`/help`, `/diff`, `/tree`, `/context`, `/sessions`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
 | `src/terminal.rs`, `src/terminal/` (`input.rs`, `windows_frames.rs`) | Raw-mode restoration, platform key/paste decoding and Windows frame batching |
-| `src/testing.rs`, `src/app/tests/`, `src/ui/snapshots/`, `src/ui/perf_tests.rs`, `tests/` | Real in-process Host reducer tests, golden snapshots, perf benches and production Host integration (`built_in_host.rs`, `local_timezone.rs`) |
+| `src/testing.rs`, `src/testing/`, `src/app/tests/`, `src/ui/snapshots/`, `src/ui/perf_tests.rs`, `tests/` | Real in-process Host reducer tests, golden snapshots, perf benches and production Host integration (`built_in_host.rs`, `local_timezone.rs`) |
 
 Host's native resource builder owns the provider clients and built-in tool
 registry. Configuration files name credential sources. The frontend neither
@@ -122,16 +124,18 @@ new interaction's submitted state. Cancellation names the captured Turn ID,
 never whatever Turn happens to be active when a future runs.
 
 Native state snapshots own lifecycle, residency, queues, pauses, pending
-interactions, compaction, persistence and blocking. Mutation receipts trigger
-reads; they do not synthesize successful execution, delivery, cancellation or
-saving. The global state subscription updates nonresident catalog rows; local
-resident views also receive completion, message, interaction and output events.
-Fresh catalogs are overlaid with already observed state to avoid downgrading the
-view with an older read result. Resident compaction state changes refresh history
-and context; a native terminal failure also emits one original-target notice with
-the Host fault. Snapshot identity/revision merging and the previous compaction
-comparison suppress replay without changing the reading anchor or treating
-admission, successful completion, unchanged or cancellation as failure.
+approvals, compaction and blocking. Mutation receipts trigger reads; they do not
+synthesize successful execution, delivery or cancellation. Host 0.17.0 uses
+single-phase persistence, so the TUI carries no separate history/metadata save
+status model; resident compaction completions and terminal failures are derived
+from `SessionContextSnapshot.data.compaction` and deduplicated per Session
+before emitting one original-target notice with the Host fault. The global state
+subscription updates nonresident catalog rows; local resident views also receive
+completion, message, interaction and output events. Fresh catalogs are overlaid
+with already observed state to avoid downgrading the view with an older read
+result. Snapshot identity/revision merging suppresses replay without changing
+the reading anchor or treating admission, successful completion, unchanged or
+cancellation as failure.
 
 Opening a Session uses the subscription's initial Session state rather than a
 second state query. The subscription remains active during history, input and
@@ -292,8 +296,7 @@ the update receipt never supplies synthetic metadata or controller state.
 
 The context view displays actual raw-history counts, compaction information and
 last-response usage. Last-response tokens are not a current context-window
-percentage. `Persisted`, `Pending`, `Failed` and `NotApplicable` are different
-save states. A creation/control/reload receipt in progress is not a success
+percentage. A creation/control/reload receipt in progress is not a success
 notification.
 
 Pause/resume affect scheduling; Host cascades `PauseReason::ParentPaused` to
@@ -305,23 +308,28 @@ residency; close is a lifecycle transition. Esc cancels its captured Turn with
 input. Approval allows one call or denies it; native Session policy changes use
 `/approval`.
 
-In `Ctrl+B` Async Tasks, the isolated child composer parses child-scoped `/`
-commands targeting the inspected child's real `SessionRef` and epoch directly
-(with floating `ui::panel::Sheet` completion above the composer) rather than
-forwarding slash text to the child model. On `/usage`'s `Session` tab, the
-frontend defaults to `Main` and queries Host's native `usage.query` with
-`root_session` / `session` filters to discover and switch between live,
-persistent and reclaimed `memory` subagents or combined `All (+N)` totals using
-the same `Session` layout.
+`Ctrl+R` (`/sessions`) and `Ctrl+B` (`/tasks`) share one unified `Sidebar`
+state (`Sidebar::Sessions` / `Sidebar::Tasks` on `app.sidebar`). `TasksSidebar`
+anchors `root: SessionRef` (protecting it from resident eviction and scoping
+the task list) while selecting any live or retained child Session switches
+`app.resident.current()` directly to that child so it reuses the full foreground
+`Ctrl+E` conversation engine (per-Session drafts, all `/` commands, `@`,
+`/usage`, `/diff`, `/tree`, `Ctrl+I`, `F8`, and inline approvals); only
+reclaimed ephemeral `memory` children fall back to a read-only
+`EvictedPreviewState` card preview. On `/usage`'s `Session` tab, the frontend
+defaults to `Main` and queries Host's native `usage.query` (served from Host's
+event-push `UsageLedger`) with `root_session` / `session` filters to discover
+and switch between live, persistent and reclaimed `memory` subagents or combined
+`All (+N)` totals using the same `Session` layout.
 
 ## Conversation branch views
 
-`app/tree.rs` reads a single `SessionClient::tree` page at a time: at most 50
+`app/tree/` reads a single `SessionClient::tree` page at a time: at most 50
 completed Turns / 100 user-and-assistant previews, initially near the selected
 anchor. Adjacent pages are requested only at a navigation boundary or by an
 explicit page key. The overlay owns its cancellable read and one cached page;
 there is no automatic full-history scan. Host supplies chronological offsets,
-parent IDs and absolute depth; `app/tree.rs` reconstructs the real in-page
+parent IDs and absolute depth; `app/tree/` reconstructs the real in-page
 parent-child DFS tree using branch-only indentation (`│`, `├─`, `└─`), traces
 the active path back from `selected`, and marks cross-page parents honestly
 with `┆` rather than inventing neighbor connectors. View filter modes (`Tab`:

@@ -1,0 +1,152 @@
+//! The one picker or view that owns input at a time. Its state lives in the
+//! variant, so closing it drops everything it held.
+
+mod panel;
+mod pickers;
+mod sessions;
+mod sidebar;
+mod task_item;
+mod tasks;
+
+use minicore_host_protocol::{AgentId, SessionId, SessionRef};
+
+use super::diff::DiffState;
+use super::filter_list::FilterList;
+use super::find;
+
+pub(crate) use pickers::approval_label;
+pub use pickers::{NetworkChoice, matching_agents, matching_models, matching_networks};
+pub use sessions::{
+    matching_sessions, session_label, session_target, session_title, short_session_id,
+    workspace_name,
+};
+#[cfg(test)]
+pub(crate) use sessions::{order_session_tree, order_session_tree_by};
+pub(crate) use sidebar::SessionScopeCounts;
+pub use sidebar::{
+    EvictedPreviewState, SessionScope, SessionsSidebar, Sidebar, TaskFocus, TasksSidebar,
+};
+pub use task_item::AsyncTaskItem;
+pub(super) use tasks::has_running_tasks;
+pub(crate) use tasks::{TaskCounts, task_card_for, task_counts, task_items};
+pub use tasks::{async_tasks, async_tasks_for, matching_async_tasks};
+
+#[derive(Debug)]
+pub enum Overlay {
+    None,
+    /// An irreversible action, stated with what it affects; only `y` runs it.
+    Confirm {
+        title: String,
+        lines: Vec<String>,
+        action: super::Action,
+        /// Parent picker/view to restore after confirming or cancelling.
+        return_to: Option<Box<Overlay>>,
+    },
+    Unconfirmed {
+        selected: usize,
+        mode: super::unconfirmed::ReviewMode,
+    },
+    /// The inline command list; its filter is the composer's `/name`.
+    Palette {
+        selected: usize,
+    },
+    Agents(FilterList),
+    AgentDelete {
+        agent_id: AgentId,
+        name: String,
+        sessions: Vec<(SessionId, String)>,
+        selected: usize,
+        /// Parent picker/view to restore after confirming or cancelling.
+        return_to: Option<Box<Overlay>>,
+    },
+    Models(FilterList),
+    Network(FilterList),
+    Reasoning {
+        selected: usize,
+    },
+    /// The inline Host file browser; its filter never edits the draft.
+    Files(Box<super::files::FileBrowser>),
+    /// Interactive workspace directory switcher (`/workspace` or footer click).
+    Workspace(Box<super::workspace::WorkspacePicker>),
+    Context {
+        scroll: usize,
+    },
+    /// `/session`; facts come from its native info, state and context.
+    SessionInfo {
+        scroll: usize,
+    },
+    Help(FilterList),
+    Error {
+        text: String,
+        scroll: usize,
+        visible_rows: usize,
+    },
+    /// `/remote`: exposes the embedded Host over WSS/WS and displays
+    /// live connection details while terminal control is handed off.
+    Remote {
+        show_key: bool,
+        scroll: usize,
+    },
+    Diff(Box<DiffState>),
+    Tree(Box<super::tree::TreeState>),
+    Mermaid(Box<super::mermaid::Mermaid>),
+    /// Find in the transcript.
+    Find {
+        query: String,
+        matches: Vec<find::FindMatch>,
+        current: usize,
+    },
+    /// `/usage` full-screen usage and activity view.
+    Usage(super::usage::UsageOverlay),
+    /// Unified bottom sheet for queued User & Agent inbox messages.
+    Inbox {
+        tab: super::inbox::InboxTab,
+        target_scope: Option<(SessionRef, String)>,
+        list: FilterList,
+        filtering: bool,
+        confirm_delete: Option<super::inbox::InboxEntryKey>,
+        return_to: Option<Box<Overlay>>,
+    },
+}
+
+impl Overlay {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// A full-screen view, which hides the transcript and the keys of the composer.
+    pub fn is_view(&self) -> bool {
+        matches!(
+            self,
+            Self::Diff(_)
+                | Self::Mermaid(_)
+                | Self::Help(_)
+                | Self::Error { .. }
+                | Self::Context { .. }
+                | Self::SessionInfo { .. }
+                | Self::Remote { .. }
+                | Self::Usage(_)
+        )
+    }
+}
+
+/// A picker or view a command or key opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Unconfirmed,
+    Sessions,
+    Agents,
+    AgentDelete,
+    Models,
+    Network,
+    Reasoning,
+    Delegations,
+    Files,
+    Workspace,
+    Context,
+    SessionInfo,
+    Help,
+    Error,
+    Diff,
+    Find,
+}

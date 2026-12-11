@@ -1,0 +1,339 @@
+//! Session open, mutation, lifecycle control, interruption, compaction, and history paging.
+
+use minicore_host_protocol::*;
+
+use super::Action;
+use crate::app::{App, Msg, NoticeLevel, Overlay, Session, SessionOp, tasks};
+
+impl App {
+    pub(in crate::app) fn request_session_open(&mut self, target: SessionRef) {
+        self.nav.open_generation += 1;
+        let generation = self.nav.open_generation;
+        self.nav.opening_target = Some((generation, target.clone()));
+        self.nav.loading_session = true;
+        let client = self.host.client.clone();
+        let launch = std::mem::take(&mut self.catalog.launch);
+        self.spawn_msg(async move {
+            let result = tasks::open(client, target.clone(), launch).await;
+            Msg::Opened(generation, target, result)
+        });
+    }
+
+    pub(in crate::app) fn mutate(
+        &self,
+        epoch: u64,
+        label: &str,
+        work: impl Future<Output = Result<(), String>> + Send + 'static,
+    ) {
+        let label = label.to_owned();
+        self.spawn_for(epoch, async move {
+            SessionOp::Mutation {
+                label,
+                result: work.await,
+            }
+        });
+    }
+
+    pub(super) fn session_control(&mut self, kind: &'static str) {
+        if !self.require_control() {
+            return;
+        }
+        let Some(epoch) = self.resident.current().map(|session| session.epoch) else {
+            self.notice(NoticeLevel::Usage, format!("No active session to {kind}"));
+            return;
+        };
+        self.session_control_for(epoch, kind);
+    }
+
+    pub(in crate::app) fn session_control_for(&mut self, epoch: u64, kind: &'static str) {
+        if !self.require_control() {
+            return;
+        }
+        let Some(client) = self.resident.get(epoch).map(|s| s.client.clone()) else {
+            self.notice(NoticeLevel::Usage, format!("No active session to {kind}"));
+            return;
+        };
+        self.mutate(epoch, kind, async move {
+            let operation_id = tasks::operation_id()?;
+            match kind {
+                "pause" => client.pause(operation_id, tasks::options()).await,
+                "resume" => client.resume(operation_id, tasks::options()).await,
+                "load" => client.load(operation_id, tasks::options()).await,
+                "unload" => client.unload(operation_id, tasks::options()).await,
+                _ => unreachable!("terminal control action"),
+            }
+            .map(drop)
+            .map_err(|e| crate::fault::call_error_details(&e))
+        });
+    }
+
+    pub(super) fn close_session(&mut self) {
+        if !self.require_control() {
+            return;
+        }
+        let Some(session) = self.resident.current() else {
+            return;
+        };
+        let epoch = session.epoch;
+        let client = session.client.clone();
+        self.mutate(epoch, "close", async move {
+            client
+                .close(tasks::operation_id()?, tasks::options())
+                .await
+                .map(drop)
+                .map_err(|e| crate::fault::call_error_details(&e))
+        });
+    }
+
+    pub(super) fn confirm_close_session(&mut self) {
+        if let Some(session) = self.resident.current() {
+            if session.state.data.lifecycle != SessionLifecycle::Open {
+                self.notice(NoticeLevel::Info, "Session is already closed");
+                return;
+            }
+            let label = match &session.info.title {
+                Some(title) => format!("{title} · {}", session.info.id),
+                None => session.info.id.to_string(),
+            };
+            let parent = std::mem::replace(&mut self.overlay, Overlay::None);
+            let return_to = (!parent.is_none()).then(|| Box::new(parent));
+            self.overlay = Overlay::Confirm {
+                title: "Close Session".into(),
+                lines: vec![
+                    label,
+                    "A closed session cannot run again; its history stays readable.".into(),
+                    "/new starts a new session.".into(),
+                ],
+                action: Action::CloseSession,
+                return_to,
+            };
+        }
+    }
+
+    pub(in crate::app) fn interrupt_session(&mut self, epoch: u64) {
+        if !self.require_control() {
+            return;
+        }
+        let Some(session) = self.resident.get_mut(epoch) else {
+            return;
+        };
+        let Some(turn_id) = session
+            .state
+            .data
+            .active_turn_id
+            .clone()
+            .or_else(|| session.live.as_ref().map(|live| live.turn_id.clone()))
+        else {
+            return;
+        };
+        if let Some(live) = &mut session.live {
+            if live.interrupting || live.state.state == TurnState::Cancelling {
+                return;
+            }
+            live.interrupting = true;
+        }
+        let epoch = session.epoch;
+        let client = session.client.clone();
+        self.spawn_for(epoch, async move {
+            let result = async {
+                client
+                    .cancel_turn(
+                        tasks::operation_id()?,
+                        turn_id.clone(),
+                        true,
+                        tasks::options(),
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(|e| crate::fault::call_error_details(&e))
+            }
+            .await;
+            SessionOp::Cancelled { turn_id, result }
+        });
+    }
+
+    fn interrupt_target_session(&self) -> Option<&Session> {
+        match &self.overlay {
+            Overlay::Inbox {
+                target_scope: Some((target, _)),
+                ..
+            } => self.resident.find(target),
+            Overlay::Confirm {
+                action: Action::DeleteSession(target),
+                ..
+            } => self.resident.find(target),
+            _ => (!self.tasks_fallback_active())
+                .then(|| self.resident.current())
+                .flatten(),
+        }
+    }
+
+    pub fn interrupt_active(&mut self) {
+        let Some(session) = self.interrupt_target_session() else {
+            return;
+        };
+        let epoch = session.epoch;
+        if session.is_busy()
+            && !session
+                .live
+                .as_ref()
+                .is_some_and(|live| live.interrupting || live.state.state == TurnState::Cancelling)
+        {
+            self.interrupt_session(epoch);
+            return;
+        }
+        let Some(minicore_host_core::CompactionSource::Manual {
+            operation_id: target_operation_id,
+        }) = session
+            .state
+            .data
+            .owned_work
+            .compaction
+            .as_ref()
+            .filter(|_| session.compacting())
+            .map(|activity| activity.source.clone())
+        else {
+            return;
+        };
+        let client = session.client.clone();
+        if !self.require_control() {
+            return;
+        }
+        self.mutate(epoch, "cancel compaction", async move {
+            client
+                .cancel_compact(
+                    tasks::operation_id()?,
+                    target_operation_id,
+                    tasks::options(),
+                )
+                .await
+                .map(drop)
+                .map_err(|e| crate::fault::call_error_details(&e))
+        });
+    }
+
+    pub(in crate::app) fn compact(&mut self) {
+        let Some(epoch) = self.resident.current().map(|session| session.epoch) else {
+            return;
+        };
+        self.compact_for(epoch);
+    }
+
+    pub(in crate::app) fn compact_for(&mut self, epoch: u64) {
+        if !self.require_control() {
+            return;
+        }
+        let Some(session) = self.resident.get(epoch) else {
+            return;
+        };
+        if session.is_busy() {
+            // Host rejects it as SESSION_BUSY; say what to do instead.
+            self.notice(
+                NoticeLevel::Usage,
+                "A turn is running; /compact after it finishes, or stop it first",
+            );
+            return;
+        }
+        let client = session.client.clone();
+        self.mutate(epoch, "compact", async move {
+            client
+                .compact(tasks::operation_id()?, tasks::options())
+                .await
+                .map(drop)
+                .map_err(|e| crate::fault::call_error_details(&e))
+        });
+    }
+
+    pub(in crate::app) fn rename_target(&mut self, target: SessionRef, title: String) {
+        if !self.require_control() {
+            return;
+        }
+        let client = self.host.client.clone();
+        self.spawn_msg(async move {
+            let result = async {
+                let session = client.session(target.clone());
+                let info = session
+                    .info(tasks::options())
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
+                tasks::update(
+                    &session,
+                    info.config_revision,
+                    SessionUpdateChanges {
+                        title: if title.trim().is_empty() {
+                            NullablePatch::Clear
+                        } else {
+                            NullablePatch::Set(title)
+                        },
+                        config: SessionConfigPatch::default(),
+                    },
+                )
+                .await
+            }
+            .await;
+            Msg::SessionRenamed(target, result)
+        });
+    }
+
+    pub(in crate::app) fn update_session(&mut self, config: SessionConfigPatch) {
+        let Some(epoch) = self.resident.current().map(|session| session.epoch) else {
+            return;
+        };
+        self.update_session_for(epoch, config);
+    }
+
+    pub(in crate::app) fn update_session_for(&mut self, epoch: u64, config: SessionConfigPatch) {
+        if !self.require_control() {
+            return;
+        }
+        let Some(session) = self.resident.get(epoch) else {
+            return;
+        };
+        let client = session.client.clone();
+        let revision = session.info.config_revision;
+        self.mutate(epoch, "update Session", async move {
+            tasks::update(
+                &client,
+                revision,
+                SessionUpdateChanges {
+                    title: NullablePatch::Unchanged,
+                    config,
+                },
+            )
+            .await
+        });
+    }
+
+    pub fn load_older(&mut self) {
+        if let Some(epoch) = self.resident.current().map(|session| session.epoch) {
+            self.load_older_for(epoch);
+        }
+    }
+
+    pub(in crate::app) fn load_older_for(&mut self, epoch: u64) {
+        let Some(session) = self.resident.get_mut(epoch) else {
+            return;
+        };
+        if session.loading_older {
+            return;
+        }
+        let Some(mut window) = session.history.take() else {
+            return;
+        };
+        if window.next_cursor.is_none() {
+            session.history = Some(window);
+            session.jump_to_top = false;
+            return;
+        }
+        session.loading_older = true;
+        session.transcript.bump_first();
+        let client = session.client.clone();
+        self.spawn_for(epoch, async move {
+            let result = window
+                .older(&client, 60)
+                .await
+                .map_err(|e| crate::fault::history_error_details(&e));
+            SessionOp::Older { window, result }
+        });
+    }
+}

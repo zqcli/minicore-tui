@@ -284,18 +284,8 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Interactions",
-        keys: "text answer: enter / esc",
-        action: "send the separate answer / cancel that turn; conversation draft stays",
-    },
-    KeyRow {
-        category: "Interactions",
         keys: "approval: y / n, esc",
         action: "allow this call / deny this call",
-    },
-    KeyRow {
-        category: "Interactions",
-        keys: "choice: ↑ ↓, enter / esc",
-        action: "select and answer / cancel that turn",
     },
 ];
 
