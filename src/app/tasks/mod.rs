@@ -93,6 +93,7 @@ pub enum SessionOp {
         result: Result<WorkspaceSnapshot<minicore_host_core::workspace::StatusResult>, String>,
     },
     History(Result<HistoryWindow, String>),
+    HistoryReopened(Result<Box<Opened>, String>),
     Older {
         window: HistoryWindow,
         result: Result<Vec<HistoryRecordData>, String>,

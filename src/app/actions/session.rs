@@ -3,7 +3,7 @@
 use minicore_host_protocol::*;
 
 use super::Action;
-use crate::app::{App, Msg, NoticeLevel, Overlay, Session, SessionOp, tasks};
+use crate::app::{App, Msg, NoticeLevel, Overlay, Session, SessionOp, Sidebar, overlay, tasks};
 
 impl App {
     pub(in crate::app) fn request_session_open(&mut self, target: SessionRef) {
@@ -165,9 +165,15 @@ impl App {
                 action: Action::DeleteSession(target),
                 ..
             } => self.resident.find(target),
-            _ => (!self.tasks_fallback_active())
-                .then(|| self.resident.current())
-                .flatten(),
+            _ => match &self.sidebar {
+                Some(Sidebar::Sessions(_)) => self
+                    .selected_session()
+                    .and_then(|info| self.resident.find(&overlay::session_target(info))),
+                Some(Sidebar::Tasks(_)) => self
+                    .tasks_selected_live_target()
+                    .and_then(|target| self.resident.find(&target)),
+                None => self.resident.current(),
+            },
         }
     }
 

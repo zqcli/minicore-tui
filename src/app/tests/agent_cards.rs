@@ -655,7 +655,7 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
     real_bounded(async {
         while !baseline_seen || h.app.agent_cards.is_reading() {
             let message = h.messages.recv().await.unwrap();
-            baseline_seen |= matches!(&message, Msg::AgentCardRead(_, read) if matches!(read.as_ref(), Read::Baseline(_)));
+            baseline_seen |= matches!(&message, Msg::AgentCardRead(_, read) if matches!(read.as_ref(), Read::Baseline(..)));
             h.app.on_msg(message);
         }
     })
@@ -685,14 +685,21 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
     next.text("Short task answer");
     next.finish();
     h.until(|app| {
-        card(app, "short-reuse").and_then(AgentCard::outcome) == Some(TurnOutcome::Completed)
+        card(app, "short-reuse").is_some_and(|card| {
+            card.outcome() == Some(TurnOutcome::Completed)
+                && card.association.terminal_turn_id.is_some()
+        })
     })
     .await;
     let association = &card(&h.app, "short-reuse").unwrap().association;
     let client = h.native.client.session(child);
-    let preview = crate::app::agent_cards::preview_history(&client, &association.task_message_id)
-        .await
-        .unwrap();
+    let preview = crate::app::agent_cards::preview_history(
+        &client,
+        &association.task_message_id,
+        association.terminal_turn_id.as_ref().unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(preview.has_more(), "unrelated history must remain unread");
     assert_eq!(preview.upper_bound - preview.lower_bound, 60);
     let short_turn = preview
@@ -904,6 +911,12 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     h.key(KeyCode::Enter, KeyModifiers::ALT);
     assert!(h.app.dock.local_inputs.is_empty());
     assert_eq!(h.app.composer.text(), "Keep alpha draft");
+
+    h.app.open_panel(crate::app::Panel::Help);
+    h.ctrl(KeyCode::Esc);
+    assert!(!parent.context.cancellation.is_cancelled());
+    assert!(!working_b.context.cancellation.is_cancelled());
+    h.app.overlay = crate::app::Overlay::None;
 
     working_b.text("Beta completed");
     working_b.finish();
@@ -2893,5 +2906,153 @@ async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
     assert!(h.app.overlay.is_none());
     assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
 
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn reused_child_history_reload_keeps_original_task_boundary() {
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let target = h.native.target.clone();
+    h.app
+        .composer
+        .set_text("Run two separate tasks on the same member");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (parent, first, child) = launch(&mut h, root, "first-task", "first task").await;
+    let client = h.native.client.session(child);
+    client
+        .send(
+            minicore_host_protocol::MessageInput {
+                message_id: MessageId::new().unwrap(),
+                mode: minicore_host_protocol::MessageMode::FollowUp,
+                text: "Follow up within the first task".into(),
+                in_reply_to: None,
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    first.text("first task initial answer");
+    first.finish();
+    let followup = h.next_call().await;
+    followup.text("first task answer");
+    followup.finish();
+    h.until(|app| {
+        card(app, "first-task").is_some_and(|card| {
+            card.outcome() == Some(TurnOutcome::Completed)
+                && card
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.data.delegation.is_none() && s.data.active_turn_id.is_none())
+        }) && !app.agent_cards.is_reading()
+    })
+    .await;
+    let (parent, second) = relaunch(
+        &mut h,
+        parent,
+        "second-task",
+        "first-task",
+        "unrelated second task",
+    )
+    .await;
+    second.text("second task answer");
+    second.finish();
+    h.until(|app| {
+        card(app, "second-task").is_some_and(|card| card.outcome() == Some(TurnOutcome::Completed))
+            && !app.agent_cards.is_reading()
+    })
+    .await;
+    assert_eq!(answer(&h.app, "first-task"), "first task answer");
+    parent.text("Both tasks complete");
+    parent.finish();
+    settle(&mut h).await;
+    h.until(|app| !app.agent_cards.is_reading()).await;
+
+    // Model normal resident eviction, then reopen through the production loader.
+    h.app.resident.remove(&target);
+    h.app.retire_agent_observers();
+    h.open(&target).await;
+    h.until(|app| card(app, "first-task").is_some() && !app.agent_cards.is_reading())
+        .await;
+    assert_eq!(
+        answer(&h.app, "first-task"),
+        "first task answer",
+        "reloading task A's historical card must not read later task B's answer"
+    );
+    assert_eq!(answer(&h.app, "second-task"), "second task answer");
+    let association = &card(&h.app, "first-task").unwrap().association;
+    let missing = crate::app::agent_cards::preview_history(
+        &client,
+        &association.task_message_id,
+        &minicore_host_protocol::TurnId::new().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        missing.items.is_empty(),
+        "a missing endpoint must not use the latest task"
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn retired_card_baseline_cannot_restore_a_task_from_the_previous_branch() {
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let target = h.native.target.clone();
+    h.app
+        .composer
+        .set_text("Start a task before changing history");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (parent, child, child_target) = launch(&mut h, root, "old-task", "Old branch work").await;
+    h.until(|app| card(app, "old-task").is_some()).await;
+    let key = card(&h.app, "old-task").unwrap().key.clone();
+    let subscription = tasks::subscribe_session(&h.native.client, child_target)
+        .await
+        .unwrap();
+    let delayed_baseline = subscription.result().clone();
+    drop(subscription);
+    child.text("Old task completed");
+    child.finish();
+    h.until(|app| {
+        card(app, "old-task").is_some_and(|card| {
+            card.association.terminal_turn_id.is_some()
+                && card
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.data.delegation.is_none())
+        })
+    })
+    .await;
+    parent.text("Parent completed");
+    parent.finish();
+    settle(&mut h).await;
+
+    let epoch = h.app.resident.current().unwrap().epoch;
+    h.native
+        .client
+        .session(target)
+        .tree_select(
+            minicore_host_protocol::SessionTreeSelectRequest {
+                turn_id: None,
+                edit_prompt: false,
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    h.app.refresh_history(epoch);
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.epoch != epoch && s.history_upper_bound == 0)
+    })
+    .await;
+    assert!(h.app.agent_cards.observers.is_empty());
+    h.app.on_msg(Msg::AgentCardRead(
+        key,
+        Box::new(Read::Baseline(epoch, Ok(delayed_baseline))),
+    ));
+    assert!(h.app.agent_cards.observers.is_empty());
     h.finish().await;
 }

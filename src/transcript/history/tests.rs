@@ -605,6 +605,7 @@ fn reopened_tool_calls_restore_duration_and_backfill_agent_card_metadata() {
             name: None,
             task_message_id,
             outcome: None,
+            terminal_turn_id: None,
         },
     );
     transcript.find_tool_mut(&origin).unwrap().agent_card = Some(Box::new(card));

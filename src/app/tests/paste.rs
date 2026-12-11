@@ -114,3 +114,32 @@ async fn native_paste_in_file_browser_updates_only_its_filter_and_reopen_rejects
     assert_eq!(h.app.composer.text(), "Find @");
     h.finish().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn late_composer_paste_does_not_enter_sidebar_filters_details_or_rename() {
+    use crate::app::TaskFocus;
+
+    let mut h = Harness::opened().await;
+    h.app.composer.set_text("Keep this draft");
+    for focus in [TaskFocus::List, TaskFocus::Detail, TaskFocus::Composer] {
+        let requested_target = h.app.clipboard_target().unwrap();
+        h.ctrl(KeyCode::Char('r'));
+        let sidebar = h.app.sessions_sidebar_mut().unwrap();
+        sidebar.focus = focus;
+        if focus == TaskFocus::Composer {
+            sidebar.renaming = Some((h.native.target.clone(), "Keep this title".into()));
+        }
+        h.app.on_msg(Msg::ClipboardPasted(
+            requested_target,
+            Ok(PastePayload::Text("text intended for the composer".into())),
+        ));
+        let sidebar = h.app.sessions_sidebar().unwrap();
+        assert!(sidebar.list.filter.is_empty());
+        if let Some((_, title)) = &sidebar.renaming {
+            assert_eq!(title, "Keep this title");
+        }
+        assert_eq!(h.app.composer.text(), "Keep this draft");
+        h.app.close_sessions_sidebar();
+    }
+    h.finish().await;
+}

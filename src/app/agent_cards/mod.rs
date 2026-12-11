@@ -102,8 +102,11 @@ pub(super) struct Output {
 }
 
 pub enum Read {
-    Baseline(Result<SubscribeResult<StateEvent>, CallError>),
-    History(Result<HistoryWindow, HistoryError>),
+    Baseline(u64, Result<SubscribeResult<StateEvent>, CallError>),
+    History {
+        through: TurnId,
+        result: Result<HistoryWindow, HistoryError>,
+    },
     Output {
         source: OutputSource,
         channel: String,
@@ -303,7 +306,7 @@ impl App {
                 let result = tasks::native_session_subscription(&client, target)
                     .await
                     .map(|subscription| subscription.result().clone());
-                Msg::AgentCardRead(read_key, Box::new(Read::Baseline(result)))
+                Msg::AgentCardRead(read_key, Box::new(Read::Baseline(epoch, result)))
             });
         }
         // The child may be gone (a released temporary Agent/Session) or its
@@ -356,6 +359,7 @@ impl App {
                 card.task = agent_card::head(text, 512).to_owned();
             }
             let was_complete = card.outcome().is_some();
+            let had_endpoint = card.association.terminal_turn_id.is_some();
             card.merge(association);
             if direct_epoch.is_some()
                 && app
@@ -367,8 +371,12 @@ impl App {
                 observer.location = Some((epoch, association.origin.clone()));
                 app.agent_cards.pending.retain(|pending| pending != &key);
             }
-            if card.outcome().is_some() && (!observer.history_loaded || !was_complete) {
-                app.read_agent_history(&key, observer);
+            if card.outcome().is_some()
+                && (!observer.history_loaded
+                    || !was_complete
+                    || (!had_endpoint && card.association.terminal_turn_id.is_some()))
+            {
+                app.read_agent_history(&key, observer, card);
             }
         });
         while self.agent_cards.pending.len() > PENDING_CARDS {

@@ -333,29 +333,8 @@ impl App {
                             (shrunk, anchor_mismatch)
                         };
                         if shrunk || anchor_mismatch {
-                            let tail_floor = window.lower_bound;
-                            window.items.retain(|r| r.position >= tail_floor);
-                            let records = std::mem::take(&mut window.items);
-                            {
-                                let session = self.session_mut(epoch);
-                                session.transcript = crate::transcript::Transcript::default();
-                                session.completed.clear();
-                                session.turn_revisions.clear();
-                                session.tool_revisions.clear();
-                                session.outputs.clear();
-                                session.closed_outputs.clear();
-                                session.failed_turn_reads.clear();
-                                session.failed_tool_reads.clear();
-                                session.loading_older = false;
-                                session.jump_to_top = false;
-                                session.history_upper_bound = window.upper_bound;
-                                session.history = Some(window);
-                            }
-                            self.set_scroll_for(epoch, super::Scroll::Follow);
-                            if self.resident.is_current(epoch) {
-                                self.view.reset_for_session();
-                            }
-                            self.install_records(epoch, &records);
+                            self.reopen_history(epoch);
+                            return;
                         } else {
                             let previous_upper = self.session_mut(epoch).history_upper_bound;
                             let mut records = std::mem::take(&mut window.items);
@@ -371,9 +350,8 @@ impl App {
                     }
                     Err(error) => {
                         if error.contains("SESSION_HISTORY_CURSOR_INVALID") {
-                            let session = self.session_mut(epoch);
-                            session.history_upper_bound = u64::MAX;
-                            session.history_due = true;
+                            self.reopen_history(epoch);
+                            return;
                         } else if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
                             self.session_mut(epoch).observation_error = Some(error.clone());
                             self.error(error);
@@ -386,6 +364,18 @@ impl App {
                     self.refresh_history(epoch);
                 }
             }
+            SessionOp::HistoryReopened(result) => match result {
+                Ok(opened) => {
+                    let target = self.session_mut(epoch).address();
+                    self.replace_session_history(target, None, Ok(opened), false);
+                }
+                Err(error) => {
+                    let session = self.session_mut(epoch);
+                    session.history_refreshing = false;
+                    session.observation_error = Some(error.clone());
+                    self.error(error);
+                }
+            },
             SessionOp::Older { window, result } => {
                 if !self.session_mut(epoch).identity_matches(&window.source) {
                     return;
@@ -420,10 +410,7 @@ impl App {
                         self.session_mut(epoch).jump_to_top = false;
                         self.agent_cards.location = None;
                         if error.contains("SESSION_HISTORY_CURSOR_INVALID") {
-                            let session = self.session_mut(epoch);
-                            session.history = None;
-                            session.history_upper_bound = u64::MAX;
-                            self.refresh_history(epoch);
+                            self.reopen_history(epoch);
                         } else if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
                             self.error(error);
                         }

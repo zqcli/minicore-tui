@@ -10,7 +10,9 @@ use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session, TaskFocus, o
 
 #[derive(Debug)]
 pub enum ReturnOverlay {
-    Conversation,
+    Conversation {
+        sidebar: Option<Box<overlay::Sidebar>>,
+    },
     Tasks {
         root: SessionRef,
         filter: String,
@@ -189,11 +191,10 @@ impl App {
     }
 
     pub(crate) fn open_child(&mut self, child: SessionRef) {
-        self.open_child_with_return(child, ReturnOverlay::Conversation);
-    }
-
-    pub(crate) fn open_child_with_return(&mut self, child: SessionRef, restore: ReturnOverlay) {
         if let Some(parent) = self.current_ref() {
+            let restore = ReturnOverlay::Conversation {
+                sidebar: self.sidebar.take().map(Box::new),
+            };
             self.nav.return_stack.push(ReturnEntry {
                 active: child.clone(),
                 host_session: parent,
@@ -218,7 +219,7 @@ impl App {
 
     pub fn return_hint_label(&self) -> Option<&'static str> {
         Some(match self.active_return_entry()?.restore {
-            ReturnOverlay::Conversation => "↰ esc back",
+            ReturnOverlay::Conversation { .. } => "↰ esc back",
             ReturnOverlay::Tasks { .. } => "↰ esc tasks",
         })
     }
@@ -239,8 +240,16 @@ impl App {
 
     pub(crate) fn apply_return_overlay(&mut self, restore: ReturnOverlay) {
         match restore {
-            ReturnOverlay::Conversation => {
+            ReturnOverlay::Conversation { sidebar } => {
                 self.overlay = Overlay::None;
+                self.sidebar = sidebar.map(|sidebar| *sidebar);
+                if self.sessions_sidebar().is_some() {
+                    let rows = self.session_rows();
+                    self.sessions_sidebar_mut().expect("restored sessions").rows = rows;
+                    self.reconcile_sessions_sidebar();
+                } else if self.tasks_sidebar().is_some() {
+                    self.activate_tasks_selection();
+                }
             }
             ReturnOverlay::Tasks {
                 root,

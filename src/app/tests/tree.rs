@@ -315,3 +315,132 @@ async fn history_opens_at_current_page_and_reads_neighbors_only_on_navigation() 
     assert_eq!(page.current().unwrap().kind, RowKind::Root);
     h.finish().await;
 }
+
+#[tokio::test]
+async fn stale_older_reply_after_external_branch_switch_is_rejected() {
+    use crate::app::{Msg, SessionOp};
+    use minicore_host_protocol::SessionTreeSelectRequest;
+
+    let mut h = Harness::opened().await;
+    for n in 1..=22 {
+        complete(
+            &mut h,
+            &format!("old prompt {n}"),
+            &format!("old answer {n}"),
+        )
+        .await;
+    }
+    h.until(|app| {
+        let s = app.resident.current().unwrap();
+        s.history_upper_bound == 66 && !s.history_refreshing
+    })
+    .await;
+    let target = h.native.target.clone();
+    let client = h.native.client.session(target.clone());
+    let tree = client
+        .tree(SessionTreeRequest::default(), tasks::options())
+        .await
+        .unwrap();
+    let turn1 = tree
+        .data
+        .nodes
+        .iter()
+        .find(|node| node.prompt.as_deref() == Some("old prompt 1"))
+        .unwrap()
+        .turn_id
+        .clone();
+
+    // Reopening uses the normal production 60-record tail and an older-page cursor.
+    h.app.resident.remove(&target);
+    h.open(&target).await;
+    let epoch = h.app.resident.current().unwrap().epoch;
+    assert_eq!(
+        h.app
+            .resident
+            .current()
+            .unwrap()
+            .history
+            .as_ref()
+            .unwrap()
+            .lower_bound,
+        6
+    );
+    h.app.on_action(Action::LoadOlder);
+    // Hold the actual completed native read to deterministically model its delivery
+    // being delayed behind a subsequent history refresh.
+    let delayed_older = crate::testing::real_bounded(async {
+        loop {
+            let msg = h.messages.recv().await.unwrap();
+            if matches!(&msg, Msg::Session(e, op) if *e == epoch && matches!(op.as_ref(), SessionOp::Older { .. })) {
+                break msg;
+            }
+            h.app.on_msg(msg);
+        }
+    }).await;
+
+    client
+        .tree_select(
+            SessionTreeSelectRequest {
+                turn_id: Some(turn1),
+                edit_prompt: false,
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    h.app.composer.set_text("Keep this draft during refresh");
+    h.app.refresh_history(epoch);
+    let reopened = crate::testing::real_bounded(async {
+        loop {
+            let msg = h.messages.recv().await.unwrap();
+            if matches!(&msg, Msg::Session(e, op) if *e == epoch && matches!(op.as_ref(), SessionOp::HistoryReopened(_))) {
+                break msg;
+            }
+            h.app.on_msg(msg);
+        }
+    }).await;
+    // A passive refresh of A must not cancel an in-flight navigation to B.
+    let other = h.another_session().await;
+    h.until(|app| app.sessions().any(|row| row.id == other.session_id))
+        .await;
+    h.app.open_sessions_sidebar();
+    h.app.sessions_sidebar_mut().unwrap().selected_target = Some(other.clone());
+    h.app.request_session_open(other.clone());
+    h.app.on_msg(reopened);
+    assert!(h.app.nav.loading_session);
+    assert_eq!(
+        h.app.nav.opening_target.as_ref().map(|(_, target)| target),
+        Some(&other)
+    );
+    assert_eq!(h.app.composer.text(), "Keep this draft during refresh");
+    assert_eq!(
+        h.app.sessions_sidebar().unwrap().selected_target.as_ref(),
+        Some(&other)
+    );
+    assert_ne!(h.app.resident.current().unwrap().epoch, epoch);
+    assert_eq!(users(&h.app), ["old prompt 1"]);
+    h.app.on_msg(delayed_older);
+    assert_eq!(
+        users(&h.app),
+        ["old prompt 1"],
+        "a successful old-branch page must not repopulate the new branch"
+    );
+    assert_eq!(
+        h.app
+            .resident
+            .current()
+            .unwrap()
+            .history
+            .as_ref()
+            .unwrap()
+            .upper_bound,
+        3
+    );
+    h.until(|app| app.resident.current().is_some_and(|s| s.address() == other))
+        .await;
+    assert_eq!(
+        h.app.resident.find(&target).unwrap().draft.as_deref(),
+        Some("Keep this draft during refresh")
+    );
+    h.finish().await;
+}

@@ -4,6 +4,21 @@
 > - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
+## Unreleased
+
+- Resolve interruption targets from the actual selected sidebar row, including
+  while a full-screen view covers the sidebar; unavailable selections never
+  cancel a previous foreground Session.
+- Keep asynchronous clipboard results attached to the requesting composer focus,
+  and preserve the sidebar when navigating into and back from an Inbox target.
+- Bound delegated history previews by Host's settled `terminal_turn_id`, including
+  accepted follow-up Turns, and reject stale preview reads after the bound changes.
+- Replace resident history with a new epoch after external branch changes, retiring
+  old reads and observers while preserving drafts and in-flight navigation.
+- Reuse the waiting summary and working line within each dock render, and fix the
+  strict Clippy failures in the existing session-open tests.
+- Pin the embedded Host to `59a86d7139e19b63a8ea22ed119366cd97cefeeb`.
+
 ## 0.17.0 — 2026-12-11
 
 - **Embed MiniCore Host `0.17.0`**: migrate to the consolidated 5-crate Host workspace (`minicore-host`, `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, and dev `minicore-host-provider`), Host's event-push `UsageLedger` and `UsageRateTotals`, simplified `DelegationAssociation` (with `outcome`), flat `agent send` `member`/`target` payloads, and `<delegation-result ...>` XML parsing.

@@ -288,6 +288,25 @@ impl App {
             .resident
             .current()
             .is_some_and(|s| s.address() == result.target);
+        if result.opened.is_ok() && (owns_view || current) && result.target != source {
+            self.clear_return_stack();
+        }
+        self.replace_session_history(
+            result.target,
+            result.draft,
+            result.opened,
+            owns_view || current,
+        );
+    }
+
+    pub(in crate::app) fn replace_session_history(
+        &mut self,
+        target: SessionRef,
+        draft: Option<String>,
+        opened: Result<Box<tasks::Opened>, String>,
+        select: bool,
+    ) {
+        let current = self.current_ref().as_ref() == Some(&target);
         // Route history has changed. A new epoch drops old subscriptions, reads,
         // cursors, tools, usage/layout caches and the old transcript together.
         let previous_draft = if current {
@@ -295,32 +314,42 @@ impl App {
             self.composer.set_text("");
             (!text.is_empty()).then_some(text)
         } else {
-            self.resident
-                .find(&result.target)
-                .and_then(|s| s.draft.clone())
+            self.resident.find(&target).and_then(|s| s.draft.clone())
         };
         let returned = self
             .resident
-            .find_mut(&result.target)
+            .find_mut(&target)
             .map(|session| std::mem::take(&mut session.returned))
             .unwrap_or_default();
-        self.resident.remove(&result.target);
-        let draft = result.draft.or(previous_draft);
-        match result.opened {
+        self.resident.remove(&target);
+        self.retire_agent_observers();
+        let draft = draft.or(previous_draft);
+        match opened {
             Ok(opened) => {
                 let epoch = self.install_opened(*opened, false);
                 self.session_mut(epoch).draft = draft;
                 self.session_mut(epoch).returned = returned;
-                if owns_view || current {
+                if select {
                     self.select_session(Some(epoch));
-                    if result.target != source {
-                        self.clear_return_stack();
-                    }
+                } else if current {
+                    // A passive refresh must preserve overlays and any pending navigation.
+                    self.resident.select(Some(epoch));
+                    let session = self.session_mut(epoch);
+                    let draft = session
+                        .draft
+                        .take()
+                        .into_iter()
+                        .chain(std::mem::take(&mut session.returned))
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    self.composer.set_text(&draft);
+                    self.view.scroll = crate::app::Scroll::Follow;
+                    self.view.reset_for_session();
                 }
                 self.refresh_catalogs();
             }
             Err(error) => {
-                if owns_view {
+                if select {
                     self.overlay = Overlay::None;
                 }
                 if current {
@@ -335,7 +364,7 @@ impl App {
                     NoticeLevel::Error,
                     format!(
                         "History change saved, but opening Session {} failed: {error}. Reopen it from /sessions without repeating the action.",
-                        result.target.session_id
+                        target.session_id
                     ),
                 );
                 self.refresh_catalogs();

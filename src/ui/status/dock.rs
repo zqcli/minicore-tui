@@ -54,6 +54,10 @@ pub fn dock_with_footer(
             ..Dock::default()
         };
     }
+    let tasks_fallback = app.tasks_fallback_active();
+    let target_session = (!tasks_fallback).then(|| app.resident.current()).flatten();
+    let wait = target_session.and_then(Session::waiting_on_tasks);
+    let working = working_line(app, styles, wait.as_ref());
     // One blank row parts the foreground transcript from the dock. Split
     // conversation views skip outer blank spacers so the single activity +
     // shortcut bar stays compact above the right-column composer.
@@ -78,8 +82,6 @@ pub fn dock_with_footer(
         ));
     }
 
-    let tasks_fallback = app.tasks_fallback_active();
-    let target_session = (!tasks_fallback).then(|| app.resident.current()).flatten();
     if matches!(
         app.overlay,
         crate::app::Overlay::Unconfirmed {
@@ -123,7 +125,7 @@ pub fn dock_with_footer(
             above.push(padded(error, width, styles.failure()));
         }
     }
-    if working_line(app, styles).is_some()
+    if working.is_some()
         && let Some(err_notice) = app
             .feedback
             .notices
@@ -139,7 +141,7 @@ pub fn dock_with_footer(
     // The activity row appears only with something to say, so an idle screen
     // has one blank row above the editor like every other gap. The editor is
     // pinned to the bottom; only the transcript gives up the row.
-    let (activity, badge_cols) = activity_line(app, styles, width);
+    let (activity, badge_cols) = activity_line(app, styles, width, working, wait.is_some());
     let mut user_queue_row = None;
     let mut inbox_badge_hit = None;
     let user_bar = target_session.and_then(|s| queued_user_bar(s, styles, width));
@@ -179,7 +181,7 @@ pub fn dock_with_footer(
             Editor::Closed
         } else if session.is_some_and(Session::paused) {
             Editor::LivePaused
-        } else if session.is_some_and(|session| session.waiting_on_tasks().is_some()) {
+        } else if wait.is_some() {
             Editor::LiveWaiting
         } else if session.is_some_and(|session| session.is_busy() || session.compacting()) {
             Editor::LiveBusy
@@ -288,9 +290,15 @@ const LEFT_ROOM: usize = 28;
 /// rendered uniformly on the global footer right edge via [`crate::ui::chrome::flash_badge`].
 /// Returns the rendered line plus the column span of the clickable Agent inbox
 /// badge if visible.
-fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Option<(usize, usize)>) {
+fn activity_line(
+    app: &App,
+    styles: Styles,
+    width: u16,
+    working: Option<Vec<Span<'static>>>,
+    waiting_on_tasks: bool,
+) -> (Line<'static>, Option<(usize, usize)>) {
     let mut left_error_notice: Option<&Notice> = None;
-    let left = if let Some(working) = working_line(app, styles) {
+    let left = if let Some(working) = working {
         Some(working)
     } else if let Some(notice) = app
         .feedback
@@ -311,7 +319,7 @@ fn activity_line(app: &App, styles: Styles, width: u16) -> (Line<'static>, Optio
     // The status on the left keeps room to be read; key hints give way first,
     // the earliest (the mode hint) before the counts.
     let wanted = spans_width(&left).min(LEFT_ROOM);
-    let mut keys = right_keys(app, styles);
+    let mut keys = right_keys(app, styles, waiting_on_tasks);
     let keys_width = |keys: &[(RightKeyKind, Vec<Span<'static>>)]| {
         keys.iter()
             .map(|(_, group)| spans_width(group) + 2)

@@ -17,7 +17,11 @@ pub(super) enum RightKeyKind {
 /// The facts and keys that matter now, right of the activity: what Esc or
 /// Enter would do, the agent inbox badge, a pause, the way back from a child,
 /// and the single-line async task status summary (`ctrl+b`).
-pub(super) fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Span<'static>>)> {
+pub(super) fn right_keys(
+    app: &App,
+    styles: Styles,
+    waiting_on_tasks: bool,
+) -> Vec<(RightKeyKind, Vec<Span<'static>>)> {
     let mut keys: Vec<(RightKeyKind, Vec<Span<'static>>)> = Vec::new();
     let faint = styles.faint();
     let plain = |text: Cow<'static, str>| (RightKeyKind::Plain, vec![Span::styled(text, faint)]);
@@ -133,7 +137,6 @@ pub(super) fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Sp
         return keys;
     }
     let drafting = !app.composer.is_empty();
-    let waiting_on_tasks = session.waiting_on_tasks().is_some();
     if session.paused() {
         keys.push(plain(
             if drafting {

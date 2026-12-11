@@ -5,6 +5,7 @@ use ratatui::text::Span;
 
 use super::fit;
 use crate::app::{App, Notice, NoticeLevel, Session};
+use crate::transcript::WaitingOnTasks;
 use crate::ui::theme::Styles;
 use crate::wrap;
 
@@ -48,7 +49,11 @@ fn compaction_label(session: &Session) -> Option<&'static str> {
 
 /// `⠋ Working · running bash … · request 3` while
 /// something is in flight.
-pub(super) fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static>>> {
+pub(super) fn working_line(
+    app: &App,
+    styles: Styles,
+    wait: Option<&WaitingOnTasks>,
+) -> Option<Vec<Span<'static>>> {
     if app.tasks_fallback_active() {
         return None;
     }
@@ -65,6 +70,7 @@ pub(super) fn working_line(app: &App, styles: Styles) -> Option<Vec<Span<'static
         app.resident.current(),
         app.feedback.started.elapsed(),
         styles,
+        wait,
     )
 }
 
@@ -72,6 +78,7 @@ fn working_line_for(
     session: Option<&Session>,
     started_elapsed: Duration,
     styles: Styles,
+    wait: Option<&WaitingOnTasks>,
 ) -> Option<Vec<Span<'static>>> {
     let live = session.and_then(|session| session.live.as_ref());
     let has_interaction = session.is_some_and(|s| s.interaction.is_some());
@@ -93,7 +100,7 @@ fn working_line_for(
         ]);
     } else if session.is_some_and(|s| s.paused() && s.is_busy()) {
         "Pausing after current step"
-    } else if let Some(wait) = session.and_then(Session::waiting_on_tasks) {
+    } else if let Some(wait) = wait {
         let elapsed = wait
             .started_at
             .map(|started| minutes(started.elapsed()))

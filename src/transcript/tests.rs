@@ -492,6 +492,7 @@ fn member_and_children_actions_link_into_their_agent_cards() {
             name: Some(member.into()),
             task_message_id,
             outcome: None,
+            terminal_turn_id: None,
         };
         let mut call = ToolCall::new(origin, "agent");
         call.set_arguments(&json!({"action":"create","member":member,"text":"work"}));

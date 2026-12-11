@@ -193,7 +193,7 @@ impl App {
     /// Live/retained child target selected in `Sidebar::Tasks`, if backed by an
     /// openable Host Session (returns `None` for evicted/standalone/empty/vanished items).
     pub fn tasks_selected_live_target(&self) -> Option<SessionRef> {
-        let tb = self.tasks_sidebar().filter(|_| !self.overlay.is_view())?;
+        let tb = self.tasks_sidebar()?;
         if let Some(target) = &tb.selected_target {
             if tb.fallback.unavailable_target.as_ref() == Some(target) {
                 return None;

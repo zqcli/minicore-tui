@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use minicore_host_protocol::SessionRef;
 
-use super::{App, Msg, NoticeLevel, Overlay, Session};
+use super::{App, Msg, NoticeLevel, Overlay, Session, TaskFocus};
 use crate::clipboard::PastePayload;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,17 +28,16 @@ pub enum PasteTarget {
 impl App {
     pub(super) fn clipboard_target(&self) -> Option<PasteTarget> {
         match &self.overlay {
-            Overlay::None if self.feedback.fatal.is_none() => (!self.has_interaction()
-                && !self.tasks_fallback_active())
-            .then(|| PasteTarget::Composer {
-                session: self.resident.current().map(Session::address),
-                version: self.composer.version(),
-                cursor: self.composer.cursor(),
-                selection: self.composer.selection(),
-            }),
-            Overlay::Palette { .. }
+            Overlay::None | Overlay::Palette { .. }
                 if !self.has_interaction()
-                    && !self.tasks_fallback_active()
+                    && !self.sidebar_fallback_active()
+                    && self
+                        .sidebar
+                        .as_ref()
+                        .is_none_or(|sidebar| sidebar.focus() == TaskFocus::Composer)
+                    && self
+                        .sessions_sidebar()
+                        .is_none_or(|sidebar| sidebar.renaming.is_none())
                     && self.feedback.fatal.is_none() =>
             {
                 Some(PasteTarget::Composer {

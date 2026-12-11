@@ -2,7 +2,8 @@
 
 use minicore_host_core::{DelegationAssociation, SessionSnapshot, TurnStateData};
 use minicore_host_protocol::{
-    HostIncarnation, MessageId, SessionRef, SessionStatus, ToolCallRef, TurnIdentity, TurnOutcome,
+    HostIncarnation, MessageId, SessionRef, SessionStatus, ToolCallRef, TurnId, TurnIdentity,
+    TurnOutcome,
 };
 
 use super::Transcript;
@@ -84,9 +85,26 @@ impl AgentCard {
         if self.association.name.is_none() {
             self.association.name.clone_from(&newer.name);
         }
-        if self.association.outcome.is_none() {
+        if self.association.outcome.is_none() || newer.terminal_turn_id.is_some() {
             self.association.outcome = newer.outcome;
         }
+        if newer.terminal_turn_id.is_some() {
+            self.association
+                .terminal_turn_id
+                .clone_from(&newer.terminal_turn_id);
+        }
+    }
+
+    /// Bound each preview by a settled endpoint or a Turn actually observed for this task.
+    pub fn history_end(&self) -> Option<&TurnId> {
+        self.association.terminal_turn_id.as_ref().or_else(|| {
+            let state = self.state.as_ref()?;
+            let delegation = state.data.delegation.as_ref()?;
+            let (turn, _) = self.turn.as_ref()?;
+            (delegation.task_message_id == self.key.task_message_id
+                && state.data.active_turn_id.as_ref() == Some(&turn.turn_id))
+            .then_some(&turn.turn_id)
+        })
     }
 
     pub fn contains_turn(&self, source: &TurnIdentity) -> bool {
@@ -108,6 +126,7 @@ impl AgentCard {
             .turn
             .as_ref()
             .is_some_and(|(turn, _)| turn.turn_id == source.turn_id)
+            || self.association.terminal_turn_id.as_ref() == Some(&source.turn_id)
         {
             return true;
         }
@@ -116,9 +135,12 @@ impl AgentCard {
             .as_ref()
             .and_then(|state| state.data.delegation.as_deref())
         {
-            return delegation.task_message_id == self.key.task_message_id;
+            return delegation.task_message_id == self.key.task_message_id
+                && self.state.as_ref().is_some_and(|state| {
+                    state.data.active_turn_id.as_ref() == Some(&source.turn_id)
+                });
         }
-        self.association.outcome.is_none()
+        false
     }
 
     pub fn outcome(&self) -> Option<TurnOutcome> {

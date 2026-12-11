@@ -8,39 +8,55 @@ use super::output::{advance_model_floor, canonical, closed, live_positions, outp
 use super::{Observer, Read};
 use crate::app::{App, Msg, tasks::OutputRead};
 use crate::history::{HistoryError, HistoryWindow};
-use crate::transcript::agent_card::{self, DelegationKey};
+use crate::transcript::agent_card::{self, AgentCard, DelegationKey};
 
 impl App {
-    pub(super) fn read_agent_history(&self, key: &DelegationKey, observer: &mut Observer) {
+    pub(super) fn read_agent_history(
+        &self,
+        key: &DelegationKey,
+        observer: &mut Observer,
+        card: &AgentCard,
+    ) {
         if observer.history_reading {
             observer.history_due = true;
             return;
         }
-        observer.history_reading = true;
         observer.history_loaded = true;
+        // Legacy completed tasks without an endpoint must not borrow a later task's history.
+        let Some(through) = card.history_end().cloned() else {
+            return;
+        };
+        observer.history_reading = true;
         let client = self.host.client.session(key.child.clone());
         let key = key.clone();
         let task_message_id = key.task_message_id.clone();
         self.spawn_msg(async move {
-            Msg::AgentCardRead(
-                key,
-                Box::new(Read::History(
-                    preview_history(&client, &task_message_id).await,
-                )),
-            )
+            let result = preview_history(&client, &task_message_id, &through).await;
+            Msg::AgentCardRead(key, Box::new(Read::History { through, result }))
         });
     }
 
     pub(in crate::app) fn agent_card_read(&mut self, key: DelegationKey, read: Read) {
-        if let Read::Baseline(result) = read {
+        if !self.agent_cards.observers.contains_key(&key) {
+            return;
+        }
+        if let Read::Baseline(epoch, result) = read {
+            if self.resident.get(epoch).is_none() {
+                return;
+            }
             self.agent_baseline(key, result);
             return;
         }
         self.edit_agent_card(&key, |app, observer, card| {
             match read {
-                Read::Baseline(_) => unreachable!("baseline handled above"),
-                Read::History(result) => {
+                Read::Baseline(..) => unreachable!("baseline handled above"),
+                Read::History { through, result } => {
                     observer.history_reading = false;
+                    if card.history_end() != Some(&through) {
+                        observer.history_due = false;
+                        app.read_agent_history(&key, observer, card);
+                        return;
+                    }
                     match result {
                         Ok(window) if window.source.host_incarnation == key.incarnation => {
                             if !window.items.is_empty()
@@ -87,7 +103,7 @@ impl App {
                         }
                     }
                     if std::mem::take(&mut observer.history_due) {
-                        app.read_agent_history(&key, observer);
+                        app.read_agent_history(&key, observer, card);
                     }
                 }
                 Read::Output {
@@ -176,11 +192,17 @@ fn is_session_unavailable(error: &CallError) -> bool {
 pub(in crate::app) async fn preview_history(
     client: &SessionClient,
     task_message_id: &MessageId,
+    through: &TurnId,
 ) -> Result<HistoryWindow, HistoryError> {
     let mut window = HistoryWindow::tail(client, 60).await?;
     let mut records = Vec::new();
+    let mut reached_end = false;
     'pages: loop {
         for record in std::mem::take(&mut window.items).into_iter().rev() {
+            reached_end |= record.turn_id.as_ref() == Some(through);
+            if !reached_end {
+                continue;
+            }
             let reached_start = matches!(
                 &record.item,
                 HistoryItemData::User {

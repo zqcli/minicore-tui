@@ -499,6 +499,7 @@ mod tests {
             name: None,
             task_message_id,
             outcome: None,
+            terminal_turn_id: None,
         };
         let mut card = AgentCard::new("00000000000000000006".parse().unwrap(), association);
         card.agent_name = Some("tokyo-agent".into());

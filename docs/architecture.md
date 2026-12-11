@@ -260,13 +260,24 @@ Rendering does no Host or filesystem I/O. Clipboard selection omits chrome,
 status hints, timestamps and layout rails.
 
 Delegated Agent cards stay on the original startup ToolCall. Host supplies the
-parent/child identities, first task Message ID, actual accepted inputs and Turn
-membership, and settled completion. The Host-wide subscription starts before
+parent/child identities, first task Message ID, settled outcome, and optional
+`terminal_turn_id` identifying the last Turn of that task. History previews use
+these endpoints to exclude later tasks in a reused child Session, while keeping
+follow-up Turns within the original task. Live previews may use a Turn confirmed
+by the child's current delegation and active Turn identity. A missing historical
+endpoint never falls back to the child's latest output; the parent's recorded
+result and any genuine observed preview remain available. The Host-wide subscription starts before
 dispatch so fast children can be observed without opening them. Native output
 ranges and history supply recent child previews; no child body store or second
 execution lifecycle is introduced. A later send links to the original card,
 while a later delegation into the same Session has a new task identity. Missing retained history is shown explicitly. Child activity preserves the
 parent's draft, focus and reading position.
+
+External history shrinkage, anchor changes, and invalid cursors reopen the
+resident Session through the same replacement path as local tree changes. A new
+epoch retires its old subscription, reads, cursors and card observers together.
+Passive replacement preserves drafts, overlays and pending navigation; late
+results carrying the old epoch cannot repopulate the new branch.
 
 ## Native meaning in the UI
 

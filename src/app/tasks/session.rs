@@ -349,6 +349,16 @@ impl App {
             SessionOp::History(io::catch_up_history(&client, upper).await)
         });
     }
+
+    pub(in crate::app) fn reopen_history(&mut self, epoch: u64) {
+        let session = self.session_mut(epoch);
+        session.history_refreshing = true;
+        let target = session.address();
+        let client = self.host.client.clone();
+        self.spawn_for(epoch, async move {
+            SessionOp::HistoryReopened(open(client, target, LaunchSettings::default()).await)
+        });
+    }
     pub(in crate::app) fn read_turn(&mut self, epoch: u64, turn_id: TurnId) {
         let session = self.session_mut(epoch);
         if !session.turn_reads.insert(turn_id.clone()) {

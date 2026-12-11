@@ -64,6 +64,51 @@ async fn settle(h: &mut Harness) {
 }
 
 #[tokio::test]
+async fn inbox_child_navigation_suspends_and_restores_the_sessions_sidebar() {
+    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let parent_target = h.native.target.clone();
+    h.app
+        .composer
+        .set_text("Delegate work while the parent continues");
+    h.app.on_action(Action::Submit { follow: false });
+    let root = h.next_call().await;
+    let (parent, child, child_target) =
+        launch_member(&mut h, root, "inbox-child", "worker", "Work independently").await;
+    h.app.open_sessions_sidebar();
+    let filter = parent_target.session_id.to_string();
+    h.app.sessions_sidebar_mut().unwrap().list.filter = filter.clone();
+    h.app.jump_to_inbox_target(child_target.clone());
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.address() == child_target && s.live.is_some())
+    })
+    .await;
+    assert!(h.app.sidebar.is_none());
+    assert!(!h.render_text(110, 24).contains("Conversation unavailable"));
+    assert_eq!(h.app.return_target(), Some(&parent_target));
+
+    h.ctrl(KeyCode::Esc);
+    h.until(|app| !app.resident.current().unwrap().is_busy())
+        .await;
+    assert!(child.context.cancellation.is_cancelled());
+    assert!(!parent.context.cancellation.is_cancelled());
+    drop(child);
+
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
+    assert_eq!(h.app.sessions_sidebar().unwrap().list.filter, filter);
+    assert_eq!(
+        h.app.sessions_sidebar().unwrap().selected_target.as_ref(),
+        Some(&parent_target)
+    );
+    parent.text("Parent work completed");
+    parent.finish();
+    settle(&mut h).await;
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn tasks_shows_agent_and_role_and_supports_structured_and_multiword_filters() {
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
     let agent_name = h.app.catalog.agents[0].name.clone();

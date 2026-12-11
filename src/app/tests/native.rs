@@ -1513,11 +1513,11 @@ async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
     app.catalog.launch.model = Some("p/target".parse().unwrap());
     app.open_session(open_target.clone());
     real_bounded(async {
-        while !(!app.nav.loading_session
-            && app
+        while app.nav.loading_session
+            || !app
                 .resident
                 .current()
-                .is_some_and(|session| session.address() == open_target))
+                .is_some_and(|session| session.address() == open_target)
         {
             app.on_msg(messages.recv().await.expect("App message stream ended"));
             assert!(app.feedback.fatal.is_none(), "{:?}", app.feedback.fatal);
@@ -1537,11 +1537,11 @@ async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
     app.catalog.launch.model = Some("p/target".parse().unwrap());
     app.open_session(closed_target.clone());
     real_bounded(async {
-        while !(!app.nav.loading_session
-            && app
+        while app.nav.loading_session
+            || !app
                 .resident
                 .current()
-                .is_some_and(|session| session.address() == closed_target))
+                .is_some_and(|session| session.address() == closed_target)
         {
             app.on_msg(messages.recv().await.expect("App message stream ended"));
             assert!(app.feedback.fatal.is_none(), "{:?}", app.feedback.fatal);
@@ -1639,6 +1639,7 @@ async fn sessions_unavailable_and_blocked_tasks_preserve_target_and_idle_invaria
         name: Some("worker".into()),
         task_message_id: MessageId::new().unwrap(),
         outcome: None,
+        terminal_turn_id: None,
     };
     let mut card = crate::transcript::agent_card::AgentCard::new(
         h.native.client.initial_info().host_incarnation.clone(),
@@ -1670,4 +1671,85 @@ async fn sessions_unavailable_and_blocked_tasks_preserve_target_and_idle_invaria
     assert_eq!(counts.blocked, 1);
 
     h.finish().await;
+}
+
+async fn assert_sessions_interrupt_matches_selection(open_failed: bool) {
+    let mut h = Harness::opened().await;
+    let first = h.native.target.clone();
+    let second = h.another_session().await;
+    h.until(|app| app.sessions().any(|row| row.id == second.session_id))
+        .await;
+    h.app.composer.set_text("Keep A running while inspecting B");
+    h.app.on_action(Action::Submit { follow: false });
+    let call_a = h.next_call().await;
+    h.until(|app| {
+        app.resident
+            .current()
+            .is_some_and(|s| s.state.data.active_turn_id.is_some() && s.live.is_some())
+    })
+    .await;
+    h.app.open_sessions_sidebar();
+    if let Some(sb) = h.app.sessions_sidebar_mut() {
+        sb.selected_target = Some(second.clone());
+        sb.focus = crate::app::TaskFocus::List;
+    }
+    h.app.nav.open_generation += 1;
+    let generation = h.app.nav.open_generation;
+    h.app.nav.opening_target = Some((generation, second.clone()));
+    h.app.nav.loading_session = true;
+    if open_failed {
+        h.app.on_msg(Msg::Opened(
+            generation,
+            second,
+            Err("SESSION_HISTORY_LOAD_FAILED".into()),
+        ));
+    }
+    assert_eq!(h.app.resident.current().unwrap().address(), first);
+    assert!(h.app.sessions_unavailable_active());
+    for hidden in [false, true] {
+        if hidden {
+            h.app.open_panel(crate::app::Panel::Help);
+        }
+        h.ctrl(KeyCode::Esc);
+        assert!(
+            !h.app
+                .resident
+                .current()
+                .unwrap()
+                .live
+                .as_ref()
+                .unwrap()
+                .interrupting
+        );
+        assert!(!call_a.context.cancellation.is_cancelled());
+    }
+    // A retained selection with no matching row is not an operation target.
+    h.app.overlay = crate::app::Overlay::None;
+    h.app.sessions_sidebar_mut().unwrap().list.filter = "no matching session".into();
+    assert!(h.app.selected_session().is_none());
+    h.ctrl(KeyCode::Esc);
+    assert!(
+        !h.app
+            .resident
+            .current()
+            .unwrap()
+            .live
+            .as_ref()
+            .unwrap()
+            .interrupting
+    );
+    assert!(!call_a.context.cancellation.is_cancelled());
+    call_a.finish();
+    h.until(|app| !app.is_busy()).await;
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn sidebar_sessions_unavailable_ctrl_esc_must_not_cancel_previous_session() {
+    assert_sessions_interrupt_matches_selection(true).await;
+}
+
+#[tokio::test]
+async fn sidebar_sessions_loading_ctrl_esc_must_not_cancel_previous_session() {
+    assert_sessions_interrupt_matches_selection(false).await;
 }

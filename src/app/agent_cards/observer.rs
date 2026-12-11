@@ -54,8 +54,8 @@ impl App {
             })
             .collect();
         for key in recovery {
-            self.edit_agent_card(&key, |app, observer, _| {
-                app.read_agent_history(&key, observer);
+            self.edit_agent_card(&key, |app, observer, card| {
+                app.read_agent_history(&key, observer, card);
             });
         }
         self.feedback.ready = true;
@@ -135,7 +135,7 @@ impl App {
                             if data.outcome != Some(TurnOutcome::Completed) {
                                 mark_streaming_partial(card, &source.turn_id);
                             }
-                            app.read_agent_history(&key, observer);
+                            app.read_agent_history(&key, observer, card);
                         }
                     }
                 }
@@ -236,7 +236,7 @@ impl App {
             .is_some_and(|delegation| delegation.task_message_id == key.task_message_id)
             && card.turn.is_some();
         if !observer.history_loaded && (card.historical || active_for_card) {
-            self.read_agent_history(key, observer);
+            self.read_agent_history(key, observer, card);
         }
         self.advance_agent_outputs(key, observer, card);
         if trim {
