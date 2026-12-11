@@ -175,7 +175,8 @@ async fn session_diff_tab_needs_no_git_workspace_and_ignores_previous_view_resul
 #[tokio::test(start_paused = true)]
 async fn session_diff_tabs_filter_files_and_right_enters_hunks() {
     let mut h = Harness::opened().await;
-    let root = std::env::temp_dir().join("diff-workspace");
+    // These in-memory paths must not inherit fuzzy matches from a random temp-dir prefix.
+    let root = std::path::PathBuf::from("diff-workspace");
     let mut diff = DiffState::default();
     diff.mode = DiffMode::Session;
     diff.workspace = Some(root.clone());
