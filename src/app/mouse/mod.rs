@@ -99,7 +99,7 @@ impl App {
         {
             self.hits.composer_dragging = false;
             if self.is_sidebar_visible()
-                && !self.tasks_fallback_active()
+                && !self.sidebar_fallback_active()
                 && let Some(sb) = &mut self.sidebar
             {
                 sb.set_focus(TaskFocus::Composer);
@@ -129,8 +129,8 @@ impl App {
                 ..
             }
         );
-        let tasks_fallback = self.tasks_fallback_active();
-        let editor = !tasks_fallback
+        let sidebar_fallback = self.sidebar_fallback_active();
+        let editor = !sidebar_fallback
             && (!self.has_interaction() || uncertain_edit)
             && matches!(
                 self.overlay,
@@ -190,7 +190,9 @@ impl App {
             }
             _ => {}
         }
-        if !tasks_fallback && let Some(tb) = self.tasks_sidebar_mut() {
+        if !self.tasks_fallback_active()
+            && let Some(tb) = self.tasks_sidebar_mut()
+        {
             tb.fallback.scrollbar_grab = None;
         }
         // A full-screen view hides the transcript the press would land on.
@@ -219,7 +221,7 @@ impl App {
                         {
                             self.hits.sheet_click = None;
                             self.scroll_sidebar_list_by(delta);
-                        } else if tasks_fallback {
+                        } else if sidebar_fallback {
                             self.hits.sheet_click = None;
                             self.tasks_fallback_scroll_by(delta);
                         } else {
@@ -289,14 +291,14 @@ impl App {
                 true
             }
             _ if view => false,
-            MouseEventKind::Moved if tasks_fallback => {
+            MouseEventKind::Moved if sidebar_fallback => {
                 let on_thumb = self.tasks_fallback_scrollbar_thumb(cell).is_some();
                 if on_thumb {
                     self.view.scrolled_at = Some(tokio::time::Instant::now());
                 }
                 on_thumb
             }
-            MouseEventKind::Down(MouseButton::Left) if tasks_fallback => {
+            MouseEventKind::Down(MouseButton::Left) if sidebar_fallback => {
                 self.view.drag_scroll = None;
                 if self.click_sidebar_chrome(cell) {
                     if let Some(tb) = self.tasks_sidebar_mut() {
@@ -360,7 +362,7 @@ impl App {
                     true
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) if tasks_fallback => {
+            MouseEventKind::Drag(MouseButton::Left) if sidebar_fallback => {
                 if let Some(grab) = self
                     .tasks_sidebar()
                     .and_then(|tb| tb.fallback.scrollbar_grab)
@@ -372,7 +374,7 @@ impl App {
                 }
                 true
             }
-            MouseEventKind::Up(MouseButton::Left) if tasks_fallback => {
+            MouseEventKind::Up(MouseButton::Left) if sidebar_fallback => {
                 self.view.drag_scroll = None;
                 if let Some(tb) = self.tasks_sidebar_mut()
                     && tb.fallback.scrollbar_grab.take().is_some()

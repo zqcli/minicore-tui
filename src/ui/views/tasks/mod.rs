@@ -110,6 +110,7 @@ pub fn render_with_reserve(
         let crate::app::overlay::TaskCounts {
             needs_input,
             running,
+            blocked,
             paused,
             idle,
             closed,
@@ -125,6 +126,9 @@ pub fn render_with_reserve(
         }
         if running > 0 {
             summary.push(format!("{running} running"));
+        }
+        if blocked > 0 {
+            summary.push(format!("{blocked} blocked"));
         }
         if paused > 0 {
             summary.push(format!("{paused} paused"));

@@ -52,20 +52,25 @@ pub(super) async fn catch_up_history(
     client: &SessionClient,
     previous_upper: u64,
 ) -> Result<HistoryWindow, String> {
-    let mut window = HistoryWindow::tail(client, PAGE)
+    let mut tail = HistoryWindow::tail(client, PAGE)
         .await
         .map_err(|e| crate::fault::history_error_details(&e))?;
-    let mut records = std::mem::take(&mut window.items);
-    while window.lower_bound > previous_upper && window.next_cursor.is_some() {
+    if tail.upper_bound < previous_upper {
+        return Ok(tail);
+    }
+    let floor = previous_upper.saturating_sub(1);
+    let mut latest_tail = tail.clone();
+    let mut records = std::mem::take(&mut tail.items);
+    while tail.lower_bound > floor && tail.next_cursor.is_some() {
         records.extend(
-            window
-                .older(client, PAGE)
+            tail.older(client, PAGE)
                 .await
                 .map_err(|e| crate::fault::history_error_details(&e))?,
         );
     }
-    records.retain(|record| record.position >= previous_upper);
+    let retain_floor = floor.min(latest_tail.lower_bound);
+    records.retain(|record| record.position >= retain_floor);
     records.sort_by_key(|record| record.position);
-    window.items = records;
-    Ok(window)
+    latest_tail.items = records;
+    Ok(latest_tail)
 }

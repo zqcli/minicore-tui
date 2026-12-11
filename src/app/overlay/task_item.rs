@@ -233,7 +233,6 @@ impl<'a> AsyncTaskItem<'a> {
             Some(
                 minicore_host_protocol::SessionStatus::Running
                     | minicore_host_protocol::SessionStatus::Compacting
-                    | minicore_host_protocol::SessionStatus::Blocked
             )
         )
     }
@@ -303,24 +302,24 @@ impl<'a> AsyncTaskItem<'a> {
             Some(minicore_host_protocol::SessionStatus::WaitingInput) => 0,
             Some(
                 minicore_host_protocol::SessionStatus::Running
-                | minicore_host_protocol::SessionStatus::Compacting
-                | minicore_host_protocol::SessionStatus::Blocked,
+                | minicore_host_protocol::SessionStatus::Compacting,
             ) => 1,
-            Some(minicore_host_protocol::SessionStatus::Paused) => 2,
+            Some(minicore_host_protocol::SessionStatus::Blocked) => 2,
+            Some(minicore_host_protocol::SessionStatus::Paused) => 3,
             Some(minicore_host_protocol::SessionStatus::Idle) => {
                 if self.effective_last_outcome(app)
                     == Some(minicore_host_protocol::TurnOutcome::Failed)
                 {
-                    3
-                } else {
                     4
+                } else {
+                    5
                 }
             }
             Some(
                 minicore_host_protocol::SessionStatus::Closing
                 | minicore_host_protocol::SessionStatus::Closed,
             )
-            | None => 5,
+            | None => 6,
         }
     }
 
@@ -355,7 +354,7 @@ impl<'a> AsyncTaskItem<'a> {
                 status.push_str(" compacting running");
             }
             Some(minicore_host_protocol::SessionStatus::Blocked) => {
-                status.push_str(" blocked running");
+                status.push_str(" blocked");
             }
             Some(minicore_host_protocol::SessionStatus::Paused) => {
                 status.push_str(" paused");

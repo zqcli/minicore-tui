@@ -179,6 +179,13 @@ impl Session {
     pub fn paused(&self) -> bool {
         self.state.data.scheduling == Scheduling::Paused
     }
+    pub fn is_reclaimed_memory(&self) -> bool {
+        self.info.mode == StorageMode::Memory
+            && self.state.data.lifecycle == SessionLifecycle::Closed
+    }
+    pub fn is_closing_or_closed_memory(&self) -> bool {
+        self.info.mode == StorageMode::Memory && self.state.data.lifecycle != SessionLifecycle::Open
+    }
     pub fn is_busy(&self) -> bool {
         self.state.data.active_turn_id.is_some() || self.state.data.owned_work.preparing
     }

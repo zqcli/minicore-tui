@@ -6,7 +6,7 @@ use super::footer::footer;
 use super::keys::{RightKeyKind, right_keys};
 use super::working::{notice_spans, notice_spans_fit, working_line};
 use super::{fit, spans_width};
-use crate::app::{App, Notice, NoticeLevel, Session, Sidebar, TaskFocus};
+use crate::app::{App, Notice, NoticeLevel, Session, TaskFocus};
 use crate::ui::composer::{self, Editor};
 use crate::ui::theme::Styles;
 use crate::wrap;
@@ -188,12 +188,7 @@ pub fn dock_with_footer(
         }
     };
     let editor_mode = if let Some(sidebar) = app.sidebar.as_ref().filter(|_| is_split_conv) {
-        let selected_closed = match sidebar {
-            Sidebar::Sessions(_) => app.selected_session().is_some_and(|info| {
-                info.lifecycle != minicore_host_protocol::SessionLifecycle::Open
-            }),
-            Sidebar::Tasks(_) => !app.active_session_can_send(),
-        };
+        let selected_closed = !app.active_session_can_send();
         if selected_closed {
             Editor::Closed
         } else if sidebar.focus() == TaskFocus::Composer {

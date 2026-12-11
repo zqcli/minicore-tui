@@ -174,10 +174,17 @@ impl App {
 
     fn refresh_after_remote(&mut self) {
         self.refresh_configuration_catalogs();
-        if let Some(epoch) = self.resident.current().map(|session| session.epoch) {
+        if let Some(cur) = self.resident.current().map(|s| s.address()) {
+            self.resident.evict_idle_except(&[&cur], 1);
+        }
+        if let Some(epoch) = self.resident.current().map(|session| session.epoch)
+            && !self.session_mut(epoch).is_reclaimed_memory()
+        {
             self.refresh_control_for(epoch);
             self.refresh_history(epoch);
             self.refresh_session_info_for(epoch);
+            self.refresh_context_for(epoch);
+            self.refresh_inputs(epoch);
         }
     }
 

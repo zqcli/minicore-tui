@@ -171,6 +171,7 @@ pub(super) fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Sp
             let crate::app::overlay::TaskCounts {
                 needs_input,
                 running,
+                blocked,
                 paused,
                 idle,
                 failed,
@@ -205,6 +206,13 @@ pub(super) fn right_keys(app: &App, styles: Styles) -> Vec<(RightKeyKind, Vec<Sp
                     format!("{running} running")
                 };
                 push_part(&mut group, label.into(), styles.accent());
+            }
+            if blocked > 0 {
+                push_part(
+                    &mut group,
+                    format!("{blocked} blocked").into(),
+                    styles.failure(),
+                );
             }
             if paused > 0 {
                 push_part(

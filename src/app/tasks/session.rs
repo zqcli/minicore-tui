@@ -47,26 +47,16 @@ pub async fn open(
     target: SessionRef,
     launch: LaunchSettings,
 ) -> Result<Box<Opened>, String> {
+    open_with_catalog_model(client, target, launch, None).await
+}
+
+pub async fn open_with_catalog_model(
+    client: HostClient,
+    target: SessionRef,
+    launch: LaunchSettings,
+    model_desc: Option<ModelDescription>,
+) -> Result<Box<Opened>, String> {
     let session = client.session(target.clone());
-    if launch.model.is_some() || launch.reasoning.is_some() {
-        let info = session
-            .info(options())
-            .await
-            .map_err(|e| crate::fault::call_error_details(&e))?;
-        io::update(
-            &session,
-            info.config_revision,
-            SessionUpdateChanges {
-                title: NullablePatch::Unchanged,
-                config: SessionConfigPatch {
-                    model: launch.model,
-                    reasoning: launch.reasoning,
-                    ..Default::default()
-                },
-            },
-        )
-        .await?;
-    }
     let subscription = subscribe_session(&client, target.clone()).await?;
     let state = subscription
         .result()
@@ -81,6 +71,40 @@ pub async fn open(
             _ => None,
         })
         .ok_or_else(|| session_error(&target, "Session subscription has no initial state"))?;
+    if (launch.model.is_some() || launch.reasoning.is_some())
+        && state.data.lifecycle == SessionLifecycle::Open
+    {
+        let info = session
+            .info(options())
+            .await
+            .map_err(|e| crate::fault::call_error_details(&e))?;
+        let reasoning = if launch.reasoning.is_some() {
+            launch.reasoning
+        } else if launch
+            .model
+            .as_ref()
+            .is_some_and(|model| model != &info.config.model)
+            && let Some(desc) = model_desc.as_ref()
+            && !desc.supported_reasoning.contains(&info.config.reasoning)
+        {
+            Some(desc.effective_default_reasoning())
+        } else {
+            None
+        };
+        io::update(
+            &session,
+            info.config_revision,
+            SessionUpdateChanges {
+                title: NullablePatch::Unchanged,
+                config: SessionConfigPatch {
+                    model: launch.model,
+                    reasoning,
+                    ..Default::default()
+                },
+            },
+        )
+        .await?;
+    }
     // Subscribe first so the reducer can replay mutations that race these reads.
     let (info, history, inputs, context) = tokio::try_join!(
         async {
@@ -118,6 +142,19 @@ pub async fn open(
 }
 
 impl App {
+    pub(in crate::app) fn spawn_open_with_catalog_model(
+        &self,
+        generation: u64,
+        target: SessionRef,
+        launch: LaunchSettings,
+        model_desc: Option<ModelDescription>,
+    ) {
+        let client = self.host.client.clone();
+        self.spawn_msg(async move {
+            let result = open_with_catalog_model(client, target.clone(), launch, model_desc).await;
+            Msg::Opened(generation, target, result)
+        });
+    }
     pub(in crate::app) fn pump_subscription(
         &mut self,
         epoch: u64,

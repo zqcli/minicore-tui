@@ -286,3 +286,247 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
     );
     harness.finish().await;
 }
+
+#[tokio::test]
+async fn remote_exit_rebuilds_history_after_remote_tree_select() {
+    use minicore_host_protocol::{
+        MessageId, MessageInput, MessageMode, SendMessage, SessionTreeRequest,
+        SessionTreeSelectRequest,
+    };
+
+    use crate::transcript::Block;
+
+    let mut harness = Harness::opened().await;
+    let target = harness.native.target.clone();
+
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
+    harness.until(|app| app.host.remote.is_some()).await;
+    let key = harness.app.host.remote.as_ref().unwrap().access_key.clone();
+    let host = harness.app.host.client.host().unwrap();
+    let remote_conn = host.connect_network(&key).unwrap();
+    assert!(remote_conn.initial_info().can_operate);
+    let caller = remote_conn.caller();
+
+    for (prompt, reply) in [
+        ("remote prompt one", "remote reply one"),
+        ("remote prompt two", "remote reply two"),
+    ] {
+        host.send(
+            &caller,
+            SendMessage::new(
+                MessageInput {
+                    message_id: MessageId::new().unwrap(),
+                    mode: MessageMode::FollowUp,
+                    text: prompt.into(),
+                    in_reply_to: None,
+                },
+                target.clone(),
+            ),
+        )
+        .unwrap();
+        let call = harness.next_call().await;
+        call.text(reply);
+        call.finish();
+        harness
+            .until(|app| {
+                let session = app.resident.current().unwrap();
+                !session.is_busy()
+                    && !session.history_refreshing
+                    && session.transcript.blocks().iter().any(|block| {
+                        matches!(
+                            block,
+                            Block::Assistant {
+                                text,
+                                streaming: false,
+                                ..
+                            } if text == reply
+                        )
+                    })
+            })
+            .await;
+    }
+    assert_eq!(
+        harness.app.resident.current().unwrap().history_upper_bound,
+        6
+    );
+
+    let tree = host
+        .session_tree(&caller, &target, SessionTreeRequest::default())
+        .await
+        .unwrap();
+    let turn1 = tree
+        .data
+        .nodes
+        .iter()
+        .find(|node| node.prompt.as_deref() == Some("remote prompt one"))
+        .unwrap()
+        .turn_id
+        .clone();
+    host.session_tree_select(
+        &caller,
+        &target,
+        SessionTreeSelectRequest {
+            turn_id: Some(turn1.clone()),
+            edit_prompt: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    harness.press(KeyCode::Esc);
+    assert!(harness.app.host.remote.is_none());
+    assert!(harness.app.overlay.is_none());
+    assert!(harness.app.can_operate());
+    harness
+        .until(|app| {
+            let session = app.resident.current().unwrap();
+            !session.history_refreshing
+                && !session.inputs_loading
+                && !session.context_loading
+                && session.history_upper_bound == 3
+        })
+        .await;
+
+    {
+        let session = harness.app.resident.current().unwrap();
+        assert_eq!(session.history_upper_bound, 3);
+        assert!(session.transcript.blocks().iter().any(|block| {
+            matches!(block, Block::Assistant { text, .. } if text == "remote reply one")
+        }));
+        assert!(!session.transcript.blocks().iter().any(|block| {
+            matches!(block, Block::User { text, .. } if text == "remote prompt two")
+        }));
+        assert!(!session.transcript.blocks().iter().any(|block| {
+            matches!(block, Block::Assistant { text, .. } if text == "remote reply two")
+        }));
+        assert!(
+            harness.app.feedback.last_error.is_none(),
+            "{:?}",
+            harness.app.feedback.last_error
+        );
+    }
+    let screen = render_screen(&mut harness, 100, 28);
+    assert!(screen.contains("remote reply one"), "{screen}");
+    assert!(!screen.contains("remote prompt two"), "{screen}");
+    assert!(!screen.contains("remote reply two"), "{screen}");
+
+    // Also verify same-length branch switch (anchor_mismatch) when upper_bound stays equal.
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
+    harness.until(|app| app.host.remote.is_some()).await;
+    let key2 = harness.app.host.remote.as_ref().unwrap().access_key.clone();
+    let remote_conn2 = host.connect_network(&key2).unwrap();
+    let caller2 = remote_conn2.caller();
+
+    host.send(
+        &caller2,
+        SendMessage::new(
+            MessageInput {
+                message_id: MessageId::new().unwrap(),
+                mode: MessageMode::FollowUp,
+                text: "branch alpha prompt".into(),
+                in_reply_to: None,
+            },
+            target.clone(),
+        ),
+    )
+    .unwrap();
+    let call_a = harness.next_call().await;
+    call_a.text("branch alpha reply");
+    call_a.finish();
+    harness
+        .until(|app| {
+            let session = app.resident.current().unwrap();
+            !session.is_busy()
+                && !session.history_refreshing
+                && session.history_upper_bound == 6
+                && session.transcript.blocks().iter().any(|block| {
+                    matches!(
+                        block,
+                        Block::Assistant {
+                            text,
+                            streaming: false,
+                            ..
+                        } if text == "branch alpha reply"
+                    )
+                })
+        })
+        .await;
+
+    host.session_tree_select(
+        &caller2,
+        &target,
+        SessionTreeSelectRequest {
+            turn_id: Some(turn1),
+            edit_prompt: false,
+        },
+    )
+    .await
+    .unwrap();
+    host.send(
+        &caller2,
+        SendMessage::new(
+            MessageInput {
+                message_id: MessageId::new().unwrap(),
+                mode: MessageMode::FollowUp,
+                text: "branch beta prompt".into(),
+                in_reply_to: None,
+            },
+            target,
+        ),
+    )
+    .unwrap();
+    let call_b = harness.next_call().await;
+    call_b.text("branch beta reply");
+    call_b.finish();
+    harness
+        .until(|app| {
+            let session = app.resident.current().unwrap();
+            !session.is_busy()
+                && !session.history_refreshing
+                && session.transcript.blocks().iter().any(|block| {
+                    matches!(
+                        block,
+                        Block::Assistant {
+                            text,
+                            streaming: false,
+                            ..
+                        } if text == "branch beta reply"
+                    )
+                })
+        })
+        .await;
+
+    harness.press(KeyCode::Esc);
+    harness
+        .until(|app| {
+            let session = app.resident.current().unwrap();
+            !session.history_refreshing
+                && !session.inputs_loading
+                && !session.context_loading
+                && session.history_upper_bound == 6
+        })
+        .await;
+    {
+        let session = harness.app.resident.current().unwrap();
+        assert_eq!(session.history_upper_bound, 6);
+        assert!(session.transcript.blocks().iter().any(|block| {
+            matches!(block, Block::Assistant { text, .. } if text == "branch beta reply")
+        }));
+        assert!(!session.transcript.blocks().iter().any(|block| {
+            matches!(block, Block::User { text, .. } if text == "branch alpha prompt")
+        }));
+        assert!(!session.transcript.blocks().iter().any(|block| {
+            matches!(block, Block::Assistant { text, .. } if text == "branch alpha reply")
+        }));
+        assert!(
+            harness.app.feedback.last_error.is_none(),
+            "{:?}",
+            harness.app.feedback.last_error
+        );
+    }
+    harness.finish().await;
+}

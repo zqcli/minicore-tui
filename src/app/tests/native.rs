@@ -1303,3 +1303,371 @@ async fn working_row_shows_step_zero_usage_as_soon_as_first_tool_runs() {
         .await;
     h.finish().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn closing_memory_session_retains_readable_history_without_reclaimed_errors() {
+    use minicore_host_protocol::{SessionLifecycle, StorageMode};
+
+    let mut h = Harness::opened().await;
+    let first = h.native.target.clone();
+    let other = h.another_session().await;
+
+    submit(&mut h, "keep this memory conversation readable", false);
+    let call = h.next_call().await;
+    call.text("saved in resident memory");
+    call.finish();
+    h.until(|app| terminal_count(app, &first) == 1 && !app.is_busy())
+        .await;
+
+    assert_eq!(
+        h.app.resident.current().unwrap().info.mode,
+        StorageMode::Memory
+    );
+    h.app.on_action(Action::CloseSession);
+    h.until(|app| {
+        app.resident
+            .find(&first)
+            .is_some_and(|session| session.is_reclaimed_memory())
+            && !app.sessions().any(|row| row.id == first.session_id)
+            && !app.catalog.loading
+    })
+    .await;
+
+    h.open(&other).await;
+    assert_eq!(h.app.resident.current().unwrap().address(), other);
+    h.open(&first).await;
+    assert_eq!(h.app.resident.current().unwrap().address(), first);
+
+    let current = h.app.resident.current_mut().unwrap();
+    current.history.as_mut().unwrap().next_cursor = Some("stale-cursor".into());
+    h.app.on_action(Action::LoadOlder);
+
+    let closed = h.app.resident.current().unwrap();
+    assert_eq!(closed.state.data.lifecycle, SessionLifecycle::Closed);
+    assert!(closed.is_reclaimed_memory());
+    assert!(!closed.loading_older);
+    assert!(closed.history.as_ref().unwrap().next_cursor.is_none());
+    assert_eq!(
+        closed.transcript.last_answer(),
+        Some("saved in resident memory")
+    );
+    assert!(
+        h.app.feedback.last_error.is_none(),
+        "{:?}",
+        h.app.feedback.last_error
+    );
+    assert!(
+        h.notices()
+            .iter()
+            .all(|notice| !notice.contains("AGENT_SESSION_NOT_FOUND") && !notice.contains("2202")),
+        "{:?}",
+        h.notices()
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use minicore_host::HostClient;
+    use minicore_host_core::{
+        Host, HostConfig, ModelSettings, PreparedHostConfiguration, ProviderApi, ProviderSettings,
+        ResourceFuture, ResourceResolver,
+    };
+    use minicore_host_protocol::{
+        AgentConfig, Fault, FaultKind, HostLifecycle, HostShutdownRequest, HostShutdownStrategy,
+        ReasoningPreference, SessionConfig, SessionLifecycle,
+    };
+    use tokio::sync::mpsc;
+
+    use crate::app::tasks;
+
+    struct ValidatingModelsDouble;
+    impl ResourceResolver for ValidatingModelsDouble {
+        fn validate(&self, config: &SessionConfig) -> Result<(), Fault> {
+            if config.model.as_str() == "p/target" && config.reasoning == ReasoningPreference::XHigh
+            {
+                return Err(Fault::new(
+                    FaultKind::SessionConfigInvalid,
+                    "p/target does not support xhigh reasoning",
+                ));
+            }
+            Ok(())
+        }
+        fn resolve<'a>(&'a self, _: &'a SessionConfig) -> ResourceFuture<'a> {
+            Box::pin(async {
+                Err(Fault::new(
+                    FaultKind::SessionResourceMissing,
+                    "unused fixture resolve",
+                ))
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let host_config = HostConfig {
+        name: "Launch override fixture".into(),
+        providers: BTreeMap::from([(
+            "p".into(),
+            ProviderSettings {
+                baseurl: "http://127.0.0.1:1/v1".into(),
+                api: ProviderApi::ChatCompletions,
+                api_key_env: "MINICORE_UNUSED_FIXTURE_KEY".into(),
+                request_timeout_ms: None,
+                stream: None,
+                network: None,
+                headers: Vec::new(),
+            },
+        )]),
+        models: vec![
+            ModelSettings {
+                model: "p/legacy".parse().unwrap(),
+                provider: "p".into(),
+                provider_model: "legacy".into(),
+                context_window: 128_000,
+                supported_reasoning: vec![ReasoningPreference::XHigh],
+                default_reasoning: Some(ReasoningPreference::XHigh),
+                supports_tools: true,
+                web_search: None,
+            },
+            ModelSettings {
+                model: "p/target".parse().unwrap(),
+                provider: "p".into(),
+                provider_model: "target".into(),
+                context_window: 128_000,
+                supported_reasoning: vec![ReasoningPreference::Medium, ReasoningPreference::High],
+                default_reasoning: Some(ReasoningPreference::Medium),
+                supports_tools: true,
+                web_search: None,
+            },
+        ],
+        ..HostConfig::default()
+    };
+    let host = Host::open_configured(directory.path(), host_config, move |c| async move {
+        PreparedHostConfiguration::new(c, Arc::new(ValidatingModelsDouble), Vec::new(), None)
+    })
+    .await
+    .unwrap();
+    let client = HostClient::in_process(host.clone()).unwrap();
+
+    let mut agent_config = AgentConfig::default();
+    agent_config.session_defaults.model = "p/legacy".parse().unwrap();
+    agent_config.session_defaults.reasoning = ReasoningPreference::XHigh;
+    let open_target = tasks::create_agent(
+        &client,
+        "Persistent Agent".into(),
+        agent_config,
+        SessionOverrides::default(),
+    )
+    .await
+    .unwrap();
+    let closed_target = tasks::create_session(
+        &client,
+        open_target.agent_id.clone(),
+        SessionOverrides::default(),
+    )
+    .await
+    .unwrap();
+    let closed_client = client.session(closed_target.clone());
+    closed_client
+        .close(OperationId::new().unwrap(), tasks::options())
+        .await
+        .unwrap();
+    real_bounded(async {
+        while closed_client
+            .state(tasks::options())
+            .await
+            .unwrap()
+            .data
+            .lifecycle
+            != SessionLifecycle::Closed
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+
+    let (tx, mut messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(client.clone(), tx, directory.path().to_path_buf());
+    tasks::bootstrap(
+        client.clone(),
+        app.host.tx.clone(),
+        Some(open_target.agent_id.clone()),
+    )
+    .await;
+    real_bounded(async {
+        while !(app.feedback.ready
+            && app
+                .catalog
+                .models
+                .iter()
+                .any(|m| m.model.as_str() == "p/target"))
+        {
+            app.on_msg(messages.recv().await.expect("App message stream ended"));
+            assert!(app.feedback.fatal.is_none(), "{:?}", app.feedback.fatal);
+        }
+    })
+    .await;
+
+    app.catalog.launch.model = Some("p/target".parse().unwrap());
+    app.open_session(open_target.clone());
+    real_bounded(async {
+        while !(!app.nav.loading_session
+            && app
+                .resident
+                .current()
+                .is_some_and(|session| session.address() == open_target))
+        {
+            app.on_msg(messages.recv().await.expect("App message stream ended"));
+            assert!(app.feedback.fatal.is_none(), "{:?}", app.feedback.fatal);
+        }
+    })
+    .await;
+    let opened = app.resident.current().unwrap();
+    assert_eq!(opened.info.config.model.as_str(), "p/target");
+    assert_eq!(opened.info.config.reasoning, ReasoningPreference::Medium);
+    assert!(app.catalog.launch.model.is_none());
+    assert!(
+        app.feedback.last_error.is_none(),
+        "{:?}",
+        app.feedback.last_error
+    );
+
+    app.catalog.launch.model = Some("p/target".parse().unwrap());
+    app.open_session(closed_target.clone());
+    real_bounded(async {
+        while !(!app.nav.loading_session
+            && app
+                .resident
+                .current()
+                .is_some_and(|session| session.address() == closed_target))
+        {
+            app.on_msg(messages.recv().await.expect("App message stream ended"));
+            assert!(app.feedback.fatal.is_none(), "{:?}", app.feedback.fatal);
+        }
+    })
+    .await;
+    let closed = app.resident.current().unwrap();
+    assert_eq!(closed.state.data.lifecycle, SessionLifecycle::Closed);
+    assert_eq!(closed.info.config.model.as_str(), "p/legacy");
+    assert_eq!(closed.info.config.reasoning, ReasoningPreference::XHigh);
+    assert!(app.catalog.launch.model.is_none());
+    assert!(
+        app.feedback.last_error.is_none(),
+        "{:?}",
+        app.feedback.last_error
+    );
+
+    messages.close();
+    app.host.local_files.finish().await;
+    drop(app);
+    let control = host.process_control();
+    control
+        .shutdown(HostShutdownRequest {
+            operation_id: OperationId::new().unwrap(),
+            strategy: HostShutdownStrategy::Graceful,
+        })
+        .unwrap();
+    real_bounded(async {
+        let mut state = control.snapshot().unwrap();
+        while state.lifecycle != HostLifecycle::Stopped {
+            state = control.changed(&state).await.unwrap();
+        }
+    })
+    .await;
+    client.close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn sessions_unavailable_and_blocked_tasks_preserve_target_and_idle_invariants() {
+    use minicore_host_core::DelegationAssociation;
+    use minicore_host_protocol::{BlockReason, Fault, FaultKind, MessageId, ToolCallRef};
+
+    let mut h = Harness::opened().await;
+    let first = h.native.target.clone();
+    let second = h.another_session().await;
+    h.until(|app| app.sessions().any(|row| row.id == second.session_id))
+        .await;
+
+    // 1. In `/sessions`, if opening `second` fails while `first` remains resident,
+    //    submission and composer focus must be blocked so drafts never leak into `first`.
+    h.app.open_sessions_sidebar();
+    if let Some(sb) = h.app.sessions_sidebar_mut() {
+        sb.selected_target = Some(second.clone());
+        sb.focus = crate::app::TaskFocus::Composer;
+    }
+    h.app.nav.open_generation += 1;
+    let generation = h.app.nav.open_generation;
+    h.app.nav.opening_target = Some((generation, second.clone()));
+    h.app.nav.loading_session = true;
+    h.app.on_msg(Msg::Opened(
+        generation,
+        second.clone(),
+        Err("SESSION_HISTORY_LOAD_FAILED".into()),
+    ));
+
+    assert_eq!(h.app.resident.current().unwrap().address(), first);
+    assert!(h.app.sessions_unavailable_active());
+    assert!(h.app.sidebar_fallback_active());
+    assert!(!h.app.active_session_can_send());
+    h.app.composer.set_text("must not route to first");
+    h.app.on_action(Action::Submit { follow: false });
+    assert!(h.app.dock.local_inputs.is_empty());
+    assert_eq!(h.app.composer.text(), "must not route to first");
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    assert_eq!(
+        h.app.sessions_sidebar().map(|sb| sb.focus),
+        Some(crate::app::TaskFocus::List)
+    );
+    h.app.close_sessions_sidebar();
+    h.app.composer.set_text("");
+
+    // 2. A `Blocked` child task must be counted as `blocked` (never `running`) and
+    //    must not arm the idle animation spinner timer (`app.animating()`).
+    let turn_id = TurnId::new().unwrap();
+    let origin = ToolCallRef {
+        turn_id: turn_id.clone(),
+        tool_call_id: "call_blocked".parse().unwrap(),
+    };
+    let association = DelegationAssociation {
+        root: Some(first.clone()),
+        parent: first.clone(),
+        origin: origin.clone(),
+        child: second.clone(),
+        name: Some("worker".into()),
+        task_message_id: MessageId::new().unwrap(),
+        outcome: None,
+    };
+    let mut card = crate::transcript::agent_card::AgentCard::new(
+        h.native.client.initial_info().host_incarnation.clone(),
+        association,
+    );
+    let mut blocked_snapshot = h.app.resident.find(&first).unwrap().state.clone();
+    blocked_snapshot.agent_id = second.agent_id.clone();
+    blocked_snapshot.session_id = second.session_id.clone();
+    blocked_snapshot.data.status = SessionStatus::Blocked;
+    blocked_snapshot.data.block_reason = Some(BlockReason {
+        message: "disk full".into(),
+        resolution: "free disk space and /continue".into(),
+        fault: Some(Fault::new(
+            FaultKind::SessionHistoryWriteFailed,
+            "disk full",
+        )),
+    });
+    card.state = Some(blocked_snapshot);
+    {
+        let transcript = &mut h.app.resident.find_mut(&first).unwrap().transcript;
+        let (call, _) = transcript.ensure_tool(&origin, "agent");
+        call.agent_card = Some(Box::new(card));
+    }
+
+    assert!(!h.app.animating());
+    let tasks = crate::app::overlay::async_tasks_for(&h.app, &first);
+    let counts = crate::app::overlay::task_counts(&h.app, &tasks);
+    assert_eq!(counts.running, 0);
+    assert_eq!(counts.blocked, 1);
+
+    h.finish().await;
+}

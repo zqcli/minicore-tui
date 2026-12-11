@@ -245,3 +245,87 @@ fn native_unicode_fragments_join_once_and_keep_one_based_line_numbers() {
     );
     assert_eq!(rendered.len(), 2);
 }
+
+#[tokio::test]
+async fn head_to_worktree_versions_refreshed_without_stale_shows_no_workspace_changed_notice() {
+    use minicore_host_core::workspace::{StatusEntry, StatusEntryKind};
+
+    let native = crate::testing::real_bounded(crate::testing::NativeHost::new()).await;
+    let (tx, _messages) = tokio::sync::mpsc::channel(1);
+    let mut app = crate::app::App::new(native.client.clone(), tx, std::env::temp_dir());
+
+    let mut diff = state();
+    diff.view_id = 1;
+    let query_fresh = DiffQuery {
+        view_id: 1,
+        file: 0,
+    };
+    let query_stale = DiffQuery {
+        view_id: 1,
+        file: 1,
+    };
+    diff.in_flight.push(query_fresh);
+    app.overlay = crate::app::Overlay::Diff(Box::new(diff));
+
+    let workspace_diff = |path: &str, stale: bool| DiffResult {
+        change_ref: ChangeRef::Workspace {
+            workspace_scope: "/repo".into(),
+            head_oid: Some("0123456789abcdef".into()),
+            entry: StatusEntry {
+                path: path.into(),
+                kind: StatusEntryKind::Ordinary,
+                index_status: None,
+                worktree_status: Some("M".into()),
+                original_path: None,
+                submodule: false,
+            },
+        },
+        comparison: DiffComparison::HeadToWorktree,
+        origin: ChangeOrigin::WorkspaceUnknown,
+        hunks: vec![DiffHunk {
+            old_start: 1,
+            old_count: 0,
+            new_start: 1,
+            new_count: 1,
+            lines: vec![DiffLine {
+                kind: LineKind::Added,
+                old_index: None,
+                new_index: Some(1),
+                line_byte_offset: 0,
+                text: "changed\n".into(),
+                line_complete: true,
+            }],
+        }],
+        binary: false,
+        stale,
+        versions_refreshed: true,
+        next_cursor: None,
+        complete: true,
+        truncated: false,
+    };
+
+    app.on_diff_file(query_fresh, Ok(vec![workspace_diff("a.rs", false)]));
+    let crate::app::Overlay::Diff(diff) = &mut app.overlay else {
+        panic!("diff overlay expected");
+    };
+    assert!(
+        diff.status.is_empty(),
+        "unexpected status for fresh HeadToWorktree diff: {}",
+        diff.status
+    );
+
+    diff.select(1);
+    diff.in_flight.push(query_stale);
+    app.on_diff_file(query_stale, Ok(vec![workspace_diff("b.rs", true)]));
+    let crate::app::Overlay::Diff(diff) = &app.overlay else {
+        panic!("diff overlay expected");
+    };
+    assert_eq!(
+        diff.status,
+        "Workspace changed after the file list; this diff shows the latest available versions."
+    );
+
+    app.host.local_files.finish().await;
+    drop(app);
+    native.finish().await;
+}

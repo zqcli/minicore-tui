@@ -281,6 +281,24 @@ impl Transcript {
         })
     }
 
+    pub fn matches_history_anchor(
+        &self,
+        position: u64,
+        recorded_at: Timestamp,
+        turn_id: Option<&TurnId>,
+    ) -> bool {
+        for meta in &self.metadata {
+            for src in &meta.history {
+                if src.position == position
+                    && (src.recorded_at != recorded_at || src.turn_id.as_ref() != turn_id)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Returns `Some` when `turn` has at least one running `agent(wait)` call
     /// and no other active model stream, search, or non-wait tool call.
     pub fn waiting_on_tasks(&self, turn: &TurnId) -> Option<WaitingOnTasks> {

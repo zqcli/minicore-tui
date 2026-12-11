@@ -2,7 +2,7 @@ use super::*;
 use minicore_host_core::SessionOwnedWork;
 use minicore_host_protocol::{
     AgentLifecycle, ConfigRevision, HostId, ReasoningPreference, Residency, Scheduling,
-    SessionLifecycle, SessionStatus, StorageMode, Timestamp, WorkspaceRef,
+    SessionLifecycle, SessionRef, SessionStatus, StorageMode, Timestamp, WorkspaceRef,
 };
 
 fn session(agent_id: &AgentId, workspace: &Path, activity: i64) -> SessionSummary {
@@ -170,4 +170,90 @@ fn starting_in_another_workspace_never_opens_the_default_sessions_project() {
         open(&[default.clone(), local.clone()], here),
         Some(local.id)
     );
+}
+
+#[test]
+fn recent_and_default_selection_skip_closed_and_delegated_sessions() {
+    let selected = AgentId::new().unwrap();
+    let workspace = Path::new("work");
+
+    let open_root = session(&selected, workspace, 100);
+    let mut closed = session(&selected, workspace, 500);
+    closed.lifecycle = SessionLifecycle::Closed;
+    let mut closing = session(&selected, workspace, 450);
+    closing.lifecycle = SessionLifecycle::Closing;
+    let mut delegated = session(&selected, workspace, 400);
+    delegated.delegated_by = Some(SessionRef {
+        agent_id: selected.clone(),
+        session_id: open_root.id.clone(),
+    });
+
+    assert_eq!(
+        pick_recent(
+            &[
+                closed.clone(),
+                closing.clone(),
+                delegated.clone(),
+                open_root.clone(),
+            ],
+            Some(&selected),
+            workspace,
+        )
+        .map(|s| &s.id),
+        Some(&open_root.id)
+    );
+    assert!(
+        pick_recent(
+            &[closed.clone(), closing, delegated.clone()],
+            None,
+            workspace
+        )
+        .is_none()
+    );
+
+    // `--continue` skips closed and delegated sessions across agents.
+    let agents_for_continue = [agent(
+        &selected,
+        None,
+        vec![closed.clone(), delegated.clone(), open_root.clone()],
+    )];
+    assert_eq!(
+        startup_session(&agents_for_continue, None, None, None, true, workspace)
+            .unwrap()
+            .map(|target| target.session_id),
+        Some(open_root.id.clone())
+    );
+
+    // Closed or delegated default sessions fall back to the latest open root session.
+    for default_id in [&closed.id, &delegated.id] {
+        let agents = [agent(
+            &selected,
+            Some(default_id.clone()),
+            vec![closed.clone(), delegated.clone(), open_root.clone()],
+        )];
+        assert_eq!(
+            startup_session(&agents, Some(&selected), None, None, false, workspace)
+                .unwrap()
+                .map(|target| target.session_id),
+            Some(open_root.id.clone())
+        );
+
+        let no_open_agents = [agent(
+            &selected,
+            Some(default_id.clone()),
+            vec![closed.clone(), delegated.clone()],
+        )];
+        assert_eq!(
+            startup_session(
+                &no_open_agents,
+                Some(&selected),
+                None,
+                None,
+                false,
+                workspace
+            )
+            .unwrap(),
+            None
+        );
+    }
 }

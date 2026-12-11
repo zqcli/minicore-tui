@@ -101,8 +101,10 @@ impl App {
             return;
         }
         self.select_session(Some(epoch));
-        self.refresh_session_details_for(epoch);
-        self.refresh_workspace_for(epoch);
+        if !self.session_mut(epoch).is_reclaimed_memory() {
+            self.refresh_session_details_for(epoch);
+            self.refresh_workspace_for(epoch);
+        }
     }
 
     fn cancel_navigation(&mut self) {

@@ -163,31 +163,7 @@ fn validate_output(data_root: &Path, output: &LogOutput) -> Result<(), &'static 
     let LogOutput::File { path } = output else {
         return Ok(());
     };
-    let root = std::fs::canonicalize(data_root).map_err(|_| "cannot resolve Host data root")?;
-    let path = Path::new(path);
-    let resolved = match std::fs::symlink_metadata(path) {
-        Ok(_) => std::fs::canonicalize(path).map_err(|_| "cannot resolve diagnostic output")?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .ok_or("cannot resolve diagnostic output parent")?;
-            let name = path
-                .file_name()
-                .ok_or("cannot resolve diagnostic output file")?;
-            std::fs::canonicalize(parent)
-                .map_err(|_| "cannot resolve diagnostic output parent")?
-                .join(name)
-        }
-        Err(_) => return Err("cannot inspect diagnostic output"),
-    };
-    // Diagnostics may never append into Host metadata or Session history.
-    if resolved == root.join("host.json")
-        || resolved.starts_with(root.join("agents"))
-        || resolved.starts_with(root.join("sessions"))
-    {
-        return Err("diagnostic output conflicts with Host business storage");
-    }
-    Ok(())
+    minicore_host_runtime::diagnostics::validate_file_output(data_root, Path::new(path))
 }
 
 #[cfg(test)]
@@ -200,10 +176,12 @@ mod tests {
         let root = temp.path();
         std::fs::create_dir_all(root.join("agents")).unwrap();
         std::fs::create_dir_all(root.join("sessions").join("s")).unwrap();
+        std::fs::create_dir_all(root.join("usage")).unwrap();
         for path in [
             root.join("host.json"),
             root.join("agents/a.json"),
             root.join("sessions/s/history.jsonl"),
+            root.join("usage/index.json"),
         ] {
             assert_eq!(
                 validate_output(

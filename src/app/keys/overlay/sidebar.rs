@@ -20,7 +20,7 @@ impl App {
         let is_tasks = matches!(self.sidebar, Some(Sidebar::Tasks(_)));
         let focus = self.sidebar.as_ref()?.focus();
         if focus == TaskFocus::Composer {
-            if is_tasks && self.tasks_fallback_active() {
+            if self.sidebar_fallback_active() {
                 if let Some(sb) = &mut self.sidebar {
                     sb.set_focus(TaskFocus::List);
                 }

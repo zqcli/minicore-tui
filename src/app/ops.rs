@@ -15,6 +15,11 @@ fn compaction_key(source: &CompactionSource) -> String {
     }
 }
 
+fn is_memory_reclaimed_error(session: &Session, error: &str) -> bool {
+    session.is_closing_or_closed_memory()
+        && (error.contains("AGENT_SESSION_NOT_FOUND") || error.contains("HOST_AGENT_NOT_FOUND"))
+}
+
 impl App {
     pub(super) fn adopt(&mut self, opened: tasks::Opened) {
         self.install_opened(opened, true);
@@ -123,7 +128,11 @@ impl App {
             }
             SessionOp::State(result) => match result {
                 Ok(state) => self.apply_snapshot(epoch, state),
-                Err(error) => self.error(error),
+                Err(error) => {
+                    if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                        self.error(error);
+                    }
+                }
             },
             SessionOp::Info(result) => match result {
                 Ok(info) => {
@@ -158,7 +167,11 @@ impl App {
                         }
                     }
                 }
-                Err(error) => self.error(error),
+                Err(error) => {
+                    if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                        self.error(error);
+                    }
+                }
             },
             SessionOp::Inputs(result) => {
                 let session = self.session_mut(epoch);
@@ -176,9 +189,15 @@ impl App {
                             session.queue = Some(inputs);
                         }
                     }
-                    Err(error) => self.error(error),
+                    Err(error) => {
+                        if !is_memory_reclaimed_error(session, &error) {
+                            self.error(error);
+                        }
+                    }
                 }
-                if std::mem::take(&mut self.session_mut(epoch).inputs_due) {
+                if std::mem::take(&mut self.session_mut(epoch).inputs_due)
+                    && !self.session_mut(epoch).is_reclaimed_memory()
+                {
                     self.refresh_inputs(epoch);
                 }
             }
@@ -244,9 +263,15 @@ impl App {
                             }
                         }
                     }
-                    Err(error) => self.error(error),
+                    Err(error) => {
+                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                            self.error(error);
+                        }
+                    }
                 }
-                if std::mem::take(&mut self.session_mut(epoch).context_due) {
+                if std::mem::take(&mut self.session_mut(epoch).context_due)
+                    && !self.session_mut(epoch).is_reclaimed_memory()
+                {
                     self.refresh_context_for(epoch);
                 }
             }
@@ -268,11 +293,15 @@ impl App {
                         }
                     }
                     Err(error) if revision == self.session_mut(epoch).info.config_revision => {
-                        self.error(error);
+                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                            self.error(error);
+                        }
                     }
                     Err(_) => {}
                 }
-                if refresh_info {
+                if self.session_mut(epoch).is_reclaimed_memory() {
+                    self.session_mut(epoch).workspace_due = false;
+                } else if refresh_info {
                     self.refresh_session_info_for(epoch);
                 } else if std::mem::take(&mut self.session_mut(epoch).workspace_due) {
                     self.refresh_workspace_for(epoch);
@@ -285,18 +314,75 @@ impl App {
                         if !self.session_mut(epoch).identity_matches(&window.source) {
                             return;
                         }
-                        let records = std::mem::take(&mut window.items);
-                        self.install_records(epoch, &records);
-                        let session = self.session_mut(epoch);
-                        session.history_upper_bound =
-                            session.history_upper_bound.max(window.upper_bound);
+                        let (shrunk, anchor_mismatch) = {
+                            let session = self.session_mut(epoch);
+                            let previous_upper = session.history_upper_bound;
+                            let shrunk = window.upper_bound < previous_upper;
+                            let anchor_mismatch = previous_upper > 0
+                                && window
+                                    .items
+                                    .iter()
+                                    .find(|r| r.position == previous_upper - 1)
+                                    .is_some_and(|r| {
+                                        !session.transcript.matches_history_anchor(
+                                            r.position,
+                                            r.recorded_at,
+                                            r.turn_id.as_ref(),
+                                        )
+                                    });
+                            (shrunk, anchor_mismatch)
+                        };
+                        if shrunk || anchor_mismatch {
+                            let tail_floor = window.lower_bound;
+                            window.items.retain(|r| r.position >= tail_floor);
+                            let records = std::mem::take(&mut window.items);
+                            {
+                                let session = self.session_mut(epoch);
+                                session.transcript = crate::transcript::Transcript::default();
+                                session.completed.clear();
+                                session.turn_revisions.clear();
+                                session.tool_revisions.clear();
+                                session.outputs.clear();
+                                session.closed_outputs.clear();
+                                session.failed_turn_reads.clear();
+                                session.failed_tool_reads.clear();
+                                session.loading_older = false;
+                                session.jump_to_top = false;
+                                session.history_upper_bound = window.upper_bound;
+                                session.history = Some(window);
+                            }
+                            self.set_scroll_for(epoch, super::Scroll::Follow);
+                            if self.resident.is_current(epoch) {
+                                self.view.reset_for_session();
+                            }
+                            self.install_records(epoch, &records);
+                        } else {
+                            let previous_upper = self.session_mut(epoch).history_upper_bound;
+                            let mut records = std::mem::take(&mut window.items);
+                            records.retain(|r| r.position >= previous_upper);
+                            self.install_records(epoch, &records);
+                            let session = self.session_mut(epoch);
+                            session.history_upper_bound =
+                                session.history_upper_bound.max(window.upper_bound);
+                            if session.history.is_none() {
+                                session.history = Some(window);
+                            }
+                        }
                     }
                     Err(error) => {
-                        self.session_mut(epoch).observation_error = Some(error.clone());
-                        self.error(error);
+                        if error.contains("SESSION_HISTORY_CURSOR_INVALID") {
+                            let session = self.session_mut(epoch);
+                            session.history_upper_bound = u64::MAX;
+                            session.history_due = true;
+                        } else if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                            self.session_mut(epoch).observation_error = Some(error.clone());
+                            self.error(error);
+                        }
                     }
                 }
-                if std::mem::take(&mut self.session_mut(epoch).history_due) {
+                if std::mem::take(&mut self.session_mut(epoch).history_due)
+                    && !self.session_mut(epoch).is_reclaimed_memory()
+                {
                     self.refresh_history(epoch);
                 }
             }
@@ -333,7 +419,14 @@ impl App {
                     Err(error) => {
                         self.session_mut(epoch).jump_to_top = false;
                         self.agent_cards.location = None;
-                        self.error(error);
+                        if error.contains("SESSION_HISTORY_CURSOR_INVALID") {
+                            let session = self.session_mut(epoch);
+                            session.history = None;
+                            session.history_upper_bound = u64::MAX;
+                            self.refresh_history(epoch);
+                        } else if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                            self.error(error);
+                        }
                     }
                 }
             }
@@ -359,12 +452,14 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        let error = format!("Turn {turn} result: {error}");
-                        self.session_mut(epoch)
-                            .failed_turn_reads
-                            .insert(turn, error.clone());
-                        self.session_mut(epoch).observation_error = Some(error.clone());
-                        self.error(error);
+                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                            let error = format!("Turn {turn} result: {error}");
+                            self.session_mut(epoch)
+                                .failed_turn_reads
+                                .insert(turn, error.clone());
+                            self.session_mut(epoch).observation_error = Some(error.clone());
+                            self.error(error);
+                        }
                     }
                 }
             }
@@ -391,15 +486,17 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        let error = format!(
-                            "Tool {} in Turn {}: {error}",
-                            tool.tool_call_id, tool.turn_id
-                        );
-                        self.session_mut(epoch)
-                            .failed_tool_reads
-                            .insert(tool, error.clone());
-                        self.session_mut(epoch).observation_error = Some(error.clone());
-                        self.error(error);
+                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                            let error = format!(
+                                "Tool {} in Turn {}: {error}",
+                                tool.tool_call_id, tool.turn_id
+                            );
+                            self.session_mut(epoch)
+                                .failed_tool_reads
+                                .insert(tool, error.clone());
+                            self.session_mut(epoch).observation_error = Some(error.clone());
+                            self.error(error);
+                        }
                     }
                 }
             }
@@ -409,6 +506,10 @@ impl App {
                 result,
             } => self.output_read_result(epoch, source, channel, result),
             SessionOp::Mutation { label, result } => {
+                let skip_memory_refresh = (result.is_ok()
+                    && label == "close"
+                    && self.session_mut(epoch).info.mode == StorageMode::Memory)
+                    || self.session_mut(epoch).is_reclaimed_memory();
                 if let Err(error) = result {
                     self.error(format!("{label}: {error}"));
                 } else {
@@ -460,9 +561,11 @@ impl App {
                         _ => {}
                     }
                 }
-                self.refresh_control_for(epoch);
-                self.refresh_inputs(epoch);
-                self.refresh_session_details_for(epoch);
+                if !skip_memory_refresh {
+                    self.refresh_control_for(epoch);
+                    self.refresh_inputs(epoch);
+                    self.refresh_session_details_for(epoch);
+                }
                 self.refresh_catalogs();
             }
             SessionOp::Cancelled { turn_id, result } => {

@@ -17,6 +17,9 @@ impl App {
             }
             return;
         }
+        if self.sidebar_fallback_active() {
+            return;
+        }
         if !self.feedback.ready || self.nav.loading_session || !self.require_control() {
             return;
         }
@@ -173,7 +176,7 @@ impl App {
     }
 
     pub(in crate::app) fn answer(&mut self, answer: Answer) {
-        if !self.require_control() || self.tasks_fallback_active() {
+        if !self.require_control() || self.sidebar_fallback_active() {
             return;
         }
         let Some(session) = self.resident.current_mut() else {
@@ -223,7 +226,7 @@ impl App {
     }
 
     pub(super) fn recall_queued(&mut self) {
-        if !self.require_control() || self.tasks_fallback_active() {
+        if !self.require_control() || self.sidebar_fallback_active() {
             return;
         }
         if !self.composer.is_empty() {

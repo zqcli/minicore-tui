@@ -149,6 +149,21 @@ impl App {
         if old_catalog.as_ref() != Some(&catalog_facts(&snapshot)) {
             self.refresh_catalogs();
         }
+        if self.session_mut(epoch).is_reclaimed_memory() {
+            if snapshot.data.next_step.is_empty()
+                && snapshot.data.next_turn.is_empty()
+                && snapshot.data.agent_next_step.is_empty()
+                && snapshot.data.agent_next_turn.is_empty()
+                && let Some(queue) = self.session_mut(epoch).queue.as_mut()
+            {
+                queue.next_step.clear();
+                queue.next_turn.clear();
+                queue.agent_next_step.clear();
+                queue.agent_next_turn.clear();
+                queue.controller_revision = snapshot.data.controller_revision;
+            }
+            return;
+        }
         let controller_changed = old_revision != Some(snapshot.data.controller_revision);
         if controller_changed {
             self.refresh_inputs(epoch);

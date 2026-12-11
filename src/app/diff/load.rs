@@ -187,10 +187,7 @@ impl App {
                         .all(|page| page.hunks.is_empty() && !page.binary);
                     let file_status = if unchanged {
                         "No line changes (content unchanged).".into()
-                    } else if pages
-                        .iter()
-                        .any(|page| page.stale || page.versions_refreshed)
-                    {
+                    } else if pages.iter().any(|page| page.stale) {
                         "Workspace changed after the file list; this diff shows the latest available versions.".into()
                     } else {
                         String::new()

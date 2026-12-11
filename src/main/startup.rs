@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use minicore_host_core::{AgentSummary, SessionSummary};
 use minicore_host_protocol::{
     AgentId, HostLifecycle, HostShutdownRequest, HostShutdownStrategy, ModelRef, OperationId,
-    ReasoningPreference, SessionId, SessionRef,
+    ReasoningPreference, SessionId, SessionLifecycle, SessionRef,
 };
 use minicore_tui::cli::{Args, USAGE};
 use minicore_tui::config::{self, ConfigDirectory, Launch, Prepared, ThemeKind};
@@ -293,10 +293,12 @@ pub(super) fn startup_session(
         // Session in the startup workspace.
         default
             .filter(|session| {
-                session
-                    .workspace
-                    .as_ref()
-                    .is_none_or(|bound| Path::new(&bound.path) == workspace)
+                session.lifecycle == SessionLifecycle::Open
+                    && session.delegated_by.is_none()
+                    && session
+                        .workspace
+                        .as_ref()
+                        .is_none_or(|bound| Path::new(&bound.path) == workspace)
             })
             .or_else(|| pick_recent(&agent.sessions, Some(&agent.id), workspace))
     } else {
@@ -316,6 +318,9 @@ pub(super) fn pick_recent<'a>(
     sessions
         .into_iter()
         .filter(|session| agent.is_none_or(|id| &session.agent_id == id))
+        .filter(|session| {
+            session.lifecycle == SessionLifecycle::Open && session.delegated_by.is_none()
+        })
         .filter(|session| {
             session
                 .workspace

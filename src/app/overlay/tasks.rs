@@ -87,6 +87,7 @@ pub(in crate::app) fn has_running_tasks(app: &App) -> bool {
 pub(crate) struct TaskCounts {
     pub needs_input: usize,
     pub running: usize,
+    pub blocked: usize,
     pub paused: usize,
     pub idle: usize,
     pub failed: usize,
@@ -99,9 +100,8 @@ pub(crate) fn task_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> TaskCounts 
     for item in items {
         match item.effective_status(app) {
             Some(SessionStatus::WaitingInput) => counts.needs_input += 1,
-            Some(SessionStatus::Running | SessionStatus::Compacting | SessionStatus::Blocked) => {
-                counts.running += 1
-            }
+            Some(SessionStatus::Running | SessionStatus::Compacting) => counts.running += 1,
+            Some(SessionStatus::Blocked) => counts.blocked += 1,
             Some(SessionStatus::Paused) => counts.paused += 1,
             Some(SessionStatus::Idle) => {
                 counts.idle += 1;
@@ -232,9 +232,31 @@ impl App {
             .is_none_or(|session| session.address() != target)
     }
 
+    /// Whether `Sidebar::Sessions` is visible while no live selected session
+    /// matches the foreground resident conversation (empty selection, loading,
+    /// or unavailable).
+    pub fn sessions_unavailable_active(&self) -> bool {
+        if !self.is_sessions_sidebar_visible() {
+            return false;
+        }
+        let Some(selected) = self.selected_session() else {
+            return true;
+        };
+        let target = super::session_target(selected);
+        self.resident
+            .current()
+            .is_none_or(|session| session.address() != target)
+    }
+
+    /// Whether either `/tasks` or `/sessions` sidebar is visible and showing an
+    /// unavailable/fallback state instead of a live foreground conversation.
+    pub fn sidebar_fallback_active(&self) -> bool {
+        self.tasks_fallback_active() || self.sessions_unavailable_active()
+    }
+
     /// Whether the active right-pane/foreground conversation can receive direct user input.
     pub fn active_session_can_send(&self) -> bool {
-        if self.tasks_fallback_active() {
+        if self.sidebar_fallback_active() {
             return false;
         }
         self.resident

@@ -11,12 +11,15 @@ impl App {
         let generation = self.nav.open_generation;
         self.nav.opening_target = Some((generation, target.clone()));
         self.nav.loading_session = true;
-        let client = self.host.client.clone();
         let launch = std::mem::take(&mut self.catalog.launch);
-        self.spawn_msg(async move {
-            let result = tasks::open(client, target.clone(), launch).await;
-            Msg::Opened(generation, target, result)
+        let model_info = launch.model.as_ref().and_then(|target_model| {
+            self.catalog
+                .models
+                .iter()
+                .find(|desc| &desc.model == target_model)
+                .cloned()
         });
+        self.spawn_open_with_catalog_model(generation, target, launch, model_info);
     }
 
     pub(in crate::app) fn mutate(
@@ -320,6 +323,14 @@ impl App {
         let Some(mut window) = session.history.take() else {
             return;
         };
+        if session.is_reclaimed_memory() {
+            if window.next_cursor.take().is_some() {
+                session.transcript.bump_first();
+            }
+            session.history = Some(window);
+            session.jump_to_top = false;
+            return;
+        }
         if window.next_cursor.is_none() {
             session.history = Some(window);
             session.jump_to_top = false;
