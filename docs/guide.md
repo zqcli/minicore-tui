@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
+> - **Baseline**: `0.17.1` · **Updated**: `2026-12-12`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -259,7 +259,8 @@ not trigger `c` or `s`.
 - **Diff (`/diff`)**: top `[Git]  Session` tabs switch between live Git worktree
   changes and the current Session's retained tool-write snapshots via `Tab` or
   mouse click. Type to filter paths, `→`/`Enter` enters hunks, `F5`/`r`
-  refreshes, `Ctrl+Y`/`c` copies. In the `Session` tab, click `All`/`Inside`/
+  refreshes, `Ctrl+Y`/`c` copies. Line counts are filled when a file is opened;
+  unmeasured files show a dot. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
 - **Interactive `Ctrl+B` / `/tasks` workspace**: shares the unified `Sidebar`
   two-pane split engine with `/sessions` (`≥96×12`; adaptive `28..=36` left pane

@@ -7,7 +7,7 @@ mod tests;
 
 pub use load::{DiffFiles, read_changes, read_diffs};
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use minicore_host_core::workspace::{
@@ -296,8 +296,6 @@ pub struct DiffTab {
     pub status: String,
     loaded: bool,
     row_cache: HashMap<usize, CachedFileDiff>,
-    /// Unique indices into `files`, with a newly selected file at the front.
-    pending: VecDeque<usize>,
 }
 
 /// Diff content plus the active view's hit areas and read generation.
@@ -315,6 +313,8 @@ pub struct DiffState {
     reads: Tasks,
     /// At most two reads. Only a new selection can use the second slot.
     in_flight: Vec<DiffQuery>,
+    /// Only the current selection matters when both slots are busy.
+    waiting_for_slot: bool,
     /// Refreshed and switched views reject every older completion.
     view_id: u64,
 }

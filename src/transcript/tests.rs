@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn a_turns_changes_count_its_successful_file_tools_only() {
+fn a_turn_counts_successful_writes_not_distinct_paths_or_input_lines() {
     let turn: TurnId = "00000000000000000001".parse().unwrap();
     let tool = |id: &str, name: &str, arguments: serde_json::Value, state| {
         let mut call = ToolCall::new(
@@ -15,7 +15,17 @@ fn a_turns_changes_count_its_successful_file_tools_only() {
         call.set_state(state);
         Block::Tool(Box::new(call))
     };
+    let mut rejected = tool(
+        "x",
+        "write",
+        serde_json::json!({"path":"b.rs"}),
+        ToolState::Succeeded,
+    );
+    if let Block::Tool(call) = &mut rejected {
+        call.result_error = Some("permission denied".into());
+    }
     let blocks = [
+        rejected,
         tool(
             "w",
             "write",
@@ -41,13 +51,7 @@ fn a_turns_changes_count_its_successful_file_tools_only() {
             ToolState::Succeeded,
         ),
     ];
-    assert_eq!(
-        turn_changes(&blocks, &turn),
-        Some(ChangeSummary {
-            files: 1,
-            lines: Some((3, 1))
-        })
-    );
+    assert_eq!(turn_changes(&blocks, &turn), ChangeSummary::new(2));
     let other: TurnId = "00000000000000000002".parse().unwrap();
     assert_eq!(turn_changes(&blocks, &other), None);
 }
@@ -101,8 +105,9 @@ fn each_run_of_work_folds_with_its_notes_and_failures_and_keeps_its_answer() {
     else {
         panic!("{:?}", transcript.grouping(1))
     };
-    assert_eq!((summary.tools, summary.failed, summary.live), (2, 1, false));
-    assert_eq!(summary.latest, Some((StepKind::Failed, "read".into())));
+    assert_eq!((summary.tools, summary.live), (2, false));
+    assert!(summary.latest.is_none());
+    assert!(matches!(&transcript.blocks[3], Block::Tool(call) if call.state == ToolState::Failed));
     assert!(
         matches!(transcript.grouping(2), Grouping::Member { segment: 0, .. }),
         "a note"
@@ -320,10 +325,11 @@ fn inter_agent_messages_fold_inside_work_groups_while_human_steer_and_child_task
     );
     send.set_arguments(&serde_json::json!({
         "action": "send",
-        "target": {"kind": "member", "member": "worker"},
+        "target": "worker",
         "mode": "steer",
         "text": "check cache"
     }));
+    assert_eq!(send.header_detail(), "→ To worker [steer] · check cache");
     send.set_state(ToolState::Succeeded);
 
     let child_ref = SessionRef {
@@ -519,15 +525,32 @@ fn member_and_children_actions_link_into_their_agent_cards() {
     transcript.push(make_card("c2", "00000000000000000012", "auth-ui"));
     transcript.push(make_call(
         "s1",
-        json!({"action":"send","target":{"kind":"member","member":"auth-api"},"text":"clarify"}),
+        json!({"action":"send","target":"auth-api","text":"clarify"}),
     ));
-    transcript.push(make_call(
+    let mut broadcast = make_call(
         "sb",
-        json!({"action":"send","target":{"kind":"children"},"text":"broadcast"}),
-    ));
+        json!({"action":"send","target":"children","text":"broadcast"}),
+    );
+    let Block::Tool(call) = &mut broadcast else {
+        unreachable!()
+    };
+    call.apply_result(&minicore_host_core::ToolResultData {
+        outcome: minicore_host_runtime::tools::ToolResultOutcome::Success,
+        output: minicore_host_runtime::tools::ToolOutput::new(
+            json!({
+                "kind":"children.send", "deliveries":[
+                    {"session_id":"00000000000000000011","status":"accepted"},
+                    {"session_id":"00000000000000000012","status":"failed"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    });
+    transcript.push(broadcast);
     transcript.push(make_call(
         "i1",
-        json!({"action":"inspect","target":{"kind":"member","member":"auth-ui"}}),
+        json!({"action":"inspect","member":"auth-ui"}),
     ));
     transcript.push(make_call(
         "w1",
@@ -535,7 +558,7 @@ fn member_and_children_actions_link_into_their_agent_cards() {
     ));
     transcript.push(make_call(
         "k1",
-        json!({"action":"control","operation":"cancel_session","target":{"member":"auth-ui"}}),
+        json!({"action":"control","command":"cancel","member":"auth-ui"}),
     ));
     transcript.link_delegations();
 
@@ -550,7 +573,7 @@ fn member_and_children_actions_link_into_their_agent_cards() {
     assert_eq!(api_parent.sends, 2);
     assert_eq!(api_parent.waits, 1);
     assert_eq!(api_parent.inspections, 0);
-    assert_eq!(ui_parent.sends, 1);
+    assert_eq!(ui_parent.sends, 0);
     assert_eq!(ui_parent.inspections, 1);
     assert_eq!(ui_parent.changes, 1);
     assert_eq!(ui_parent.waits, 0);

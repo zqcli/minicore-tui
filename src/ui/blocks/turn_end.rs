@@ -34,11 +34,11 @@ pub(super) fn render_turn_end(
         return Vec::new();
     };
     let room = width - INSET;
-    // The diff view is the next step after a turn that changed files.
+    // Offer the actual diff after successful file writes.
     let next = " · /diff";
-    let has_changes = changes.as_ref().is_some_and(|changes| !changes.is_empty());
+    let has_changes = changes.is_some();
     let format_line = |reqs, rounds| {
-        let mut base = turn_end_line(outcome, *duration, reqs, rounds, changes.as_ref());
+        let mut base = turn_end_line(outcome, *duration, reqs, rounds, *changes);
         if *outcome == TurnOutcome::Failed
             && let Some(code) = fault_code
             && let Some(rest) = base.strip_prefix("failed")
@@ -54,7 +54,7 @@ pub(super) fn render_turn_end(
         room
     };
     // On narrow widths, drop secondary request/round counts first so
-    // diff line stats and `· /diff` stay intact.
+    // file write counts and `· /diff` stay intact.
     if wrap::width(&text) > target_room && *requests > 0 {
         text = format_line(0, *tool_rounds);
     }
@@ -114,14 +114,14 @@ fn quote(message: &str, styles: Styles, width: usize, expanded: bool) -> Vec<Lin
         .collect()
 }
 
-/// `completed in 3m07s · 12 requests · 11 tool rounds · 3 files changed (+40 −7)`;
+/// `completed in 3m07s · 12 requests · 11 tool rounds · 3 file writes`;
 /// a turn that did not complete leads with its native outcome.
 pub fn turn_end_line(
     outcome: &TurnOutcome,
     duration: Option<Duration>,
     requests: u64,
     tool_rounds: u64,
-    changes: Option<&ChangeSummary>,
+    changes: Option<ChangeSummary>,
 ) -> String {
     let completed = *outcome == TurnOutcome::Completed;
     let mut parts: Vec<String> = Vec::new();
@@ -146,12 +146,8 @@ pub fn turn_end_line(
     if tool_rounds > 0 {
         parts.push(plural(tool_rounds, "tool round"));
     }
-    if let Some(changes) = changes.filter(|changes| !changes.is_empty()) {
-        let files = format!("{} changed", plural(changes.files as u64, "file"));
-        parts.push(match changes.lines {
-            Some((added, removed)) => format!("{files} (+{added} −{removed})"),
-            None => files,
-        });
+    if let Some(writes) = changes {
+        parts.push(plural(writes.get() as u64, "file write"));
     }
     wrap::sanitize(&parts.join(" · ")).into_owned()
 }

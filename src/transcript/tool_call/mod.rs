@@ -77,9 +77,13 @@ pub struct ToolCall {
     result_seen: bool,
     arguments_display: Option<(String, bool)>,
     edit_input: Option<String>,
-    /// How many places an edit actually replaced, from its result.
-    replacements: Option<usize>,
-    delegation_capacity: Option<(u64, u64)>,
+    pub(super) agent_receipt: Option<AgentReceipt>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum AgentReceipt {
+    Team { used: u64, limit: u64 },
+    Children(Box<[String]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,9 +146,12 @@ impl ToolCall {
             result_seen: false,
             arguments_display: None,
             edit_input: None,
-            replacements: None,
-            delegation_capacity: None,
+            agent_receipt: None,
         }
+    }
+
+    pub fn is_file_write(&self) -> bool {
+        matches!(self.name.as_str(), "write" | "edit" | "apply_patch")
     }
 
     pub fn set_state(&mut self, state: ToolState) {

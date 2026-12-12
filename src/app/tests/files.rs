@@ -2,15 +2,15 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host_protocol::{
-    DirectoryListResult, NullablePatch, SessionConfigPatch, SessionOverrides, WorkspaceRef,
+    DirectoryListResult, NullablePatch, SessionConfigPatch, SessionOverrides, SessionRef,
+    WorkspaceRef,
 };
 
 use super::harness::Harness;
 use crate::app::{Msg, Overlay, files::path_reference, tasks};
 
-async fn opened(workspace: &Path) -> Harness {
-    let mut h = Harness::opened().await;
-    let target = tasks::create_session(
+async fn workspace_session(h: &Harness, workspace: &Path) -> SessionRef {
+    tasks::create_session(
         &h.native.client,
         h.native.target.agent_id.clone(),
         SessionOverrides(SessionConfigPatch {
@@ -21,7 +21,12 @@ async fn opened(workspace: &Path) -> Harness {
         }),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn opened(workspace: &Path) -> Harness {
+    let mut h = Harness::opened().await;
+    let target = workspace_session(&h, workspace).await;
     h.open(&target).await;
     h
 }
@@ -40,6 +45,48 @@ fn assert_directory(h: &Harness, expected: &Path) {
         Path::new(&browser.directory).canonicalize().unwrap(),
         expected.canonicalize().unwrap()
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn inbox_file_browser_and_paste_follow_the_edited_sessions_workspace() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let a = a.path().canonicalize().unwrap();
+    let b = b.path().canonicalize().unwrap();
+    std::fs::write(b.join("only-b.txt"), "body").unwrap();
+    let mut h = opened(&a).await;
+    let target = workspace_session(&h, &b).await;
+    h.app.refresh_catalogs();
+    h.until(|app| app.session_summary(&target).is_some()).await;
+    super::inbox::edit_queued_input(&mut h, target).await;
+    h.app.composer.set_text("");
+    h.type_text("@");
+    loaded(&mut h).await;
+    assert_directory(&h, &b);
+    h.type_text("only-b");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.composer.text(), "@only-b.txt ");
+    let outside = a.join("other.txt");
+    h.app
+        .insert_path_references(&[b.join("inside.txt"), outside.clone()]);
+    assert_eq!(
+        h.app.composer.text(),
+        format!("@only-b.txt @inside.txt {} ", path_reference(&outside, &b))
+    );
+    // If the target disappears from the catalog, never borrow A's directory.
+    h.app.catalog.agents.clear();
+    h.app.composer.set_text("");
+    h.type_text("@");
+    assert!(h.app.overlay.is_none());
+    assert!(h.notices().contains(&"Inbox target workspace unavailable"));
+    h.app.composer.set_text("");
+    h.app.insert_path_references(std::slice::from_ref(&outside));
+    assert_eq!(
+        h.app.composer.text(),
+        format!("{} ", path_reference(&outside, &b))
+    );
+    assert!(h.native.calls.try_recv().is_err());
+    h.finish().await;
 }
 
 #[tokio::test(start_paused = true)]

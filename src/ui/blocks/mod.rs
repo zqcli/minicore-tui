@@ -14,11 +14,11 @@ use super::rails::{chrome, indent};
 use super::theme::Styles;
 use crate::transcript::UserKind;
 use crate::transcript::layout::Fold;
-use crate::transcript::{Block, Grouping};
+use crate::transcript::{Block, Grouping, StepKind};
 use crate::wrap;
 
 #[cfg(test)]
-use crate::transcript::{GroupSummary, StepKind};
+use crate::transcript::GroupSummary;
 #[cfg(test)]
 use minicore_host_protocol::TurnOutcome;
 #[cfg(test)]
@@ -68,6 +68,11 @@ pub fn render_with(
             } else if summary.live
                 && let Some((kind, text)) = &summary.latest
             {
+                let text = if *kind == StepKind::Thinking && !fold.show_reasoning {
+                    "Thinking..."
+                } else {
+                    text
+                };
                 rows.push(group::latest_row(*kind, text, styles, width.into()));
             }
             rows

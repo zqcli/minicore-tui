@@ -304,34 +304,17 @@ impl App {
             if current {
                 let _ = self.suspend_inbox_edit();
             }
-            let session = self.session_mut(epoch);
-            let drafts = session
-                .draft
-                .take()
-                .into_iter()
-                .chain(std::mem::take(&mut session.returned));
-            let mut recovered = drafts.collect::<Vec<_>>().join("\n\n");
-            if current && !self.dock.draft_text.is_empty() {
-                let neutral = std::mem::take(&mut self.dock.draft_text);
-                recovered = if recovered.is_empty() {
-                    neutral
+            let recovered = self.session_mut(epoch).take_draft();
+            self.dock.draft.append_text(recovered.text());
+            if (current || self.resident.current().is_none()) && !self.dock.draft.text().is_empty()
+            {
+                let recovered = std::mem::take(&mut self.dock.draft);
+                if self.composer.is_empty() {
+                    self.composer.restore_submission(recovered);
                 } else {
-                    format!("{neutral}\n\n{recovered}")
-                };
-            }
-            if !recovered.is_empty() {
-                if current || self.resident.current().is_none() {
-                    if !self.composer.is_empty() {
-                        recovered.insert_str(0, "\n\n");
-                    }
                     self.composer
                         .place_cursor(self.composer.text().len(), false);
-                    self.composer.insert(&recovered);
-                } else {
-                    if !self.dock.draft_text.is_empty() {
-                        self.dock.draft_text.push_str("\n\n");
-                    }
-                    self.dock.draft_text.push_str(&recovered);
+                    self.composer.insert(&format!("\n\n{}", recovered.text()));
                 }
             }
             if current {

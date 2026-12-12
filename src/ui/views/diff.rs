@@ -132,12 +132,14 @@ pub fn render_selected(
         } else if !diff.files.is_empty() {
             parts.push(plural(diff.files.len() as u64, "file"));
         }
-        let (added, removed) = if diff.mode == DiffMode::Session {
+        let totals = if diff.mode == DiffMode::Session {
             counts(matched.iter().map(|&i| &diff.files[i]))
         } else {
             counts(diff.files.iter())
         };
-        if added > 0 || removed > 0 {
+        if let Some((added, removed)) = totals
+            && (added > 0 || removed > 0)
+        {
             let prefix = if diff.mode == DiffMode::Session {
                 "snapshots "
             } else {
@@ -271,13 +273,15 @@ pub fn render_selected(
     surface
 }
 
-fn counts<'a>(files: impl Iterator<Item = &'a DiffFile>) -> (usize, usize) {
-    files
-        .filter_map(|file| file.lines)
-        .fold((0, 0), |(a, r), (da, dr)| (a + da, r + dr))
+/// A partial sum would read as the total for the entire list.
+fn counts<'a>(mut files: impl Iterator<Item = &'a DiffFile>) -> Option<(usize, usize)> {
+    files.try_fold((0, 0), |(a, r), file| {
+        let (da, dr) = file.lines?;
+        Some((a + da, r + dr))
+    })
 }
 
-/// The file's line counts: `+a −b` once measured, `?` on failure, `·` while loading.
+/// The file's line counts: `+a −b` once measured, `?` on failure, `·` when unmeasured.
 fn count_spans(file: &DiffFile, styles: Styles, selected: bool) -> Vec<Span<'static>> {
     match file.lines {
         Some((added, removed)) => vec![
@@ -839,6 +843,11 @@ mod tests {
             |frame| render(frame, frame.area(), styles, &mut view, None),
             110,
             20,
+        );
+        assert!(
+            !text[0].contains("+3 −1"),
+            "partial diff total: {}",
+            text[0]
         );
         assert!(
             text.iter()

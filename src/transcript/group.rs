@@ -351,9 +351,9 @@ impl Transcript {
                     _ if live => None,
                     _ if count == 1 => end.and_then(|(duration, _)| duration),
                     (Some(&from), Some(&to)) => {
-                        let opened = (0..from).rev().find(|&at| self.starts_run(at));
+                        let opened = (first..from).rev().find(|&at| self.starts_run(at));
                         // The run's own blocks include the Turn's end.
-                        let closed = (to..self.blocks.len()).find(|&at| {
+                        let closed = (to..=last).find(|&at| {
                             self.starts_run(at) || matches!(self.blocks[at], Block::TurnEnd { .. })
                         });
                         opened
@@ -362,37 +362,15 @@ impl Transcript {
                     }
                     _ => None,
                 };
+                let newest = steps.last().filter(|_| live).map(|&i| &self.blocks[i]);
                 Box::new(GroupSummary {
                     live,
-                    thinking: steps.last().is_some_and(|&index| {
-                        matches!(
-                            &self.blocks[index],
-                            Block::Assistant {
-                                text,
-                                streaming: true,
-                                ..
-                            } if text.trim().is_empty()
-                        )
-                    }),
+                    thinking: matches!(newest, Some(Block::Assistant { text, streaming: true, .. }) if text.trim().is_empty()),
                     duration,
                     tools,
                     searches,
-                    failed: steps
-                        .iter()
-                        .filter(|&&index| match &self.blocks[index] {
-                            Block::Tool(call) => failed(call),
-                            Block::WebSearch(step) => step.phase == WebSearchPhase::Failed,
-                            Block::User {
-                                kind: UserKind::Delegated,
-                                text,
-                                ..
-                            } => crate::ui::delegated::summary(text)
-                                .is_some_and(|s| s.outcome == "failed" || s.fault.is_some()),
-                            _ => false,
-                        })
-                        .count(),
                     changes: end.filter(|_| final_run).and_then(|(_, changes)| changes),
-                    latest: steps.last().and_then(|&index| latest(&self.blocks[index])),
+                    latest: newest.and_then(latest),
                     run_usage: blocks
                         .iter()
                         .filter_map(|&index| self.metadata[index].usage)

@@ -304,41 +304,38 @@ impl App {
         let current = self.current_ref().as_ref() == Some(&target);
         // Route history has changed. A new epoch drops old subscriptions, reads,
         // cursors, tools, usage/layout caches and the old transcript together.
-        let previous_draft = if current {
-            let _ = self.suspend_inbox_edit();
-            let text = self.composer.text().to_owned();
-            self.composer.set_text("");
-            (!text.is_empty()).then_some(text)
-        } else {
-            self.resident.find(&target).and_then(|s| s.draft.clone())
-        };
-        let returned = self
+        let (mut saved, returned) = self
             .resident
             .find_mut(&target)
-            .map(|session| std::mem::take(&mut session.returned))
+            .map(|s| {
+                (
+                    std::mem::take(&mut s.draft),
+                    std::mem::take(&mut s.returned),
+                )
+            })
             .unwrap_or_default();
+        if current {
+            let _ = self.suspend_inbox_edit();
+            saved = self.composer.take_draft();
+        }
+        if let Some(text) = draft {
+            saved = Default::default();
+            saved.append_text(&text);
+        }
         self.resident.remove(&target);
         self.retire_agent_observers();
-        let draft = draft.or(previous_draft);
         match opened {
             Ok(opened) => {
                 let epoch = self.install_opened(*opened, false);
-                self.session_mut(epoch).draft = draft;
+                self.session_mut(epoch).draft = saved;
                 self.session_mut(epoch).returned = returned;
                 if select {
                     self.select_session(Some(epoch));
                 } else if current {
                     // A passive refresh must preserve overlays and any pending navigation.
                     self.resident.select(Some(epoch));
-                    let session = self.session_mut(epoch);
-                    let draft = session
-                        .draft
-                        .take()
-                        .into_iter()
-                        .chain(std::mem::take(&mut session.returned))
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    self.composer.set_text(&draft);
+                    let draft = self.session_mut(epoch).take_draft();
+                    self.composer.restore_submission(draft);
                     self.view.scroll = crate::app::Scroll::Follow;
                     self.view.reset_for_session();
                 }
@@ -349,12 +346,8 @@ impl App {
                     self.overlay = Overlay::None;
                 }
                 if current {
-                    let draft = draft
-                        .into_iter()
-                        .chain(returned)
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    self.composer.set_text(&draft);
+                    self.composer
+                        .restore_submission(saved.with_returned(returned));
                 }
                 self.notice(
                     NoticeLevel::Error,

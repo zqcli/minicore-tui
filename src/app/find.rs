@@ -493,7 +493,7 @@ mod tests {
             root: None,
             origin: origin.clone(),
             child,
-            name: None,
+            name: Some("worker".into()),
             task_message_id,
             outcome: None,
             terminal_turn_id: None,
@@ -518,10 +518,8 @@ mod tests {
         );
         control.set_arguments(&serde_json::json!({
             "action": "control",
-            "target": {
-                "agent_id": "00000000000000000002",
-                "session_id": "00000000000000000004"
-            }
+            "command": "cancel",
+            "member": "worker"
         }));
         control.set_state(crate::transcript::ToolState::Succeeded);
         control.output = vec!["HIDDEN_CONTROL_PAYLOAD".into()];

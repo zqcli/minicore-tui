@@ -10,7 +10,6 @@ use crate::transcript::block::CompactionScope;
 use crate::transcript::tokens::run_usage;
 use crate::transcript::{
     Block, ToolCall, Transcript, UserKind, WebSearchKey, WebSearchStep, agent_card, elapsed,
-    turn_changes,
 };
 
 pub(super) fn append_record(
@@ -19,15 +18,6 @@ pub(super) fn append_record(
     record: &HistoryRecordData,
     preview: bool,
 ) {
-    // A Turn's end is not its start: a lone end record gives no duration.
-    if let Some(turn) = &record.turn_id
-        && !matches!(record.item, HistoryItemData::TurnFinished { .. })
-    {
-        index
-            .started
-            .entry(turn.clone())
-            .or_insert(record.recorded_at);
-    }
     match &record.item {
         HistoryItemData::User {
             received_at,
@@ -154,41 +144,28 @@ pub(super) fn append_record(
             let Some(turn_id) = &record.turn_id else {
                 return;
             };
+            let known = index.turns.get(turn_id).copied();
+            let (fault_code, duration, changes) = match known.map(|at| &transcript.blocks[at]) {
+                Some(Block::TurnEnd {
+                    fault_code,
+                    duration,
+                    changes,
+                    ..
+                }) => (*fault_code, *duration, *changes),
+                _ => (None, None, None),
+            };
             let block = Block::TurnEnd {
                 turn_id: turn_id.clone(),
                 outcome: terminal.outcome,
                 reason: terminal.reason.clone(),
-                fault_code: None,
-                duration: index
-                    .started
-                    .get(turn_id)
-                    .and_then(|start| elapsed(*start, terminal.finished_at)),
+                fault_code,
+                duration,
                 requests: terminal.requests,
                 tool_rounds: terminal.tool_rounds,
-                changes: turn_changes(&transcript.blocks, turn_id),
+                changes,
             };
-            let at = match index.turns.get(turn_id).copied() {
+            let at = match known {
                 Some(at) => {
-                    let mut block = block;
-                    if let (
-                        Block::TurnEnd {
-                            fault_code,
-                            duration,
-                            changes,
-                            ..
-                        },
-                        Block::TurnEnd {
-                            fault_code: old_fault_code,
-                            duration: old_duration,
-                            changes: old_changes,
-                            ..
-                        },
-                    ) = (&mut block, &transcript.blocks[at])
-                    {
-                        *fault_code = *old_fault_code;
-                        *duration = old_duration.or(*duration);
-                        *changes = old_changes.or(*changes);
-                    }
                     transcript.blocks[at] = block;
                     at
                 }

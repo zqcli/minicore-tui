@@ -439,8 +439,8 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
     h.until(|app| app.resident.current().is_some_and(|s| s.address() == other))
         .await;
     assert_eq!(
-        h.app.resident.find(&target).unwrap().draft.as_deref(),
-        Some("Keep this draft during refresh")
+        h.app.resident.find(&target).unwrap().draft.text(),
+        "Keep this draft during refresh"
     );
     h.finish().await;
 }

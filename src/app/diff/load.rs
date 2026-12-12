@@ -1,4 +1,4 @@
-//! Async Host diff reads, pagination, change grouping, and prefetch queue.
+//! Async Host diff reads, pagination, change grouping, and selected-file reads.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,7 +38,7 @@ impl DiffState {
 }
 
 impl App {
-    /// Fills the file column, then reads every path once for its counts.
+    /// The list identifies files. Fetch hunks only for the selected path.
     pub(in crate::app) fn on_change_files(
         &mut self,
         view_id: u64,
@@ -69,45 +69,14 @@ impl App {
             diff.status = format!("No {}", diff.mode.description());
             return;
         }
-        diff.pending = (0..diff.files.len()).collect();
-        // Paint the current selection first, then measure the remaining files.
         self.load_selected_diff();
-        self.measure_next_diff_row();
-    }
-
-    /// Prefetch one path at a time, leaving the second slot for a new selection.
-    /// If both slots are occupied, that selection stays at the queue's front.
-    pub(super) fn measure_next_diff_row(&mut self) {
-        let (Overlay::Diff(diff), Some(session)) = (&mut self.overlay, self.resident.current())
-        else {
-            return;
-        };
-        if diff.in_flight.len() >= 2
-            || (!diff.in_flight.is_empty() && diff.pending.front().copied() != diff.current_index())
-        {
-            return;
-        }
-        let Some(file) = diff.pending.pop_front() else {
-            return;
-        };
-        let query = DiffQuery {
-            view_id: diff.view_id,
-            file,
-        };
-        diff.in_flight.push(query);
-        let refs = diff.files[file].change_refs.clone();
-        let client = session.client.clone();
-        let source = session.identity();
-        diff.reads
-            .spawn_session(self.host.tx.clone(), session.epoch, async move {
-                SessionOp::DiffFile(query, read_diffs(&client, &source, refs).await)
-            });
     }
 
     /// Reads the selected file's records; serves directly from the in-memory
     /// per-tab cache when already loaded, otherwise fetches and measures it.
     pub(in crate::app) fn load_selected_diff(&mut self) {
-        let Overlay::Diff(diff) = &mut self.overlay else {
+        let (Overlay::Diff(diff), Some(session)) = (&mut self.overlay, self.resident.current())
+        else {
             return;
         };
         // The old list may remain visible during refresh, but its indices
@@ -127,12 +96,22 @@ impl App {
             view_id: diff.view_id,
             file,
         };
+        diff.status = "Loading diff…".into();
         if diff.in_flight.contains(&query) {
             return;
         }
-        diff.pending.retain(|&index| index != file);
-        diff.pending.push_front(file);
-        self.measure_next_diff_row();
+        diff.waiting_for_slot = diff.in_flight.len() >= 2;
+        if diff.waiting_for_slot {
+            return;
+        }
+        diff.in_flight.push(query);
+        let refs = diff.files[file].change_refs.clone();
+        let client = session.client.clone();
+        let source = session.identity();
+        diff.reads
+            .spawn_session(self.host.tx.clone(), session.epoch, async move {
+                SessionOp::DiffFile(query, read_diffs(&client, &source, refs).await)
+            });
     }
 
     pub(in crate::app) fn on_diff_file(
@@ -151,8 +130,7 @@ impl App {
         let file = &mut diff.active.files[query.file];
         match result {
             Ok(pages) => {
-                let (added, removed) = measure(&pages);
-                file.lines = Some((added, removed));
+                file.lines = (!pages.iter().any(|page| page.binary)).then(|| measure(&pages));
                 file.failed = false;
                 let approx_lines: usize = pages
                     .iter()
@@ -210,6 +188,7 @@ impl App {
                 }
             }
             Err(error) => {
+                file.lines = None;
                 file.failed = true;
                 if shown {
                     diff.set_rows(Vec::new());
@@ -217,7 +196,9 @@ impl App {
                 }
             }
         }
-        self.measure_next_diff_row();
+        if diff.waiting_for_slot {
+            self.load_selected_diff();
+        }
     }
 }
 
@@ -338,7 +319,9 @@ pub async fn read_diffs(
                         change_ref: change_ref.clone(),
                         comparison,
                         context_lines: 3,
-                        max_bytes: 64 * 1024,
+                        // The detail pane needs the full file. Each page re-reads Git
+                        // and re-diffs both versions; keep large responses bounded.
+                        max_bytes: 1 << 20,
                         cursor: cursor.clone(),
                     },
                     CallOptions::default(),

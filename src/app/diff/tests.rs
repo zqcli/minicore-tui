@@ -128,7 +128,7 @@ fn selecting_a_file_drops_the_previous_files_diff() {
 }
 
 #[test]
-fn switching_tabs_moves_complete_state_and_requeues_the_unfinished_read_once() {
+fn switching_tabs_moves_complete_state_and_retires_unfinished_reads() {
     let mut diff = state();
     diff.view_id = 1;
     diff.focus = crate::ui::views::split::PaneFocus::Detail;
@@ -138,7 +138,6 @@ fn switching_tabs_moves_complete_state_and_requeues_the_unfinished_read_once() {
         view_id: 1,
         file: 0,
     });
-    diff.pending.push_back(1);
     assert!(!diff.switch_tab(DiffMode::Session, 2));
     assert!(diff.in_flight.is_empty());
     assert!(diff.files.is_empty());
@@ -148,11 +147,9 @@ fn switching_tabs_moves_complete_state_and_requeues_the_unfinished_read_once() {
     assert_eq!(diff.focus, crate::ui::views::split::PaneFocus::Detail);
     assert_eq!(diff.scroll, 9);
     assert_eq!(diff.rows(), &[DiffRow::Note("kept".into())]);
-    assert_eq!(diff.pending, [0, 1]);
     assert_eq!(diff.view_id, 3);
     assert!(diff.switch_tab(DiffMode::Session, 4));
     assert_eq!(diff.status, "No recorded Session changes");
-    assert!(diff.pending.is_empty());
 }
 
 #[tokio::test]

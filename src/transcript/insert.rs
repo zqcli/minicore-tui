@@ -18,7 +18,6 @@ impl Transcript {
         let mut by_session: HashMap<&str, usize> = HashMap::new();
         let mut by_member: HashMap<&str, usize> = HashMap::new();
         let mut by_turn: HashMap<TurnId, Vec<usize>> = HashMap::new();
-        let mut all_cards: Vec<usize> = Vec::new();
         let mut settled: HashSet<usize> = HashSet::new();
         let mut parent: HashMap<usize, ParentActions> = HashMap::new();
         let mut results: HashMap<usize, usize> = HashMap::new();
@@ -32,18 +31,12 @@ impl Transcript {
                         .association
                         .name
                         .as_deref()
-                        .or_else(|| {
-                            call.arguments
-                                .as_ref()
-                                .and_then(|args| args.get("member"))
-                                .and_then(serde_json::Value::as_str)
-                        })
+                        .or_else(|| call.agent_target())
                         .map(str::trim)
                         .filter(|member| !member.is_empty())
                     {
                         by_member.insert(member, index);
                     }
-                    all_cards.push(index);
                     if let Some(turn) = call.key.turn_id() {
                         by_turn.entry(turn.clone()).or_default().push(index);
                     }
@@ -75,23 +68,10 @@ impl Transcript {
                     {
                         continue;
                     }
-                    let action = arguments.get("action").and_then(|value| value.as_str());
-                    let target_kind = arguments
-                        .pointer("/target/kind")
-                        .and_then(|value| value.as_str());
-                    let target = arguments
-                        .pointer("/target/session_id")
-                        .and_then(|value| value.as_str())
-                        .and_then(|session| by_session.get(session))
-                        .or_else(|| {
-                            arguments
-                                .pointer("/target/member")
-                                .and_then(|value| value.as_str())
-                                .and_then(|member| by_member.get(member))
-                        })
-                        .copied();
-                    match (action, target, target_kind) {
-                        (Some("wait"), _, _) => {
+                    let target = call.agent_target();
+                    let card = target.and_then(|name| by_member.get(name)).copied();
+                    match (call.agent_action(), card) {
+                        (Some("wait"), _) => {
                             let explicit_members: Vec<usize> = arguments
                                 .get("members")
                                 .and_then(|value| value.as_array())
@@ -135,49 +115,29 @@ impl Transcript {
                                 }
                             }
                         }
-                        (
-                            Some(action @ ("send" | "inspect" | "update" | "control")),
-                            Some(card),
-                            _,
-                        ) => {
-                            // `agent send` and `agent inspect` stay visible as
-                            // first-class tool rows; update/control still fold into
-                            // the delegation card.
-                            if matches!(action, "update" | "control") {
-                                absorbed[index] = true;
-                            }
-                            let actions = parent.entry(card).or_default();
-                            match action {
-                                "send" => {
-                                    settled.remove(&card);
-                                    actions.sends += 1;
+                        (Some("send"), _) if target == Some("children") => {
+                            // The Host may accept a broadcast for only some children.
+                            if let Some(super::tool_call::AgentReceipt::Children(delivered)) =
+                                &call.agent_receipt
+                            {
+                                for id in delivered {
+                                    if let Some(&card) = by_session.get(id.as_str()) {
+                                        settled.remove(&card);
+                                        parent.entry(card).or_default().sends += 1;
+                                    }
                                 }
-                                "inspect" => actions.inspections += 1,
-                                _ => actions.changes += 1,
                             }
                         }
-                        (Some(action @ ("send" | "inspect")), None, Some("children"))
-                            if !all_cards.is_empty() =>
-                        {
-                            let active: Vec<usize> = all_cards
-                                .iter()
-                                .copied()
-                                .filter(|card| !settled.contains(card))
-                                .collect();
-                            let targets = if active.is_empty() {
-                                all_cards.as_slice()
-                            } else {
-                                active.as_slice()
-                            };
-                            for &card in targets {
-                                let actions = parent.entry(card).or_default();
-                                if action == "send" {
-                                    settled.remove(&card);
-                                    actions.sends += 1;
-                                } else {
-                                    actions.inspections += 1;
-                                }
-                            }
+                        (Some("send"), Some(card)) => {
+                            settled.remove(&card);
+                            parent.entry(card).or_default().sends += 1;
+                        }
+                        (Some("inspect"), Some(card)) => {
+                            parent.entry(card).or_default().inspections += 1
+                        }
+                        (Some("control"), Some(card)) => {
+                            absorbed[index] = true;
+                            parent.entry(card).or_default().changes += 1;
                         }
                         _ => {}
                     }

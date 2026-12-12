@@ -10,7 +10,7 @@ use minicore_host_core::{
 };
 use minicore_host_protocol::*;
 
-use super::{Scroll, tasks::Tasks};
+use super::{Scroll, composer::Entry, tasks::Tasks};
 use crate::history::HistoryWindow;
 use crate::transcript::{Block, Transcript};
 
@@ -41,7 +41,7 @@ pub struct Session {
     pub(super) workspace_due: bool,
     pub interaction: Option<PendingInteraction>,
     pub armed_at: tokio::time::Instant,
-    pub draft: Option<String>,
+    pub draft: Entry,
     pub returned: Vec<String>,
     pub unseen: bool,
     pub scroll: Scroll,
@@ -117,6 +117,10 @@ pub enum LiveStatus {
 }
 
 impl Session {
+    pub(super) fn take_draft(&mut self) -> Entry {
+        std::mem::take(&mut self.draft).with_returned(std::mem::take(&mut self.returned))
+    }
+
     pub fn new(
         info: SessionInfo,
         state: SessionSnapshot,
@@ -148,7 +152,7 @@ impl Session {
             workspace_due: false,
             interaction: None,
             armed_at: tokio::time::Instant::now(),
-            draft: None,
+            draft: Entry::default(),
             returned: Vec::new(),
             unseen: false,
             scroll: Scroll::Follow,

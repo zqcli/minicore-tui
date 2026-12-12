@@ -247,7 +247,7 @@ impl NavState {
 /// Draft persistence, unconfirmed send review, inbox queues/edits, and external editor handoff.
 #[derive(Default)]
 pub struct DockState {
-    pub draft_text: String,
+    pub draft: composer::Entry,
     pub local_inputs: VecDeque<unconfirmed::LocalInput>,
     pub unconfirmed_editor: composer::Composer,
     pub(super) pending_creations: HashMap<u64, PendingCreation>,

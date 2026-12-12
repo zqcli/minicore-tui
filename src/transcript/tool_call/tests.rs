@@ -128,11 +128,12 @@ fn result(value: impl serde::Serialize) -> ToolResultData {
 fn team_inspect_shows_authoritative_capacity_without_changing_the_result() {
     let mut call = card();
     call.name = "agent".into();
-    let args = serde_json::json!({"action": "inspect", "target": {"kind": "team"}});
+    let args = serde_json::json!({"action": "inspect", "target": "team"});
     call.set_arguments(&args);
     assert_eq!(call.header_detail(), "inspect team");
 
     let value = serde_json::json!({
+        "kind": "team.inspect",
         "members": [],
         "delegation_capacity": {"used": 9, "limit": 6}
     });
@@ -144,8 +145,33 @@ fn team_inspect_shows_authoritative_capacity_without_changing_the_result() {
         value
     );
 
-    call.set_arguments(&serde_json::json!({"action": "inspect", "target": {"kind": "self"}}));
-    assert!(!call.header_detail().contains("slots used"));
+    call.set_arguments(&serde_json::json!({"action":"inspect"}));
+    assert_eq!(call.header_detail(), "inspect team · 9/6 slots used");
+    for (args, title) in [
+        (
+            serde_json::json!({"action":"inspect","target":"self"}),
+            "inspect self",
+        ),
+        (
+            serde_json::json!({"action":"inspect","member":"worker"}),
+            "inspect worker",
+        ),
+        (
+            serde_json::json!({"action":"control","command":"cancel","member":"worker"}),
+            "cancel worker",
+        ),
+        (
+            serde_json::json!({"action":"control","command":"close","scope":true}),
+            "close scope",
+        ),
+        (
+            serde_json::json!({"action":"send","target":"member","member":"worker","text":"go"}),
+            "→ To worker [steer] · go",
+        ),
+    ] {
+        call.set_arguments(&args);
+        assert_eq!(call.header_detail(), title);
+    }
 
     let mut older = card();
     older.name = "agent".into();
@@ -329,7 +355,6 @@ fn native_edit_arguments_keep_the_complete_requested_replacement() {
     call.set_arguments(&arguments);
     assert_eq!(call.arguments.as_ref(), Some(&arguments));
     assert_eq!(call.expanded_input(), Some("-one\n-two\n+three\n"));
-    assert_eq!(call.line_changes(), Some((1, 2)));
 }
 
 #[test]

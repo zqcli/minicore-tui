@@ -515,10 +515,10 @@ fn patch_card() -> ToolCall {
 }
 
 #[test]
-fn a_patch_card_counts_its_change_and_expands_to_a_colored_diff() {
+fn a_patch_card_shows_the_proposal_without_claiming_applied_line_counts() {
     let folded = card(patch_card(), fold());
     assert!(folded[0].starts_with("✓ apply_patch app.py"), "{folded:?}");
-    assert!(folded[0].ends_with("0.4s · +1 −0"), "{folded:?}");
+    assert!(folded[0].ends_with("0.4s"), "{folded:?}");
     assert_eq!(folded.len(), 1);
 
     let lines = render(
@@ -530,7 +530,7 @@ fn a_patch_card_counts_its_change_and_expands_to_a_colored_diff() {
     let body = text(&lines);
     // Expanding keeps the folded header row and unfolds the indented colored diff below it.
     assert!(body[0].starts_with("✓ apply_patch app.py"), "{body:?}");
-    assert!(body[0].ends_with("0.4s · +1 −0"), "{body:?}");
+    assert!(body[0].ends_with("0.4s"), "{body:?}");
     assert_eq!(body[1], "  ▎");
     assert!(body.iter().any(|row| row == "  ▎ @@ -1,2 +1,3 @@"));
     let added = body
@@ -630,7 +630,7 @@ fn tool_output_is_sanitized_before_it_reaches_the_terminal() {
 }
 
 #[test]
-fn a_turn_end_line_is_quiet_and_names_the_change_size() {
+fn a_turn_end_line_is_quiet_and_names_the_write_count() {
     let block = Block::TurnEnd {
         turn_id: turn_id(),
         outcome: TurnOutcome::Completed,
@@ -639,21 +639,18 @@ fn a_turn_end_line_is_quiet_and_names_the_change_size() {
         duration: Some(Duration::from_secs(187)),
         requests: 12,
         tool_rounds: 11,
-        changes: Some(ChangeSummary {
-            files: 3,
-            lines: Some((40, 7)),
-        }),
+        changes: ChangeSummary::new(3),
     };
     let lines = render(&block, styles(), 100, fold());
     assert_eq!(
         lines[0].to_string(),
-        "  completed in 3m07s · 12 requests · 11 tool rounds · 3 files changed (+40 −7) · /diff"
+        "  completed in 3m07s · 12 requests · 11 tool rounds · 3 file writes · /diff"
     );
     assert_eq!(lines[0].spans[1].style.fg, Some(Palette::dark().meta));
     assert_eq!(lines[0].spans[2].style.fg, Some(Palette::dark().dim));
 }
 
-fn ended(outcome: TurnOutcome, files: usize) -> Block {
+fn ended(outcome: TurnOutcome, writes: usize) -> Block {
     Block::TurnEnd {
         turn_id: turn_id(),
         outcome,
@@ -662,7 +659,7 @@ fn ended(outcome: TurnOutcome, files: usize) -> Block {
         duration: Some(Duration::from_secs(31)),
         requests: 3,
         tool_rounds: 6,
-        changes: (files > 0).then_some(ChangeSummary { files, lines: None }),
+        changes: ChangeSummary::new(writes),
     }
 }
 
@@ -672,7 +669,7 @@ fn a_turn_end_line_that_changed_files_points_to_the_diff_when_it_fits() {
     let line = |block: &Block, width| text(&render(block, styles(), width, fold()))[0].clone();
     assert_eq!(
         line(&ended(interrupted, 2), 100),
-        "  cancelled · 31s · 6 tool rounds · 2 files changed · /diff"
+        "  cancelled · 31s · 6 tool rounds · 2 file writes · /diff"
     );
     assert_eq!(
         line(&ended(TurnOutcome::Completed, 0), 80),
@@ -683,9 +680,9 @@ fn a_turn_end_line_that_changed_files_points_to_the_diff_when_it_fits() {
     // is dropped whole rather than clipped.
     assert_eq!(
         line(&ended(TurnOutcome::Completed, 2), 68),
-        "  completed in 31s · 6 tool rounds · 2 files changed · /diff"
+        "  completed in 31s · 6 tool rounds · 2 file writes · /diff"
     );
-    let narrow_expected = "  completed in 31s · 2 files changed";
+    let narrow_expected = "  completed in 31s · 2 file writes";
     assert_eq!(
         line(
             &ended(TurnOutcome::Completed, 2),
@@ -953,19 +950,15 @@ fn turn_end_lines_preserve_native_tool_rounds() {
         ),
         "failed · 0.0s"
     );
-    let changes = ChangeSummary {
-        files: 1,
-        lines: Some((2, 1)),
-    };
     assert_eq!(
         turn_end_line(
             &TurnOutcome::Completed,
             Some(Duration::from_secs(5)),
             1,
             1,
-            Some(&changes),
+            ChangeSummary::new(1),
         ),
-        "completed in 5.0s · 1 request · 1 tool round · 1 file changed (+2 −1)"
+        "completed in 5.0s · 1 request · 1 tool round · 1 file write"
     );
     assert_eq!(
         turn_end_line(&TurnOutcome::Completed, None, 8, 7, None),

@@ -122,14 +122,5 @@ impl Block {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ChangeSummary {
-    pub files: usize,
-    pub lines: Option<(usize, usize)>,
-}
-
-impl ChangeSummary {
-    pub fn is_empty(&self) -> bool {
-        self.files == 0
-    }
-}
+/// Successful file write operations, not unique paths or changed lines.
+pub type ChangeSummary = std::num::NonZeroUsize;

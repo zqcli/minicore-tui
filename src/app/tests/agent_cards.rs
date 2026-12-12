@@ -836,7 +836,7 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         h.app.open_delegation_for(a.session_id.as_str());
         assert_eq!(h.app.composer.text(), "Next alpha draft");
         assert_eq!(
-            h.app.resident.find(&b).and_then(|s| s.draft.as_deref()),
+            h.app.resident.find(&b).map(|s| s.draft.text()),
             Some("Beta draft")
         );
 
@@ -1042,10 +1042,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         "TasksSidebar must stay anchored to parent root"
     );
     assert_eq!(
-        h.app
-            .resident
-            .find(&parent_target)
-            .and_then(|s| s.draft.as_deref()),
+        h.app.resident.find(&parent_target).map(|s| s.draft.text()),
         Some("Parent draft stays intact"),
         "parent draft must be saved on root while browsing child in Ctrl+B"
     );
@@ -1144,10 +1141,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             Some("Found")
         );
         assert_eq!(
-            h.app
-                .resident
-                .find(&parent_target)
-                .and_then(|s| s.draft.as_deref()),
+            h.app.resident.find(&parent_target).map(|s| s.draft.text()),
             Some("Parent draft stays intact")
         );
         h.app.view.selection = None;
@@ -1241,10 +1235,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     }
     assert_eq!(h.app.composer.text(), "Check auth too");
     assert_eq!(
-        h.app
-            .resident
-            .find(&parent_target)
-            .and_then(|s| s.draft.as_deref()),
+        h.app.resident.find(&parent_target).map(|s| s.draft.text()),
         Some("Parent draft stays intact")
     );
     h.press(KeyCode::Enter);
@@ -1280,10 +1271,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     })
     .await;
     assert_eq!(
-        h.app
-            .resident
-            .find(&parent_target)
-            .and_then(|s| s.draft.as_deref()),
+        h.app.resident.find(&parent_target).map(|s| s.draft.text()),
         Some("Parent draft stays intact"),
         "parent draft must remain untouched after messaging child from Ctrl+B"
     );
@@ -2680,7 +2668,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     })
     .await;
     assert_eq!(
-        h.app.resident.find(&other).and_then(|s| s.draft.as_deref()),
+        h.app.resident.find(&other).map(|s| s.draft.text()),
         Some("Keep other draft")
     );
 

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use minicore_host_protocol::SessionRef;
 
-use super::{App, Msg, NoticeLevel, Overlay, Session, TaskFocus};
+use super::{App, Msg, NoticeLevel, Overlay, TaskFocus};
 use crate::clipboard::PastePayload;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,7 +41,7 @@ impl App {
                     && self.feedback.fatal.is_none() =>
             {
                 Some(PasteTarget::Composer {
-                    session: self.resident.current().map(Session::address),
+                    session: self.reference_session(),
                     version: self.composer.version(),
                     cursor: self.composer.cursor(),
                     selection: self.composer.selection(),

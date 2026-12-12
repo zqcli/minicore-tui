@@ -10,52 +10,6 @@ use crate::ui::rails::{chrome, chrome_span, indent, surface_row};
 use crate::ui::theme::Styles;
 use crate::wrap;
 
-/// Extracts recipient label, optional short child ID, delivery mode, and
-/// message body from an `agent send` call.
-fn agent_send_parts(call: &ToolCall) -> (String, Option<String>, &'static str, Option<&str>) {
-    let args = call.arguments.as_ref();
-    let target = args
-        .and_then(|v| {
-            v.get("member")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_owned())
-                .or_else(|| {
-                    v.get("target")
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| s.trim().to_owned())
-                })
-                .or_else(|| {
-                    v.get("session_id")
-                        .and_then(serde_json::Value::as_str)
-                        .map(|id| format!("#{}", crate::app::overlay::short_session_id(id)))
-                })
-        })
-        .unwrap_or_else(|| "target".to_owned());
-    let child_id = call
-        .delegations
-        .first()
-        .map(|d| crate::app::overlay::short_session_id(d.child.session_id.as_str()).to_owned())
-        .or_else(|| {
-            args.and_then(|v| v.get("session_id"))
-                .and_then(serde_json::Value::as_str)
-                .map(|id| crate::app::overlay::short_session_id(id).to_owned())
-        });
-    let mode = match args
-        .and_then(|v| v.get("mode"))
-        .and_then(serde_json::Value::as_str)
-    {
-        Some("follow_up") => "follow-up",
-        _ => "steer",
-    };
-    let text = args
-        .and_then(|v| v.get("text"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty());
-    (target, child_id, mode, text)
-}
-
 /// Compact 1-row outgoing communication line (`✓ → To worker [steer] · preview`)
 /// using cool `hunk` color so outgoing sends read distinctly from incoming `← From`.
 pub(super) fn agent_send_header_row(
@@ -64,7 +18,7 @@ pub(super) fn agent_send_header_row(
     width: usize,
 ) -> Line<'static> {
     let (glyph, glyph_style) = tool_glyph(call, styles);
-    let (target, _, mode, text) = agent_send_parts(call);
+    let (target, mode, text) = call.agent_send_parts();
     let mode_style = if mode == "steer" {
         styles.warning()
     } else {
@@ -77,7 +31,7 @@ pub(super) fn agent_send_header_row(
     let mut left = vec![
         chrome_span(Span::styled(format!("{glyph} "), glyph_style)),
         Span::styled(
-            format!("→ To {}", wrap::sanitize(&target)),
+            format!("→ To {}", wrap::sanitize(target)),
             styles.hunk().add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -122,10 +76,13 @@ pub(super) fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> 
     let inner = text_width(card_width);
     lines.push(spacer());
 
-    let (target, child_id, mode, text) = agent_send_parts(call);
-    let to_text = match child_id {
-        Some(short) if !target.contains(&short) => format!("{target} (#{short})"),
-        _ => target,
+    let (target, mode, text) = call.agent_send_parts();
+    let to_text = match call.delegations.first() {
+        Some(d) => format!(
+            "{target} (#{})",
+            crate::app::overlay::short_session_id(d.child.session_id.as_str())
+        ),
+        None => target.to_owned(),
     };
     let mode_style = if mode == "steer" {
         styles.warning()

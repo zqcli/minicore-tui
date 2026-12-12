@@ -1,22 +1,17 @@
-//! Bounded output formatting, diff counting, and header summaries for tool calls.
+//! Bounded output formatting and header summaries for tool calls.
 
 use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use super::{EXPANDED_ROWS, OUTPUT_TAIL_BYTES, OUTPUT_TAIL_LINES, ToolCall};
+use super::{AgentReceipt, EXPANDED_ROWS, OUTPUT_TAIL_BYTES, OUTPUT_TAIL_LINES, ToolCall};
 use crate::transcript::agent_card::PREVIEW_BYTES;
 
 impl ToolCall {
     pub fn header_detail(&self) -> String {
-        if let Some((used, limit)) = self.delegation_capacity
+        if let Some(AgentReceipt::Team { used, limit }) = &self.agent_receipt
             && self.agent_action() == Some("inspect")
-            && self
-                .arguments
-                .as_ref()
-                .and_then(|arguments| arguments.pointer("/target/kind"))
-                .and_then(Value::as_str)
-                == Some("team")
+            && self.agent_target() == Some("team")
         {
             return format!("{} · {used}/{limit} slots used", self.detail);
         }
@@ -55,34 +50,6 @@ impl ToolCall {
             }
         }
         paths
-    }
-
-    pub fn line_changes(&self) -> Option<(usize, usize)> {
-        let input = self.expanded_input()?;
-        match self.name.as_str() {
-            "write" => Some((input.lines().count(), 0)),
-            "edit" | "apply_patch" => {
-                let mut counts = (0, 0);
-                for line in input.lines() {
-                    if line.starts_with("+++ ") || line.starts_with("--- ") {
-                        continue;
-                    }
-                    match line.as_bytes().first() {
-                        Some(b'+') => counts.0 += 1,
-                        Some(b'-') => counts.1 += 1,
-                        _ => {}
-                    }
-                }
-                // An edit's text is one replacement; replace_all repeats it.
-                let times = if self.name == "edit" {
-                    self.replacements.unwrap_or(1).max(1)
-                } else {
-                    1
-                };
-                Some((counts.0 * times, counts.1 * times))
-            }
-            _ => None,
-        }
     }
 
     pub fn settle(&mut self) {
@@ -268,38 +235,45 @@ pub(super) fn append_capped_to(line: &mut String, text: &str, limit: usize) -> b
     true
 }
 
-/// `create session · task`, `send · task`, `wait for delegated results`: the
-/// action an `agent` call takes, in place of its JSON.
-pub(super) fn agent_subject(arguments: &Value) -> String {
-    let field = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or("");
-    let first_line = |text: &str| {
-        text.lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("")
-            .trim()
-            .to_owned()
+/// Host uses flat member handles, including `target:"member", member:"…"`.
+fn agent_target(args: &Value) -> Option<&str> {
+    match args.get("member").or_else(|| args.get("target")) {
+        Some(name) => name.as_str(),
+        None if args["action"] == "inspect" => Some("team"),
+        None => None,
+    }
+}
+
+fn send_parts(args: &Value) -> (&str, &'static str, Option<&str>) {
+    let target = agent_target(args).unwrap_or("target");
+    let mode = if args["mode"] == "follow_up" {
+        "follow-up"
+    } else {
+        "steer"
     };
-    let target_label = || -> Option<String> {
-        let target = arguments.get("target")?;
-        if let Some(member) = target.get("member").and_then(Value::as_str)
-            && !member.trim().is_empty()
-        {
-            return Some(member.trim().to_owned());
-        }
-        match target.get("kind").and_then(Value::as_str) {
-            Some("parent") => Some("parent".to_owned()),
-            Some("children") => Some("children".to_owned()),
-            Some("team") => Some("team".to_owned()),
-            _ => target
-                .get("session_id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
-                .map(|id| format!("#{}", crate::app::overlay::short_session_id(id.trim()))),
-        }
-    };
-    match field("action") {
+    (
+        target,
+        mode,
+        args["text"].as_str().filter(|s| !s.is_empty()),
+    )
+}
+
+impl ToolCall {
+    pub(in crate::transcript) fn agent_target(&self) -> Option<&str> {
+        agent_target(self.arguments.as_ref()?)
+    }
+
+    pub(crate) fn agent_send_parts(&self) -> (&str, &'static str, Option<&str>) {
+        send_parts(self.arguments.as_ref().expect("agent send has arguments"))
+    }
+}
+
+/// The same subject appears on the tool, the approval and the Working preview.
+pub(super) fn agent_subject(args: &Value) -> String {
+    let action = args["action"].as_str().unwrap_or_default();
+    match action {
         "wait" => {
-            if let Some(members) = arguments.get("members").and_then(Value::as_array) {
+            if let Some(members) = args["members"].as_array() {
                 let names: Vec<&str> = members.iter().filter_map(Value::as_str).collect();
                 if !names.is_empty() {
                     return format!("wait for {}", names.join(", "));
@@ -307,51 +281,32 @@ pub(super) fn agent_subject(arguments: &Value) -> String {
             }
             "wait for delegated results".into()
         }
-        "create" => {
-            let task = first_line(field("text"));
-            let member = field("member").trim();
-            let what = if !member.is_empty() {
-                format!("create {member}")
+        "create" | "send" => {
+            let (mut title, text) = if action == "send" {
+                let (target, mode, text) = send_parts(args);
+                (format!("→ To {target} [{mode}]"), text)
             } else {
-                let resource = field("resource").trim();
-                if resource.is_empty() {
-                    "create".to_owned()
-                } else {
-                    format!("create {resource}")
-                }
+                let member = args["member"].as_str().unwrap_or_default();
+                (
+                    format!("create {member}").trim_end().to_owned(),
+                    args["text"].as_str(),
+                )
             };
-            if task.is_empty() {
-                what
-            } else {
-                format!("{what} · {task}")
+            if let Some(line) = text.and_then(|s| s.lines().map(str::trim).find(|s| !s.is_empty()))
+            {
+                title.push_str(" · ");
+                title.push_str(line);
+            }
+            title
+        }
+        "inspect" | "control" => {
+            let verb = args["command"].as_str().unwrap_or(action);
+            match agent_target(args) {
+                Some(target) => format!("{verb} {target}"),
+                None if args["scope"] == true => format!("{verb} scope"),
+                None => verb.to_owned(),
             }
         }
-        "send" => {
-            let line = first_line(field("text"));
-            let mode = match field("mode") {
-                "follow_up" => "follow-up",
-                _ => "steer",
-            };
-            match target_label() {
-                Some(label) if !line.is_empty() => format!("→ To {label} [{mode}] · {line}"),
-                Some(label) => format!("→ To {label} [{mode}]"),
-                None if !line.is_empty() => format!("→ To target [{mode}] · {line}"),
-                None => format!("→ To target [{mode}]"),
-            }
-        }
-        "inspect" => match target_label() {
-            Some(label) => format!("inspect {label}"),
-            None => "inspect".to_owned(),
-        },
-        "control" => {
-            let op = field("operation");
-            match (op, target_label()) {
-                ("", _) => "control".to_owned(),
-                (op, Some(label)) => format!("{op} {label}"),
-                (op, None) => op.to_owned(),
-            }
-        }
-        "" => String::new(),
-        action => action.to_owned(),
+        _ => action.to_owned(),
     }
 }

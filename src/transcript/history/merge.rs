@@ -3,10 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use minicore_host_core::{HistoryItemData, HistoryRecordData};
-use minicore_host_protocol::{Timestamp, ToolCallId, TurnId};
+use minicore_host_protocol::{ToolCallId, TurnId};
 
 use super::records::append_record;
-use crate::transcript::{Block, HistorySource, RequestKey, ToolKey, Transcript, WebSearchKey};
+use crate::transcript::{
+    Block, HistorySource, RequestKey, ToolKey, Transcript, WebSearchKey, elapsed, turn_changes,
+};
 
 impl Transcript {
     pub(super) fn install_records(
@@ -56,6 +58,10 @@ impl Transcript {
                 append_record(self, &mut index, record, preview);
                 added = true;
                 changed.extend(record.turn_id.iter().cloned());
+                // Filling the gap just before a loaded Turn can prove its start.
+                if let Some((_, next)) = index.record_at(self, record.position + 1) {
+                    changed.extend(next.turn_id.iter().cloned());
+                }
             }
             if let HistoryItemData::ToolResult { .. } = record.item {
                 for &at in index.positions.get(&record.position).into_iter().flatten() {
@@ -83,6 +89,11 @@ impl Transcript {
         }
         if !preview {
             index.bind_compactions(self, active_turn, &mut changed);
+            if added {
+                for turn in &changed {
+                    index.backfill_turn(self, turn);
+                }
+            }
         }
         if added {
             self.sort_history();
@@ -106,8 +117,6 @@ pub(super) struct HistoryIndex {
     pub(super) seed_tools: HashMap<ToolCallId, usize>,
     pub(super) turns: HashMap<TurnId, usize>,
     unbound_compactions: Vec<(u64, usize)>,
-    /// The first record seen for each Turn, to time it at its end.
-    pub(super) started: HashMap<TurnId, Timestamp>,
 }
 
 impl HistoryIndex {
@@ -163,13 +172,53 @@ impl HistoryIndex {
         &self,
         transcript: &'a Transcript,
         position: u64,
-    ) -> Option<(&'a Block, Option<&'a TurnId>)> {
+    ) -> Option<(&'a Block, &'a HistorySource)> {
         let &at = self.positions.get(&position)?.first()?;
         let source = transcript.metadata[at]
             .history
             .iter()
             .find(|source| source.position == position)?;
-        Some((&transcript.blocks[at], source.turn_id.as_ref()))
+        Some((&transcript.blocks[at], source))
+    }
+
+    /// A page can start mid-Turn, even on a steering message. Only summarize
+    /// a contiguous run back to position zero or a known preceding boundary.
+    fn backfill_turn(&self, transcript: &mut Transcript, turn: &TurnId) {
+        let Some(&at) = self.turns.get(turn) else {
+            return;
+        };
+        let Some(end) = transcript.history_source(at) else {
+            return;
+        };
+        let mut first = None;
+        for position in (0..end.position).rev() {
+            let Some((block, source)) = self.record_at(transcript, position) else {
+                return;
+            };
+            if source.turn_id.as_ref() == Some(turn) {
+                first = Some(source);
+            } else if !matches!(block, Block::Compaction { .. }) {
+                break;
+            }
+        }
+        let Some(first) = first else { return };
+        let duration = elapsed(first.recorded_at, end.recorded_at);
+        // Each result has its own position; the tool call also appears as
+        // a secondary block of the assistant record, not a second write.
+        let blocks = (first.position..end.position)
+            .filter_map(|position| self.record_at(transcript, position).map(|(block, _)| block));
+        let changes = turn_changes(blocks, turn);
+        if let Block::TurnEnd {
+            duration: old_duration,
+            changes: old_changes,
+            ..
+        } = &mut transcript.blocks[at]
+            && (*old_duration, *old_changes) != (duration, changes)
+        {
+            *old_duration = duration;
+            *old_changes = changes;
+            transcript.bump(at);
+        }
     }
 
     /// Host records automatic markers before their Turn's finish and admits
@@ -192,7 +241,14 @@ impl HistoryIndex {
             let Some(before) = (0..position).rev().find(|&pos| !marker(pos)) else {
                 continue;
             };
-            let Some((block, Some(turn))) = self.record_at(transcript, before) else {
+            let Some((
+                block,
+                HistorySource {
+                    turn_id: Some(turn),
+                    ..
+                },
+            )) = self.record_at(transcript, before)
+            else {
                 continue;
             };
             if matches!(block, Block::TurnEnd { .. }) {
@@ -204,7 +260,8 @@ impl HistoryIndex {
             let next_turn = if after > self.last_position {
                 active_turn
             } else {
-                self.record_at(transcript, after).and_then(|(_, turn)| turn)
+                self.record_at(transcript, after)
+                    .and_then(|(_, source)| source.turn_id.as_ref())
             };
             if next_turn == Some(turn) {
                 let turn = turn.clone();

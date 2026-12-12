@@ -116,16 +116,16 @@ impl App {
     pub(super) fn select_session(&mut self, epoch: Option<u64>) {
         let _ = self.suspend_inbox_edit();
         self.cancel_navigation();
-        let text = self.composer.text().to_owned();
+        let draft = self.composer.take_draft();
         match self.resident.current_mut() {
             Some(left) => {
-                left.draft = (!text.is_empty()).then_some(text);
+                left.draft = draft;
                 left.scroll = self.view.scroll;
             }
-            None => self.dock.draft_text = text,
+            None => self.dock.draft = draft,
         }
         self.resident.select(epoch);
-        let text = match self.resident.current_mut() {
+        let draft = match self.resident.current_mut() {
             Some(s) => {
                 s.unseen = false;
                 self.view.scroll = s.scroll;
@@ -133,19 +133,14 @@ impl App {
                 if let Some(workspace) = &s.info.config.workspace {
                     self.nav.workspace = workspace.path.clone().into();
                 }
-                s.draft
-                    .take()
-                    .into_iter()
-                    .chain(std::mem::take(&mut s.returned))
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
+                s.take_draft()
             }
             None => {
                 self.view.scroll = Scroll::Follow;
-                std::mem::take(&mut self.dock.draft_text)
+                std::mem::take(&mut self.dock.draft)
             }
         };
-        self.composer.set_text(&text);
+        self.composer.restore_submission(draft);
         self.view.reset_for_session();
         self.overlay = Overlay::None;
         self.sync_sidebar_to_current_session();

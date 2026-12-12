@@ -1,10 +1,17 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
+> - **Baseline**: `0.17.1` · **Updated**: `2026-12-12`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.1 — 2026-12-12
+
+- Embed Host 0.17.1 at its exact Git revision.
+- Request Diff hunks on selection instead of preloading every changed file. Report real line counts in Diff and successful file-tool writes in Turn summaries.
+- Use current Agent tool arguments and receipts in cards, retain the Session usage target across tab switches, and honor hidden reasoning in collapsed Working summaries.
+- Preserve real per-Session drafts and pasted spans across history browsing, use the edited message's Session for workspace-relative file paths, and update Turn summaries when earlier history arrives.
 
 - Resolve interruption targets from the actual selected sidebar row, including
   while a full-screen view covers the sidebar; unavailable selections never
@@ -27,7 +34,6 @@
   borrowed task and Inbox projections, and cached Usage selection text.
 - Display and export confirmed external compaction without native history
   replacement counts, and refresh Usage for settled billable utility work.
-- Pin the embedded Host to `aecac411e0d7d5a7abad899b14b2f21aeabee800`.
 
 ## 0.17.0 — 2026-12-11
 

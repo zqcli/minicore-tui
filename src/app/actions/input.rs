@@ -204,10 +204,7 @@ impl App {
                 self.composer.insert(&format!("\n\n{}", entry.text()));
             }
         } else {
-            if !self.dock.draft_text.is_empty() {
-                self.dock.draft_text.push_str("\n\n");
-            }
-            self.dock.draft_text.push_str(entry.text());
+            self.dock.draft.append_text(entry.text());
         }
     }
 

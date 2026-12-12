@@ -395,6 +395,33 @@ async fn query_paste_normalizes_text_and_preserves_the_draft_across_surfaces() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn session_switch_parks_the_draft_with_chips_not_an_unedited_history_preview() {
+    let mut h = Harness::opened().await;
+    let first = h.native.target.clone();
+    let other = h.another_session().await;
+    h.app.composer.set_text("older prompt");
+    h.app.composer.submit();
+    h.type_text("draft ");
+    let paste = "文".repeat(1001);
+    h.app.on_paste(&paste);
+    h.press(KeyCode::Up);
+    assert_eq!(h.app.composer.text(), "older prompt");
+    h.open(&other).await;
+    assert!(h.app.composer.is_empty());
+    h.open(&first).await;
+    assert_eq!(h.app.composer.display(), "draft [paste #1 1001 chars]");
+    assert_eq!(h.app.composer.text(), format!("draft {paste}"));
+    assert!(!h.app.composer.undo());
+
+    h.press(KeyCode::Up);
+    h.type_text("!");
+    h.open(&other).await;
+    h.open(&first).await;
+    assert_eq!(h.app.composer.text(), "older prompt!");
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_query_paste_targets_native_identity_and_delete_confirms_that_target() {
     let mut h = Harness::opened().await;
     h.another_session().await;

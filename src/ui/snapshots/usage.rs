@@ -1120,6 +1120,16 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     );
     assert!(combined_screen.contains("88k"), "{combined_screen}");
 
+    // Drawing Overall must not replace the Session target, even when too small for a body.
+    for (height, expected) in [(36, "[All (+2)]"), (3, "[reviewer]")] {
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        render(&mut app, 120, height);
+        app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        let screen = render(&mut app, 120, 36);
+        assert!(screen.contains(expected), "{screen}");
+        app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    }
+
     // Clicking the `Main` chip switches back cleanly.
     let main_rect = app.hits.usage_hit.target_hits[0].0;
     assert!(app.on_mouse(crossterm::event::MouseEvent {

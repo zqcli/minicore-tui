@@ -105,10 +105,7 @@ pub(in crate::ui) fn tool(
     }
 
     // These cards already show their main input as the subject or the body.
-    let shown_inline = matches!(
-        call.name.as_str(),
-        "bash" | "write" | "edit" | "apply_patch"
-    );
+    let shown_inline = bash || call.is_file_write();
     if let Some((value, truncated)) = call.argument_display().filter(|_| !shown_inline) {
         if lines.len() > 2 {
             lines.push(frame.spacer());
@@ -186,7 +183,7 @@ fn tool_header_row(call: &ToolCall, styles: Styles, width: usize) -> Line<'stati
     let subject = one_line(call.header_detail().trim_start_matches("$ "));
     let mut right = meta(call, styles);
     if call.state == ToolState::Succeeded
-        && call.line_changes().is_none()
+        && !call.is_file_write()
         && let Some(lines) = call.output_lines.filter(|lines| *lines > 0)
     {
         if !right.is_empty() {
@@ -340,20 +337,6 @@ pub(super) fn meta(call: &ToolCall, styles: Styles) -> Vec<Span<'static>> {
         )]);
     } else if let Some(code) = call.exit_code.filter(|code| *code != 0) {
         items.push(vec![Span::styled(format!("exit {code}"), styles.failure())]);
-    }
-    // A change that did not apply is not counted as one.
-    if matches!(
-        call.state,
-        ToolState::Pending | ToolState::Running | ToolState::Succeeded
-    ) && call.result_error.is_none()
-        && let Some((added, removed)) = call.line_changes()
-        && added + removed > 0
-    {
-        items.push(vec![
-            Span::styled(format!("+{added}"), styles.added()),
-            Span::raw(" "),
-            Span::styled(format!("−{removed}"), styles.removed()),
-        ]);
     }
     let mut spans = Vec::new();
     for (index, item) in items.into_iter().enumerate() {

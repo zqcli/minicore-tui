@@ -224,9 +224,8 @@ impl App {
                 return true;
             }
             Some(Block::TurnEnd {
-                changes: Some(changes),
-                ..
-            }) if !changes.is_empty() => {
+                changes: Some(_), ..
+            }) => {
                 self.open_panel(Panel::Diff);
                 return true;
             }

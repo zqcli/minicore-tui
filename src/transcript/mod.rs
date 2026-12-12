@@ -33,39 +33,22 @@ pub fn elapsed(start: Timestamp, end: Timestamp) -> Option<std::time::Duration> 
     std::time::Duration::try_from(end.duration_since(start)).ok()
 }
 
-/// The files a Turn's successful file tools changed, with line counts when
-/// every change is countable. Arbitrary shell edits are not attributed.
-pub fn turn_changes(blocks: &[Block], turn: &TurnId) -> Option<ChangeSummary> {
-    let mut files = std::collections::HashSet::new();
-    let mut lines = (0, 0);
-    let mut counted = true;
-    for block in blocks {
-        let Block::Tool(call) = block else { continue };
-        if call.key.turn_id() != Some(turn)
-            || call.state != ToolState::Succeeded
-            || !matches!(call.name.as_str(), "write" | "edit" | "apply_patch")
-        {
-            continue;
-        }
-        if let Some(path) = call
-            .arguments
-            .as_ref()
-            .and_then(|arguments| arguments["path"].as_str())
-        {
-            files.insert(path.to_owned());
-        }
-        match call.line_changes() {
-            Some((added, removed)) => {
-                lines.0 += added;
-                lines.1 += removed;
-            }
-            None => counted = false,
-        }
-    }
-    (!files.is_empty()).then(|| ChangeSummary {
-        files: files.len(),
-        lines: counted.then_some(lines),
-    })
+/// Tool inputs describe intent. Only `changes.diff` compares the actual bytes.
+pub fn turn_changes<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    turn: &TurnId,
+) -> Option<ChangeSummary> {
+    let writes = blocks
+        .into_iter()
+        .filter(|block| {
+            matches!(block, Block::Tool(call)
+            if call.key.turn_id() == Some(turn)
+                && call.state == ToolState::Succeeded
+                && call.result_error.is_none()
+                && call.is_file_write())
+        })
+        .count();
+    ChangeSummary::new(writes)
 }
 
 fn next_revision() -> u64 {
@@ -161,8 +144,7 @@ impl Grouping {
     }
 }
 
-/// `Worked 2m 14s · 18 tools · 3 files changed (+142 −37) · 1 failed`, and the
-/// newest step for the row under it.
+/// Work counters and, only while live, the newest step for the preview row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupSummary {
     /// Still running: `Working` instead of `Worked`.
@@ -172,7 +154,6 @@ pub struct GroupSummary {
     pub duration: Option<std::time::Duration>,
     pub tools: usize,
     pub searches: usize,
-    pub failed: usize,
     pub changes: Option<ChangeSummary>,
     pub latest: Option<(StepKind, String)>,
     pub run_usage: Option<RunUsage>,

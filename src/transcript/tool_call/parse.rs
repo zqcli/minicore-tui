@@ -9,7 +9,7 @@ use minicore_host_runtime::tools::ToolResultOutcome;
 use serde_json::Value;
 
 use super::format::{agent_subject, json_display, json_lines, json_tail};
-use super::{EXPANDED_ROWS, ToolCall, ToolState};
+use super::{AgentReceipt, EXPANDED_ROWS, ToolCall, ToolState};
 use crate::transcript::agent_card;
 
 impl ToolCall {
@@ -114,6 +114,10 @@ impl ToolCall {
     }
 
     pub fn set_preview_arguments(&mut self, arguments: &Value) {
+        if self.name == "agent" {
+            self.detail = agent_card::head(&agent_subject(arguments), 512).to_owned();
+            return;
+        }
         self.detail = ["command", "path", "query", "pattern", "description"]
             .iter()
             .find_map(|key| arguments.get(key).and_then(Value::as_str))
@@ -157,16 +161,7 @@ impl ToolCall {
             .is_none()
             .then(|| serde_json::from_str::<Value>(content).ok())
             .flatten();
-        if self.name == "edit" {
-            self.replacements = parsed
-                .as_ref()
-                .and_then(|value| value["replacements"].as_u64())
-                .and_then(|count| usize::try_from(count).ok());
-        }
-        if matches!(
-            self.name.as_str(),
-            "read" | "write" | "edit" | "apply_patch" | "bash"
-        ) {
+        if self.is_file_write() || matches!(self.name.as_str(), "read" | "bash") {
             self.result_error = parsed
                 .as_ref()
                 .filter(|value| value["status"] == "failed")
@@ -174,12 +169,26 @@ impl ToolCall {
                 .map(str::to_owned);
         }
         if self.name == "agent" {
-            self.delegation_capacity = parsed
+            self.agent_receipt = parsed
                 .as_ref()
                 .filter(|_| result.outcome == ToolResultOutcome::Success)
-                .and_then(|value| {
-                    let capacity = &value["delegation_capacity"];
-                    Some((capacity["used"].as_u64()?, capacity["limit"].as_u64()?))
+                .and_then(|value| match value["kind"].as_str()? {
+                    "team.inspect" => {
+                        let capacity = &value["delegation_capacity"];
+                        Some(AgentReceipt::Team {
+                            used: capacity["used"].as_u64()?,
+                            limit: capacity["limit"].as_u64()?,
+                        })
+                    }
+                    "children.send" => Some(AgentReceipt::Children(
+                        value["deliveries"]
+                            .as_array()?
+                            .iter()
+                            .filter(|row| row["status"] == "accepted")
+                            .filter_map(|row| row["session_id"].as_str().map(str::to_owned))
+                            .collect(),
+                    )),
+                    _ => None,
                 });
         }
         if result.outcome == ToolResultOutcome::Failed && self.result_error.is_none() {

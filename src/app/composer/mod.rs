@@ -148,6 +148,21 @@ impl Entry {
         &self.text
     }
 
+    /// Append recovered input without flattening paste chips in the draft.
+    pub(super) fn append_text(&mut self, text: &str) {
+        if !self.text.is_empty() && !text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&normalize(text));
+    }
+
+    pub(super) fn with_returned(mut self, returned: Vec<String>) -> Self {
+        for text in returned {
+            self.append_text(&text);
+        }
+        self
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.text.capacity()
             + self.pastes.capacity() * std::mem::size_of::<Paste>()

@@ -506,14 +506,14 @@ fn a_loaded_finished_turn_folds_its_steps() {
         record(
             position,
             json!({"response_index":response,"kind":"assistant","response":{"content":[
-                {"type":"tool_call","data":{"tool_call_id":id,"name":"read","arguments":{"path":"a"},"call_index":0}}
+                {"type":"tool_call","data":{"tool_call_id":id,"name":"write","arguments":{"path":id},"call_index":0}}
             ],"finish_reason":"tool_calls","usage":{}}}),
         )
     };
     let done = |position, id: &str| {
         record(
             position,
-            json!({"kind":"tool_result","tool_call_id":id,"name":"read",
+            json!({"kind":"tool_result","tool_call_id":id,"name":"write",
                 "result":{"outcome":"success","output":{"content":"text"}}}),
         )
     };
@@ -531,6 +531,7 @@ fn a_loaded_finished_turn_folds_its_steps() {
         record(
             6,
             json!({"kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
+                "recorded_at":"2026-11-13T10:00:05Z",
                 "requests":3,"tool_rounds":2,"model_attempts":[1,1,1],
                 "turn_id":"00000000000000000001","outcome":"completed","reason":null}),
         ),
@@ -548,6 +549,21 @@ fn a_loaded_finished_turn_folds_its_steps() {
         ),
     ];
     let transcript = Transcript::from_history(&records);
+    let turn = records[0].turn_id.as_ref().unwrap();
+    let writes = crate::transcript::turn_changes(transcript.blocks(), turn);
+    assert!(writes.is_some());
+    let mut paged = Transcript::from_history(&records[3..]);
+    assert!(paged.blocks().iter().any(|block| matches!(block,
+        Block::TurnEnd { turn_id, duration: None, changes: None, .. } if turn_id == turn
+    )));
+    paged.install_history_records(&records[..3]);
+    let elapsed = Some(std::time::Duration::from_secs(5));
+    assert!(paged.blocks().iter().any(|block| matches!(block,
+        Block::TurnEnd { turn_id, duration, changes, .. } if turn_id == turn && *duration == elapsed && *changes == writes
+    )));
+    assert!((0..paged.blocks().len()).any(|at| matches!(paged.grouping(at),
+        super::super::Grouping::Head { summary, .. } if summary.duration == elapsed && summary.changes == writes
+    )));
     let groupings: Vec<_> = (0..transcript.blocks.len())
         .map(|index| match transcript.grouping(index) {
             super::super::Grouping::None => "none",

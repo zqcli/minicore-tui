@@ -72,6 +72,15 @@ impl Composer {
         text
     }
 
+    /// Browsing prompt history is not an edit. Park the draft, not its preview,
+    /// and never carry another Session's undo stack across the switch.
+    pub(in crate::app) fn take_draft(&mut self) -> Entry {
+        let saved = self.recall.map(|_| std::mem::take(&mut self.draft));
+        let mut entry = self.take_submission();
+        entry.discard_rollback();
+        saved.unwrap_or(entry)
+    }
+
     pub fn take_submission(&mut self) -> Entry {
         self.commit();
         let entry = Entry {
@@ -129,6 +138,7 @@ impl Composer {
     // ---- undo ---------------------------------------------------------
 
     pub(super) fn snapshot(&mut self) {
+        self.recall = None;
         // Dropped here, not at commit: typing between undo and redo would
         // otherwise let Ctrl+Y mix the abandoned branch back in.
         if self.gesture.is_none() {

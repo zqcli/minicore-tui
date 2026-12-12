@@ -90,7 +90,7 @@ pub(super) fn member(block: &Block, styles: Styles, width: u16, fold: Fold) -> V
         .collect()
 }
 
-/// `▸ Worked 2m 14s · 18 tools · ↑26.9k ↓960 · cache 88.1% · 3 files changed (+142 −37)`,
+/// `▸ Worked 2m 14s · 18 tools · ↑26.9k ↓960 · cache 88.1% · 3 file writes`,
 /// or `▸ Working · 6 tools · ↑26.8k ↓520 · cache 87.9%` while the run goes on.
 pub(in crate::ui) fn group_row(
     summary: &GroupSummary,
@@ -153,15 +153,8 @@ pub(in crate::ui) fn group_row(
             parts.push((format!("cache {pct:.1}%"), style));
         }
     }
-    if let Some(changes) = summary.changes.filter(|changes| !changes.is_empty()) {
-        let files = format!("{} changed", plural(changes.files as u64, "file"));
-        parts.push((
-            match changes.lines {
-                Some((added, removed)) => format!("{files} (+{added} −{removed})"),
-                None => files,
-            },
-            styles.meta(),
-        ));
+    if let Some(writes) = summary.changes {
+        parts.push((plural(writes.get() as u64, "file write"), styles.meta()));
     }
     let room = width.saturating_sub(4);
     let plain = parts

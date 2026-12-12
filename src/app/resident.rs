@@ -75,7 +75,7 @@ impl Sessions {
                     && !session.is_busy()
                     && !session.compacting()
                     && session.interaction.is_none()
-                    && session.draft.is_none()
+                    && session.draft.text().is_empty()
                     && session.returned.is_empty()
             });
             let Some(index) = candidate else {

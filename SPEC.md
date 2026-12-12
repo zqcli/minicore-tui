@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
+> - **Baseline**: `0.17.1` · **Updated**: `2026-12-12`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -312,7 +312,7 @@ spinner; there is no per-second timer and no timer when idle.
 | Web search (folded) | One tool-style step row inside `Working`/`Worked`: live 2×2 pulse (`⠐…⠒`) / `✓` / `✗` / `⊘`, 6-col `search` label, live status or query/URL/pattern subject, and right-aligned phase / source count / duration (`starting`, `searching`, `N sources · 1.4s`, `failed`, `incomplete`) |
 | Web search (expanded) | Clickable both while live inside `Working` and after completion: keeps the header row on line 0 and unfolds an indented detail card (`  ▎`) showing live `Status` with ticking elapsed time, `Progress` phase trail (`in_progress → searching → completed`), `Query`/`Queries` or `URL`/`Pattern`, and `Sources (N)` (bounded to `EXPANDED_ROWS` with `/export for full list`); live updates and `response.completed` source enrichment refresh the open card in place without collapsing |
 | Agent | Dispatch step (`agent <task> · ctrl+b`), outgoing `agent send`, mid-Turn incoming `AgentMessage`, and settled `[final]` feedback fold together inside the Turn's unified `Working`/`Worked` group, preserving distinct outgoing/incoming direction and color cues when expanded |
-| Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file changed (+39 −0) · /diff` in meta colour |
+| Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file write · /diff` in meta colour |
 | Failed Turn | `failed · 47s · 2 tool rounds` and the message behind a quote rail `│`, three rows until expanded |
 | Context compaction | Thin divider with `Context compacted · 177 items · 190 positions · 42k −67.2%` centered by display columns. Confirmed external compaction shows `external · <backend ID>` and optional context tokens, retaining all Host history without replacement counts. At narrow widths the metrics stay on one row without the heading. Clicking the divider toggles just this summary; clicking its open body closes it without interfering with drag-to-select |
 | Imported history summary | Left-aligned `History summary` divider; opened, the summary follows behind a neutral rail |
@@ -334,8 +334,11 @@ spinner; there is no per-second timer and no timer when idle.
 - Name in the content column: the real tool name, padded to 6 cells.
 - Subject: the path, the first command line (without `$ `) or the pattern; one
   line, cut with `…`.
-- Facts, right-aligned in meta: duration, `N lines`, `+A −R`, `exit N`;
+- Facts, right-aligned in meta: duration, `N lines`, `exit N`;
   `running` or `failed` when there is nothing else to say.
+- `Worked` and the Turn end count successful file-write operations, including
+  repeated writes to the same path. Tool arguments do not establish line counts;
+  only `/diff` shows additions and deletions from Host comparisons.
 - A running tool shows its last 3 output lines under `  │ `.
 - A failure's reason is not shown folded; opening the row shows it in the card.
 
@@ -609,8 +612,10 @@ with `← Title`: the arrow says Esc goes back.
   `List ↔ Detail` focus (scroll detail with `↑↓`/`jk`/`PgUp`/`PgDn`, `←`/`Esc`
   back to list), and dual-pane mouse
   click/wheel behavior (mouse wheel over the left sidebar scrolls the list
-  viewport independently without switching selection). `/diff` uses compact 1-line file rows (`▎ M path +a −r`),
-  supports live refresh (`F5` in list or detail, `r` in detail), and exposes top
+  viewport independently without switching selection). `/diff` reads hunks on
+  selection. Compact file rows show `▎ M path +a −r` for measured text, `·` for
+  unavailable counts and `?` for failed reads. The heading shows totals only
+  when every file in scope has counts. The view supports live refresh (`F5` in list or detail, `r` in detail), and exposes top
   `[Git]  Session` tabs (`Tab` or click): **Git** shows the live Git worktree
   view, and **Session** shows the current Session's retained tool changes grouped
   by actual file (snapshot count `N×` instead of Git status, `All`/`Inside`/`Outside`
@@ -695,7 +700,7 @@ confirms; Enter, `n` and Esc cancel.
 | Session, Agent, Turn | chat, bot, run |
 | delegation, child Session, later send | subtask, sub-agent session, receipt |
 | `esc close`, `esc cancel`, `esc back` | `esc to return`, `press esc` |
-| `1 tool`, `2 tools`, `N lines`, `N files changed` | `N tool(s)` |
+| `1 tool`, `2 tools`, `N lines`, `N file writes` | `N tool(s)` |
 | completed, failed, cancelled | done, error, aborted |
 
 - Lowercase key names in hints (`ctrl+b`, `alt+↑`); capitalised in prose

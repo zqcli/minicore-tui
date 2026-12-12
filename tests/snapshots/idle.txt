@@ -11,7 +11,7 @@
 
  ✓ bash   cargo test --lib                                      4.2s
 
-   completed in 12s · 1 tool round · 2 files changed (+40 −7) · /diff
+   completed in 12s · 1 tool round · 2 file writes · /diff
 
  ▎
  ▎ Message… · / commands · @ files

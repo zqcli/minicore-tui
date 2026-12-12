@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::{
-    CachedFileDiff, DiffFile, DiffLocation, DiffMode, DiffQuery, DiffRow, DiffState, DiffTab,
+    CachedFileDiff, DiffFile, DiffLocation, DiffMode, DiffRow, DiffState, DiffTab,
     MAX_CACHED_DIFF_FILES, MAX_CACHED_DIFF_ROWS,
 };
 use crate::app::{App, Overlay, picker, tasks::Tasks};
@@ -64,6 +64,7 @@ impl DiffState {
     pub fn select(&mut self, index: usize) {
         let len = self.visible.len();
         self.list.selected = index.min(len.saturating_sub(1));
+        self.waiting_for_slot = false;
         self.scroll = 0;
         self.set_rows(Vec::new());
         if self.loaded {
@@ -114,27 +115,25 @@ impl DiffState {
         self.visible.get(idx).copied()
     }
 
-    fn retire_reads(&mut self, view_id: u64) -> Vec<DiffQuery> {
+    fn retire_reads(&mut self, view_id: u64) {
         self.reads = Tasks::default();
         self.view_id = view_id;
-        std::mem::take(&mut self.in_flight)
+        self.in_flight.clear();
+        self.waiting_for_slot = false;
     }
 
     pub(super) fn refresh(&mut self, view_id: u64) {
-        drop(self.retire_reads(view_id));
+        self.retire_reads(view_id);
         self.loaded = false;
         self.row_cache.clear();
-        self.pending.clear();
         self.set_rows(Vec::new());
         self.status = format!("Refreshing {}…", self.mode.description());
     }
 
-    /// Move the tab without copying it. Outstanding reads stop and are queued
-    /// for when the user returns; already enqueued completions stay stale.
+    /// Move the tab without copying it. Only an unfinished selection needs
+    /// to be read again on return; already enqueued completions stay stale.
     pub(super) fn switch_tab(&mut self, mode: DiffMode, view_id: u64) -> bool {
-        for query in self.retire_reads(view_id).into_iter().rev() {
-            self.pending.push_front(query.file);
-        }
+        self.retire_reads(view_id);
         let next = self.cached_tabs[mode.slot()].take().unwrap_or_default();
         let previous = std::mem::replace(&mut self.active, next);
         self.cached_tabs[self.mode.slot()] = previous.loaded.then_some(previous);
@@ -165,7 +164,7 @@ impl DiffState {
     }
 
     #[cfg(test)]
-    pub(crate) fn read_queries(&self) -> &[DiffQuery] {
+    pub(crate) fn read_queries(&self) -> &[super::DiffQuery] {
         &self.in_flight
     }
 
@@ -224,7 +223,6 @@ impl App {
         if diff.rows.is_empty() && diff.current().is_some() {
             self.load_selected_diff();
         }
-        self.measure_next_diff_row();
     }
 
     pub(in crate::app) fn select_diff_location(&mut self, location: DiffLocation) {

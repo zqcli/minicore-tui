@@ -3,10 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent};
-use minicore_host_protocol::{DirectoryEntry, DirectoryListRequest, DirectoryListResult};
+use minicore_host_protocol::{
+    DirectoryEntry, DirectoryListRequest, DirectoryListResult, SessionRef,
+};
 
 use super::filter_list::FilterList;
-use super::{App, Msg, Overlay, Session, tasks};
+use super::{App, Msg, NoticeLevel, Overlay, tasks};
 
 #[derive(Debug, Default)]
 pub struct FileBrowser {
@@ -44,7 +46,11 @@ pub(crate) fn path_reference(path: &Path, workspace: &Path) -> String {
     let relative = path.strip_prefix(workspace).ok();
     #[cfg(windows)]
     let relative = relative.or_else(|| relative_to_verbatim_workspace(path, workspace));
-    let path = relative.unwrap_or(path).to_string_lossy();
+    quote_reference(relative.unwrap_or(path))
+}
+
+fn quote_reference(path: &Path) -> String {
+    let path = path.to_string_lossy();
     if path
         .chars()
         .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '"' | '\\'))
@@ -83,18 +89,36 @@ fn relative_to_verbatim_workspace<'a>(path: &'a Path, workspace: &Path) -> Optio
 }
 
 impl App {
-    fn reference_workspace(&self) -> &Path {
-        self.resident
-            .current()
-            .and_then(|session| session.info.config.workspace.as_ref())
-            .map_or(self.nav.workspace.as_path(), |workspace| {
-                Path::new(&workspace.path)
-            })
+    pub(super) fn reference_session(&self) -> Option<SessionRef> {
+        match &self.dock.inbox_edit {
+            Some(edit) => Some(edit.target.session.clone()),
+            None => self.current_ref(),
+        }
+    }
+
+    fn reference_workspace(&self) -> Option<&Path> {
+        if let Some(edit) = &self.dock.inbox_edit {
+            let target = &edit.target.session;
+            // An Inbox edit may target a Session that has never been opened here.
+            let workspace = match self.resident.find(target) {
+                Some(session) => session.info.config.workspace.as_ref(),
+                None => self.session_summary(target)?.workspace.as_ref(),
+            };
+            return workspace.map(|workspace| Path::new(&workspace.path));
+        }
+        Some(
+            self.active_workspace_path()
+                .map_or(self.nav.workspace.as_path(), Path::new),
+        )
     }
 
     pub(super) fn open_files(&mut self) {
         self.composer.place_cursor(self.composer.cursor(), false);
-        let directory = self.reference_workspace().to_string_lossy().into_owned();
+        let Some(workspace) = self.reference_workspace() else {
+            self.notice(NoticeLevel::Error, "Inbox target workspace unavailable");
+            return;
+        };
+        let directory = workspace.to_string_lossy().into_owned();
         let id = self.next_operation();
         self.overlay = Overlay::Files(Box::new(FileBrowser {
             id,
@@ -114,7 +138,7 @@ impl App {
         browser.pending = Some((request, browser.list.filter.clone()));
         browser.error = None;
         let client = self.host.client.clone();
-        let workspace_session = self.resident.current().map(Session::address);
+        let workspace_session = self.reference_session();
         self.spawn_msg(async move {
             let result = async {
                 let mut entries = Vec::new();
@@ -269,9 +293,13 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        let workspace = self.reference_workspace();
         let mut text = paths
             .iter()
-            .map(|path| path_reference(path, self.reference_workspace()))
+            .map(|path| match workspace {
+                Some(base) => path_reference(path, base),
+                None => quote_reference(path),
+            })
             .collect::<Vec<_>>()
             .join(" ");
         let start = self

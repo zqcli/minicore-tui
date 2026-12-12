@@ -46,7 +46,12 @@ impl App {
             .get(selected_target)
             .cloned()
             .unwrap_or(UsageSessionTarget::Main);
-        let has_target_bar = tab == UsageTab::Session && target_labels.len() > 1;
+        if tab == UsageTab::Session
+            && let Overlay::Usage(u) = &mut self.overlay
+        {
+            u.selected_target = active_target.key();
+        }
+        let has_target_bar = target_labels.len() > 1;
 
         let main_title = self.resident.current().map(|s| {
             s.info
@@ -96,7 +101,6 @@ impl App {
             self.view.view_surface = Some(surface);
             if let Overlay::Usage(u) = &mut self.overlay {
                 u.scroll = clamped;
-                u.selected_target = active_target.key();
             }
             return;
         };
@@ -234,7 +238,6 @@ impl App {
         if let Overlay::Usage(u) = &mut self.overlay {
             u.scroll = clamped;
             u.selected_session = clamped_selected;
-            u.selected_target = active_target.key();
         }
     }
 

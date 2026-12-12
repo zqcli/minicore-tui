@@ -96,7 +96,7 @@ fn prepare_layout(
     layout.prepare(
         blocks,
         transcript.revisions(),
-        |index| !matches!(transcript.grouping(index), Grouping::None),
+        |index| transcript.grouping(index),
         width,
         fold,
         &mut render,
@@ -391,6 +391,28 @@ fn folding_keeps_streamed_markdown_and_matches_a_full_render() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn ctrl_t_hides_and_restores_the_live_thinking_preview_even_under_a_tool_head() {
+    let mut transcript = Transcript::default();
+    transcript.push(Transcript::from_history(&tool_history()).blocks()[1].clone());
+    let tail = assistant(1, "", "private heading", true);
+    let turn = tail.turn_id().unwrap().clone();
+    transcript.push(tail);
+    transcript.regroup(&turn);
+    let mut layout = Layout::default();
+    for show_reasoning in [true, false, true] {
+        let fold = Fold {
+            show_reasoning,
+            ..Fold::default()
+        };
+        let rows = prepare_layout(&mut layout, &transcript, 60, fold);
+        assert_eq!(rows.len(), 2);
+        let preview = rows[1].to_string();
+        assert_eq!(preview.contains("private heading"), show_reasoning);
+        assert_eq!(preview.contains("Thinking..."), !show_reasoning);
     }
 }
 

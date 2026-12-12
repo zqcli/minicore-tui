@@ -69,18 +69,25 @@ impl App {
         outcome: TurnOutcome,
     ) -> bool {
         let session = self.session_mut(epoch);
-        // The Turn as this terminal watched it run.
-        let duration = session
-            .live
-            .as_ref()
-            .filter(|live| &live.turn_id == turn_id)
-            .map(|live| live.started.elapsed());
-        let changes = crate::transcript::turn_changes(session.transcript.blocks(), turn_id);
         let fault_code = data.fault.as_ref().map(Fault::code);
         let transcript = &mut session.transcript;
         let at = transcript.blocks().iter().rposition(
             |block| matches!(block, Block::TurnEnd { turn_id: known, .. } if known == turn_id),
         );
+        // Only use live observations until the Host supplies its saved Turn.
+        let (duration, changes) = if at.is_some_and(|at| transcript.history_source(at).is_some()) {
+            (None, None)
+        } else {
+            let duration = session
+                .live
+                .as_ref()
+                .filter(|live| &live.turn_id == turn_id)
+                .map(|live| live.started.elapsed());
+            (
+                duration,
+                crate::transcript::turn_changes(transcript.blocks(), turn_id),
+            )
+        };
         if let Some(Block::TurnEnd {
             fault_code: known_code,
             duration: known_duration,

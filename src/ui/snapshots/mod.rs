@@ -225,10 +225,7 @@ fn conversation(app: &mut App) {
         duration: Some(std::time::Duration::from_secs(12)),
         requests: 2,
         tool_rounds: 1,
-        changes: Some(ChangeSummary {
-            files: 2,
-            lines: Some((40, 7)),
-        }),
+        changes: ChangeSummary::new(2),
     });
 }
 
@@ -1799,16 +1796,9 @@ fn running_bash(app: &mut App) {
 #[test]
 fn worked_group_row_omits_failed_count() {
     let summary = crate::transcript::GroupSummary {
-        live: false,
-        thinking: false,
         duration: Some(Duration::from_secs(75)),
         tools: 4,
-        searches: 0,
-        failed: 2,
-        changes: None,
-        latest: None,
-        run_usage: None,
-        waiting_on_tasks: false,
+        ..Default::default()
     };
     let line = crate::ui::blocks::group_row(&summary, false, Styles::of(Palette::dark()), 80);
     let text = line.to_string();

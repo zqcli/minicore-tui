@@ -804,7 +804,8 @@ mod tests {
     #[test]
     fn the_parents_inspections_and_waits_join_the_card_and_failures_stay_out() {
         use crate::transcript::Transcript;
-        let start = call();
+        let mut start = call();
+        start.agent_card.as_mut().unwrap().association.name = Some("worker".into());
         let agent = |id: &str, arguments: serde_json::Value, state| {
             let mut call = ToolCall::new(
                 ToolCallRef {
@@ -818,7 +819,7 @@ mod tests {
             call.duration = Some(std::time::Duration::from_secs(3));
             Block::Tool(Box::new(call))
         };
-        let target = serde_json::json!({"agent_id":"00000000000000000002","session_id":"00000000000000000004"});
+        let target = "worker";
         let mut transcript = Transcript::default();
         transcript.push(Block::Tool(Box::new(start)));
         transcript.push(agent(

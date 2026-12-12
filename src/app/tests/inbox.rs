@@ -133,6 +133,10 @@ async fn queue_follow_up(client: &SessionClient, text: &str) -> MessageId {
 
 async fn edit_nonresident_input(h: &mut Harness) -> SessionRef {
     let target = h.another_session().await;
+    edit_queued_input(h, target).await
+}
+
+pub(super) async fn edit_queued_input(h: &mut Harness, target: SessionRef) -> SessionRef {
     let client = h.native.client.session(target.clone());
     client
         .pause(tasks::operation_id().unwrap(), tasks::options())

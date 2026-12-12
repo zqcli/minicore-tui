@@ -15,7 +15,7 @@ use crate::app::scrollbar::{JUMP_LABEL, jump_label, thumb};
 use crate::app::selection;
 use crate::app::{App, Overlay, Scroll, find};
 use crate::transcript::layout::{Fold, Layout, Rows, Viewport};
-use crate::transcript::{Block, Grouping, Transcript};
+use crate::transcript::{Block, Transcript};
 use crate::ui::blocks;
 use crate::ui::theme::Styles;
 
@@ -287,7 +287,7 @@ impl Pane<'_> {
         layout.prepare(
             blocks,
             transcript.revisions(),
-            |index| !matches!(transcript.grouping(index), Grouping::None),
+            |index| transcript.grouping(index),
             width,
             fold,
             &mut render,

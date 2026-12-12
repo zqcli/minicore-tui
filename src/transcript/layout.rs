@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::Block;
+use super::{Block, Grouping, StepKind};
 
 /// The render inputs that only some blocks depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,45 +26,41 @@ pub struct Fold {
 #[derive(Clone, Copy, Debug)]
 struct Uses {
     expanded: bool,
+    grouped: bool,
     show_reasoning: bool,
 }
 
 impl Uses {
-    fn expanded(expanded: bool) -> Self {
-        Self {
-            expanded,
-            show_reasoning: false,
-        }
-    }
-
-    fn of(block: &Block) -> Self {
-        match block {
+    fn of(block: &Block, grouping: &Grouping) -> Self {
+        let (expanded, reasoning) = match block {
             Block::Assistant {
                 reasoning,
                 expanded,
                 ..
             } => {
                 let thinking = !reasoning.trim().is_empty();
-                Self {
-                    expanded: thinking && expanded.is_none(),
-                    show_reasoning: thinking,
-                }
+                (thinking && expanded.is_none(), thinking)
             }
-            Block::Tool(call) => Self {
-                expanded: call.expanded.is_none(),
-                show_reasoning: call.agent_card.is_some(),
-            },
-            Block::WebSearch(step) => Self::expanded(step.expanded.is_none()),
+            Block::Tool(call) => (call.expanded.is_none(), call.agent_card.is_some()),
+            Block::WebSearch(step) => (step.expanded.is_none(), false),
             Block::User {
                 kind: super::UserKind::Delegated,
                 expanded,
                 ..
             }
             | Block::AgentMessage { expanded, .. }
-            | Block::Compaction { expanded, .. } => Self::expanded(expanded.is_none()),
-            Block::Summary { .. } => Self::expanded(true),
-            Block::TurnEnd { reason, .. } => Self::expanded(reason.is_some()),
-            _ => Self::expanded(false),
+            | Block::Compaction { expanded, .. } => (expanded.is_none(), false),
+            Block::Summary { .. } => (true, false),
+            Block::TurnEnd { reason, .. } => (reason.is_some(), false),
+            _ => (false, false),
+        };
+        // A tool can head a live group whose newest step is thinking.
+        let preview = matches!(grouping, Grouping::Head { summary, .. }
+            if matches!(summary.latest, Some((StepKind::Thinking, _))));
+        Self {
+            expanded,
+            grouped: !matches!(grouping, Grouping::None),
+            show_reasoning: reasoning || preview,
         }
     }
 }
@@ -120,7 +116,6 @@ struct Cached {
     width: u16,
     fold: Fold,
     uses: Uses,
-    grouped: bool,
     rows: Rows,
     separated: bool,
 }
@@ -131,7 +126,7 @@ impl Cached {
     fn fits(&self, width: u16, fold: Fold) -> bool {
         self.width == width
             && !(self.uses.expanded && self.fold.expanded != fold.expanded)
-            && !(self.grouped && self.fold.groups_expanded != fold.groups_expanded)
+            && !(self.uses.grouped && self.fold.groups_expanded != fold.groups_expanded)
             && !(self.uses.show_reasoning && self.fold.show_reasoning != fold.show_reasoning)
     }
 }
@@ -210,11 +205,11 @@ impl<S> Layout<S> {
     /// or changed. A block is found again by its revision wherever it moved to,
     /// except across the first position, where the renderer adds the header.
     /// Blocks a new width or fold makes stale wait for [`Layout::settle`].
-    pub fn prepare<F, R>(
+    pub fn prepare<'a, F, R>(
         &mut self,
         blocks: &[Block],
         revisions: impl IntoIterator<Item = u64> + Clone,
-        grouped: impl Fn(usize) -> bool,
+        grouping: impl Fn(usize) -> &'a Grouping,
         width: u16,
         fold: Fold,
         render_block: &mut F,
@@ -241,7 +236,13 @@ impl<S> Layout<S> {
         for (index, (block, revision)) in blocks.iter().zip(revisions).enumerate().skip(kept) {
             let entry = match by_revision.remove(&revision) {
                 Some(cached) if index > 0 => cached,
-                _ => self.render_entry(index, block, revision, grouped(index), render_block),
+                _ => self.render_entry(
+                    index,
+                    block,
+                    revision,
+                    Uses::of(block, grouping(index)),
+                    render_block,
+                ),
             };
             self.cached.push(entry);
         }
@@ -279,9 +280,9 @@ impl<S> Layout<S> {
         while index < self.cached.len() && row < to {
             if !self.cached[index].fits(self.width, self.fold) {
                 let revision = self.cached[index].revision;
-                let grouped = self.cached[index].grouped;
+                let uses = self.cached[index].uses;
                 self.cached[index] =
-                    self.render_entry(index, &blocks[index], revision, grouped, render_block);
+                    self.render_entry(index, &blocks[index], revision, uses, render_block);
                 rendered = true;
             }
             // Keep this window exact while settling; update the untouched suffix
@@ -302,7 +303,7 @@ impl<S> Layout<S> {
         index: usize,
         block: &Block,
         revision: u64,
-        grouped: bool,
+        uses: Uses,
         render_block: &mut F,
     ) -> Cached
     where
@@ -316,8 +317,7 @@ impl<S> Layout<S> {
             revision,
             width: self.width,
             fold: self.fold,
-            uses: Uses::of(block),
-            grouped,
+            uses,
             rows,
             separated: false,
         }
@@ -501,8 +501,8 @@ mod tests {
         }
     }
 
-    fn ungrouped(_: usize) -> bool {
-        false
+    fn ungrouped(_: usize) -> &'static Grouping {
+        &Grouping::None
     }
 
     fn fold() -> Fold {
@@ -699,7 +699,12 @@ mod tests {
         let mut layout = Layout::<()>::default();
         let blocks = [card(Some(true)), answer(""), user("tail")];
         let revisions = [1, 2, 3];
-        let grouped = |index: usize| index < 2;
+        let member = Grouping::Member {
+            turn: "00000000000000000001".parse().unwrap(),
+            segment: 0,
+            open: false,
+        };
+        let grouped = |index: usize| if index < 2 { &member } else { &Grouping::None };
         layout.prepare(
             &blocks,
             revisions,

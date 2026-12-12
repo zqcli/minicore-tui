@@ -54,7 +54,7 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
     .unwrap();
     h.open(&target).await;
     h.app.open_panel(Panel::Diff);
-    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && d.files.iter().all(|f| f.lines.is_some())))
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && text(d).contains("+b changed")))
         .await;
     h.press(KeyCode::Down);
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+c initial")))
@@ -79,12 +79,14 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
         diff.rows().is_empty(),
         "old hunks must be invalidated before the new read"
     );
-    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+c refreshed") && d.files.iter().all(|f| f.lines.is_some())))
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+c refreshed")))
         .await;
     let Overlay::Diff(diff) = &h.app.overlay else {
         unreachable!()
     };
     assert_eq!(diff.current().unwrap().lines, Some((2, 1)));
+    assert!(diff.files[..2].iter().all(|f| f.lines.is_none()));
+    assert!(diff.read_queries().is_empty());
 
     std::fs::write(dir.path().join("c"), "c baseline\n").unwrap();
     h.press(KeyCode::F(5));
@@ -251,10 +253,16 @@ async fn diff_tab_switch_and_file_navigation_use_in_memory_cache_until_refresh_o
     .unwrap();
     h.open(&target).await;
     h.app.open_panel(Panel::Diff);
-    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && d.files.iter().all(|f| f.lines.is_some())))
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && text(d).contains("+a first")))
         .await;
 
-    // Both files were measured and cached in memory; stepping Down serves `b` immediately.
+    // Merely showing the list must not start any other file reads.
+    assert!(matches!(&h.app.overlay, Overlay::Diff(d)
+        if d.files[1].lines.is_none() && d.cached_file_count() == 1 && d.read_queries().is_empty()));
+    h.press(KeyCode::Down);
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+b first")))
+        .await;
+    h.press(KeyCode::Up);
     h.press(KeyCode::Down);
     let Overlay::Diff(diff) = &h.app.overlay else {
         unreachable!()
@@ -310,13 +318,11 @@ async fn diff_tab_switch_and_file_navigation_use_in_memory_cache_until_refresh_o
     assert!(h.app.overlay.is_none());
     std::fs::write(dir.path().join("b"), "b after reopen\n").unwrap();
     h.app.open_panel(Panel::Diff);
-    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && d.files.iter().all(|f| f.lines.is_some())))
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && text(d).contains("+a first")))
         .await;
     h.press(KeyCode::Down);
-    let Overlay::Diff(diff) = &h.app.overlay else {
-        unreachable!()
-    };
-    assert!(text(diff).contains("+b after reopen"));
+    h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if text(d).contains("+b after reopen")))
+        .await;
     h.finish().await;
 }
 
@@ -387,13 +393,18 @@ async fn rapid_diff_selection_queues_once_and_rejects_duplicate_completions() {
         .find(|query| query.file == 3)
         .unwrap();
     assert_eq!(queries(&h.app).len(), 2);
+    // Ignore abandoned selections. When both slots are busy, start just
+    // the current selection as soon as one slot is freed.
+    if let Overlay::Diff(diff) = &mut h.app.overlay {
+        diff.select(2);
+    }
+    h.app.load_selected_diff();
+    assert_eq!(queries(&h.app).len(), 2);
     h.app.on_diff_file(d, Ok(Vec::new()));
+    let c = queries(&h.app).into_iter().find(|q| q.file == 2).unwrap();
+    h.app.on_diff_file(c, Ok(Vec::new()));
     assert_eq!(queries(&h.app), std::slice::from_ref(&b));
     h.app.on_diff_file(b, Ok(Vec::new()));
-    let c = queries(&h.app);
-    assert_eq!(c.len(), 1);
-    assert_eq!(c[0].file, 2);
-    h.app.on_diff_file(c[0], Ok(Vec::new()));
     assert!(queries(&h.app).is_empty());
     h.finish().await;
 }
