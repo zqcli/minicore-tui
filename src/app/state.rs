@@ -334,6 +334,7 @@ pub struct UiHits {
     pub sheet_click: Option<(usize, tokio::time::Instant)>,
     /// True while dragging the right-edge scrollbar of an open bottom sheet.
     pub sheet_scrollbar_dragging: bool,
+    pub sidebar_scrollbar_grab: Option<usize>,
     pub user_queue_hit: Rect,
     pub inbox_badge_hit: Rect,
     pub workspace_hit: Rect,
@@ -349,6 +350,7 @@ impl Default for UiHits {
             sheet_hit: SheetHitArea::default(),
             sheet_click: None,
             sheet_scrollbar_dragging: false,
+            sidebar_scrollbar_grab: None,
             user_queue_hit: Rect::default(),
             inbox_badge_hit: Rect::default(),
             workspace_hit: Rect::default(),
@@ -404,9 +406,11 @@ impl Default for FeedbackState {
 
 impl FeedbackState {
     pub fn set_flash(&mut self, text: impl Into<String>) {
+        self.notices.clear();
         self.flash = Some((text.into(), tokio::time::Instant::now()));
     }
     pub fn push_notice(&mut self, level: NoticeLevel, text: String) {
+        self.flash = None;
         self.notices.push_back(Notice {
             level,
             text,
@@ -417,9 +421,8 @@ impl FeedbackState {
         }
     }
     pub fn expire(&mut self) {
-        self.notices.retain(|notice| {
-            notice.level == NoticeLevel::Error || notice.at.elapsed() < NOTICE_TTL
-        });
+        self.notices
+            .retain(|notice| notice.at.elapsed() < NOTICE_TTL);
         self.flash = self.flash.take().filter(|(_, at)| at.elapsed() < FLASH_TTL);
     }
     pub fn next_expiry(
@@ -428,7 +431,6 @@ impl FeedbackState {
     ) -> Option<tokio::time::Instant> {
         self.notices
             .iter()
-            .filter(|n| n.level != NoticeLevel::Error)
             .map(|n| n.at + NOTICE_TTL)
             .chain(self.flash.iter().map(|(_, at)| *at + FLASH_TTL))
             .chain(scrolled_at.map(|at| at + FLASH_TTL))

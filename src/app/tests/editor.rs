@@ -567,6 +567,81 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn find_reveals_and_marks_the_wrapped_hit_in_a_folded_prompt() {
+    use ratatui::{Terminal, backend::TestBackend, style::Modifier};
+
+    let cases = [(64, "Needle", "Nee", "dle"), (80, "Red Fox", "Red", "Fox")];
+    for (width, whole, left, right) in cases {
+        let query = whole.to_lowercase();
+        let mut h = Harness::opened().await;
+        h.screen(width, 24);
+        let inner = crate::ui::blocks::text_width(h.app.view.layout.viewport.width.into());
+        let mut lines = vec!["ordinary line".to_owned(); 40];
+        // The same fragments on separate logical lines must not steal the hit.
+        lines[2] = left.into();
+        lines[3] = right.into();
+        lines[34] = if query.contains(' ') {
+            format!("{} {left} {right}", "x".repeat(inner - left.len() - 1))
+        } else {
+            format!("{}{left}{right}", "x".repeat(inner - left.len()))
+        };
+        h.app.composer.set_text(&lines.join("\n"));
+        h.press(KeyCode::Enter);
+        let call = h.next_call().await;
+        call.text(&"answer\n\n".repeat(24));
+        call.finish();
+        h.until(|app| {
+            !app.is_busy()
+                && app
+                    .transcript_blocks()
+                    .iter()
+                    .any(|block| matches!(block, crate::transcript::Block::TurnEnd { .. }))
+        })
+        .await;
+        h.screen(width, 24);
+        h.ctrl(KeyCode::Char('f'));
+        h.app.on_paste(&query);
+        let Overlay::Find {
+            matches, current, ..
+        } = &h.app.overlay
+        else {
+            panic!("Find did not open at {width} columns");
+        };
+        assert_eq!(*current, 0);
+        assert_eq!(matches.len(), 1, "{query} at {width} columns");
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        let mut marked = |cols| {
+            terminal.backend_mut().resize(cols, 24);
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(frame, &mut h.app);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let area = h.app.view.layout.viewport.area();
+            let amber = h.app.view.styles.amber().fg.unwrap();
+            (area.y..area.bottom())
+                .map(|y| {
+                    (area.x..area.right())
+                        .map(|x| &buffer[(x, y)])
+                        .filter(|cell| {
+                            cell.fg == amber && cell.modifier.contains(Modifier::REVERSED)
+                        })
+                        .map(|cell| cell.symbol())
+                        .collect::<String>()
+                })
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(width), [left, right], "{width} columns");
+        assert_eq!(marked(width + 16), [whole]);
+        assert_eq!(marked(width), [left, right], "after reflow");
+        assert!(!h.app.view.tools_expanded && !h.app.view.groups_expanded);
+        h.finish().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn find_query_paste_appends_and_recomputes_actual_transcript_matches() {
     let mut h = Harness::opened().await;
     h.type_text("show fixture");

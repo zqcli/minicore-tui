@@ -9,7 +9,7 @@ use crate::app::selection;
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 
-use super::{ViewFeedback, chrome as draw_chrome};
+use super::chrome as draw_chrome;
 
 /// Content and chrome inputs for [`render`].
 pub struct Page<'a> {
@@ -19,11 +19,10 @@ pub struct Page<'a> {
     pub lines: &'a [Line<'static>],
     pub scroll: usize,
     pub selection: Option<selection::Drag>,
-    pub feedback: Option<&'a ViewFeedback>,
 }
 
 /// Renders a full-screen single-pane view with `← Title`, optional top
-/// `/ filter▌` bar, scrollable content with right-edge scrollbar, and bottom
+/// filter bar, scrollable content with right-edge scrollbar, and bottom
 /// key hints. Returns `(clamped_scroll, visible_rows, ViewSurface)`.
 pub fn render(
     frame: &mut Frame,
@@ -31,7 +30,7 @@ pub fn render(
     styles: Styles,
     page: Page<'_>,
 ) -> (usize, usize, selection::ViewSurface) {
-    draw_chrome(frame, area, styles, page.title, page.hints, page.feedback);
+    draw_chrome(frame, area, styles, page.title, page.hints);
     let top = super::top_chrome_rows(area.height);
     let body = Rect {
         y: area.y + top,
@@ -43,7 +42,15 @@ pub fn render(
     }
     let content = match page.filter {
         Some((query, placeholder)) => {
-            chrome::draw_filter_header(frame, body, query, placeholder, true, styles)
+            let line = chrome::prompt_line(
+                "Filter: ",
+                query,
+                placeholder,
+                true,
+                usize::from(body.width),
+                styles,
+            );
+            chrome::draw_filter_header(frame, body, line, true, styles)
         }
         None => body,
     };

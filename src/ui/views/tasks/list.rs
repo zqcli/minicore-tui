@@ -112,7 +112,14 @@ pub(super) fn render_list(
     } else {
         "esc to search tasks…"
     };
-    let list_body = chrome::draw_filter_header(frame, area, filter, placeholder, focused, styles);
+    let filter = chrome::filter_line(
+        filter,
+        placeholder,
+        focused,
+        usize::from(area.width),
+        styles,
+    );
+    let list_body = chrome::draw_filter_header(frame, area, filter, focused, styles);
     if list_body.is_empty() {
         return 0;
     }
@@ -159,18 +166,6 @@ pub(super) fn render_list(
         }
         let is_selected = Some(idx) == selected;
         let row_h = (list_body.bottom() - y).min(ITEM_HEIGHT as u16);
-        if is_selected {
-            chrome::paint_highlight_band(
-                buf,
-                Rect {
-                    x: list_body.x,
-                    y,
-                    width: content_w,
-                    height: row_h,
-                },
-                styles,
-            );
-        }
         let prefix = if is_selected { "▎" } else { " " };
         let prefix_style = if is_selected {
             styles.accent()
@@ -181,11 +176,6 @@ pub(super) fn render_list(
             styles.bold()
         } else {
             styles.text()
-        };
-        let elapsed_style = if is_selected {
-            styles.text()
-        } else {
-            styles.faint()
         };
         let elapsed_width = wrap::width(&item.elapsed);
         let right_reserve = if elapsed_width > 0 {
@@ -208,7 +198,7 @@ pub(super) fn render_list(
         if elapsed_width > 0 {
             let pad = width.saturating_sub(used + elapsed_width).max(1);
             line1_spans.push(Span::raw(" ".repeat(pad)));
-            line1_spans.push(Span::styled(item.elapsed.clone(), elapsed_style));
+            line1_spans.push(Span::styled(item.elapsed.clone(), styles.dim()));
         }
         buf.set_line(list_body.x, y, &Line::from(line1_spans), content_w);
 
@@ -220,16 +210,8 @@ pub(super) fn render_list(
                 styles.failure()
             } else if item.is_compacting {
                 styles.accent()
-            } else if item.is_closed {
-                styles.faint()
-            } else if item.is_idle {
-                if is_selected {
-                    styles.meta()
-                } else {
-                    styles.dim()
-                }
-            } else if is_selected {
-                styles.text()
+            } else if item.is_closed || item.is_idle {
+                styles.dim()
             } else {
                 styles.accent()
             };
@@ -240,6 +222,12 @@ pub(super) fn render_list(
                 Span::styled(subtitle, status_style),
             ]);
             buf.set_line(list_body.x, y + 1, &line2, content_w);
+        }
+        if is_selected {
+            buf.set_style(
+                Rect::new(list_body.x, y, content_w, row_h),
+                styles.selection(),
+            );
         }
     }
     if let Some(thumb) = thumb {

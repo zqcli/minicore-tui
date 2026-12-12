@@ -183,6 +183,19 @@ impl App {
         Ok(())
     }
 
+    fn remove_settled_input(&mut self, index: usize) -> LocalInput {
+        let input = self.dock.local_inputs.remove(index).unwrap();
+        if let Overlay::Unconfirmed {
+            selected,
+            mode: ReviewMode::List,
+        } = &mut self.overlay
+            && index < *selected
+        {
+            *selected -= 1;
+        }
+        input
+    }
+
     pub(super) fn on_local_pushed(&mut self, id: u64, result: Result<MessageAccepted, CallError>) {
         let Some(index) = self
             .dock
@@ -213,7 +226,7 @@ impl App {
         });
         match result {
             Ok(receipt) => {
-                let input = self.dock.local_inputs.remove(index).unwrap();
+                let input = self.remove_settled_input(index);
                 if input.refresh_inbox {
                     self.refresh_inbox_target(target.session.clone());
                 }
@@ -262,7 +275,7 @@ impl App {
                         .current()
                         .is_some_and(|session| session.target() == target);
                 if restore_main {
-                    let input = self.dock.local_inputs.remove(index).unwrap();
+                    let input = self.remove_settled_input(index);
                     self.composer.restore_submission(input.entry);
                 }
                 let summary = crate::fault::summary(&error);
@@ -413,26 +426,7 @@ impl App {
                 KeyCode::Char('q') if plain => self.close_overlay(),
                 KeyCode::Up => self.move_local_input(-1),
                 KeyCode::Down | KeyCode::Tab => self.move_local_input(1),
-                KeyCode::Enter => {
-                    let Some(input) = self
-                        .selected_local_input()
-                        .filter(|input| input.status != Status::Sending)
-                    else {
-                        return;
-                    };
-                    if input.entry.text().len() > EDIT_BYTES {
-                        self.notice(
-                            NoticeLevel::Error,
-                            "This input is too large for the edit buffer; copy or forget it",
-                        );
-                        return;
-                    }
-                    let id = input.id;
-                    let text = input.entry.text().to_owned();
-                    self.dock.unconfirmed_editor.set_text(&text);
-                    self.set_review_mode(ReviewMode::Edit(id));
-                }
-                KeyCode::Char('e') if plain => {
+                KeyCode::Enter | KeyCode::Char('e') if code == KeyCode::Enter || plain => {
                     let Some(input) = self
                         .selected_local_input()
                         .filter(|input| input.status != Status::Sending)
@@ -744,6 +738,29 @@ mod tests {
                 .unwrap()
                 .text
                 .contains("was accepted")
+        );
+        fixture.finish().await;
+    }
+
+    #[tokio::test]
+    async fn receipt_for_an_earlier_row_preserves_the_review_target() {
+        let mut fixture = Fixture::new().await;
+        let first = fixture.submit("settling");
+        let (_, receipt) = fixture.reply().await;
+        let second = fixture.submit("selected");
+        fixture.submit("neighbor");
+        fixture
+            .app
+            .on_local_pushed(second, Err(CallError::WaitTimeout { wait_timeout_ms: 1 }));
+        fixture.app.open_unconfirmed();
+        fixture.app.move_local_input(1);
+        fixture.app.on_local_pushed(first, receipt);
+        assert_eq!(fixture.app.dock.local_inputs.len(), 2);
+        fixture
+            .app
+            .on_unconfirmed_key(KeyEvent::from(KeyCode::Char('r')));
+        assert!(
+            matches!(fixture.app.overlay, Overlay::Unconfirmed { mode: ReviewMode::Resend(id), .. } if id == second)
         );
         fixture.finish().await;
     }

@@ -101,14 +101,8 @@ impl DiffRow {
     }
 }
 
-pub fn render(
-    frame: &mut Frame,
-    area: Rect,
-    styles: Styles,
-    diff: &mut DiffState,
-    feedback: Option<&super::ViewFeedback>,
-) {
-    let _ = render_selected(frame, area, styles, diff, None, feedback);
+pub fn render(frame: &mut Frame, area: Rect, styles: Styles, diff: &mut DiffState) {
+    let _ = render_selected(frame, area, styles, diff, None);
 }
 
 pub fn render_selected(
@@ -117,7 +111,6 @@ pub fn render_selected(
     styles: Styles,
     diff: &mut DiffState,
     selection: Option<crate::app::selection::Drag>,
-    feedback: Option<&super::ViewFeedback>,
 ) -> Option<crate::app::selection::ViewSurface> {
     diff.hit.reset(1);
     diff.mode_tabs.clear();
@@ -178,7 +171,7 @@ pub fn render_selected(
     if diff.has_location_tabs() {
         hints.insert(1, ("ctrl+←/→", "scope"));
     }
-    draw_chrome(frame, area, styles, &title, &hints, feedback);
+    draw_chrome(frame, area, styles, &title, &hints);
 
     let top = super::top_chrome_rows(area.height);
     let mut body = Rect {
@@ -263,6 +256,7 @@ pub fn render_selected(
             diff.focus == PaneFocus::List,
         );
         diff.hit.list_first = first;
+        diff.list.scroll = first;
     }
 
     let mut surface = None;
@@ -355,8 +349,14 @@ fn render_file_list(
     } else {
         "esc to search files…"
     };
-    let list_body =
-        chrome::draw_filter_header(frame, area, &diff.list.filter, placeholder, focused, styles);
+    let filter = chrome::filter_line(
+        &diff.list.filter,
+        placeholder,
+        focused,
+        usize::from(area.width),
+        styles,
+    );
+    let list_body = chrome::draw_filter_header(frame, area, filter, focused, styles);
     if list_body.is_empty() {
         return 0;
     }
@@ -386,10 +386,11 @@ fn render_file_list(
     }
 
     let (first, visible_slots) = split::list_window(
-        diff.list.selected,
+        (!diff.list.free_scroll).then_some(diff.list.selected),
         matched.len(),
         usize::from(list_body.height),
         1,
+        diff.list.scroll,
     );
     let selected = diff.list.selected.min(matched.len().saturating_sub(1));
     let total_w = usize::from(list_body.width);
@@ -799,7 +800,7 @@ mod tests {
         let mut view = view();
         view.set_rows(hunk_rows(&page()));
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view, None),
+            |frame| render(frame, frame.area(), styles, &mut view),
             110,
             20,
         );
@@ -840,7 +841,7 @@ mod tests {
         let mut view = view();
         view.files[1].lines = None;
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view, None),
+            |frame| render(frame, frame.area(), styles, &mut view),
             110,
             20,
         );
@@ -862,7 +863,7 @@ mod tests {
         let mut view = view();
         view.set_rows(hunk_rows(&page()));
         let list_only = capture(
-            |frame| render(frame, frame.area(), styles, &mut view, None),
+            |frame| render(frame, frame.area(), styles, &mut view),
             60,
             16,
         );
@@ -877,7 +878,7 @@ mod tests {
 
         view.detail_open = true;
         let hunks_only = capture(
-            |frame| render(frame, frame.area(), styles, &mut view, None),
+            |frame| render(frame, frame.area(), styles, &mut view),
             60,
             16,
         );
@@ -907,7 +908,7 @@ mod tests {
             text: "x".repeat(120),
         }]);
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view, None),
+            |frame| render(frame, frame.area(), styles, &mut view),
             60,
             12,
         );
@@ -929,44 +930,28 @@ mod tests {
         );
         let dark = Styles::of(Palette::dark());
         let light = Styles::of(Palette::light());
-        capture(
-            |frame| render(frame, frame.area(), dark, &mut view, None),
-            60,
-            16,
-        );
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 16);
         assert_eq!(view.layout.builds, 1);
         view.scroll = 20;
-        capture(
-            |frame| render(frame, frame.area(), dark, &mut view, None),
-            60,
-            16,
-        );
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 16);
         assert_eq!((view.layout.builds, view.scroll), (1, 20));
-        capture(
-            |frame| render(frame, frame.area(), dark, &mut view, None),
-            60,
-            18,
-        );
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 60, 18);
         assert_eq!(
             (view.layout.builds, view.scroll),
             (1, 20),
             "height alone does not rewrap"
         );
-        capture(
-            |frame| render(frame, frame.area(), dark, &mut view, None),
-            70,
-            18,
-        );
+        capture(|frame| render(frame, frame.area(), dark, &mut view), 70, 18);
         assert_eq!((view.layout.builds, view.scroll), (2, 20));
         capture(
-            |frame| render(frame, frame.area(), light, &mut view, None),
+            |frame| render(frame, frame.area(), light, &mut view),
             70,
             18,
         );
         assert_eq!(view.layout.builds, 3);
         view.set_rows(vec![DiffRow::Note("fresh diff".into())]);
         let text = capture(
-            |frame| render(frame, frame.area(), light, &mut view, None),
+            |frame| render(frame, frame.area(), light, &mut view),
             70,
             18,
         );
@@ -993,7 +978,7 @@ mod tests {
             let mut surface = None;
             let _ = capture(
                 |frame| {
-                    surface = render_selected(frame, frame.area(), styles, diff, None, None);
+                    surface = render_selected(frame, frame.area(), styles, diff, None);
                 },
                 width,
                 12,
@@ -1030,7 +1015,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(140, 45)).unwrap();
         let now = Instant::now();
         terminal
-            .draw(|f| render(f, f.area(), styles, &mut diff, None))
+            .draw(|f| render(f, f.area(), styles, &mut diff))
             .unwrap();
         println!(
             "Diff first layout {} rows: {:.0}us",
@@ -1042,7 +1027,7 @@ mod tests {
                 diff.scroll = i * 10;
                 let now = Instant::now();
                 terminal
-                    .draw(|f| render(f, f.area(), styles, &mut diff, None))
+                    .draw(|f| render(f, f.area(), styles, &mut diff))
                     .unwrap();
                 now.elapsed().as_secs_f64() * 1e6
             })
@@ -1062,7 +1047,7 @@ mod tests {
         view.workspace = Some(std::env::temp_dir());
         let styles = Styles::of(Palette::dark());
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view, None),
+            |frame| render(frame, frame.area(), styles, &mut view),
             45,
             16,
         );
@@ -1075,7 +1060,7 @@ mod tests {
         assert_eq!(view.tabs.len(), 3);
         view.workspace = None;
         let text = capture(
-            |frame| render(frame, frame.area(), styles, &mut view, None),
+            |frame| render(frame, frame.area(), styles, &mut view),
             65,
             16,
         );

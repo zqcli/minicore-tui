@@ -67,7 +67,8 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                         )]),
                 );
             }
-            let selected_idx = app.selected_local_input().and_then(|input| {
+            let selected = app.selected_local_input();
+            let selected_idx = selected.and_then(|input| {
                 app.dock
                     .local_inputs
                     .iter()
@@ -109,15 +110,27 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 .selected(selected_idx)
                 .status("Unconfirmed is not unsent; no automatic resend");
 
-            if let Some(input) = app.selected_local_input() {
-                sheet = sheet.notes(vec![Line::styled(
-                    format!("  › {}", truncate(input.entry.text(), 110)),
+            if let Some(input) = selected {
+                let mut notes = Vec::new();
+                if mode.operation_id().is_some() {
+                    notes.push(Line::styled(
+                        format!("  Session {}", input.target.session.session_id),
+                        styles.meta(),
+                    ));
+                }
+                let text = if matches!(mode, ReviewMode::ResendEdited(_)) {
+                    app.dock.unconfirmed_editor.text()
+                } else {
+                    input.entry.text()
+                };
+                notes.push(Line::styled(
+                    format!("  › {}", truncate(text, 110).replace('\n', " ")),
                     styles.text(),
-                )]);
+                ));
+                sheet = sheet.notes(notes);
             }
 
-            let rejected = app
-                .selected_local_input()
+            let rejected = selected
                 .is_some_and(|input| input.status == crate::app::unconfirmed::Status::Rejected);
             let footer = match mode {
                 ReviewMode::Resend(_) | ReviewMode::ResendEdited(_) if rejected => vec![

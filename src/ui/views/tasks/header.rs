@@ -325,10 +325,7 @@ pub(super) fn detail_header(
     ];
     if let Some(name) = item.task_name() {
         spans.push(Span::styled(name.to_owned(), styles.bold()));
-        spans.push(Span::styled(
-            format!(" #{}", item.short_id()),
-            styles.faint(),
-        ));
+        spans.push(Span::styled(format!(" #{}", item.short_id()), styles.dim()));
     } else {
         spans.push(Span::styled(item.short_id().to_owned(), styles.bold()));
     }

@@ -345,15 +345,29 @@ pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) 
     lines.join("\n")
 }
 
-/// Plain-text summary for the `Overall` tab copied when pressing `c`.
+/// Plain-text summary for the default Overall scope.
 pub fn format_overall_summary_text(
     stats: &OverallStats,
     metric: UsageMetric,
     range: UsageRange,
 ) -> String {
+    format_overall_summary_text_scoped(stats, metric, range, true)
+}
+
+pub(crate) fn format_overall_summary_text_scoped(
+    stats: &OverallStats,
+    metric: UsageMetric,
+    range: UsageRange,
+    include_delegated: bool,
+) -> String {
+    let scope = if include_delegated {
+        "Main + tasks"
+    } else {
+        "Main only"
+    };
     let mut lines = vec![
         format!(
-            "Usage (Overall · {} · Metric: {})",
+            "Usage (Overall · {} · {scope} · Metric: {})",
             range.label(),
             metric.label()
         ),

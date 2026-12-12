@@ -191,7 +191,6 @@ impl App {
             KeyCode::Char('f') if ctrl && !fallback_active(self) => {
                 self.open_panel(crate::app::Panel::Find);
             }
-            KeyCode::Char('x') if ctrl => self.interrupt_active(),
             KeyCode::Char('o') if ctrl => {
                 if fallback_active(self) {
                     self.tasks_fallback_pin_view();
@@ -223,6 +222,7 @@ impl App {
                     .is_some_and(|sidebar| sidebar.list_mut().apply_filter_key(key).1);
                 if changed {
                     if let Some(tb) = self.tasks_sidebar_mut() {
+                        tb.detail_open = false;
                         tb.selected_target = None;
                         tb.fallback.reset();
                         self.activate_tasks_selection();
@@ -282,6 +282,7 @@ impl App {
         };
         if let Some(tb) = self.tasks_sidebar_mut() {
             tb.list.select(picked.0);
+            tb.detail_open = false;
             tb.selected_target = picked.1;
             tb.fallback.reset();
         }

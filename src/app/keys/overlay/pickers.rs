@@ -85,7 +85,15 @@ impl App {
                 list.clamp(len);
                 list.step(delta, len);
             }
-            Overlay::Network(list) | Overlay::Agents(list) | Overlay::Inbox { list, .. } => {
+            Overlay::Inbox {
+                list,
+                confirm_delete,
+                ..
+            } => {
+                *confirm_delete = None;
+                list.step(delta, len);
+            }
+            Overlay::Network(list) | Overlay::Agents(list) => {
                 list.step(delta, len);
             }
             Overlay::Files(browser) => {

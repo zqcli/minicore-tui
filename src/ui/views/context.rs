@@ -6,6 +6,7 @@ use minicore_host_core::{
 use minicore_host_protocol::{CompactionOutcome, CompactionState};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::Line;
 
 use crate::app::Session;
@@ -15,8 +16,9 @@ use crate::ui::theme::Styles;
 use crate::usage::{
     ContextUsage, format_compact_tokens, format_usage_breakdown, usage_scope_label,
 };
+use crate::wrap::{sanitize, wrapped};
 
-use super::{ViewFeedback, styled};
+use super::styled;
 
 pub fn lines(
     session: Option<&Session>,
@@ -26,7 +28,6 @@ pub fn lines(
     report_width(session, declared_window, styles, 100)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -35,7 +36,6 @@ pub fn render(
     declared_window: Option<u64>,
     scroll: &mut usize,
     selection: Option<crate::app::selection::Drag>,
-    feedback: Option<&ViewFeedback>,
 ) -> crate::app::selection::ViewSurface {
     let width = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = report_width(session, declared_window, styles, width);
@@ -50,7 +50,6 @@ pub fn render(
             lines: &lines,
             scroll: *scroll,
             selection,
-            feedback,
         },
     );
     *scroll = clamped;
@@ -78,7 +77,7 @@ fn report_width(
         return vec![styled("Context facts are not loaded yet.", styles.dim())];
     };
     let data = &context.data;
-    let mut rows: Vec<(&str, String, Option<ratatui::style::Style>)> = vec![(
+    let mut rows: Vec<(&str, String, Option<Style>)> = vec![(
         "model",
         format!(
             "{} · {}",
@@ -188,18 +187,11 @@ fn report_width(
     ));
     let mut lines = vec![chrome::section_header("Model & History", styles)];
     lines.extend(chrome::kv_lines(&rows, styles, width));
-    let mut status_lines = Vec::new();
-    compaction_lines(data, styles, &mut status_lines);
-    if let Some(fault) = &data.block_reason {
-        status_lines.push(styled(
-            &format!("Blocked: {}", crate::fault::summary(fault)),
-            styles.failure(),
-        ));
-    }
-    if !status_lines.is_empty() {
+    let status = status_lines(data, styles, width);
+    if !status.is_empty() {
         lines.push(Line::default());
         lines.push(chrome::section_header("Compaction & Status", styles));
-        lines.extend(status_lines);
+        lines.extend(status);
     }
     lines
 }
@@ -222,7 +214,22 @@ pub(super) fn response_usage_text(response: &ContextResponseUsage) -> String {
     )
 }
 
-fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<Line<'static>>) {
+fn status_lines(data: &SessionContextData, styles: Styles, width: usize) -> Vec<Line<'static>> {
+    let mut facts = Vec::new();
+    compaction_facts(data, styles, &mut facts);
+    if let Some(fault) = &data.block_reason {
+        facts.push((
+            format!("Blocked: {}", crate::fault::summary(fault)),
+            styles.failure(),
+        ));
+    }
+    facts
+        .into_iter()
+        .flat_map(|(text, style)| wrapped(&sanitize(&text), width, style))
+        .collect()
+}
+
+fn compaction_facts(data: &SessionContextData, styles: Styles, facts: &mut Vec<(String, Style)>) {
     let Some(activity) = &data.compaction else {
         return;
     };
@@ -252,16 +259,16 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
             CompactionOutcome::Unchanged => "nothing to compact",
             CompactionOutcome::Cancelled => "cancelled",
             CompactionOutcome::Failed { fault } => {
-                lines.push(styled(
-                    &format!("Compaction failed: {}", crate::fault::summary(fault)),
+                facts.push((
+                    format!("Compaction failed: {}", crate::fault::summary(fault)),
                     styles.failure(),
                 ));
                 "failed"
             }
         },
     };
-    lines.push(styled(
-        &format!(
+    facts.push((
+        format!(
             "Compaction: {label}{}",
             if activity.cancellation_requested {
                 " · cancellation requested"
@@ -272,8 +279,8 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
         styles.dim(),
     ));
     if let Some(change) = change {
-        lines.push(styled(
-            &format!(
+        facts.push((
+            format!(
                 "Compaction estimate: {} → {} request tokens · {} covered items",
                 format_tokens(change.before_tokens),
                 format_tokens(change.after_tokens),
@@ -284,7 +291,7 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
     }
     if let Some(compaction) = external {
         let id = compaction.compaction_id.replace('\n', " ");
-        let id = crate::wrap::sanitize(id.trim());
+        let id = id.trim();
         let detail = match compaction.context_tokens {
             Some(tokens) => format!(
                 "External compaction: {id} · {} → {} request tokens",
@@ -293,7 +300,7 @@ fn compaction_lines(data: &SessionContextData, styles: Styles, lines: &mut Vec<L
             ),
             None => format!("External compaction: {id}"),
         };
-        lines.push(styled(&detail, styles.dim()));
+        facts.push((detail, styles.dim()));
     }
 }
 
@@ -350,8 +357,7 @@ mod tests {
                 context_tokens: None,
             },
         });
-        let mut lines = Vec::new();
-        compaction_lines(&committing, styles, &mut lines);
+        let lines = status_lines(&committing, styles, 100);
         let text: Vec<_> = lines.iter().map(Line::to_string).collect();
         assert_eq!(
             text,
@@ -373,8 +379,7 @@ mod tests {
                 },
             },
         });
-        let mut lines = Vec::new();
-        compaction_lines(&finished, styles, &mut lines);
+        let lines = status_lines(&finished, styles, 100);
         let text: Vec<_> = lines.iter().map(Line::to_string).collect();
         assert_eq!(
             text,
@@ -384,5 +389,41 @@ mod tests {
             ]
         );
         assert!(text.iter().all(|row| !row.contains("covered items")));
+    }
+
+    #[test]
+    fn narrow_status_preserves_long_external_ids() {
+        let id = "批次0123456789".repeat(8);
+        let data = context_with_compaction(CompactionState::CommittingExternal {
+            compaction: ExternalCompaction {
+                compaction_id: id.clone(),
+                summary: None,
+                context_tokens: None,
+            },
+        });
+        let lines = status_lines(&data, Styles::of(Palette::dark()), 24);
+        assert!(lines.iter().all(|line| line.width() <= 24));
+        let text: String = lines.iter().map(Line::to_string).collect();
+        assert!(text.ends_with(&id));
+    }
+
+    #[test]
+    fn narrow_status_wraps_both_failure_reasons() {
+        use minicore_host_protocol::{Fault, FaultKind};
+
+        let fault = Fault::new(
+            FaultKind::SessionCompactionFailed,
+            "The compaction could not finish because the session was closed",
+        );
+        let mut data = context_with_compaction(CompactionState::Finished {
+            result: CompactionOutcome::Failed {
+                fault: fault.clone(),
+            },
+        });
+        data.block_reason = Some(fault);
+        let lines = status_lines(&data, Styles::of(Palette::dark()), 24);
+        assert!(lines.iter().all(|line| line.width() <= 24));
+        let text: Vec<_> = lines.iter().map(Line::to_string).collect();
+        assert_eq!(text.join(" ").matches("session was closed").count(), 2);
     }
 }

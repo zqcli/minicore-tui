@@ -24,5 +24,5 @@
  Web Search  live (hosted)              │  bash · agent
  Approval    ask                        │  Storage     memory
  Remote      off                        │  Compaction  trigger 95% · target 50%
- tab switch  c copy  ↑/↓ scroll  esc back
- ◆ minic… · gpt-6-luna/max · web · ask · Cache t…  68.4k/200k (34.2%) ↓800 R50k
+ tab switch  c copy  esc back
+ ▸ minicore-tui · gpt-6-luna/max · web · ask · Cache the p…  68.4k/200k (34.2%)

@@ -162,12 +162,7 @@ impl App {
             return;
         };
         match remote.rotate_key() {
-            Ok(()) => {
-                self.feedback.flash = Some((
-                    "New access key generated".into(),
-                    tokio::time::Instant::now(),
-                ));
-            }
+            Ok(()) => self.feedback.set_flash("New access key generated"),
             Err(error) => self.notice(NoticeLevel::Error, error),
         }
     }

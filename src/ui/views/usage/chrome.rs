@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::chrome::{self, ScrollLines};
 use crate::ui::theme::Styles;
-use crate::usage::{OverallPane, UsageTab};
+use crate::usage::UsageTab;
 
 use super::{UsageChrome, UsageHitAreas, truncate_plain};
 
@@ -40,13 +40,8 @@ pub fn render_lines<'a>(
     // Row 0: standard `← Usage · context` top bar + right-aligned `[Session]  Overall` tabs.
     let subtitle = match chrome.tab {
         UsageTab::Session => chrome.session_title.unwrap_or("Session").to_owned(),
-        UsageTab::Overall => {
-            if chrome.include_delegated {
-                format!("Overall · {}", chrome.range.label())
-            } else {
-                format!("Overall · {} · Main only", chrome.range.label())
-            }
-        }
+        UsageTab::Overall if chrome.include_delegated => chrome.range.label().to_owned(),
+        UsageTab::Overall => format!("{} · Main only", chrome.range.label()),
     };
     let (back_btn, session_tab, overall_tab) =
         draw_top_bar(frame, area, chrome_w, &subtitle, chrome.tab, styles);
@@ -63,69 +58,7 @@ pub fn render_lines<'a>(
         );
     }
 
-    // Bottom row: standard key hints + latest non-flash view notice on right.
-    let compact_hints = chrome_w < 92;
     let has_target_bar = chrome.tab == UsageTab::Session && chrome.session_targets.len() > 1;
-    let hints: &[(&str, &str)] = match chrome.tab {
-        UsageTab::Session if has_target_bar && compact_hints => &[
-            ("tab", "tab"),
-            ("←/→", "agent"),
-            ("a", "total"),
-            ("c", "copy"),
-            ("esc", "back"),
-        ],
-        UsageTab::Session if has_target_bar => &[
-            ("tab", "switch"),
-            ("←/→", "agent"),
-            ("a", "total"),
-            ("c", "copy"),
-            ("↑/↓", "scroll"),
-            ("esc", "back"),
-        ],
-        UsageTab::Session => &[
-            ("tab", "switch"),
-            ("c", "copy"),
-            ("↑/↓", "scroll"),
-            ("esc", "back"),
-        ],
-        UsageTab::Overall if chrome.pane == OverallPane::Sessions && compact_hints => &[
-            ("tab", "tab"),
-            ("1-5", "range"),
-            ("k", "view"),
-            ("enter", "open"),
-            ("c", "copy"),
-            ("esc", "back"),
-        ],
-        UsageTab::Overall if chrome.pane == OverallPane::Sessions => &[
-            ("tab", "switch"),
-            ("1-5/t", "range"),
-            ("m", "metric"),
-            ("k", "view"),
-            ("d", "tasks"),
-            ("enter", "open"),
-            ("c", "copy"),
-            ("esc", "back"),
-        ],
-        UsageTab::Overall if compact_hints => &[
-            ("tab", "tab"),
-            ("1-5", "range"),
-            ("m", "metric"),
-            ("k", "view"),
-            ("d", "tasks"),
-            ("c", "copy"),
-            ("esc", "back"),
-        ],
-        UsageTab::Overall => &[
-            ("tab", "switch"),
-            ("1-5/t", "range"),
-            ("m", "metric"),
-            ("k", "view"),
-            ("d", "tasks"),
-            ("c", "copy"),
-            ("esc", "back"),
-        ],
-    };
-    super::super::draw_bottom_bar(frame, area, hints, chrome.feedback, styles);
 
     let mut body_y = area.y + 2;
     let mut target_hits = Vec::new();
@@ -151,28 +84,51 @@ pub fn render_lines<'a>(
         width: area.width,
         height: area.bottom().saturating_sub(1).saturating_sub(body_y),
     };
-    if body.is_empty() {
-        return (
-            UsageHitAreas {
-                back_btn,
-                session_tab,
-                overall_tab,
-                target_hits,
-            },
-            0,
-            crate::app::selection::ViewSurface::default(),
-        );
-    }
-
+    let height = usize::from(body.height);
+    let scroll = match chrome.session_row {
+        Some(row) if chrome.reveal_session => {
+            chrome.scroll.clamp((row + 1).saturating_sub(height), row)
+        }
+        _ => chrome.scroll,
+    };
     let (clamped, surface) = chrome::render_scrollable_lines_selected(
         frame,
         body,
         lines.into(),
-        chrome.scroll,
+        scroll,
         true,
         selection,
         styles,
     );
+
+    let mut hints = vec![("tab", "switch")];
+    if has_target_bar {
+        hints.extend([("←/→", "agent"), ("a", "total")]);
+    }
+    if chrome.tab == UsageTab::Overall {
+        if let Some(row) = chrome.session_row {
+            let action = if (clamped..clamped + height).contains(&row) {
+                "open"
+            } else {
+                "locate"
+            };
+            hints.extend([("enter", action), ("↑/↓", "select")]);
+        }
+        hints.extend([
+            ("k", "view"),
+            ("1-5", "range"),
+            ("d", "tasks"),
+            ("m", "metric"),
+        ]);
+    }
+    if chrome.can_copy {
+        hints.push(("c", "copy"));
+    }
+    if surface.total_rows > height && chrome.session_row.is_none() {
+        hints.push(("↑/↓", "scroll"));
+    }
+    hints.push(("esc", "back"));
+    super::super::draw_bottom_bar(frame, area, &hints, styles);
     (
         UsageHitAreas {
             back_btn,

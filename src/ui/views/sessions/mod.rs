@@ -73,6 +73,7 @@ pub fn render_with_reserve(
     let counts = app.count_picker_sessions(&catalog);
     let shown = app.filter_picker_sessions(&catalog, scope, &filter);
     let selected = app.session_sidebar_index(&shown, selected_raw, selected_target.as_ref());
+    let list_len = shown.len();
     let empty = if !filter.trim().is_empty() {
         "No matching sessions · ctrl+u clears filter"
     } else if scope == SessionScope::Running {
@@ -90,7 +91,9 @@ pub fn render_with_reserve(
     if !filter.trim().is_empty() {
         title.push_str(&format!(" · showing {}/{}", shown.len(), counts.total));
     }
-    super::top_chrome(frame, area, styles, &title);
+    let target = selected.map(|idx| crate::app::overlay::session_target(shown[idx]));
+    let hints = crate::ui::status::sidebar_hints(app, selected.is_some(), target.as_ref());
+    split::sidebar_chrome(frame, area, styles, &title, &hints);
 
     let top = super::top_chrome_rows(area.height);
     let panes = split::layout_panes_with_detail_bottom(
@@ -132,6 +135,7 @@ pub fn render_with_reserve(
     {
         sb.list.scroll = first;
         sb.hit.list_area = list_area;
+        sb.hit.list_len = list_len;
         sb.hit.list_first = first;
         sb.tab_hits = tabs;
     }

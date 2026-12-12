@@ -98,7 +98,7 @@ pub(super) fn inbox_sheet(
     let notes = match selected_item {
         None => vec![Line::styled(
             if all.is_empty() {
-                "  Inbox is empty · queued User and Agent messages appear here"
+                "  No queued messages"
             } else if !filter.trim().is_empty() {
                 "  No matching queued messages · ctrl+u clears filter"
             } else {
@@ -153,7 +153,9 @@ pub(super) fn inbox_sheet(
         format!("{} of {}", shown.len(), all.len())
     };
 
-    let footer = if confirm_delete.is_some() {
+    let footer = if confirm_delete
+        .is_some_and(|key| selected_item.is_some_and(|item| item.matches_key(key)))
+    {
         vec![
             FooterItem::prompt("Remove queued message from Host?", Tone::Failure),
             FooterItem::key("y", "remove"),

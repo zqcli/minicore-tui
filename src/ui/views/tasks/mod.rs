@@ -41,6 +41,12 @@ pub fn render_with_reserve(
     app: &mut App,
     detail_bottom_reserve: u16,
 ) {
+    let top = super::top_chrome_rows(area.height);
+    let body = Rect {
+        y: area.y + top,
+        height: area.height.saturating_sub(top),
+        ..area
+    };
     if let Some(tb) = app.tasks_sidebar_mut() {
         tb.hit.reset_with_header(ITEM_HEIGHT, 2);
         tb.inbox_hit = None;
@@ -76,12 +82,6 @@ pub fn render_with_reserve(
         )
     };
 
-    let top = super::top_chrome_rows(area.height);
-    let body = Rect {
-        y: area.y + top,
-        height: area.height.saturating_sub(top),
-        ..area
-    };
     let list_col = list_column_width(area.width);
     let detail_focused = focus != TaskFocus::List;
     let panes = split::layout_panes_with_detail_bottom(
@@ -96,7 +96,6 @@ pub fn render_with_reserve(
     let detail_area = panes.detail.filter(|area| !area.is_empty());
 
     let (
-        title,
         list_rows,
         list_first,
         matched_len,
@@ -155,23 +154,21 @@ pub fn render_with_reserve(
         let title = format!("Async Tasks · {}", summary.join(" · "));
 
         let selected = app.tasks_sidebar_index(&matched, selected_raw, selected_target.as_ref());
-        let current = detail_area.and(selected).map(|index| matched[index]);
+        let item = selected.map(|index| matched[index]);
+        let target = item.and_then(|item| item.live_target(unavailable_target.as_ref()));
+        let hints = crate::ui::status::sidebar_hints(app, item.is_some(), target);
+        split::sidebar_chrome(frame, area, styles, &title, &hints);
+        let current = detail_area.and(item);
 
         let list_body_h = usize::from(body.height.saturating_sub(2));
         let (list_first, visible_slots) = if panes.list.is_some() {
-            let (first, slots) = if list_free_scroll {
-                let slots = (list_body_h / ITEM_HEIGHT.max(1)).max(1);
-                let max_first = matched.len().saturating_sub(slots);
-                (current_scroll.min(max_first), slots)
-            } else {
-                split::list_window_scrolled(
-                    selected.unwrap_or(0),
-                    matched.len(),
-                    list_body_h,
-                    ITEM_HEIGHT,
-                    current_scroll,
-                )
-            };
+            let (first, slots) = split::list_window(
+                selected.filter(|_| !list_free_scroll),
+                matched.len(),
+                list_body_h,
+                ITEM_HEIGHT,
+                current_scroll,
+            );
             (first, slots.max(list_body_h.div_ceil(ITEM_HEIGHT)))
         } else {
             (0, 0)
@@ -219,7 +216,6 @@ pub fn render_with_reserve(
         });
 
         (
-            title,
             rows,
             list_first,
             matched.len(),
@@ -240,8 +236,6 @@ pub fn render_with_reserve(
         )
     };
 
-    super::top_chrome(frame, area, styles, &title);
-
     if let Some(list_area) = panes.list {
         let rendered_first = list::render_list(
             frame,
@@ -261,6 +255,7 @@ pub fn render_with_reserve(
         if let Some(tb) = app.tasks_sidebar_mut() {
             tb.list.scroll = list_first;
             tb.hit.list_area = list_area;
+            tb.hit.list_len = matched_len;
             tb.hit.list_first = rendered_first;
         }
     }

@@ -3,8 +3,7 @@ use std::time::Duration;
 use minicore_host_protocol::{CompactionState, TurnPhase, TurnState};
 use ratatui::text::Span;
 
-use super::fit;
-use crate::app::{App, Notice, NoticeLevel, Session};
+use crate::app::Session;
 use crate::transcript::WaitingOnTasks;
 use crate::ui::theme::Styles;
 use crate::wrap;
@@ -52,31 +51,6 @@ fn compaction_label(session: &Session) -> Option<&'static str> {
 /// `⠋ Working · running bash … · request 3` while
 /// something is in flight.
 pub(super) fn working_line(
-    app: &App,
-    styles: Styles,
-    wait: Option<&WaitingOnTasks>,
-) -> Option<Vec<Span<'static>>> {
-    if app.tasks_fallback_active() {
-        return None;
-    }
-    if app.sessions_sidebar_visible()
-        && let Some(selected) = app.selected_session()
-        && app
-            .resident
-            .current()
-            .is_none_or(|cur| cur.address() != crate::app::overlay::session_target(selected))
-    {
-        return None;
-    }
-    working_line_for(
-        app.resident.current(),
-        app.feedback.started.elapsed(),
-        styles,
-        wait,
-    )
-}
-
-fn working_line_for(
     session: Option<&Session>,
     started_elapsed: Duration,
     styles: Styles,
@@ -192,55 +166,6 @@ fn working_line_for(
         ));
     }
     Some(spans)
-}
-
-/// The latest notice: dim for information, warning colour for usage, failure
-/// colour for an error, which also says where its full text is.
-pub(super) fn notice_spans(notice: &Notice, styles: Styles) -> Vec<Span<'static>> {
-    let style = match notice.level {
-        NoticeLevel::Error => styles.failure(),
-        NoticeLevel::Usage => styles.warning(),
-        NoticeLevel::Info => styles.dim(),
-    };
-    let raw = if notice.level == NoticeLevel::Error {
-        crate::fault::strip_target_header(&notice.text)
-    } else {
-        notice.text.as_str()
-    };
-    let text = wrap::sanitize(&raw.replace('\n', " ")).into_owned();
-    let mut spans = vec![Span::raw("  "), Span::styled(text, style)];
-    if notice.level == NoticeLevel::Error {
-        spans.push(Span::styled(" · /error", styles.faint()));
-    }
-    spans
-}
-
-/// Fits a notice into `room` cells while reserving the trailing `" · /error"`
-/// hint so long error messages truncate their body rather than hiding `/error`.
-pub(super) fn notice_spans_fit(notice: &Notice, styles: Styles, room: usize) -> Vec<Span<'static>> {
-    if notice.level != NoticeLevel::Error {
-        return fit(notice_spans(notice, styles), room);
-    }
-    let suffix = " · /error";
-    let prefix = "  ";
-    let raw = crate::fault::strip_target_header(&notice.text);
-    let text = wrap::sanitize(&raw.replace('\n', " ")).into_owned();
-    let prefix_w = wrap::width(prefix);
-    let suffix_w = wrap::width(suffix);
-    if room <= prefix_w + suffix_w + 4 {
-        return fit(notice_spans(notice, styles), room);
-    }
-    let body_room = room - prefix_w - suffix_w;
-    let body = if wrap::width(&text) > body_room {
-        wrap::truncate(&text, body_room)
-    } else {
-        text
-    };
-    vec![
-        Span::raw(prefix),
-        Span::styled(body, styles.failure()),
-        Span::styled(suffix, styles.faint()),
-    ]
 }
 
 /// Whole minutes: `0m`, `42m`, `1h5m`.

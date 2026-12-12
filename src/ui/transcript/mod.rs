@@ -33,6 +33,7 @@ use crate::transcript::{Block, Grouping, RequestKey, StepKind, Transcript};
 #[derive(Default)]
 pub struct RenderState {
     streams: HashMap<RequestKey, Stream>,
+    pub(crate) find_projection: Option<(u64, crate::app::find::Projection)>,
     /// What the streams were rendered for; any change restarts them.
     key: Option<(u16, Styles)>,
     /// Rows of the welcome header cached in front of block 0.
@@ -67,6 +68,7 @@ impl RenderState {
     fn prepare(&mut self, key: (u16, Styles), blocks: &[Block]) {
         if self.key != Some(key) {
             self.key = Some(key);
+            self.find_projection = None;
             self.streams.clear();
         }
         // Live blocks sit at the end, so a match is found after a few steps.

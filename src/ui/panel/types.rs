@@ -288,6 +288,8 @@ pub struct Row {
     /// Optional structured columns rendered BEFORE the flexible primary `label`.
     pub lead_cells: Vec<Cell>,
     pub label: String,
+    /// Elide paths from the left, reserving the directory marker.
+    pub(super) path_label: bool,
     /// Optional argument hint shown dim right after `label` (e.g. `[title]`).
     pub args: String,
     pub detail: String,
@@ -308,12 +310,20 @@ impl Row {
             custom_prefix: Vec::new(),
             lead_cells: Vec::new(),
             label: label.into(),
+            path_label: false,
             args: String::new(),
             detail: detail.into(),
             badge: String::new(),
             cells: Vec::new(),
             tone: Tone::Plain,
             mark: None,
+        }
+    }
+
+    pub fn path(label: impl Into<String>) -> Self {
+        Self {
+            path_label: true,
+            ..Self::new(label, "")
         }
     }
 

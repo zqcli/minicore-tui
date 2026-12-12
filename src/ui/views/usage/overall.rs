@@ -19,6 +19,15 @@ pub fn build_overall_lines(
     compact_v: bool,
     styles: Styles,
 ) -> Vec<Line<'static>> {
+    build_overall_layout(view, width, compact_v, styles).0
+}
+
+pub(crate) fn build_overall_layout(
+    view: &OverallRender<'_>,
+    width: usize,
+    compact_v: bool,
+    styles: Styles,
+) -> (Vec<Line<'static>>, Option<usize>) {
     let OverallRender {
         stats,
         metric,
@@ -95,16 +104,16 @@ pub fn build_overall_lines(
     }
 
     // Section 3: BY MODEL / BY KEY · PROVIDER / TOP SESSIONS | ACTIVE HOURS
+    let mut session_row = None;
     let left_pane = match pane {
         OverallPane::Models => LeftPane::Models("BY MODEL  [k]", &stats.models),
         OverallPane::Keys => LeftPane::Keys("BY KEY · PROVIDER  [k]", &stats.keys),
         OverallPane::Sessions => {
-            let header = if width >= 76 {
-                "TOP SESSIONS (ENTER OPEN)  [k]"
-            } else {
-                "TOP SESSIONS  [k]"
-            };
-            LeftPane::Sessions(header, &stats.top_sessions, selected_session)
+            // Both column layouts start with the left heading, then one row per session.
+            if selected_session < stats.top_sessions.len() {
+                session_row = Some(lines.len() + 1 + selected_session);
+            }
+            LeftPane::Sessions("TOP SESSIONS  [k]", &stats.top_sessions, selected_session)
         }
     };
     push_bottom_columns(
@@ -125,7 +134,7 @@ pub fn build_overall_lines(
         styles,
     );
 
-    lines
+    (lines, session_row)
 }
 
 /// Appends the independent `EXTERNAL HARNESS QUOTA` section (with a leading

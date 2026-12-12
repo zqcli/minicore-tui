@@ -93,16 +93,10 @@ pub(super) fn workspace_sheet(
                         .unwrap_or(path);
                     (format!(". ({name})"), String::new(), current_cell())
                 }
-                WorkspaceRow::ParentDir(_) => (
-                    "../".into(),
-                    String::new(),
-                    Cell::new("parent", Tone::Faint),
-                ),
-                WorkspaceRow::Folder(entry) => (
-                    format!("{}/", entry.name),
-                    String::new(),
-                    Cell::new("folder", Tone::Faint),
-                ),
+                WorkspaceRow::ParentDir(_) => ("../".into(), String::new(), Cell::empty()),
+                WorkspaceRow::Folder(entry) => {
+                    (format!("{}/", entry.name), String::new(), Cell::empty())
+                }
                 WorkspaceRow::Recent(path) | WorkspaceRow::Root(path) => {
                     let display = display_path(path);
                     let leaf = Path::new(path)
@@ -123,7 +117,7 @@ pub(super) fn workspace_sheet(
                     (leaf, args, Cell::new(tag, Tone::Dim))
                 }
             };
-            Row::new(label, "")
+            Row::path(label)
                 .args(args)
                 .mark(!matches!(row, WorkspaceRow::ParentDir(_)) && active == Some(row.path()))
                 .cells(vec![kind_cell])

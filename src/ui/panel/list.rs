@@ -2,14 +2,26 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::POINTER;
-use super::chrome::truncate;
+use super::chrome::{elide_path_left, truncate};
 use super::sheet::Sheet;
-use super::types::{Align, Cell, ColumnSpec, Kind, Tone};
+use super::types::{Align, Cell, ColumnSpec, Kind, Row, Tone};
 use crate::ui::theme::Styles;
 use crate::wrap::{self, sanitize, width};
 
 /// Horizontal breathing gap between adjacent structured columns.
 const COL_GAP: usize = 2;
+
+impl Row {
+    pub(super) fn fitted_label(&self, cells: usize) -> String {
+        if !self.path_label || cells == 0 {
+            return truncate(&self.label, cells);
+        }
+        match self.label.strip_suffix('/') {
+            Some(path) => format!("{}/", elide_path_left(path, cells - 1)),
+            None => elide_path_left(&self.label, cells),
+        }
+    }
+}
 
 impl Sheet {
     /// Where the details start in a [`Kind::Column`] sheet.
@@ -258,7 +270,7 @@ impl Sheet {
 
                 let label_budget = primary_room.saturating_sub(primary_used);
                 let args_clean = sanitize(&row.args);
-                let label = truncate(&row.label, label_budget);
+                let label = row.fitted_label(label_budget);
                 let lw = width(&label);
                 spans.push(Span::styled(label, label_style));
                 primary_used += lw;
@@ -330,7 +342,7 @@ impl Sheet {
                         },
                     ));
                 }
-                let label = truncate(&row.label, body_room.saturating_sub(used));
+                let label = row.fitted_label(body_room.saturating_sub(used));
                 used += width(&label);
                 spans.push(Span::styled(label, label_style));
                 if !args_clean.is_empty() && body_room > used + 3 {
@@ -349,7 +361,7 @@ impl Sheet {
             }
             Kind::Column => {
                 let col_cap = column.min(body_room.saturating_sub(4).max(8));
-                let label = truncate(&row.label, col_cap);
+                let label = row.fitted_label(col_cap);
                 let mut left_w = width(&label);
                 spans.push(Span::styled(label, label_style));
                 if !args_clean.is_empty() && col_cap > left_w + 2 {

@@ -25,4 +25,4 @@
  haiku-4-5       ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░   13.8k    7% │
                                                               │
  tab switch  c copy  ↑/↓ scroll  esc back
- gpt-6-luna/max · web · ask        68.4k/200k (34.2%) ↓800 R50k
+ ▸ minicore-tui · gpt-6-luna/max · ask · +1  68.4k/200k (34.2%)

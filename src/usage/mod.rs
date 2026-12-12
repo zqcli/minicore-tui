@@ -16,6 +16,7 @@ use minicore_host_core::{
 use minicore_host_protocol::Timestamp;
 
 pub use compute::{overall_stats_from_host, quantile_thresholds, session_stats_from_host};
+pub(crate) use format::format_overall_summary_text_scoped;
 pub use format::{
     format_compact_speed, format_compact_tokens, format_overall_peak_rpm, format_overall_peak_tpm,
     format_overall_summary_text, format_pct, format_session_rpm, format_session_summary_text,

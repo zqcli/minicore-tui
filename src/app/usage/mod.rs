@@ -89,6 +89,8 @@ pub struct UsageOverlay {
     pub pane: OverallPane,
     pub include_delegated: bool,
     pub selected_session: usize,
+    /// Consumed once the selected ranking row has actually been laid out.
+    pub(super) reveal_session: bool,
     pub(super) selected_target: UsageTargetKey,
     pub scroll: usize,
 }
@@ -102,6 +104,7 @@ impl UsageOverlay {
             pane: OverallPane::Models,
             include_delegated: true,
             selected_session: 0,
+            reveal_session: true,
             selected_target: UsageTargetKey::Main,
             scroll: 0,
         }

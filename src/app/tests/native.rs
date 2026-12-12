@@ -454,6 +454,53 @@ fn submit(h: &mut Harness, text: &str, follow: bool) {
     h.app.on_action(Action::Submit { follow });
 }
 
+#[tokio::test]
+async fn approval_only_plain_enter_activates_the_armed_selection() {
+    use crate::app::Answer;
+    use crate::testing::production::with_approval_tool;
+
+    let (native, mut provider) = real_bounded(with_approval_tool()).await;
+    let mut h = Harness::from_native(native).await;
+    let target = h.native.target.clone();
+    submit(&mut h, "request approval fixture tool", false);
+    h.until(App::has_interaction).await;
+    provider.request().await;
+    let now = tokio::time::Instant::now();
+    h.app.resident.current_mut().unwrap().armed_at = now + crate::app::session::ARM_AFTER;
+    assert!(h.app.on_key(KeyEvent::from(KeyCode::Enter)).is_none());
+    h.app.resident.current_mut().unwrap().armed_at = now;
+    for direction in [KeyCode::Down, KeyCode::Up] {
+        h.press(direction);
+        for modifiers in [
+            KeyModifiers::SHIFT,
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL,
+        ] {
+            assert!(
+                h.app
+                    .on_key(KeyEvent::new(KeyCode::Enter, modifiers))
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(provider.executions(), 0);
+    for (code, expected) in [
+        (KeyCode::Char('y'), Answer::Allow),
+        (KeyCode::Char('n'), Answer::Deny),
+        (KeyCode::Esc, Answer::Deny),
+    ] {
+        assert!(
+            matches!(h.app.on_key(KeyEvent::from(code)), Some(Action::Answer(actual)) if actual == expected)
+        );
+    }
+    h.press(KeyCode::Enter);
+    h.until(|app| terminal_count(app, &target) == 1).await;
+    assert_eq!(provider.executions(), 1);
+    provider.request().await;
+    h.finish().await;
+    provider.finish().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn session_picker_names_stay_stable_after_opening_history() {
     const PROMPT: &str = "First prompt in the saved conversation";

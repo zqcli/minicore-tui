@@ -1,10 +1,19 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.2` · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-12`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+- Require plain Enter for the selected tool approval, reserve interruption for `Ctrl+Esc` or `/stop`, and keep Inbox removal, F8 resends and inline renames tied to the displayed target.
+- Browse sidebar and Diff lists without changing the active item. Keep single-pane Tasks focus visible, reveal ranked sessions before opening, and find slash commands in Help.
+- Reveal folded and wrapped search hits, pin manually expanded live work and keep Jump from exposing hidden click targets. Show welcome only in empty conversations.
+- Leave one blank row before each Turn summary and between activity and the editor in chat, Sessions and Tasks. Keep every summary and confirmed zero value.
+- Remove diamonds from Session titles and Workspace rows, retaining selection backgrounds and status dots. Mark the footer workspace with `▸`.
+- Show up to four Sessions and Tasks shortcuts beside the title. Find the rest in `/help` (`F1`).
+- Show brief success, error and information messages on the right of the global footer. Keep full errors in `/error`. Background Usage failures mark only the affected statistic; explicit queries still offer retry.
+- Improve selected-row contrast, narrow footer priorities, Context wrapping and shortcut hints; keep Inbox and Tasks zero counts visible.
 
 ## 0.17.2 — 2026-12-12
 

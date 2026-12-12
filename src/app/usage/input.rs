@@ -7,7 +7,7 @@ use ratatui::layout::Position;
 use super::UsageSessionTarget;
 use crate::app::{App, NoticeLevel, Overlay};
 use crate::usage::{
-    OverallPane, UsageRange, UsageTab, format_overall_summary_text,
+    OverallPane, UsageRange, UsageTab, format_overall_summary_text_scoped,
     format_session_summary_text_scoped,
 };
 
@@ -59,6 +59,7 @@ impl App {
                 {
                     u.range = u.range.next();
                     u.selected_session = 0;
+                    u.reveal_session = true;
                     true
                 } else {
                     false
@@ -81,6 +82,7 @@ impl App {
                 {
                     u.range = target_range;
                     u.selected_session = 0;
+                    u.reveal_session = true;
                     true
                 } else {
                     false
@@ -95,6 +97,7 @@ impl App {
                 {
                     u.pane = u.pane.next();
                     u.selected_session = 0;
+                    u.reveal_session = true;
                 }
             }
             KeyCode::Char('d') if plain => {
@@ -103,6 +106,7 @@ impl App {
                 {
                     u.include_delegated = !u.include_delegated;
                     u.selected_session = 0;
+                    u.reveal_session = true;
                     true
                 } else {
                     false
@@ -125,50 +129,36 @@ impl App {
             }
             KeyCode::Char('c') if plain => self.copy_usage_summary(),
             KeyCode::Enter if plain => self.open_selected_usage_session(),
-            KeyCode::Up => {
-                let sessions_mode = self.is_overall_sessions_pane();
-                if let Overlay::Usage(u) = &mut self.overlay {
-                    if sessions_mode {
-                        u.selected_session = u.selected_session.saturating_sub(1);
-                    } else {
-                        u.scroll = u.scroll.saturating_sub(1);
-                    }
+            KeyCode::Up | KeyCode::Down => {
+                let delta = if code == KeyCode::Up { -1 } else { 1 };
+                let count = self
+                    .overall_usage_result()
+                    .map_or(0, |h| h.top_sessions.len().min(8));
+                if let Overlay::Usage(u) = &mut self.overlay
+                    && u.tab == UsageTab::Overall
+                    && u.pane == OverallPane::Sessions
+                    && count > 0
+                {
+                    u.selected_session = u
+                        .selected_session
+                        .saturating_add_signed(delta)
+                        .min(count - 1);
+                    u.reveal_session = true;
+                } else {
+                    self.scroll_usage(delta);
                 }
             }
-            KeyCode::Down => {
-                let sessions_mode = self.is_overall_sessions_pane();
-                if sessions_mode {
-                    let count = self
-                        .overall_usage_result()
-                        .map_or(0, |h| h.top_sessions.len().min(8));
-                    if let Overlay::Usage(u) = &mut self.overlay
-                        && count > 0
-                    {
-                        u.selected_session = (u.selected_session + 1).min(count - 1);
-                    }
-                } else if let Overlay::Usage(u) = &mut self.overlay {
-                    u.scroll = u.scroll.saturating_add(1);
-                }
-            }
-            KeyCode::PageUp => {
-                if let Overlay::Usage(u) = &mut self.overlay {
-                    u.scroll = u.scroll.saturating_sub(8);
-                }
-            }
-            KeyCode::PageDown => {
-                if let Overlay::Usage(u) = &mut self.overlay {
-                    u.scroll = u.scroll.saturating_add(8);
-                }
-            }
+            KeyCode::PageUp => self.scroll_usage(-8),
+            KeyCode::PageDown => self.scroll_usage(8),
             _ => {}
         }
     }
 
-    fn is_overall_sessions_pane(&self) -> bool {
-        matches!(
-            &self.overlay,
-            Overlay::Usage(u) if u.tab == UsageTab::Overall && u.pane == OverallPane::Sessions
-        )
+    fn scroll_usage(&mut self, delta: isize) {
+        if let Overlay::Usage(u) = &mut self.overlay {
+            u.scroll = u.scroll.saturating_add_signed(delta);
+            u.reveal_session = false;
+        }
     }
 
     fn toggle_usage_tab(&mut self) {
@@ -186,6 +176,7 @@ impl App {
         }
         u.tab = tab;
         u.scroll = 0;
+        u.reveal_session = true;
         match tab {
             UsageTab::Session => self.scan_selected_session_target(),
             UsageTab::Overall => self.start_overall_usage_scan(false),
@@ -194,13 +185,23 @@ impl App {
     }
 
     fn open_selected_usage_session(&mut self) {
-        let Overlay::Usage(state) = &self.overlay else {
+        let Overlay::Usage(state) = &mut self.overlay else {
             return;
         };
         if state.tab != UsageTab::Overall || state.pane != OverallPane::Sessions {
             return;
         }
         let selected = state.selected_session;
+        // A batched key or a refreshed ranking may not have been painted yet.
+        let row = self.usage_cache.layout.session_row(selected);
+        let surface = self.view.view_surface.as_ref();
+        if !row.zip(surface).is_some_and(|(row, surface)| {
+            let visible = surface.scroll..surface.scroll + usize::from(surface.area.height);
+            state.scroll == surface.scroll && visible.contains(&row)
+        }) {
+            state.reveal_session = true;
+            return;
+        }
         let Some(host) = self.overall_usage_result() else {
             return;
         };
@@ -222,9 +223,7 @@ impl App {
         scroll_delta: isize,
     ) -> bool {
         if scroll_delta != 0 {
-            if let Overlay::Usage(u) = &mut self.overlay {
-                u.scroll = u.scroll.saturating_add_signed(scroll_delta);
-            }
+            self.scroll_usage(scroll_delta);
             return true;
         }
         if !click {
@@ -284,7 +283,7 @@ impl App {
                 let Some(stats) = self.compute_current_overall_stats(metric, 24) else {
                     return;
                 };
-                format_overall_summary_text(&stats, metric, range)
+                format_overall_summary_text_scoped(&stats, metric, range, state.include_delegated)
             }
         };
         if let Err(error) = crate::clipboard::check(&text) {

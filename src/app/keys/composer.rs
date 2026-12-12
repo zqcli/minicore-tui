@@ -141,11 +141,8 @@ impl App {
             KeyCode::Char('o') if ctrl => {
                 self.pin_view();
                 let state = self.cycle_conversation_details();
-                // A flash leaves the dock alone, so the pinned view does not move.
-                self.feedback.flash = Some((
-                    format!("Conversation details: {state}"),
-                    tokio::time::Instant::now(),
-                ));
+                self.feedback
+                    .set_flash(format!("Conversation details: {state}"));
             }
             KeyCode::Char('t') if ctrl => {
                 self.pin_view();
@@ -155,10 +152,7 @@ impl App {
                 } else {
                     "hidden"
                 };
-                self.feedback.flash = Some((
-                    format!("Thinking blocks: {state}"),
-                    tokio::time::Instant::now(),
-                ));
+                self.feedback.set_flash(format!("Thinking blocks: {state}"));
             }
             KeyCode::Char('r') if ctrl => self.toggle_sessions_global(),
             KeyCode::Char('b') if ctrl => self.toggle_tasks_global(),

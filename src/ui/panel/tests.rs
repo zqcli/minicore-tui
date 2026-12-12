@@ -276,6 +276,22 @@ fn structured_footer_renders_prompts_without_bolding_first_word_as_key() {
 }
 
 #[test]
+fn path_rows_keep_the_directory_marker_within_the_label_budget() {
+    let row = Row::path("very-long-parent/目录/");
+    assert_eq!(row.fitted_label(0), "");
+    assert_eq!(row.fitted_label(1), "/");
+    assert_eq!(row.fitted_label(7), "…/目录/");
+    assert_eq!(Row::path("../").fitted_label(3), "../");
+    assert_eq!(Row::new("abcdef/", "").fitted_label(4), "abc…");
+    let sheet = Sheet::new("Workspace")
+        .columns(vec![ColumnSpec::right(6, 6, 38, 3)])
+        .rows(vec![Row::path(format!("{}tail/", "x".repeat(60)))]);
+    for width in [32, 48] {
+        assert!(capture(&sheet, width).iter().any(|s| s.contains("tail/")));
+    }
+}
+
+#[test]
 fn left_path_elision_keeps_trailing_directory_segments() {
     assert_eq!(
         elide_path_left(

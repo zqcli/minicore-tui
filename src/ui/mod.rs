@@ -70,6 +70,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     let split_top = views::top_chrome_rows(full_above_footer.height);
     let split_body_h = full_above_footer.height.saturating_sub(split_top);
     let split_dock = is_split_conv && views::split::is_split(inner_width, split_body_h);
+    // Resolve a restored or linked single-pane detail before building its key hints.
+    if is_split_conv
+        && !split_dock
+        && let Some(tb) = app.tasks_sidebar_mut()
+        && tb.detail_open
+        && tb.focus == crate::app::TaskFocus::List
+    {
+        tb.focus = crate::app::TaskFocus::Detail;
+    }
     let (dock_x, dock_width) = if split_dock {
         let list_w =
             views::tasks::list_column_width(inner_width).min(inner_width.saturating_sub(24));

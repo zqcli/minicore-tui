@@ -92,6 +92,78 @@ async fn opening_from_subscription_baseline_preserves_newer_state_and_buffered_e
     }
 }
 
+#[tokio::test]
+async fn inline_rename_keeps_the_visible_target_until_save_or_cancel() {
+    use crate::app::{TaskFocus, overlay::SessionScope};
+    use crossterm::event::{KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut h = Harness::opened().await;
+    let original = h.native.target.clone();
+    let other = h.another_session().await;
+    h.app.refresh_catalogs();
+    h.until(|app| app.session_summary(&other).is_some()).await;
+    h.ctrl(KeyCode::Char('r'));
+    h.press(KeyCode::Right);
+    h.ctrl(KeyCode::Char('n'));
+    h.ctrl(KeyCode::Char('u'));
+    h.type_text("Keep A");
+    h.screen(120, 24);
+    let sb = h.app.sessions_sidebar().unwrap();
+    assert_eq!(sb.focus, TaskFocus::List);
+    let list = sb.hit.list_area;
+    let tab = sb
+        .tab_hits
+        .iter()
+        .find(|(_, scope)| *scope == SessionScope::Running)
+        .unwrap()
+        .0;
+    let composer = h.app.hits.composer_area;
+    for (column, row) in [
+        (
+            list.x + 1,
+            list.y + sb.hit.list_header_rows + sb.hit.item_height as u16,
+        ),
+        (tab.x, tab.y),
+        (composer.x, composer.y),
+    ] {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            h.app.on_mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        }
+    }
+    h.press(KeyCode::Down);
+    h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
+    let sb = h.app.sessions_sidebar().unwrap();
+    assert_eq!(sb.scope, SessionScope::All);
+    assert_eq!(sb.focus, TaskFocus::List);
+    assert_eq!(sb.selected_target.as_ref(), Some(&original));
+    assert_eq!(h.app.resident.current().unwrap().address(), original);
+    assert!(
+        matches!(h.app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        Some(Action::RenameSession { target, title }) if target == original && title == "Keep A")
+    );
+
+    h.ctrl(KeyCode::Char('n'));
+    h.app.sessions_sidebar_mut().unwrap().rows.reverse();
+    h.app.reconcile_sessions_sidebar();
+    assert!(h.app.sessions_sidebar().unwrap().renaming.is_some());
+    h.app
+        .sessions_sidebar_mut()
+        .unwrap()
+        .rows
+        .retain(|row| row != &original);
+    h.app.reconcile_sessions_sidebar();
+    assert!(h.app.sessions_sidebar().unwrap().renaming.is_none());
+    h.finish().await;
+}
+
 async fn rename_refreshes_metadata(navigate: bool) {
     let mut h = Harness::opened().await;
     let original = h.native.target.clone();

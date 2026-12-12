@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.2` · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-12`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -12,6 +12,7 @@ this specification defines how things look and behave, and why.
 ## Table of Contents
 
 - [Principles](#principles)
+- [Design language](#design-language)
 - [Host authority and TUI projections](#host-authority-and-tui-projections)
 - [Grid](#grid)
 - [Vertical rhythm](#vertical-rhythm)
@@ -65,6 +66,18 @@ this specification defines how things look and behave, and why.
     and responsive rendering across wide and narrow terminals — intact unless
     explicitly requested.
 
+## Design language
+
+Use these defaults for new features and changes to existing surfaces:
+
+| Role | Shared treatment |
+|---|---|
+| Hierarchy | Lead with the content and its target. Keep identity, status and actions in predictable positions. Use alignment and weight before colour; reserve details for the existing expansion or detail surface. |
+| Spacing | Align glyphs and text to the [grid](#grid). Keep labels beside their values. Use one blank row between independent groups; keep the same spacing as values change. |
+| State | Update values in place. Keep confirmed `0` in the same field as positive counts. Distinguish unknown, loading and failure. Hide an unavailable action, not the fact that explains why it is unavailable. |
+| Focus | Distinguish the selected row, current target and input cursor without relying on colour. Keyboard focus belongs to a visible control. Preview, confirmation and execution must refer to the same target and content. |
+| Space pressure | Use a fixed priority order within each surface. Preserve target, scope, critical status, primary action and exit before optional metrics or secondary hints. Measure terminal cells, including CJK text. |
+
 ## Host authority and TUI projections
 
 - **The Host owns business facts.** Use its APIs for execution status, permission
@@ -94,7 +107,7 @@ Two columns carry the whole screen, in the transcript and the dock alike:
 | Column (from the block edge) | Holds |
 |---|---|
 | 0, the rail column | Rails `▎`, step glyphs `✓ ✗ ● ⊘ ∴ ▸`, the spinner, divider starts |
-| 2, the content column | Text: answers, tool names, card titles and bodies, activity and notice text |
+| 2, the content column | Text: answers, tool names, card titles and bodies, activity text |
 
 The terminal's column 0 is a blank gutter that ignores clicks, so block column
 0 is screen column 1. Dock, sheets, full-screen views and the footer share the
@@ -105,19 +118,19 @@ place and the title the name's.
 
 ## Vertical rhythm
 
-1. Exactly one blank row between every two visible blocks, including adjacent
-   folded tool, thinking and Agent rows, and directly under an open work
-   group's summary row. Every step stays easy to scan and click.
+1. Put one blank row between independent blocks, including adjacent folded
+   tool, thinking and Agent rows, and directly under an open work group's
+   summary row. Leave one blank row before every Turn end and before the
+   next independent block. Preserve each card's own padding.
 2. Surfaces carry their own padding. The user card, the editor, expanded Agent
    cards and standalone delegated result cards have a pad row above and below
    their content; expanded tool cards have a pad row after their facts and
    separate their sections with one blank surface row. Nothing adds a second
    blank row around a surface.
-3. The bottom of the screen is: transcript, one gap row, then, only when there
-   is something to say, the activity line, the queued messages and one blank
-   row; then the editor and the footer. An idle screen therefore has one blank
-   row above the editor, a busy one has a blank row on each side of the status.
-   The editor is pinned to the bottom; the transcript gives up the rows.
+3. Chat, Sessions and Tasks share the same order: transcript, one blank row,
+   activity line and optional queue preview, one blank row, editor, footer.
+   With neither activity nor queue, keep just one blank row above the editor.
+   The editor stays pinned; the transcript gives up the rows.
 4. History markers (compaction, imported summary) are one divider row.
 5. Markdown keeps one blank row between paragraphs, headings and lists.
    Tables have one rule under the header, and rules between body rows only
@@ -135,24 +148,36 @@ place and the title the name's.
 
 | Layer | Rows | Content |
 |---|---|---|
-| Transcript | rest | Welcome card in front of block 0, then blocks; scrollbar; the jump bar when scrolled up |
+| Transcript | rest | Welcome card in an empty conversation, otherwise history and blocks; scrollbar; the jump bar when scrolled up |
 | Dock | 1 + special rows + 0 or 2+ | The gap row; approval or warning rows when present; the activity line, queued messages and a blank row when there is activity |
 | Editor | 4–12 | Rail `▎` on the composer surface, a pad row, the draft from the second row; grows with content up to about a third of the height |
-| Footer | 1 | Where you are (left) and what runs (right) |
+| Footer | 1 | Location (left), metrics or transient feedback (right) |
 
 Pickers replace the dock and editor as a bottom sheet. Read-only full-screen
 views (Help, Diff, Error details, Context, Session, Remote, Usage) expand across
 the full height above the footer and hide the inactive composer. Sessions and
 Async Tasks retain the composer only when the selected conversation accepts
 input (hiding it on closed/read-only sessions); in wide split mode (`≥96×12`),
-the single unified status/shortcut row, inline completion popup, and reply
+the activity line, inline completion popup, and reply
 composer sit inside the right detail column while the left sidebar spans full
-height down to the footer, and an unfocused empty split composer compacts to 2
-rows (expanding to 4–12 rows when focused or drafting). Every full-screen view
+height down to the footer. The visible composer keeps the same 4–12 row
+geometry regardless of focus. Every full-screen view
 shares the same `← Title` top chrome and subtle top divider rule; read-only
-full-screen views render bottom key hints, while split conversation views
-consolidate all focus-aware shortcuts into their single dock status bar (no
-duplicate hint row).
+full-screen views render bottom key hints.
+
+Sessions and Tasks put up to four navigation groups to the right of the
+view title, never in the dock. Show only available actions for the filtered
+selection and focus. Reserve the exit first, then fit whole groups in order:
+
+| Focus | Actions | Exit |
+|---|---|---|
+| List | `→/tab read`, `enter message`, `ctrl+b tasks` or `ctrl+r sessions` | `esc close` |
+| Detail | `↑↓ scroll`, `ctrl+f find`, `enter message` | `esc list` |
+| Composer | — | `esc list` only when Esc returns to the list |
+| Inline rename | `enter save` | `esc cancel` |
+
+Hide sidebar hints under overlays. Other shortcuts live in `/help` (`F1`).
+
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
 tiles (distinct shades for no-date/future, quiet dates and 4 active levels).
 On the `/usage` `Session` tab, the main session is shown by default; whenever
@@ -171,22 +196,26 @@ model and compaction projection still match. `/context` labels the occupancy
 source (`reported`, `last single request`, or `unknown`), identifies external
 compaction, and shows latest response usage separately with its scope.
 Usage refreshes at committed response/turn/compaction events, coalescing
-in-flight requests without polling. Failure keeps the existing notice and
-short retry message, not a permanent detailed error section.
+in-flight requests without polling. Background query failures mark only the
+affected statistic and retain details in `/error`, without a footer notice.
+User-initiated failures also show a footer error and offer `r` to retry.
+In Overall, the tab identifies the view; the title retains range and scope.
+Entering Top Sessions or moving its selection reveals the row. Scroll freely
+to read other sections. Enter locates an offscreen selection before opening it.
 
 ### Welcome card
 
-Drawn once, in front of block 0, so it scrolls away with the history:
+Shown on an empty conversation. Loaded history starts with its own content
+or the earlier-history indicator. Long paths retain the workspace leaf:
 
 ```
-╭─ minicore-tui 0.12.13 ───────────────────────────╮
+╭─ minicore-tui 0.17.2 ────────────────────────────╮
 │ /work/project                                    │
-│ f1 keys and commands · / commands · @ files      │
+│ f1 keys and commands                             │
 ╰──────────────────────────────────────────────────╯
 ```
 
-It holds identity, the workspace and the three entry points. It does not list
-recent Sessions (Ctrl+R does).
+Keep `/` and `@` hints in the composer. Ctrl+R lists recent Sessions.
 
 ### Sessions workspace
 
@@ -198,8 +227,9 @@ with a filter or inline rename field, unified clickable `[All (N)]` /
 present; `Shift+Tab` cycles scopes), a focus-aware divider rule, stateful
 smooth scrolling, and a right-edge scrollbar when overflowing. Each two-line
 entry (`ITEM_HEIGHT = 2`) carries a `▎` selection rail on Row 1 alongside the
-tree prefix, state glyph, `◆` for the current session, display title, and
-relative age, and on Row 2 shows Agent, `#short_id`, other workspace, and
+tree prefix, status dot, display title and relative age. Keep the selection
+background. Session titles and Workspace rows have no diamond or `current`
+label. Row 2 shows Agent, `#short_id`, other workspace, and
 child task counts or non-idle status. Entries active within the last 8 hours or
 currently running use `accent` for title and relative age. Forks remain under
 their `tree_parent` in subtree-ranked DFS order. The display title falls back
@@ -216,8 +246,9 @@ returning to `/sessions` on `Esc`) beneath a compact 4-row header: Row 1 shows
 the title, state badge, `#short_id`, and focus badge (`· scrolling` /
 `· messaging`); Row 2 shows `Agent · Model (reasoning) · Workspace` (plus
 non-default `mem` / `unloaded` tags only when relevant); Row 3 shows context
-occupancy, session token usage, and inline clickable `Tasks … · ctrl+b` /
-`⚠ … · ctrl+i` badges; Row 4 draws a focus-colored divider rule separating
+occupancy, session token usage, and inline clickable `Tasks N` / `⚠ … · ctrl+i`
+badges. Keep `Tasks 0` and put the `ctrl+b` hint only beside the view title.
+Row 4 draws a focus-colored divider rule separating
 metadata from the live transcript (highlighted whenever focus is in `Detail` or
 `Composer`). Selecting a session in the left list activates it immediately
 (saving per-session drafts); `Esc`, `Ctrl+E`, or `Ctrl+R` closes the sidebar on
@@ -226,14 +257,13 @@ view or focus state. See the [Sessions shortcut table](docs/guide.md#sessions-wo
 
 ### Activity line
 
-One row directly above the editor, present only with content.
+One row when populated. Keep the [editor gap](#vertical-rhythm) in every conversation.
 
 - **Left, what is happening:** the spinner in the rail column, then
   `Working 3m · running bash · request 4`, or
   `Waiting for approval`, `Interrupting…`, a compaction phase. Tool counts live
   on the transcript's `Working`/`Worked` group row rather than repeating tool
-  rounds here. Otherwise the latest notice (errors add ` · /error`), in the
-  content column.
+  rounds here.
 - **Right, keys that work now**, separated by two spaces, in this order:
   `↰ esc tasks` or `↰ esc back` when a return destination is
   available; `paused · /continue resumes` or `enter steer · alt+enter follow-up`
@@ -243,7 +273,7 @@ One row directly above the editor, present only with content.
   async task status (`⚠ N needs input · M running · ctrl+b` or `N running · ctrl+b`).
 - **Narrow terminals:** the left keeps at least 28 columns (or its own width).
   Key hints are dropped from the front, so the mode hint goes before the counts.
-- **User queued message bar** appears as a single line directly above the editor
+- **User queued message bar** appears as a single line before the editor gap
   for **User-origin queued messages only**: `↗` steer or `↳` follow-up for the
   latest pending User message plus `(+N more · click)` or `· click / alt+↑ edit`.
   Clicking opens the unified bottom `Inbox` sheet pre-filtered to `User`; `alt+↑`
@@ -260,7 +290,7 @@ spinner; there is no per-second timer and no timer when idle.
 ### Footer
 
 ```
- ◆ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   68.4k/200k (34.2%) ↓800 R50k 68.4t/s
+ ▸ project@main · gpt-6-luna/max · web · auto · Fix the parser · 1 running   68.4k/200k (34.2%) ↓800 R50k 68.4t/s
 ```
 
 - Left (left-to-right): clickable workspace folder (`@branch` when known; clicking
@@ -269,12 +299,10 @@ spinner; there is no per-second timer and no timer when idle.
   live/cached, `auto`/`ask` always shown with `auto` in `warning`, `remote` when
   active, `paused` when paused), the Session title, then background work
   (`N running`, `N needs input`).
-- Right: when a transient confirmation flash is active (`app.flash`, e.g.
-  `✓ Copied!`, `✓ Access key copied`), renders uniformly via
-  `ui::chrome::flash_badge` in bold success colour at the exact bottom-right
-  edge across **every** surface (main conversation idle/busy, bottom sheets,
-  `Ctrl+B` Tasks, and all full-screen panels) for `FLASH_TTL` (2s). Otherwise
-  shows context occupancy (`used/limit (pct%)` colored with
+- Right: the global footer briefly replaces metrics with one line of success,
+  error or informational feedback on every surface, including sheets and
+  full-screen views. Never shift the transcript or repeat notices in the dock.
+  Errors point to `/error` for full details. Otherwise show context occupancy (`used/limit (pct%)` colored with
   `styles.ctx_bar(pct)`, `ctx <used>` if the window is unknown, or `—/limit`
   when the known window has no current count after compaction). The latest
   single request may add `↓<out>`, `R<cache_read>`, and decode speed (`<rate>t/s`,
@@ -283,17 +311,16 @@ spinner; there is no per-second timer and no timer when idle.
   current model; omitted when unavailable or superseded by compaction).
   Cumulative totals live in `/usage`; `/context` explains occupancy and latest
   response scope. The footer omits elapsed time.
-- On a narrow terminal `R<cache_read>` folds first, then `<rate>t/s`, then
-  `↓<out>`, then the Session title is cut, then `dir@branch` shrinks, then
-  secondary single-word badges fold into `+N`; the model and `used/limit (pct%)`
-  stay visible.
+- Reserve space for the workspace or short target, model, critical state and
+  context before optional metrics. Fold `R<cache_read>`, `<rate>t/s` and `↓<out>`
+  in that order, shorten the title and branch, and fold secondary badges into `+N`.
 
 ### Editor
 
 - At least four rows: a pad row, the draft starting on column 2 (1-cell inner
   pad after `▎` and 1-cell right pad) of the second row, and pad rows below.
   It grows with the draft up to its cap and scrolls beyond it.
-- An empty Live editor shows a faint contextual placeholder (`Message… · / commands · @ files`,
+- An empty Live editor shows a `dim` contextual placeholder (`Message… · / commands · @ files`,
   `Steer… · alt+enter follow-up` while busy, or `Session paused · /continue resumes or type to queue`
   when paused); a closed Session says `session closed · /new starts a new one`.
 - Large pastes become `[paste #N +K lines]` chips on the paste surface.
@@ -312,7 +339,7 @@ spinner; there is no per-second timer and no timer when idle.
 | Web search (folded) | One tool-style step row inside `Working`/`Worked`: live 2×2 pulse (`⠐…⠒`) / `✓` / `✗` / `⊘`, 6-col `search` label, live status or query/URL/pattern subject, and right-aligned phase / source count / duration (`starting`, `searching`, `N sources · 1.4s`, `failed`, `incomplete`) |
 | Web search (expanded) | Clickable both while live inside `Working` and after completion: keeps the header row on line 0 and unfolds an indented detail card (`  ▎`) showing live `Status` with ticking elapsed time, `Progress` phase trail (`in_progress → searching → completed`), `Query`/`Queries` or `URL`/`Pattern`, and `Sources (N)` (bounded to `EXPANDED_ROWS` with `/export for full list`); live updates and `response.completed` source enrichment refresh the open card in place without collapsing |
 | Agent | Dispatch step (`agent <task> · ctrl+b`), outgoing `agent send`, mid-Turn incoming `AgentMessage`, and settled `[final]` feedback fold together inside the Turn's unified `Working`/`Worked` group, preserving distinct outgoing/incoming direction and color cues when expanded |
-| Turn end | `completed in 31s · 5 requests · 4 tool rounds · 1 file write · /diff` in meta colour |
+| Turn end | Always show one summary per recorded Turn end, including short answers and confirmed zero values: `completed in 31s · 5 requests · 4 tool rounds · 1 file write · /diff`. Use the same field order and width rules for every Turn. Only the actual outcome and available facts vary. |
 | Failed Turn | `failed · 47s · 2 tool rounds` and the message behind a quote rail `│`, three rows until expanded |
 | Context compaction | Thin divider with `Context compacted · 177 items · 190 positions · 42k −67.2%` centered by display columns. Confirmed external compaction shows `external · <backend ID>` and optional context tokens, retaining all Host history without replacement counts. At narrow widths the metrics stay on one row without the heading. Clicking the divider toggles just this summary; clicking its open body closes it without interfering with drag-to-select |
 | Imported history summary | Left-aligned `History summary` divider; opened, the summary follows behind a neutral rail |
@@ -421,8 +448,8 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     transcript (they link into the task record for `Ctrl+B` and feed the parent
     model directly) so the main conversation stays focused on user prompts and
     parent answers.
-- **Single-line Dock status:** whenever any async task exists in the current
-  conversation, the Activity Line right side shows color-coded aggregate counts
+- **Single-line Dock status:** in ordinary chat with async tasks, the right
+  side of the activity line shows color-coded aggregate counts
   without adding extra rows: `⚠ N needs input · M running · K failed · C completed · ctrl+b`.
 - **`Ctrl+B` / `/tasks` Async Tasks workspace (unified `Sidebar`):** shares the
   same two-pane sidebar engine as `/sessions` (`Sidebar::Sessions` /
@@ -505,7 +532,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 | `heading` | Primary Markdown heading and card headings (blue) |
 | `inline_code` | Inline Markdown code (Mocha mauve in dark mode; accent blue in light mode) |
 | `code_block` | Code block text (muted) |
-| `selection_bg`, `selection_fg` | Mouse selection and the selected sheet row |
+| `selection_bg`, `selection_fg` | Mouse selection and selected list rows across sheets and sidebars, including identifiers and secondary labels |
 
 - No new rail colours. A new state is a glyph.
 - `NO_COLOR` must leave every state readable through glyphs and words.
@@ -564,6 +591,10 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
   up. Loading and failures stay in the popup. Esc closes without changing draft.
 - Top rule carries the title on the left and count/progress (`k/n · N items`
   when scrolling) on the right.
+- Inbox keeps its normal header, filter, scope tabs and spacing at zero:
+  `0 queued`, `[All (0)]`, `Agent (0)`, `User (0)` in the unfiltered All scope.
+  Use the existing notes area for the empty message. A filtered list with no
+  matches does not imply an empty queue.
 - Unified single-row toolbar directly under the top rule combines the left
   `/ filter` prompt (active input or quiet shortcut hint, never causing layout
   shifts) with optional right-aligned clickable `chrome::render_tabs` tabs
@@ -582,7 +613,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
   transcript stays visible above.
 - Rows use neutral primary text (`text`/`dim`/`faint`) and reserve semantic
   color for compact glyphs/badges (`●`/`○` state dots, `↗ steer` / `⇥ steer` /
-  `✓ result` channel badges, `✓` current marker, `▎` selection rail). Aligned
+  `✓ result` channel badges, `✓` where applicable, `▎` selection rail). Aligned
   structured columns (`ColumnSpec`) adaptively drop low-priority columns on
   narrow terminals so primary text stays legible at 60–80 columns. Selected rows
   paint `selection_bg` (or `REVERSED` on `NO_COLOR`) with high-contrast
@@ -643,7 +674,8 @@ with `← Title`: the arrow says Esc goes back.
 - **Single-pane scrollable pages (`F1` Help, `/error`, `/context`, `/session`)**
   share one scrollable page container with right-edge scrollbar thumbs and
   aligned key-value tables (`kv_lines`). Help toggles open/closed with `F1` and
-  shows the unified `/ ` filter bar at top; read-only views share `q`/`Esc`
+  uses a single `Filter: ` prompt so commands match with or without a leading `/`;
+  read-only views share `q`/`Esc`
   close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, and `c` copy. `/session` surfaces
   Host's authoritative `status` (paired with orthogonal `last turn` outcome)
   at the top of Runtime State.
@@ -654,9 +686,17 @@ Destructive or irreversible actions (closing from `/session` or `/close` in
 `Ctrl+B`, Session or Agent deletion, resend, forget) open a confirmation sheet
 that names the exact target. Only `y` (case-insensitive, without Ctrl/Alt)
 confirms; Enter, `n` and Esc cancel.
+Inbox removal shows the queued message being removed. Changing selection or
+losing that target cancels confirmation. F8 previews the actual resend text
+and target; cancelling an edited resend returns to the edit. Tool approval
+uses its own guarded prompt: only unmodified Enter activates the selected row.
 
 ## Interaction rules
 
+- **Predictable input.** Editing shortcuts must not become approval or
+  interruption shortcuts when focus changes. In split views, scrolling the
+  list or its scrollbar browses the viewport; explicit selection changes the
+  target. Keep the active selection visible when navigating by keyboard.
 - **Case-insensitive shortcuts.** All `Ctrl`/`Alt` combos and single-key view,
   sheet, and confirmation shortcuts match ASCII letters case-insensitively so
   Caps Lock never breaks navigation, while free-text and filter typing stays
@@ -683,11 +723,15 @@ confirms; Enter, `n` and Esc cancel.
 - **Click** toggles what it hits: a step row or card, a thinking row, a group
   row, a failure. It folds in place: the row clicked stays where it is.
   Dragging always selects instead of toggling.
+- **Reading position.** Manually opening live Working pins the view. End or
+  the Jump label resumes following. The entire Jump row shields underlying
+  content from clicks and selection. Find opens the containing folds and
+  reveals the current match, including across display-line wraps.
 - **Ctrl+O** cycles full details, open work groups with folded tool details, and folded work groups. Ctrl+T hides or shows thinking.
 - Commands with fixed choices open their choices when run without an argument;
   invalid arguments keep the draft and say what is valid.
-- A notice is one line. Its full text is in `/error` (errors) or the relevant
-  view, and the notice says where.
+- Route transient notices through the [footer](#footer). Keep persistent
+  approval controls and scoped query states with their targets.
 - Hints appear only when the key works. Do not show a hint for a key that would
   do nothing in the current state.
 
@@ -719,12 +763,14 @@ confirms; Enter, `n` and Esc cancel.
    into `ui::chrome` or `ui::panel` so all peer views stay identical.
 2. Does it sit on the grid: glyphs and rails in column 0, text in column 2,
    and a group's steps one level in?
-3. Does it keep the vertical rhythm: one blank row between every two visible
-   blocks, never two blank rows anywhere?
+3. Does it keep the [vertical rhythm](#vertical-rhythm), including one blank row
+   before each Turn end and between activity and the editor?
 4. Does it add colour? Use a glyph instead, unless it marks the user or a
    failure.
-5. Is every hint actionable now, and is it in the activity line or a sheet rule?
+5. Is every hint actionable now, with sidebar navigation beside the title?
 6. Does it read correctly at 60 columns, with CJK text and with `NO_COLOR`?
+   Are identifiers legible on the selected background in both themes, and do
+   zero and nonzero counts keep the same structure?
 7. Is the reading position preserved when it appears, changes or folds?
 8. Are selection and copy limited to content (glyphs, rails and hints are
    chrome)?

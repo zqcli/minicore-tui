@@ -353,18 +353,18 @@ pub fn lines(
             lines.extend(entry(row.keys.to_owned(), row.action, styles, width));
         }
     }
-    let matched_commands: Vec<&Command<'static>> = commands
+    let mut matched_commands = commands
         .iter()
-        .filter(|command| wanted(command.name, command.description))
-        .collect();
-    if !matched_commands.is_empty() {
+        .map(|command| (format!("/{}", command.name), command.description))
+        .filter(|(name, description)| wanted(name, description))
+        .peekable();
+    if matched_commands.peek().is_some() {
         if !lines.is_empty() {
             lines.push(Line::from(""));
         }
         lines.push(chrome::section_header("Commands", styles));
-        for command in matched_commands {
-            let name = format!("/{}", command.name);
-            lines.extend(entry(name, command.description, styles, width));
+        for (name, description) in matched_commands {
+            lines.extend(entry(name, description, styles, width));
         }
     }
     if lines.is_empty() {
@@ -376,7 +376,6 @@ pub fn lines(
     lines
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -385,7 +384,6 @@ pub fn render(
     scroll: &mut usize,
     filter: &str,
     selection: Option<crate::app::selection::Drag>,
-    feedback: Option<&super::ViewFeedback>,
 ) -> crate::app::selection::ViewSurface {
     let content_w = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = lines(commands, styles, content_w, filter);
@@ -408,23 +406,17 @@ pub fn render(
         hints.push(("↑↓/pgup/pgdn", position.as_str()));
     }
     hints.push(("esc", "back"));
-    let title = if filter.is_empty() {
-        "Help".to_owned()
-    } else {
-        format!("Help · {filter}")
-    };
     let (clamped, _, surface) = super::page::render(
         frame,
         area,
         styles,
         super::page::Page {
-            title: &title,
+            title: "Help",
             hints: &hints,
             filter: Some((filter, "type to filter keys & commands…")),
             lines: &lines,
             scroll: *scroll,
             selection,
-            feedback,
         },
     );
     *scroll = clamped;
@@ -461,6 +453,30 @@ mod tests {
     }
 
     #[test]
+    fn help_finds_session_and_agent_shortcuts_by_key_or_action() {
+        for query in ["ctrl+n", "rename", "ctrl+d"] {
+            let matches = text(&lines(COMMANDS, styles(), 80, query)).join("\n");
+            assert!(matches.contains("sessions: ctrl+n / ctrl+d"), "{matches}");
+            assert!(matches.contains("rename inline"), "{matches}");
+            assert_eq!(matches.contains("agents: ctrl+d / y"), query == "ctrl+d");
+        }
+    }
+
+    #[test]
+    fn help_matches_displayed_commands_in_catalog_order() {
+        let all = text(&lines(COMMANDS, styles(), 80, "/"));
+        let mut rows = all.iter().skip_while(|line| !line.contains("COMMANDS"));
+        for command in COMMANDS {
+            let name = format!("/{}", command.name);
+            assert!(rows.any(|row| row.split_whitespace().next() == Some(name.as_str())));
+        }
+        for query in ["compact", "/CoMp"] {
+            let matches = text(&lines(COMMANDS, styles(), 80, query));
+            assert!(matches.iter().any(|row| row.starts_with("/compact ")));
+        }
+    }
+
+    #[test]
     fn help_scrolling_shows_a_later_window_and_where_it_is() {
         let total = lines(COMMANDS, styles(), 78, "").len();
         let shot = |mut scroll| {
@@ -474,7 +490,6 @@ mod tests {
                         &mut scroll,
                         "",
                         None,
-                        None,
                     );
                 },
                 80,
@@ -484,7 +499,11 @@ mod tests {
         let text = shot(5);
         assert!(text[0].starts_with("← Help"), "{:?}", text[0]);
         assert!(text[1].starts_with("──"), "{:?}", text[1]);
-        assert!(text[2].starts_with("/ type to filter"), "{:?}", text[2]);
+        assert!(
+            text[2].starts_with("Filter: type to filter"),
+            "{:?}",
+            text[2]
+        );
         assert!(!text.join("\n").contains("send, or steer"), "{text:?}");
         assert!(
             text[11].contains(&format!("lines 6–12 of {total}")),

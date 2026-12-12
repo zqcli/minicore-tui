@@ -119,12 +119,44 @@ impl App {
                     session.queue = Some(list.clone());
                 }
                 self.dock.inbox_queues.insert(target, list);
+                self.reconcile_inbox_confirmation();
             }
             Err(error) => {
                 self.with_notice_for(&target, |app| {
                     app.notice(NoticeLevel::Error, format!("Refresh inbox: {error}"))
                 });
             }
+        }
+    }
+
+    pub(in crate::app) fn selected_inbox_item(&self) -> Option<super::InboxItem<'_>> {
+        let Overlay::Inbox {
+            tab,
+            target_scope,
+            list,
+            ..
+        } = &self.overlay
+        else {
+            return None;
+        };
+        let all = super::collect_items(self, target_scope.as_ref());
+        let shown = super::filter_items(&all, tab, &list.filter);
+        let index = list.selected_clamped(shown.len())?;
+        Some(shown[index].clone())
+    }
+
+    /// A later refresh that restores the old order must not revive a stale prompt.
+    pub(in crate::app) fn reconcile_inbox_confirmation(&mut self) {
+        if let Overlay::Inbox {
+            confirm_delete: Some(key),
+            ..
+        } = &self.overlay
+            && !self
+                .selected_inbox_item()
+                .is_some_and(|item| item.matches_key(key))
+            && let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay
+        {
+            *confirm_delete = None;
         }
     }
 

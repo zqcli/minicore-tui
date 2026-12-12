@@ -15,6 +15,14 @@ impl App {
             self.view.press = None;
             return;
         };
+        if let Some(label) = self.jump_label_at_row(cell.1) {
+            self.view.press = None;
+            self.view.selection = None;
+            if label.contains(&cell.0) {
+                self.record_press(cell, point, area.x, "", false);
+            }
+            return;
+        }
         let text = layout.doc_text(point.row).unwrap_or_default();
         self.record_press(cell, point, area.x, &text, false);
     }
@@ -95,12 +103,16 @@ impl App {
     /// `(area, scroll_top, total_rows, can_load_older)`.
     fn selection_surface_bounds(
         &self,
-        is_view: bool,
+        press: &Press,
     ) -> Option<(ratatui::layout::Rect, usize, usize, bool)> {
-        if is_view {
+        if press.is_view {
             let s = self.view.view_surface.as_ref()?;
             Some((s.area, s.scroll, s.total_rows, false))
         } else {
+            // Scrolling up can paint Jump over the start of an existing drag.
+            if self.view.selection.is_none() && self.jump_label_at_row(press.cell.1).is_some() {
+                return None;
+            }
             let layout = self.selection_layout();
             let area = layout.viewport.area();
             let can_load_older = !self.tasks_fallback_active()
@@ -128,9 +140,13 @@ impl App {
         if press.clicks != 1 {
             return;
         }
-        let Some((area, top, total, _)) = self.selection_surface_bounds(press.is_view) else {
+        let Some((mut area, top, total, _)) = self.selection_surface_bounds(&press) else {
             return;
         };
+        // Clamp to the last readable row, but keep the actual edge for auto-scroll.
+        if !press.is_view && top + usize::from(area.height) < total {
+            area.height = area.height.saturating_sub(1);
+        }
         let Some(to) = selection::point_from_screen(area, top, total, cell) else {
             return;
         };
@@ -156,8 +172,7 @@ impl App {
             return;
         }
         let is_view = press.is_view;
-        let Some((area, top, total, can_load_older)) = self.selection_surface_bounds(is_view)
-        else {
+        let Some((area, top, total, can_load_older)) = self.selection_surface_bounds(press) else {
             self.view.drag_scroll = None;
             return;
         };

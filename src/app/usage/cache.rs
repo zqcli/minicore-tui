@@ -114,14 +114,18 @@ impl App {
         })
     }
 
-    pub(crate) fn session_usage_result(&self, target: &SessionRef) -> Option<&UsageQueryResult> {
+    pub(crate) fn session_usage_state(&self, target: &SessionRef) -> Option<&UsageQueryState> {
         let cached = self.usage_cache.sessions.get(target)?;
         if let (Some(source), Some(session)) = (&cached.source, self.resident.find(target))
             && !session.identity_matches(source)
         {
             return None;
         }
-        match &cached.state {
+        Some(&cached.state)
+    }
+
+    pub(crate) fn session_usage_result(&self, target: &SessionRef) -> Option<&UsageQueryResult> {
+        match self.session_usage_state(target)? {
             UsageQueryState::Ready(result) => Some(result),
             _ => None,
         }
@@ -177,6 +181,18 @@ impl App {
         });
     }
 
+    pub(super) fn usage_session_visible(&self, target: &SessionRef) -> bool {
+        let Overlay::Usage(u) = &self.overlay else {
+            return false;
+        };
+        u.tab == UsageTab::Session
+            && match &u.selected_target {
+                UsageTargetKey::Main => self.current_ref().as_ref() == Some(target),
+                UsageTargetKey::Session(selected) => selected == target,
+                UsageTargetKey::Combined => false,
+            }
+    }
+
     /// Invalidate at a usage boundary and refresh affected views through Host queries.
     /// Settled utility work can be billable regardless of outcome; only the Host
     /// ledger knows what was committed.
@@ -190,11 +206,7 @@ impl App {
                 && self
                     .selected_session()
                     .is_some_and(|s| crate::app::overlay::session_target(s) == *target))
-            || matches!(&self.overlay, Overlay::Usage(u) if u.tab == UsageTab::Session && match &u.selected_target {
-                UsageTargetKey::Main => self.resident.current().is_some_and(|s| s.address() == *target),
-                UsageTargetKey::Session(selected) => selected == target,
-                UsageTargetKey::Combined => false,
-            });
+            || self.usage_session_visible(target);
         if visible {
             self.load_session_usage(target.clone(), true);
         } else {

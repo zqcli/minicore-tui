@@ -323,6 +323,28 @@ fn retained_pre_compaction_response_is_not_current_usage() {
 }
 
 #[test]
+fn overall_summary_identifies_scope_range_and_metric_without_the_view() {
+    let metric = UsageMetric::Sessions;
+    let stats = overall_stats_from_host(
+        &UsageQueryResult::default(),
+        metric,
+        24,
+        "2026-11-28T10:30:00Z".parse().unwrap(),
+        &jiff::tz::TimeZone::UTC,
+    );
+    for (include_delegated, scope) in [(true, "Main + tasks"), (false, "Main only")] {
+        let summary = format_overall_summary_text_scoped(
+            &stats,
+            metric,
+            UsageRange::Days7,
+            include_delegated,
+        );
+        let title = format!("Usage (Overall · 7d · {scope} · Metric: Sessions)");
+        assert_eq!(summary.lines().next(), Some(title.as_str()));
+    }
+}
+
+#[test]
 fn session_summary_text_labels_context_source_and_handles_missing_window() {
     let mut stats = SessionStats {
         context: ContextUsage {

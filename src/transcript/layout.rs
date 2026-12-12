@@ -1055,6 +1055,51 @@ mod tests {
     }
 
     #[test]
+    fn turn_end_keeps_one_gap_when_the_preceding_card_folds_away() {
+        let mut layout = Layout::<()>::default();
+        let blocks = [
+            answer(""),
+            card(None),
+            Block::TurnEnd {
+                turn_id: "00000000000000000001".parse().unwrap(),
+                outcome: minicore_host_protocol::TurnOutcome::Completed,
+                reason: None,
+                fault_code: None,
+                duration: None,
+                requests: 1,
+                tool_rounds: 0,
+                changes: None,
+            },
+            user("next"),
+        ];
+        let expanded = Fold {
+            expanded: true,
+            ..fold()
+        };
+        let mut render = |_: &mut (), _: usize, _: &Block| lines(1);
+        layout.prepare(&blocks[..2], 1..=2, ungrouped, 40, expanded, &mut render);
+        layout.prepare(&blocks, 1..=4, ungrouped, 40, expanded, &mut render);
+        assert_eq!(layout.prefix, [0, 1, 3, 5, 7]);
+
+        let mut render = |_: &mut (), i, _: &Block| lines(usize::from(i != 1));
+        layout.prepare(&blocks, 1..=4, ungrouped, 40, fold(), &mut render);
+        while layout.settle(&blocks, 0, 7, &mut render) {}
+        assert_eq!(layout.prefix, [0, 1, 1, 3, 5]);
+        assert_eq!(layout.anchor(1), (2, 0));
+        layout.viewport = Viewport {
+            top: layout.anchor_row(2, 0),
+            height: 4,
+            origin: (1, 10),
+            width: 40,
+            scrollbar_x: 41,
+        };
+        assert_eq!(layout.hit(5, 10), None);
+        assert_eq!(layout.hit(5, 11), Some((2, 0)));
+        assert_eq!(layout.hit(5, 12), None);
+        assert_eq!(layout.hit(5, 13), Some((3, 0)));
+    }
+
+    #[test]
     fn every_visible_block_keeps_a_one_row_gap_from_the_block_above_it() {
         let mut layout = Layout::<()>::default();
         let blocks = [

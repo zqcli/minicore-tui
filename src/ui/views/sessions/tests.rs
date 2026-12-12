@@ -58,14 +58,26 @@ fn wide_view_draws_the_list_and_its_live_transcript() {
     assert!(hits.list_area.width <= 36);
     assert!(frame.contains("Cache the parser"));
     assert!(frame.contains("Message shown in the live pane"));
-    assert!(frame.contains("Tasks 0 tasks · ctrl+b"));
-    assert!(app.sessions_sidebar().unwrap().tasks_hit.is_some());
+    let title = frame.lines().next().unwrap();
+    assert!(title.contains("→/tab read  enter message  ctrl+b tasks  esc close"));
+    assert!(!frame.contains('◆'));
+    let tasks = app.sessions_sidebar().unwrap().tasks_hit.unwrap();
+    let row = frame.lines().nth(usize::from(tasks.y)).unwrap();
+    assert!(row.contains("Tasks 0"), "{row}");
+    assert_eq!(usize::from(tasks.width), "Tasks 0".len());
 }
 
 #[test]
 fn narrow_view_switches_between_list_and_detail() {
     let mut app = fixture();
-    assert!(screen(&mut app, 78).contains("All (1)"));
+    let narrow = screen(&mut app, 48);
+    let top = narrow.lines().next().unwrap();
+    assert!(
+        top.contains("→/tab read") && top.contains("esc close"),
+        "{top}"
+    );
+    assert!(!top.contains("ctrl+b"), "{top}");
+    assert!(narrow.contains("All (1)"));
     assert!(app.sessions_sidebar().unwrap().hit.detail_area.is_empty());
     if let Some(sb) = app.sessions_sidebar_mut() {
         sb.focus = TaskFocus::Detail;
@@ -85,12 +97,13 @@ fn workspace_scope_appears_only_with_multiple_workspaces_and_records_hits() {
     assert_eq!(app.sessions_sidebar().unwrap().tab_hits.len(), 2);
 
     let mut other = app.catalog.agents[0].sessions[0].clone();
-    other.id = format!("{:020}", 99).parse().unwrap();
-    other.workspace = Some(serde_json::from_value(json!({"path":"/work/other-repo"})).unwrap());
+    other.id = "12345600000000000099".parse().unwrap();
+    other.workspace = Some(serde_json::from_value(json!({"path":"/work/other-ws"})).unwrap());
     app.catalog.agents[0].sessions.push(other);
     open(&mut app);
     let multi = screen(&mut app, 112);
     assert!(multi.contains("[All (2)]"));
+    assert!(multi.contains("Coder · 123456 · other-ws"), "{multi}");
     let tabs = &app.sessions_sidebar().unwrap().tab_hits;
     let hit = app.sessions_sidebar().unwrap().hit;
     assert_eq!(tabs.len(), 3);
@@ -150,10 +163,11 @@ fn list_badge_and_detail_show_child_count_and_pending_input() {
     let lines = frame.lines().collect::<Vec<_>>();
     let parent_row = lines
         .iter()
-        .position(|line| line.starts_with("▎○ ◆ Cache the parser"))
+        .position(|line| line.starts_with("▎○ Cache the parser"))
         .unwrap();
     assert!(lines[parent_row + 1].contains("⚠ 1 input"));
     let tasks = app.sessions_sidebar().unwrap().tasks_hit.unwrap();
     assert!(tasks.x >= hits.detail_area.x && tasks.right() <= hits.detail_area.right());
-    assert!(lines[usize::from(tasks.y)].contains("Tasks 1 task"));
+    assert!(lines[usize::from(tasks.y)].contains("Tasks 1"));
+    assert_eq!(usize::from(tasks.width), "Tasks 1".len());
 }

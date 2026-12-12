@@ -316,7 +316,7 @@ fn session_tree_prefix_depth_is_bounded_without_losing_nearest_stems() {
 
 #[test]
 fn inbox_empty_hides_row_actions_and_confirm_uses_prompt_item() {
-    let app = crate::ui::snapshots::app();
+    let mut app = crate::ui::snapshots::app();
     let empty = inbox_sheet(
         &app,
         &crate::app::inbox::InboxTab::All,
@@ -335,10 +335,11 @@ fn inbox_empty_hides_row_actions_and_confirm_uses_prompt_item() {
     assert!(!empty.footer.contains(&FooterItem::key("enter", "jump")));
     assert!(empty.footer.contains(&FooterItem::key("esc", "close")));
 
-    let key = crate::app::inbox::InboxEntryKey {
-        target: app.resident.current().unwrap().address(),
-        message_id: format!("{:020}", 9).parse().unwrap(),
-    };
+    crate::ui::snapshots::queue(
+        &mut app,
+        &[("queued", minicore_host_protocol::MessageMode::Steer)],
+    );
+    let key = crate::app::inbox::collect_items(&app, None)[0].key();
     let confirming = inbox_sheet(
         &app,
         &crate::app::inbox::InboxTab::All,

@@ -44,6 +44,10 @@ pub struct InboxItem<'a> {
 }
 
 impl InboxItem<'_> {
+    pub fn matches_key(&self, key: &InboxEntryKey) -> bool {
+        self.target == key.target && self.record.input.message_id == key.message_id
+    }
+
     pub fn key(&self) -> InboxEntryKey {
         InboxEntryKey {
             target: self.target.clone(),

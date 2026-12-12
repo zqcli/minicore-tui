@@ -1,7 +1,7 @@
 
  ╭─ minicore-tui 0.17.2 ───────────────────────────────────────────╮
  │ /work/minicore-tui                                              │
- │ f1 keys and commands · / commands · @ files                     │
+ │ f1 keys and commands                                            │
  ╰─────────────────────────────────────────────────────────────────╯
 
 
@@ -11,4 +11,4 @@
  ▎ Message… · / commands · @ files
  ▎
  ▎
- ◆ minicore-tui · gpt-6-luna/max
+ ▸ minicore-tui · gpt-6-luna/max

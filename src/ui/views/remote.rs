@@ -8,9 +8,8 @@ use crate::app::{App, overlay};
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 
-use super::{ViewFeedback, styled};
+use super::styled;
 
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -19,7 +18,6 @@ pub fn render(
     show_key: bool,
     scroll: usize,
     selection: Option<crate::app::selection::Drag>,
-    feedback: Option<&ViewFeedback>,
 ) -> (usize, crate::app::selection::ViewSurface) {
     let Some(remote) = &app.host.remote else {
         let lines = vec![styled("Remote access is not running", styles.dim())];
@@ -34,7 +32,6 @@ pub fn render(
                 lines: &lines,
                 scroll,
                 selection,
-                feedback,
             },
         );
         return (clamped, surface);
@@ -79,7 +76,6 @@ pub fn render(
             lines: &lines,
             scroll,
             selection,
-            feedback,
         },
     );
     (clamped, surface)

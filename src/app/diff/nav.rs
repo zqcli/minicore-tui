@@ -63,7 +63,7 @@ impl DiffState {
     /// pane never shows one file's diff under another file's name.
     pub fn select(&mut self, index: usize) {
         let len = self.visible.len();
-        self.list.selected = index.min(len.saturating_sub(1));
+        self.list.select(index.min(len.saturating_sub(1)));
         self.waiting_for_slot = false;
         self.scroll = 0;
         self.set_rows(Vec::new());
@@ -98,7 +98,7 @@ impl DiffState {
         self.refresh_visible();
         let selected = file.and_then(|file| self.visible.iter().position(|&i| i == file));
         if let Some(selected) = selected {
-            self.list.selected = selected;
+            self.list.select(selected);
             false
         } else {
             self.select(0);

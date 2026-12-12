@@ -253,6 +253,130 @@ async fn take_inbox_removal(h: &mut Harness, expected_id: &MessageId) -> Msg {
 }
 
 #[tokio::test]
+async fn inbox_removal_cancels_on_row_click_and_queue_reorder() {
+    let mut h = Harness::opened().await;
+    let ids = open_paused_user_inbox(&mut h, &["First queued", "Second queued"]).await;
+    let client = h.native.client.session(h.native.target.clone());
+    h.press(KeyCode::Char('d'));
+    let prompt = "Remove queued message from Host?";
+    let screen = h.render_text(100, 24);
+    assert!(
+        screen.contains(prompt) && screen.contains("› First queued"),
+        "{screen}"
+    );
+    let list = h.app.hits.sheet_hit.list_rect();
+    h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: list.x + 3,
+        row: list.y + 1,
+        modifiers: KeyModifiers::NONE,
+    });
+    let screen = h.render_text(100, 24);
+    assert!(
+        !screen.contains(prompt) && screen.contains("› Second queued"),
+        "{screen}"
+    );
+    h.press(KeyCode::Char('y'));
+    h.press(KeyCode::Char('d'));
+    assert!(h.render_text(100, 24).contains(prompt));
+
+    for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown] {
+        h.app.on_mouse(MouseEvent {
+            kind,
+            column: list.x + 3,
+            row: list.y,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    let screen = h.render_text(100, 24);
+    assert!(
+        !screen.contains(prompt) && screen.contains("› Second queued"),
+        "{screen}"
+    );
+    h.press(KeyCode::Char('d'));
+
+    // A new steer sorts ahead of both follow-ups, moving the selected row onto A.
+    let steer = client
+        .send(
+            MessageInput {
+                message_id: MessageId::new().unwrap(),
+                mode: MessageMode::Steer,
+                text: "New steer".into(),
+                in_reply_to: None,
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap()
+        .message_id;
+    h.app.refresh_inbox_queues(None);
+    h.until(|app| {
+        app.resident
+            .current()
+            .unwrap()
+            .queue
+            .as_ref()
+            .is_some_and(|q| !q.next_step.is_empty())
+    })
+    .await;
+    let screen = h.render_text(100, 24);
+    assert!(
+        !screen.contains(prompt) && screen.contains("› First queued"),
+        "{screen}"
+    );
+    assert!(matches!(
+        &h.app.overlay,
+        Overlay::Inbox {
+            confirm_delete: None,
+            ..
+        }
+    ));
+    h.press(KeyCode::Char('y'));
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Char('d'));
+    assert!(h.render_text(100, 24).contains("› New steer"));
+    // Host consumes/removes the target before the user answers the prompt.
+    client
+        .remove_input(
+            tasks::operation_id().unwrap(),
+            steer,
+            None,
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    h.app.refresh_inbox_queues(None);
+    h.until(|app| {
+        app.resident
+            .current()
+            .unwrap()
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.next_step.is_empty())
+    })
+    .await;
+    assert!(!h.render_text(100, 24).contains(prompt));
+    h.press(KeyCode::Char('y'));
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Char('d'));
+    h.press(KeyCode::Char('y'));
+    h.until(|app| {
+        app.resident
+            .current()
+            .unwrap()
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.next_turn.len() == 1)
+    })
+    .await;
+    let queue = client.inputs(tasks::options()).await.unwrap();
+    assert!(queue.next_step.is_empty());
+    assert_eq!(queue.next_turn.len(), 1);
+    assert_eq!(queue.next_turn[0].input.message_id, ids[0]);
+    finish_after_removing_paused_inputs(h, &client, [ids[0].clone()]).await;
+}
+
+#[tokio::test]
 async fn inbox_edit_enter_requeues_slash_text_without_running_commands() {
     for text in ["/new", "/quit"] {
         let mut h = Harness::opened().await;
@@ -514,6 +638,30 @@ async fn reclaimed_nonresident_inbox_edit_retains_body_in_f8_and_restores_old_dr
     h.press(KeyCode::Enter);
     assert_eq!(h.app.active_editor().text(), EDITED_BODY);
     assert_eq!(h.app.dock.local_inputs.len(), 1);
+    h.app
+        .dock
+        .unconfirmed_editor
+        .set_text("retry rejected edit");
+    h.press(KeyCode::Enter);
+    let screen = h.render_text(120, 30);
+    assert!(
+        screen.contains("Rejected before acceptance") && screen.contains("› retry rejected edit"),
+        "{screen}"
+    );
+    h.press(KeyCode::Char('y'));
+    h.until(|app| {
+        app.dock
+            .local_inputs
+            .get(1)
+            .is_some_and(|retry| retry.status == Status::Rejected)
+    })
+    .await;
+    let retry = &h.app.dock.local_inputs[1];
+    assert_eq!(retry.entry.text(), "retry rejected edit");
+    assert_eq!(retry.target.session, target);
+    assert_eq!(retry.retry_of, Some(id));
+    assert_eq!(h.app.dock.local_inputs[0].entry.text(), EDITED_BODY);
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
     h.finish().await;
 }
 
@@ -614,6 +762,15 @@ async fn accepted_nonresident_inbox_edit_clears_local_input_and_refreshes_projec
 
 #[tokio::test]
 async fn nonresident_inbox_edit_resends_only_after_confirmation_with_a_new_message_id() {
+    check_nonresident_resend(None).await;
+}
+
+#[tokio::test]
+async fn f8_confirms_the_edited_text_and_original_nonresident_target() {
+    check_nonresident_resend(Some("revised pending text\nsecond line")).await;
+}
+
+async fn check_nonresident_resend(revised: Option<&str>) {
     let mut h = Harness::opened().await;
     let target = edit_nonresident_input(&mut h).await;
     let client = h.native.client.session(target.clone());
@@ -647,7 +804,27 @@ async fn nonresident_inbox_edit_resends_only_after_confirmation_with_a_new_messa
         1
     );
 
-    h.press(KeyCode::Char('r'));
+    if let Some(text) = revised {
+        h.press(KeyCode::Char('e'));
+        h.app.dock.unconfirmed_editor.set_text(text);
+        for cancel in [KeyCode::Esc, KeyCode::Char('n'), KeyCode::Enter] {
+            h.press(KeyCode::Enter);
+            let screen = h.render_text(120, 30);
+            assert!(
+                screen.contains("› revised pending text second line"),
+                "{screen}"
+            );
+            assert!(screen.contains(target.session_id.as_str()), "{screen}");
+            assert!(screen.contains("can duplicate"), "{screen}");
+            h.ctrl(KeyCode::Char('y'));
+            h.press(cancel);
+            assert_eq!(h.app.active_editor().text(), text);
+            assert_eq!(h.app.dock.local_inputs.len(), 1);
+        }
+        h.press(KeyCode::Enter);
+    } else {
+        h.press(KeyCode::Char('r'));
+    }
     h.press(KeyCode::Char('y'));
     assert_eq!(h.app.dock.local_inputs.len(), 2);
     let retry = &h.app.dock.local_inputs[1];
@@ -668,7 +845,10 @@ async fn nonresident_inbox_edit_resends_only_after_confirmation_with_a_new_messa
     assert_eq!(queue.next_turn[0].input.message_id, message_id);
     assert_eq!(queue.next_turn[1].input.message_id, retry_message);
     assert_eq!(queue.next_turn[0].input.text, EDITED_BODY);
-    assert_eq!(queue.next_turn[1].input.text, EDITED_BODY);
+    assert_eq!(
+        queue.next_turn[1].input.text,
+        revised.unwrap_or(EDITED_BODY)
+    );
     assert_eq!(h.app.dock.inbox_queues[&target].next_turn, queue.next_turn);
     finish_after_removing_paused_inputs(h, &client, [message_id, retry_message]).await;
 }
@@ -1134,6 +1314,7 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
     assert!(h.app.overlay.is_none());
     assert_eq!(h.app.composer.text(), "First queued item");
     let edit_screen = h.render_text(100, 20);
+    assert!(h.render_text(52, 20).contains("esc save for later"));
     assert!(
         edit_screen.contains("Editing queued steer"),
         "expected 1-line edit banner above composer:\n{edit_screen}"
@@ -1182,6 +1363,17 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
             .is_some_and(|q| q.next_step.is_empty() && q.next_turn.is_empty())
     })
     .await;
+
+    let empty = h.render_text(60, 20);
+    for label in [
+        "0 queued",
+        "All (0)",
+        "Agent (0)",
+        "User (0)",
+        "No queued messages",
+    ] {
+        assert!(empty.contains(label), "{empty}");
+    }
 
     h.finish().await;
 }

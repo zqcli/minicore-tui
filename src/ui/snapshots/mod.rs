@@ -325,10 +325,21 @@ fn the_screen_shows_earlier_content_while_streaming() {
     snapshot("streaming", render(&mut app, 70, 20));
 }
 
+fn conversation_with_follow_up(app: &mut App) {
+    conversation(app);
+    let transcript = &mut app.resident.current_mut().unwrap().transcript;
+    transcript.push(Block::User {
+        text: "How does the cache handle edits?\nShow an example.".into(),
+        kind: UserKind::Prompt,
+        at: None,
+        expanded: None,
+    });
+}
+
 #[test]
 fn an_anchored_view_does_not_move_when_content_grows() {
     let mut app = app();
-    conversation(&mut app);
+    conversation_with_follow_up(&mut app);
     // Scroll up: the anchor is the first user block.
     app.view.scroll = Scroll::Anchor {
         block: 0,
@@ -348,10 +359,9 @@ fn an_anchored_view_does_not_move_when_content_grows() {
         expanded: None,
     });
     let after = render(&mut app, 70, 20);
-    let kept: Vec<&str> = before.lines().take(10).collect();
-    assert!(
-        kept.iter()
-            .all(|line| after.lines().any(|new| new == *line)),
+    assert_eq!(
+        before.lines().take(10).collect::<Vec<_>>(),
+        after.lines().take(10).collect::<Vec<_>>(),
         "the anchored top must not be replaced:\n{before}\n---\n{after}"
     );
     assert!(
@@ -392,7 +402,7 @@ fn the_footer_reports_model_and_reasoning_without_duplicate_status() {
     app.composer.set_text("hello");
     let rendered = render(&mut app, 80, 12);
     let footer = rendered.lines().last().unwrap_or_default();
-    assert!(footer.starts_with(" ◆ minicore-tui"), "{footer}");
+    assert!(footer.starts_with(" ▸ minicore-tui"), "{footer}");
     assert!(
         footer.contains("gpt-6-luna/max · ask"),
         "model/reasoning and approval live on the left preserving hyphens: {footer}"
@@ -451,11 +461,10 @@ fn the_footer_shows_current_request_usage_and_context_percent_and_folds_overflow
         "latest request usage + context % pinned at bottom-right: {footer}"
     );
 
-    // On a tight 48-col terminal (46 symmetric inner cols), cache/output fold first,
-    // then title and secondary `web` badge fold into `+1` while `gpt-6-luna/max`,
-    // `auto`, and `used/limit (pct%)` stay readable.
-    let narrow = render(&mut app, 48, 12);
+    // At this width the title and branch yield before the web badge folds.
+    let narrow = render(&mut app, 65, 12);
     let narrow_footer = narrow.lines().last().unwrap();
+    assert!(narrow_footer.contains("▸ minicore-tui"), "{narrow_footer}");
     assert!(narrow_footer.contains("gpt-6-luna/max"), "{narrow_footer}");
     assert!(narrow_footer.contains("auto"), "{narrow_footer}");
     assert!(
@@ -467,6 +476,15 @@ fn the_footer_shows_current_request_usage_and_context_percent_and_folds_overflow
         "compact footer keeps context occupancy ratio visible: {narrow_footer}"
     );
     assert_eq!(crate::wrap::width(footer), 109);
+    let tight = render(&mut app, 48, 12);
+    let tight = tight.lines().last().unwrap();
+    assert!(
+        tight.contains("▸ minic")
+            && tight.contains("gpt-6")
+            && tight.contains("auto")
+            && tight.ends_with(&expected_ratio),
+        "{tight}"
+    );
     for columns in [60, 50, 30] {
         let narrow = render(&mut app, columns, 12);
         assert!(
@@ -581,14 +599,14 @@ fn the_footer_shows_latest_decode_speed_and_folds_before_output() {
     );
 
     // Tightening drops R33.8k first while keeping speed, then drops speed before ↓1.8k.
-    let no_cache = render(&mut app, 56, 12);
+    let no_cache = render(&mut app, 97, 12);
     let no_cache_footer = no_cache.lines().last().unwrap();
     assert!(
         no_cache_footer.ends_with("84.3k/200k (42.1%) ↓1.8k 68.4t/s"),
         "cache folds before speed: {no_cache_footer}"
     );
 
-    let no_speed = render(&mut app, 48, 12);
+    let no_speed = render(&mut app, 89, 12);
     let no_speed_footer = no_speed.lines().last().unwrap();
     assert!(
         no_speed_footer.ends_with("84.3k/200k (42.1%) ↓1.8k"),
@@ -950,7 +968,7 @@ fn a_read_only_view_hides_the_composer_and_keys_typed_in_it_do_not_edit_the_draf
     assert!(rendered.contains("Message…"), "{rendered}");
 }
 
-fn queue(app: &mut App, messages: &[(&str, MessageMode)]) {
+pub(super) fn queue(app: &mut App, messages: &[(&str, MessageMode)]) {
     let session = app.resident.current_mut().unwrap();
     let rows: Vec<Value> = messages.iter().enumerate().map(|(index,(text,mode))| json!({
         "input":{"message_id":native_id(index as u64+1),"text":text,"mode":mode},"source":{"kind":"user"},
@@ -1412,7 +1430,8 @@ fn collapsing_a_card_at_the_end_closes_in_place_until_the_view_scrolls() {
     let mut fixture = app();
     let _runtime = fixture._runtime.enter();
     let app = &mut fixture.app;
-    conversation(app);
+    // Leave room for the first expanded row above the jump label.
+    conversation_with_follow_up(app);
     let folded = render(app, 70, 16);
     let header = row_of(&folded, " ✓ bash");
     click(app, 10, header);
@@ -1607,28 +1626,25 @@ fn the_gutter_column_stays_blank_and_ignores_clicks() {
     let mut fixture = app();
     let _runtime = fixture._runtime.enter();
     let app = &mut fixture.app;
+    let welcome = render(app, 70, 20);
+    assert!(
+        welcome.contains(concat!("minicore-tui ", env!("CARGO_PKG_VERSION"))),
+        "{welcome}"
+    );
+    assert!(welcome.contains("f1 keys and commands"), "{welcome}");
+    assert!(
+        welcome.contains("Message… · / commands · @ files"),
+        "{welcome}"
+    );
+    assert!(welcome.contains("/work/minicore-tui"), "{welcome}");
     conversation(app);
     let screen = render(app, 70, 20);
+    assert_eq!(app.view.layout.state.header_rows, 0);
     let area = app.view.layout.viewport.area();
     assert_eq!(area.x, 1);
     for line in screen.lines().take(area.height as usize) {
         assert!(!line.starts_with(|c: char| c != ' '), "{line:?}\n{screen}");
     }
-    app.view.scroll = Scroll::Anchor {
-        block: 0,
-        offset: 0,
-    };
-    let top = render(app, 70, 20);
-    assert!(
-        top.contains(concat!("minicore-tui ", env!("CARGO_PKG_VERSION"))),
-        "{top}"
-    );
-    assert!(
-        top.contains("f1 keys and commands · / commands · @ files"),
-        "{top}"
-    );
-    assert!(top.contains("/work/minicore-tui"), "{top}");
-    app.view.scroll = Scroll::Follow;
     let header = row_of(&screen, " ✓ bash");
     click(app, 0, header);
     assert!(
@@ -1665,14 +1681,13 @@ fn a_click_on_a_welcome_header_row_does_nothing() {
     let mut fixture = app();
     let _runtime = fixture._runtime.enter();
     let app = &mut fixture.app;
-    card_first(app);
-    let folded = render(app, 70, 30);
+    let welcome = render(app, 70, 30);
     let rows = app.view.layout.state.header_rows as u16;
-    assert!(rows > 0, "the header is cached in front of block 0");
+    assert!(rows > 0, "the empty session caches the welcome header");
     for row in 0..rows {
         click(app, 10, row);
     }
-    assert_eq!(render(app, 70, 30), folded);
+    assert_eq!(render(app, 70, 30), welcome);
     assert!(matches!(app.overlay, Overlay::None), "{:?}", app.overlay);
 }
 
@@ -1743,6 +1758,110 @@ fn a_detached_view_shows_the_jump_label_and_clicking_it_follows() {
     let column = last.find("Jump").unwrap() as u16;
     click(app, column, area.bottom() - 1);
     assert_eq!(app.view.scroll, Scroll::Follow);
+}
+
+#[test]
+fn the_entire_jump_row_shields_actions_and_selection() {
+    use crossterm::event::MouseEventKind::{Down, Drag, Up};
+    let mut fixture = app();
+    let _runtime = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    conversation(app);
+    conversation(app);
+    failed_turn(app, "visible detail\nhidden failure");
+    render(app, 70, 20);
+    let area = app.view.layout.viewport.area();
+    let bar = area.bottom() - 1;
+    // Keep the same top so the failure's last line goes under the new bar.
+    let top = app.view.layout.viewport.top;
+    app.pin_view();
+    failed_turn(app, "later failure");
+    let screen = render(app, 70, 20);
+    assert!(screen.contains("Jump to latest"), "{screen}");
+    let covered = app.view.layout.row_text(bar).unwrap();
+    assert!(covered.contains("hidden failure"), "{covered}");
+    for x in [area.x, area.right() - 1] {
+        click(app, x, bar);
+        assert!(app.overlay.is_none());
+        assert!(matches!(app.view.scroll, Scroll::Anchor { .. }));
+    }
+    for x in [area.x + 4, area.x + area.width / 2, area.right() - 1] {
+        left(app, Down, x, bar);
+        left(app, Drag, x, bar - 2);
+        left(app, Up, x, bar - 2);
+        assert_eq!(app.view.selection, None);
+    }
+    left(app, Down, area.x, bar - 2);
+    left(app, Drag, area.x + 10, bar);
+    assert!(app.view.drag_scroll.is_some());
+    left(app, Up, area.x + 10, bar);
+    let drag = app.view.selection.unwrap();
+    assert_eq!(drag.to.row, top + usize::from(area.height) - 2);
+    assert_eq!(app.selected_text(drag).unwrap().trim(), "visible detail");
+
+    // An upward drag can start on real text before Jump appears over it.
+    click(app, area.x + area.width / 2, bar);
+    assert_eq!(app.view.scroll, Scroll::Follow);
+    render(app, 70, 20);
+    left(app, Down, area.x + 8, bar);
+    left(app, Drag, area.x, bar - 1);
+    app.scroll_to(top);
+    render(app, 70, 20);
+    left(app, Up, area.x, bar - 2);
+    let drag = app.view.selection.unwrap();
+    assert_eq!(drag.to.row, top + usize::from(area.height) - 3);
+}
+
+#[test]
+fn manually_opened_working_stays_put_until_end_resumes_following() {
+    use crossterm::event::{KeyCode, KeyEvent};
+    let mut fixture = app();
+    let _runtime = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    let turn = turn_id(1);
+    let t = &mut app.resident.current_mut().unwrap().transcript;
+    t.push(Block::User {
+        text: "Show progress".into(),
+        kind: UserKind::Prompt,
+        at: None,
+        expanded: None,
+    });
+    let index = t.push(Block::Assistant {
+        key: RequestKey::response(turn.clone(), 0),
+        reasoning: String::new(),
+        text: "First step".into(),
+        streaming: true,
+        partial: false,
+        expanded: None,
+    });
+    t.regroup(&turn);
+    let closed = render(app, 80, 24);
+    assert_eq!(app.view.scroll, Scroll::Follow);
+    let row = closed
+        .lines()
+        .position(|s| s.contains("▸ Working"))
+        .unwrap() as u16;
+    click(app, 6, row);
+    let open = render(app, 80, 24);
+    assert!(open.lines().nth(row.into()).unwrap().contains("▾ Working"));
+    let append = |app: &mut App, suffix: &str| {
+        let t = &mut app.resident.current_mut().unwrap().transcript;
+        let Some(Block::Assistant { text, .. }) = t.block_mut(index) else {
+            panic!("missing streaming assistant");
+        };
+        text.push_str(suffix);
+        t.regroup(&turn);
+        render(app, 80, 24)
+    };
+    let grown = append(app, &"\n\nMore output".repeat(30));
+    assert!(grown.lines().nth(row.into()).unwrap().contains("▾ Working"));
+    assert!(grown.contains("First step"), "{grown}");
+    assert!(grown.contains("Jump to latest"), "{grown}");
+    app.on_key(KeyEvent::from(KeyCode::End));
+    assert_eq!(app.view.scroll, Scroll::Follow);
+    let tail = append(app, "\n\nLatest output");
+    assert!(tail.contains("Latest output"), "{tail}");
+    assert!(!tail.contains("Jump to latest"));
 }
 
 #[test]
@@ -1824,6 +1943,52 @@ fn editor_working_line_omits_tool_rounds_and_keeps_flash_visible() {
     assert!(screen.contains("Working"), "{screen}");
     assert!(!screen.contains("tool round"), "{screen}");
     assert!(screen.contains("✓ Copied!"), "{screen}");
+}
+
+#[test]
+fn working_and_editor_stay_aligned_across_sidebar_and_feedback_changes() {
+    let mut fixture = app();
+    let app = &mut fixture.app;
+    running_bash(app);
+    let current = app.resident.current().unwrap().address();
+    let check = |app: &mut App| {
+        let screen = render(app, 120, 28);
+        let editor = app.hits.composer_area;
+        let lines: Vec<_> = screen.lines().collect();
+        let y = usize::from(editor.y);
+        assert!(
+            lines[y - 2].contains("Working 0m · running bash"),
+            "{screen}"
+        );
+        for row in [y - 3, y - 1] {
+            assert!(
+                lines[row]
+                    .chars()
+                    .skip(usize::from(editor.x))
+                    .all(char::is_whitespace),
+                "{screen}"
+            );
+        }
+        if app.is_sidebar_visible() {
+            assert!(lines[0].contains("→/tab read"), "{screen}");
+            assert_eq!(screen.matches("→/tab read").count(), 1);
+        }
+        (editor.y, lines.last().unwrap().to_string())
+    };
+    let (y, _) = check(app);
+    app.sidebar = Some(crate::app::Sidebar::Sessions(
+        crate::app::overlay::SessionsSidebar::new(app.session_rows(), Some(current)),
+    ));
+    assert_eq!(check(app).0, y);
+    app.notice(crate::app::NoticeLevel::Error, "Copy failed");
+    let (after_error, footer) = check(app);
+    assert_eq!(after_error, y);
+    assert!(footer.ends_with("✗ Copy failed · /error"));
+    app.feedback.set_flash("Copied");
+    let (after_copy, footer) = check(app);
+    assert_eq!(after_copy, y);
+    assert!(footer.ends_with("✓ Copied"));
+    assert_eq!(app.feedback.last_error.as_deref(), Some("Copy failed"));
 }
 
 #[test]
@@ -1947,7 +2112,13 @@ fn fullscreen_views_display_flash_feedback_on_bottom_bar() {
     app.feedback.flash = None;
     app.notice(crate::app::NoticeLevel::Error, "Clipboard unavailable");
     let screen = render(app, 90, 18);
-    assert!(screen.contains("✗ Clipboard unavailable"), "{screen}");
+    assert_eq!(screen.matches("✗ Clipboard unavailable").count(), 1);
+    assert!(
+        screen
+            .trim_end()
+            .ends_with("✗ Clipboard unavailable · /error"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -2267,7 +2438,9 @@ fn bidirectional_agent_messages_use_distinct_colors_directions_inside_work_group
 
 #[test]
 fn live_web_search_in_working_expands_on_click_and_updates_in_place() {
-    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
     use minicore_host_core::{ActivityEvent, ObservationEvent, WebSearchEventData};
     use minicore_host_protocol::{ModelOutputIdentity, Timestamp, TurnIdentity};
     use minicore_host_runtime::model::{WebSearchAction, WebSearchPhase, WebSearchSource};
@@ -2367,6 +2540,7 @@ fn live_web_search_in_working_expands_on_click_and_updates_in_place() {
     };
     assert!(app.on_mouse(click(preview_y)));
     assert!(app.on_mouse(release(preview_y)));
+    assert!(matches!(app.view.scroll, Scroll::Anchor { .. }));
 
     terminal
         .draw(|frame| {
@@ -2405,11 +2579,22 @@ fn live_web_search_in_working_expands_on_click_and_updates_in_place() {
         "{expanded_done}"
     );
     assert!(expanded_done.contains("Sources (1)"), "{expanded_done}");
-    assert!(
-        expanded_done.contains("https://doc.rust-lang.org/edition-guide/rust-2024/"),
-        "{expanded_done}"
-    );
     assert!(expanded_done.contains("completed"), "{expanded_done}");
+    assert!(expanded_done.contains("Jump to latest"), "{expanded_done}");
+    assert_eq!(app.view.layout.viewport.top, 0);
+    // The source URL grew below the pinned viewport; End reveals it without refolding.
+    app.on_key(KeyEvent::from(KeyCode::End));
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, app);
+        })
+        .unwrap();
+    let tail = render_screen(&terminal).join("\n");
+    assert!(
+        tail.contains("https://doc.rust-lang.org/edition-guide/rust-2024/"),
+        "{tail}"
+    );
+    assert!(!tail.contains("Jump to latest"), "{tail}");
 }
 
 mod overlays;

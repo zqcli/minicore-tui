@@ -1,4 +1,4 @@
- ← Usage · Overall · All-Time                 Session [Overall]
+ ← Usage · All-Time                           Session [Overall]
  ──────────────────────────────────────────────────────────────
  ▎ TOTAL TOK          INPUT              OUTPUT               ┃
  ▎ 14.82M             1.90M              820k                 ┃
@@ -24,5 +24,5 @@
  Metric: Tokens · Range: All-Time  Less ██ ██ ██ ██ ██ More   │
  ──────────────────────────────────────────────────────────── │
  BY MODEL  [k]                                                │
- tab tab  1-5 range  m metric  k view  d tasks  c copy
- gpt-6-luna/max · web · ask        68.4k/200k (34.2%) ↓800 R50k
+ tab switch  k view  1-5 range  d tasks  m metric  esc back
+ ▸ minicore-tui · gpt-6-luna/max · ask · +1  68.4k/200k (34.2%)

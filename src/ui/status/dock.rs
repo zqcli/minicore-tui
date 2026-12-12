@@ -4,9 +4,9 @@ use ratatui::text::{Line, Span};
 
 use super::footer::footer;
 use super::keys::{RightKeyKind, right_keys};
-use super::working::{notice_spans, notice_spans_fit, working_line};
+use super::working::working_line;
 use super::{fit, spans_width};
-use crate::app::{App, Notice, NoticeLevel, Session, TaskFocus};
+use crate::app::{App, Session, TaskFocus};
 use crate::ui::composer::{self, Editor};
 use crate::ui::theme::Styles;
 use crate::wrap;
@@ -54,18 +54,19 @@ pub fn dock_with_footer(
             ..Dock::default()
         };
     }
-    let tasks_fallback = app.tasks_fallback_active();
-    let target_session = (!tasks_fallback).then(|| app.resident.current()).flatten();
+    let target_session = app
+        .resident
+        .current()
+        .filter(|_| !app.sidebar_fallback_active());
     let wait = target_session.and_then(Session::waiting_on_tasks);
-    let working = working_line(app, styles, wait.as_ref());
-    // One blank row parts the foreground transcript from the dock. Split
-    // conversation views skip outer blank spacers so the single activity +
-    // shortcut bar stays compact above the right-column composer.
-    let mut above = if is_split_conv {
-        Vec::new()
-    } else {
-        vec![Line::default()]
-    };
+    let working = working_line(
+        target_session,
+        app.feedback.started.elapsed(),
+        styles,
+        wait.as_ref(),
+    );
+    // All conversation surfaces use the same transcript and editor spacing.
+    let mut above = vec![Line::default()];
     let unresolved = app
         .dock
         .local_inputs
@@ -106,7 +107,7 @@ pub fn dock_with_footer(
         };
         above.push(padded(
             &format!(
-                "Editing queued {mode} ({}) · enter send steer · alt+enter follow-up · esc cancel",
+                "Editing queued {mode} · esc save for later · {} · enter steer · alt+enter follow-up",
                 edit.target_label
             ),
             width,
@@ -125,44 +126,22 @@ pub fn dock_with_footer(
             above.push(padded(error, width, styles.failure()));
         }
     }
-    if working.is_some()
-        && let Some(err_notice) = app
-            .feedback
-            .notices
-            .back()
-            .filter(|notice| notice.level == NoticeLevel::Error)
-    {
-        above.push(Line::from(notice_spans_fit(
-            err_notice,
-            styles,
-            usize::from(width),
-        )));
-    }
     // The activity row appears only with something to say, so an idle screen
     // has one blank row above the editor like every other gap. The editor is
     // pinned to the bottom; only the transcript gives up the row.
     let (activity, badge_cols) = activity_line(app, styles, width, working, wait.is_some());
-    let mut user_queue_row = None;
     let mut inbox_badge_hit = None;
-    let user_bar = target_session.and_then(|s| queued_user_bar(s, styles, width));
-    let has_activity = spans_width(&activity.spans) > 0;
-    if has_activity || user_bar.is_some() {
-        if has_activity {
-            let row_idx = above.len();
-            above.push(activity);
-            if let Some((c0, c1)) = badge_cols {
-                inbox_badge_hit = Some((row_idx, c0, c1));
-            }
-        }
-        if let Some(bar) = user_bar {
-            user_queue_row = Some(above.len());
-            above.push(bar);
-        }
-        // Status is not part of the draft: a blank row keeps it off the
-        // foreground editor. Split views omit the blank spacer to save rows.
-        if !is_split_conv {
-            above.push(Line::default());
-        }
+    if !activity.spans.is_empty() {
+        inbox_badge_hit = badge_cols.map(|(start, end)| (above.len(), start, end));
+        above.push(activity);
+    }
+    let mut user_queue_row = None;
+    if let Some(bar) = target_session.and_then(|s| queued_user_bar(s, styles, width)) {
+        user_queue_row = Some(above.len());
+        above.push(bar);
+    }
+    if above.len() > 1 {
+        above.push(Line::default());
     }
     if !show_editor {
         return Dock {
@@ -190,16 +169,16 @@ pub fn dock_with_footer(
         }
     };
     let editor_mode = if let Some(sidebar) = app.sidebar.as_ref().filter(|_| is_split_conv) {
-        let selected_closed = !app.active_session_can_send();
+        let selected_closed = target_session.is_none_or(|s| !s.status().can_send());
         if selected_closed {
             Editor::Closed
         } else if sidebar.focus() == TaskFocus::Composer {
-            live_mode_for(app.resident.current())
+            live_mode_for(target_session)
         } else {
             Editor::TaskInactive
         }
     } else {
-        live_mode_for(app.resident.current())
+        live_mode_for(target_session)
     };
     let (editor, cursor) = composer::render(
         app.active_editor(),
@@ -285,9 +264,8 @@ fn queued_user_bar(session: &Session, styles: Styles, width: u16) -> Option<Line
 /// Columns the activity text keeps before key hints are dropped.
 const LEFT_ROOM: usize = 28;
 
-/// The one row above the editor: what is running, else the latest notice, with
-/// [`right_keys`] at the right edge. Transient flashes (`app.flash`) are
-/// rendered uniformly on the global footer right edge via [`crate::ui::chrome::flash_badge`].
+/// Live activity and context-sensitive input actions. General feedback belongs
+/// to the global footer and never changes the transcript viewport.
 /// Returns the rendered line plus the column span of the clickable Agent inbox
 /// badge if visible.
 fn activity_line(
@@ -297,24 +275,7 @@ fn activity_line(
     working: Option<Vec<Span<'static>>>,
     waiting_on_tasks: bool,
 ) -> (Line<'static>, Option<(usize, usize)>) {
-    let mut left_error_notice: Option<&Notice> = None;
-    let left = if let Some(working) = working {
-        Some(working)
-    } else if let Some(notice) = app
-        .feedback
-        .notices
-        .back()
-        .filter(|notice| notice.level == NoticeLevel::Error)
-    {
-        left_error_notice = Some(notice);
-        Some(notice_spans(notice, styles))
-    } else {
-        app.feedback
-            .notices
-            .back()
-            .map(|notice| notice_spans(notice, styles))
-    }
-    .unwrap_or_default();
+    let left = working.unwrap_or_default();
     let width = usize::from(width);
     // The status on the left keeps room to be read; key hints give way first,
     // the earliest (the mode hint) before the counts.
@@ -345,10 +306,7 @@ fn activity_line(
     }
     let right_width = spans_width(&right);
     let left_room = width.saturating_sub(if right_width > 0 { right_width + 2 } else { 0 });
-    let left = match left_error_notice {
-        Some(notice) => notice_spans_fit(notice, styles, left_room),
-        None => fit(left, left_room),
-    };
+    let left = fit(left, left_room);
     let used = spans_width(&left);
     let mut spans = left;
     let mut badge_cols = None;

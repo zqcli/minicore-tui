@@ -17,6 +17,7 @@ pub use dock::{Dock, dock, dock_with_footer};
 pub use footer::others;
 pub use working::{PULSE_FRAME, SPINNER_FRAME, pulse, spinner};
 
+pub(super) use keys::sidebar_hints;
 pub(super) use working::minutes;
 
 pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {

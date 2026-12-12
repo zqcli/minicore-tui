@@ -58,6 +58,7 @@ impl App {
                 Sidebar::Tasks(tb) => match tb.focus {
                     TaskFocus::List => {
                         if tb.list.paste_single_line(text) {
+                            tb.detail_open = false;
                             tb.selected_target = None;
                             tb.fallback.reset();
                             self.activate_tasks_selection();

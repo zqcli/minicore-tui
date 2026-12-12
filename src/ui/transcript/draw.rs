@@ -51,13 +51,9 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
             })
         }
     });
-    let welcome = || {
-        let mut lines = welcome::header(styles, area.width, workspace);
-        if let Some(row) = &earlier {
-            lines.push(row.clone());
-            lines.push(crate::ui::rails::chrome(Line::default()));
-        }
-        lines
+    let welcome = || match &earlier {
+        Some(row) => vec![row.clone(), crate::ui::rails::chrome(Line::default())],
+        None => welcome::header(styles, area.width, workspace),
     };
     let Some(session) = app.resident.current() else {
         // A draft shows the header; only waiting gets a line under it.
@@ -78,10 +74,6 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         return;
     };
     let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
-    let find = match &app.overlay {
-        Overlay::Find { query, .. } => Some(query.as_str()),
-        _ => None,
-    };
     Pane {
         transcript: &session.transcript,
         layout: &mut app.view.layout,
@@ -100,8 +92,12 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         area,
         styles,
         PaneChrome {
-            welcome: Some(&welcome),
-            find,
+            welcome: if session.transcript.blocks().is_empty() || earlier.is_some() {
+                Some(&welcome)
+            } else {
+                None
+            },
+            find: current_match(&app.overlay),
             scrollbar,
             scrollbar_x,
         },
@@ -170,10 +166,6 @@ pub fn draw_in_pane(
     }
     let scrollbar_x = area.right().saturating_sub(1);
     let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
-    let find = match &app.overlay {
-        Overlay::Find { query, .. } => Some(query.as_str()),
-        _ => None,
-    };
     Pane {
         transcript: &session.transcript,
         layout: &mut app.view.layout,
@@ -193,16 +185,25 @@ pub fn draw_in_pane(
         styles,
         PaneChrome {
             welcome: None,
-            find,
+            find: current_match(&app.overlay),
             scrollbar,
             scrollbar_x,
         },
     );
 }
 
+fn current_match(overlay: &Overlay) -> Option<&find::FindMatch> {
+    match overlay {
+        Overlay::Find {
+            matches, current, ..
+        } => matches.get(*current),
+        _ => None,
+    }
+}
+
 struct PaneChrome<'a> {
     welcome: Option<&'a dyn Fn() -> Vec<Line<'static>>>,
-    find: Option<&'a str>,
+    find: Option<&'a find::FindMatch>,
     scrollbar: Option<&'a str>,
     scrollbar_x: u16,
 }
@@ -293,13 +294,34 @@ impl Pane<'_> {
             &mut render,
         );
         let height = area.height as usize;
-        // The dock grows and shrinks under an anchored view; its bottom row stays
-        // put, so the tail the user is reading is never covered.
         let drawn = layout.viewport.height;
-        if let Scroll::Anchor { block, offset } = *scroll
+        let find = find.and_then(|found| {
+            let revision = transcript.revisions().nth(found.block)?;
+            Some((found, revision))
+        });
+        if let Some((found, revision)) = find
+            && layout.state.find_projection.as_ref().map(|p| p.0) != Some(revision)
+        {
+            let block = found.block;
+            // Reflowing the preceding block can move the target out of the window.
+            while layout.settle(blocks, layout.anchor_row(block, 0), 1, &mut render) {}
+            let header = if block == 0 {
+                layout.state.header_rows
+            } else {
+                0
+            };
+            let mut hit = find::project(layout.block_lines(block).skip(header), found);
+            hit.row += header + usize::from(layout.anchor_row(block, 0) > 0);
+            *scroll = Scroll::Anchor {
+                block,
+                offset: hit.row.saturating_sub(2).try_into().unwrap_or(u16::MAX),
+            };
+            layout.state.find_projection = Some((revision, hit));
+        } else if let Scroll::Anchor { block, offset } = *scroll
             && drawn > 0
             && drawn != height
         {
+            // Keep the bottom row in place when the dock grows or shrinks.
             let bottom = (layout.anchor_row(block, offset) + drawn).min(layout.total_rows());
             let (block, offset) = layout.anchor(bottom.saturating_sub(height));
             *scroll = Scroll::Anchor { block, offset };
@@ -359,10 +381,16 @@ impl Pane<'_> {
             animate_live_steps(&mut rows, transcript, layout, fold, styles, elapsed);
         }
         highlight_selection(&mut rows, top, area.width, *selection);
-        if let Some(query) = find {
+        if let Some((found, _)) = find
+            && let Some((_, hit)) = &layout.state.find_projection
+        {
             let style = styles.amber().add_modifier(Modifier::REVERSED);
-            for row in &mut rows {
-                if let Some(marked) = find::mark(row, query, style) {
+            let first = layout.anchor_row(found.block, 0) + hit.row;
+            for (index, row) in rows.iter_mut().enumerate() {
+                let part = (top + index)
+                    .checked_sub(first)
+                    .and_then(|i| hit.parts.get(i));
+                if let Some(marked) = find::mark_row(row, found.needle(), part, style) {
                     *row = Cow::Owned(marked);
                 }
             }

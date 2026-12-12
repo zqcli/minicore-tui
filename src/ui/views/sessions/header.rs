@@ -9,6 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use crate::app::overlay::session_target;
+use crate::app::usage::UsageQueryState;
 use crate::app::{App, TaskFocus};
 use crate::ui::chrome;
 use crate::ui::panel::elide_path_left;
@@ -55,7 +56,7 @@ pub(super) fn render_detail(
         Span::styled(" · ", styles.dim()),
         Span::styled(state.glyph, tone_style(state.glyph_tone, styles)),
         Span::styled(state.label, tone_style(state.text_tone, styles)),
-        Span::styled(format!(" · #{short_id}"), styles.faint()),
+        Span::styled(format!(" · #{short_id}"), styles.dim()),
         Span::styled(focus_badge.to_owned(), styles.accent()),
     ]);
 
@@ -67,7 +68,7 @@ pub(super) fn render_detail(
     // Compact 4-row detail header:
     // Row 0: Title + state + #short_id + focus badge
     // Row 1: Agent · Model (reasoning) · Workspace [+ non-default storage/residency]
-    // Row 2: Ctx + Tokens + inline clickable Tasks badge + inline clickable Inbox badge
+    // Row 2: Tasks + Ctx + Tokens + Inbox
     // Row 3: Focus-colored divider rule BELOW metadata
     let mut body = area;
     draw_row(frame, &mut body, &header);
@@ -242,29 +243,19 @@ fn compact_usage_and_actions_line(
     let ctx_part = context
         .format_ratio(true)
         .map(|ratio| format!("Ctx {ratio}"));
-    let tok_part = if let Some(result) = app.session_usage_result(target) {
-        Some(format!(
+    let tok_part = match app.session_usage_state(target) {
+        Some(UsageQueryState::Ready(result)) => Some(format!(
             "In {} Out {} Cache {}",
             format_compact_tokens(result.tokens.input),
             format_compact_tokens(result.tokens.generated_output),
             format_compact_tokens(result.tokens.cache_read)
-        ))
-    } else if app.usage_reading(target) {
-        Some("Loading…".to_owned())
-    } else {
-        None
+        )),
+        Some(UsageQueryState::Failed) => Some("Usage unavailable".to_owned()),
+        _ if app.usage_reading(target) => Some("Loading…".to_owned()),
+        _ => None,
     };
 
-    // Clickable Tasks badge (always visible so `ctrl+b` & mouse click stay discoverable).
     let (total, running, needs_input) = app.session_child_counts(target);
-    let mut task_parts = vec![crate::ui::blocks::plural(total as u64, "task")];
-    if running > 0 {
-        task_parts.push(format!("{running} running"));
-    }
-    if needs_input > 0 {
-        task_parts.push(format!("⚠ {needs_input} input"));
-    }
-    let tasks_label = format!("Tasks {}", task_parts.join(" · "));
     let tasks_style = if needs_input > 0 {
         styles.warning()
     } else if running > 0 {
@@ -272,11 +263,8 @@ fn compact_usage_and_actions_line(
     } else {
         styles.dim()
     };
-    let tasks_spans = vec![
-        Span::styled(tasks_label, tasks_style),
-        Span::styled(" · ctrl+b", styles.accent()),
-    ];
-    let tasks_w: usize = tasks_spans.iter().map(|s| wrap::width(&s.content)).sum();
+    let tasks = Span::styled(format!("Tasks {total}"), tasks_style);
+    let tasks_w = tasks.width();
 
     let inbox_spans = show_inbox.then(|| {
         let reason = crate::app::inbox::wait_reason_for(app, target);
@@ -287,36 +275,29 @@ fn compact_usage_and_actions_line(
         .map_or(0, |s| s.iter().map(|sp| wrap::width(&sp.content)).sum());
 
     let actions_w = tasks_w + if inbox_w > 0 { 3 + inbox_w } else { 0 };
-    let left_room = width.saturating_sub(actions_w + 3);
-    let left_text = match (ctx_part, tok_part) {
+    let usage_room = width.saturating_sub(actions_w + 3);
+    let usage = match (ctx_part, tok_part) {
         (Some(c), Some(t)) => {
             let combined = format!("{c} · {t}");
-            if wrap::width(&combined) <= left_room {
+            if wrap::width(&combined) <= usage_room {
                 combined
-            } else if wrap::width(&c) <= left_room {
-                c
             } else {
-                wrap::truncate(&c, left_room)
+                wrap::truncate(&c, usage_room)
             }
         }
-        (Some(c), None) => wrap::truncate(&c, left_room),
-        (None, Some(t)) => wrap::truncate(&t, left_room),
+        (Some(text), None) | (None, Some(text)) => wrap::truncate(&text, usage_room),
         (None, None) => String::new(),
     };
 
-    let mut spans = Vec::new();
-    let mut cursor = 0usize;
-    if !left_text.is_empty() && left_room >= 6 {
-        cursor += wrap::width(&left_text);
-        spans.push(Span::styled(left_text, styles.dim()));
+    // Keep the Tasks target stationary as usage loads or Inbox activity changes.
+    let mut spans = vec![tasks];
+    let mut cursor = tasks_w;
+    let tasks_hit = Some((0, cursor.min(width)));
+    if !usage.is_empty() && usage_room >= 6 {
+        cursor += 3 + wrap::width(&usage);
         spans.push(Span::styled(" · ", styles.faint()));
-        cursor += 3;
+        spans.push(Span::styled(usage, styles.dim()));
     }
-
-    let tasks_start = cursor;
-    spans.extend(tasks_spans);
-    cursor += tasks_w;
-    let tasks_hit = Some((tasks_start, cursor.min(width)));
 
     let inbox_hit = if let Some(inb) = inbox_spans
         && cursor + 3 < width
@@ -332,4 +313,38 @@ fn compact_usage_and_actions_line(
     };
 
     (Line::from(spans), tasks_hit, inbox_hit)
+}
+
+#[test]
+fn failed_usage_keeps_context_and_tasks_action() {
+    use crate::app::usage::SessionUsage;
+    use crate::ui::snapshots;
+
+    let mut app = snapshots::app();
+    let mut live = snapshots::live(1);
+    live.state.context_used_tokens = Some(100);
+    live.state.context_window_tokens = Some(500);
+    snapshots::set_running(app.resident.current_mut().unwrap(), live);
+    let target = app.resident.current().unwrap().address();
+    app.usage_cache.sessions.insert(
+        target.clone(),
+        SessionUsage {
+            source: None,
+            state: UsageQueryState::Failed,
+        },
+    );
+    let (line, tasks, _) = compact_usage_and_actions_line(
+        &app,
+        app.session_summary(&target).unwrap(),
+        &target,
+        (0, 0),
+        false,
+        80,
+        app.view.styles,
+    );
+    assert_eq!(tasks, Some((0, "Tasks 0".len())));
+    assert_eq!(
+        line.to_string(),
+        "Tasks 0 · Ctx 100 / 500 (20.0%) · Usage unavailable"
+    );
 }

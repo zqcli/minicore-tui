@@ -187,6 +187,7 @@ impl App {
                             })
                         {
                             session.queue = Some(inputs);
+                            self.reconcile_inbox_confirmation();
                         }
                     }
                     Err(error) => {

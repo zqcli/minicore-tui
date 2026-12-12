@@ -1,6 +1,6 @@
 //! Transcript scrollbar thumb, jump-to-tail label, block clicks, and fold toggling.
 
-use crate::app::{App, Overlay, Panel, Scroll, mermaid, scrollbar};
+use crate::app::{App, Overlay, Panel, mermaid, scrollbar};
 use crate::transcript::{Block, Grouping, Transcript};
 
 impl App {
@@ -26,16 +26,19 @@ impl App {
         self.scroll_to(scrollbar::thumb_top(viewport.height, total, len, first));
     }
 
-    /// Whether `cell` is on the jump label, which shows while the view is
-    /// detached from the tail.
-    fn on_jump_label(&self, (column, row): (u16, u16)) -> bool {
-        let viewport = self.view.layout.viewport;
+    /// The whole row is cleared; only the centered label is actionable.
+    pub(super) fn jump_label_at_row(&self, row: u16) -> Option<std::ops::Range<u16>> {
+        let layout = self.selection_layout();
+        let viewport = layout.viewport;
         let area = viewport.area();
-        viewport.top + viewport.height < self.view.layout.total_rows()
-            && row + 1 == area.bottom()
-            && column
-                .checked_sub(area.x)
-                .is_some_and(|column| scrollbar::jump_label(area.width).contains(&column))
+        if area.is_empty()
+            || row != area.bottom() - 1
+            || viewport.top + viewport.height >= layout.total_rows()
+        {
+            return None;
+        }
+        let label = scrollbar::jump_label(area.width);
+        Some(area.x + label.start..area.x + label.end)
     }
 
     /// Toggles cards and thinking, follows the tail, or opens the Git diff.
@@ -44,8 +47,10 @@ impl App {
         if !self.overlay.is_none() {
             return false;
         }
-        if self.on_jump_label((column, row)) {
-            self.view.scroll = Scroll::Follow;
+        if let Some(label) = self.jump_label_at_row(row) {
+            if label.contains(&column) {
+                self.scroll_to(usize::MAX);
+            }
             return true;
         }
         let Some((index, line)) = self.view.layout.hit(column, row) else {
@@ -173,21 +178,18 @@ impl App {
             }
             return true;
         }
-        let following = matches!(self.view.scroll, Scroll::Follow);
         let Some(session) = self.resident.current_mut() else {
             return false;
         };
-        if let Some(keep_follow) = toggle_fold(
+        if toggle_fold(
             &mut session.transcript,
             index,
             line == header,
             &text,
-            (all_expanded, groups_expanded),
-            following,
+            all_expanded,
+            groups_expanded,
         ) {
-            if !keep_follow {
-                self.pin_view();
-            }
+            self.pin_view();
             return true;
         }
         match session.transcript.blocks().get(index) {
@@ -241,17 +243,14 @@ fn toggle_fold(
     index: usize,
     header: bool,
     text: &str,
-    (all_expanded, groups_expanded): (bool, bool),
-    following: bool,
-) -> Option<bool> {
+    all_expanded: bool,
+    groups_expanded: bool,
+) -> bool {
     match transcript.grouping(index) {
         Grouping::Head { summary, open, .. }
             if header || (!(*open ^ groups_expanded) && summary.live) =>
         {
-            let closed_live = !(*open ^ groups_expanded) && summary.live;
-            let keep_follow = following && closed_live;
-            let expand_search = closed_live
-                && !header
+            let expand_search = !header
                 && summary
                     .latest
                     .as_ref()
@@ -260,13 +259,12 @@ fn toggle_fold(
             if expand_search {
                 transcript.expand_group_latest_web_search(index);
             }
-            return Some(keep_follow);
+            return true;
         }
         Grouping::Tail {
             summary: Some(_), ..
         } if header => {
-            transcript.toggle_group(index);
-            return Some(false);
+            return transcript.toggle_group(index);
         }
         _ => {}
     }
@@ -274,13 +272,13 @@ fn toggle_fold(
         Some(Block::Tool(call)) if call.is_expanded(all_expanded) || !text.is_empty() => {
             if let Some(Block::Tool(call)) = transcript.block_mut(index) {
                 call.toggle_expanded(all_expanded);
-                return Some(false);
+                return true;
             }
         }
         Some(Block::WebSearch(step)) if step.is_expanded(all_expanded) || !text.is_empty() => {
             if let Some(Block::WebSearch(step)) = transcript.block_mut(index) {
                 step.toggle_expanded(all_expanded);
-                return Some(false);
+                return true;
             }
         }
         Some(Block::Assistant { .. })
@@ -289,7 +287,7 @@ fn toggle_fold(
             if let Some(Block::Assistant { expanded, .. }) = transcript.block_mut(index) {
                 let open = !expanded.unwrap_or(all_expanded);
                 *expanded = (open != all_expanded).then_some(open);
-                return Some(false);
+                return true;
             }
         }
         Some(Block::Compaction { summary, .. })
@@ -298,17 +296,17 @@ fn toggle_fold(
             if let Some(Block::Compaction { expanded, .. }) = transcript.block_mut(index) {
                 let open = !expanded.unwrap_or(all_expanded);
                 *expanded = (open != all_expanded).then_some(open);
-                return Some(false);
+                return true;
             }
         }
         Some(Block::AgentMessage { .. }) => {
             if let Some(Block::AgentMessage { expanded, .. }) = transcript.block_mut(index) {
                 let open = !expanded.unwrap_or(all_expanded);
                 *expanded = (open != all_expanded).then_some(open);
-                return Some(false);
+                return true;
             }
         }
         _ => {}
     }
-    None
+    false
 }

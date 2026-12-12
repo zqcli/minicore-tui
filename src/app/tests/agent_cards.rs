@@ -1617,10 +1617,40 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
     h.finish().await;
 }
 
+fn assert_sidebar_ctrl_x_is_inert(h: &mut Harness) {
+    use crate::app::TaskFocus;
+    use crossterm::event::KeyCode;
+
+    assert!(h.app.is_busy() || h.app.compacting());
+    for focus in [TaskFocus::List, TaskFocus::Detail] {
+        assert_eq!(h.app.active_split_focus(), Some(focus));
+        // Interrupt and cancel-compaction both clone the result sender synchronously
+        // before spawning their Host operation. No task runs between these checks.
+        let senders = h.app.host.tx.strong_count();
+        h.ctrl(KeyCode::Char('x'));
+        assert_eq!(h.app.host.tx.strong_count(), senders);
+        assert_eq!(h.app.active_split_focus(), Some(focus));
+        if focus == TaskFocus::List {
+            h.press(KeyCode::Right);
+        }
+    }
+    h.press(KeyCode::Esc);
+}
+
+fn manual_compaction() -> minicore_host_core::OwnedCompactionWork {
+    minicore_host_core::OwnedCompactionWork {
+        source: minicore_host_core::CompactionSource::Manual {
+            operation_id: "00000000000000000099".parse().unwrap(),
+        },
+        state: minicore_host_protocol::CompactionState::Summarizing {},
+        cancellation_requested: false,
+    }
+}
+
 #[tokio::test]
 async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
-    use crate::app::{Panel, overlay::TaskFocus};
-    use crossterm::event::{KeyCode, KeyEvent};
+    use crate::app::Panel;
+    use crossterm::event::KeyCode;
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
     let parent_target = h.native.target.clone();
@@ -1637,11 +1667,24 @@ async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
     })
     .await;
 
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Detail));
-    h.app
-        .on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    assert_sidebar_ctrl_x_is_inert(&mut h);
+    h.press(KeyCode::Right);
+    for width in [120, 70] {
+        let screen = h.render_text(width, 24);
+        let editor = h.app.hits.composer_area;
+        let lines: Vec<_> = screen.lines().collect();
+        let y = usize::from(editor.y);
+        assert!(lines[0].contains("esc list"), "{screen}");
+        assert!(lines[y - 2].contains("Working"), "{screen}");
+        assert!(
+            lines[y - 1]
+                .chars()
+                .skip(usize::from(editor.x))
+                .all(char::is_whitespace),
+            "{screen}"
+        );
+    }
+    h.ctrl(KeyCode::Esc);
     h.until(|app| {
         card(app, "stop-child").and_then(AgentCard::outcome) == Some(TurnOutcome::Cancelled)
     })
@@ -2116,14 +2159,9 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     let child_state = &mut h.app.resident.find_mut(&child_ref).unwrap().state.data;
     let previous_status = child_state.status;
     child_state.status = SessionStatus::Compacting;
-    child_state.owned_work.compaction = Some(minicore_host_core::OwnedCompactionWork {
-        source: minicore_host_core::CompactionSource::Manual {
-            operation_id: "00000000000000000099".parse().unwrap(),
-        },
-        state: minicore_host_protocol::CompactionState::Summarizing {},
-        cancellation_requested: false,
-    });
+    child_state.owned_work.compaction = Some(manual_compaction());
     let compacting_screen = h.render_text(124, 26);
+    assert_sidebar_ctrl_x_is_inert(&mut h);
     assert!(
         compacting_screen.contains("compacting"),
         "expected `compacting` in Tasks list:\n{compacting_screen}"
@@ -2454,6 +2492,51 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
     h.finish().await;
 }
 
+fn browse_sidebar_scrollbar(h: &mut Harness) {
+    let before = h.app.sidebar.as_ref().unwrap();
+    let selected = before.list().selected;
+    let focus = before.focus();
+    let active = h.app.resident.current().unwrap().address();
+    let hit = *before.hit();
+    let x = hit.list_area.right() - 1;
+    let top = hit.list_area.y + hit.list_header_rows;
+    let bottom = hit.list_area.bottom() - 1;
+    let mouse = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let left = MouseButton::Left;
+    h.app.composer.set_text("unsent draft");
+    if focus == crate::app::TaskFocus::Composer {
+        h.key(crossterm::event::KeyCode::Left, KeyModifiers::SHIFT);
+    }
+    assert!(h.app.on_mouse(mouse(MouseEventKind::Down(left), x, bottom)));
+    assert!(h.app.sidebar.as_ref().unwrap().list().scroll > hit.list_first);
+    assert!(h.app.on_mouse(mouse(MouseEventKind::Up(left), x, bottom)));
+    h.screen(110, 24);
+    assert!(h.app.on_mouse(mouse(MouseEventKind::Down(left), x, bottom)));
+    h.screen(110, 24);
+    assert!(
+        h.app
+            .on_mouse(mouse(MouseEventKind::Drag(left), x + 4, top))
+    );
+    assert!(h.app.on_mouse(mouse(MouseEventKind::Up(left), x + 4, top)));
+    h.screen(110, 24);
+    let after = h.app.sidebar.as_ref().unwrap();
+    assert_eq!(after.hit().list_first, 0);
+    assert_eq!(after.list().selected, selected);
+    assert_eq!(after.focus(), focus);
+    assert_eq!(h.app.resident.current().unwrap().address(), active);
+    assert_eq!(h.app.composer.text(), "unsent draft");
+    if focus == crate::app::TaskFocus::Composer {
+        assert_eq!(h.app.composer.selected_text(), Some("t"));
+    }
+    assert!(h.app.view.press.is_none() && h.app.view.selection.is_none());
+    assert!(h.app.hits.sidebar_scrollbar_grab.is_none());
+}
+
 #[tokio::test]
 async fn tasks_window_keeps_global_selection_and_mouse_identity() {
     let mut h = Harness::opened().await;
@@ -2486,6 +2569,7 @@ async fn tasks_window_keeps_global_selection_and_mouse_identity() {
         hit.list_item_at(hit.list_area.x, hit.list_area.y + 2, 80),
         Some(hit.list_first)
     );
+    browse_sidebar_scrollbar(&mut h);
     if let Some(tb) = h.app.tasks_sidebar_mut() {
         tb.list.filter = "member-16".into();
         tb.list.selected = 0;
@@ -2493,6 +2577,35 @@ async fn tasks_window_keeps_global_selection_and_mouse_identity() {
     let text = h.render_text(62, 24);
     assert!(text.contains("member-16"));
     assert_eq!(h.app.tasks_sidebar().unwrap().hit.list_first, 0);
+    // Browsing the wide list supersedes an earlier request to inspect a child.
+    h.app.tasks_sidebar_mut().unwrap().detail_open = true;
+    h.screen(120, 24);
+    h.app.on_paste("-no-match");
+    h.screen(70, 24);
+    let tb = h.app.tasks_sidebar().unwrap();
+    assert!(!tb.hit.list_area.is_empty() && tb.hit.detail_area.is_empty());
+    assert_eq!(tb.focus, crate::app::TaskFocus::List);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn sessions_scrollbar_browses_without_leaving_the_composer() {
+    use crossterm::event::KeyCode;
+
+    let mut h = Harness::opened().await;
+    for _ in 1..40 {
+        let mut summary = h.app.catalog.agents[0].sessions[0].clone();
+        summary.id = minicore_host_protocol::SessionId::new().unwrap();
+        h.app.catalog.agents[0].sessions.push(summary);
+    }
+    h.ctrl(KeyCode::Char('r'));
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.app.active_split_focus(),
+        Some(crate::app::TaskFocus::Composer)
+    );
+    h.screen(110, 24);
+    browse_sidebar_scrollbar(&mut h);
     h.finish().await;
 }
 
@@ -2582,6 +2695,29 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     })
     .await;
     assert_eq!(h.app.composer.text(), "Keep alpha's draft during reload");
+    for width in [120, 70, 120, 70] {
+        let screen = h.render_text(width, 24);
+        if width == 70 {
+            assert!(
+                screen.lines().next().unwrap().contains("esc list"),
+                "{screen}"
+            );
+            let tb = h.app.tasks_sidebar().unwrap();
+            assert!(tb.hit.list_area.is_empty() && !tb.hit.detail_area.is_empty());
+            assert_eq!(tb.focus, crate::app::TaskFocus::Detail);
+            h.press(KeyCode::Down);
+            assert_eq!(
+                h.app.tasks_sidebar().unwrap().selected_target.as_ref(),
+                Some(&alpha)
+            );
+        }
+    }
+    h.press(KeyCode::Esc);
+    h.screen(70, 24);
+    let tb = h.app.tasks_sidebar().unwrap();
+    assert_eq!(tb.focus, crate::app::TaskFocus::List);
+    assert!(!tb.hit.list_area.is_empty() && tb.hit.detail_area.is_empty());
+    assert!(tb.hit.list_len >= 2);
     h.app.open_delegation_for(outside_scope.session_id.as_str());
     assert_eq!(
         h.app.tasks_sidebar().unwrap().selected_target.as_ref(),
@@ -2824,6 +2960,7 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
     h.until(active_turn).await;
     h.app.open_panel(Panel::Sessions);
     assert!(h.app.sessions_sidebar_visible());
+    assert_sidebar_ctrl_x_is_inert(&mut h);
     h.press(KeyCode::Esc);
     assert!(!h.app.sessions_sidebar_visible());
     assert!(!third.context.cancellation.is_cancelled());
@@ -2833,6 +2970,10 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
     h.until(|app| !app.is_busy()).await;
     assert!(third.context.cancellation.is_cancelled());
     drop(third);
+    let state = &mut h.app.resident.current_mut().unwrap().state.data;
+    state.status = minicore_host_protocol::SessionStatus::Compacting;
+    state.owned_work.compaction = Some(manual_compaction());
+    assert_sidebar_ctrl_x_is_inert(&mut h);
     let _ = Overlay::None;
     h.finish().await;
 }

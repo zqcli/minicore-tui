@@ -95,19 +95,13 @@ pub(super) fn render_list(
         return (0, tabs);
     }
 
-    let (first, slots) = if view.free_scroll {
-        let slots = (usize::from(list.height) / ITEM_HEIGHT.max(1)).max(1);
-        let max_first = view.shown.len().saturating_sub(slots);
-        (view.current_scroll.min(max_first), slots)
-    } else {
-        split::list_window_scrolled(
-            view.selected.unwrap_or(0),
-            view.shown.len(),
-            usize::from(list.height),
-            ITEM_HEIGHT,
-            view.current_scroll,
-        )
-    };
+    let (first, slots) = split::list_window(
+        view.selected.filter(|_| !view.free_scroll),
+        view.shown.len(),
+        usize::from(list.height),
+        ITEM_HEIGHT,
+        view.current_scroll,
+    );
     let thumb = crate::app::scrollbar::thumb(
         usize::from(list.height),
         view.shown.len().saturating_mul(ITEM_HEIGHT),
@@ -132,9 +126,6 @@ pub(super) fn render_list(
             height: (list.bottom() - y).min(ITEM_HEIGHT as u16),
         };
         let selected = view.selected == Some(index);
-        if selected {
-            chrome::paint_highlight_band(frame.buffer_mut(), row, styles);
-        }
         let lines = list_item(
             app,
             info,
@@ -146,6 +137,9 @@ pub(super) fn render_list(
         );
         for (y, line) in (row.y..row.bottom()).zip(lines) {
             frame.buffer_mut().set_line(row.x, y, &line, row.width);
+        }
+        if selected {
+            frame.buffer_mut().set_style(row, styles.selection());
         }
     }
     if let Some(thumb) = thumb {
@@ -228,10 +222,6 @@ fn list_item(
 ) -> [Line<'static>; 2] {
     let target = session_target(info);
     let live = app.resident.find(&target);
-    let current = app
-        .resident
-        .current()
-        .is_some_and(|session| session.address() == target);
     let state = sheets::session_state_badge(live, info);
     let recent =
         app.session_is_running(info) || sheets::is_recent_session(info.last_activity_at, now);
@@ -243,8 +233,7 @@ fn list_item(
     } else {
         Style::default()
     };
-    let mark = if current { "◆ " } else { "" };
-    let lead = 1 + wrap::width(prefix) + wrap::width(state.glyph) + wrap::width(mark);
+    let lead = 1 + wrap::width(prefix) + wrap::width(state.glyph);
     let title = wrap::truncate(
         &wrap::sanitize(session_label(info)),
         width.saturating_sub(lead + age_width + 1),
@@ -254,12 +243,11 @@ fn list_item(
         Span::styled(rail, rail_style),
         Span::styled(prefix.to_owned(), styles.faint()),
         Span::styled(state.glyph, tone_style(state.glyph_tone, styles)),
-        Span::styled(mark, styles.accent()),
         Span::styled(
             title,
             if selected {
                 styles.bold()
-            } else if current || recent {
+            } else if recent {
                 styles.accent()
             } else {
                 styles.text()
@@ -301,7 +289,7 @@ fn list_item(
     let right_badge = badge.or(status_note);
     let badge_w = right_badge.as_ref().map_or(0, Span::width);
     // `▎  <agent> · <short_id>`
-    let reserved = 3 + short_id.len() + 3 + badge_w;
+    let reserved = 3 + wrap::width(short_id) + 3 + badge_w;
     let agent = agent_label(app, &info.agent_id);
     let agent_room = width.saturating_sub(reserved);
     let agent = wrap::truncate(
@@ -317,12 +305,12 @@ fn list_item(
     if !agent.is_empty() {
         meta.push(Span::styled(format!("{agent} · "), styles.dim()));
     }
-    meta.push(Span::styled(short_id.to_owned(), styles.faint()));
-    let ws_room = remaining.saturating_sub(5);
+    meta.push(Span::styled(short_id.to_owned(), styles.dim()));
+    let ws_room = remaining.saturating_sub(3);
     if let Some(workspace) = workspace
         && ws_room > 0
     {
-        meta.push(Span::styled(" · ◆ ", styles.accent()));
+        meta.push(Span::styled(" · ", styles.dim()));
         meta.push(Span::styled(
             wrap::truncate(&wrap::sanitize(&workspace), ws_room),
             styles.dim(),

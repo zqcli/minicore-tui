@@ -1,4 +1,4 @@
- ← Usage · Overall · All-Time                                 Session [Overall]
+ ← Usage · All-Time                                           Session [Overall]
  ──────────────────────────────────────────────────────────────────────────────
  ▎ TOTAL TOK    INPUT           OUTPUT       CACHE READ     CACHE WRITE
  ▎ 14.82M       1.90M           820k         12.10M         400k
@@ -24,5 +24,5 @@
                                        │  Today: 2.40M tok
 
 
- tab tab  1-5 range  m metric  k view  d tasks  c copy  esc back
- ◆ minic… · gpt-6-luna/max · web · ask · Cache t…  68.4k/200k (34.2%) ↓800 R50k
+ tab switch  k view  1-5 range  d tasks  m metric  c copy  esc back
+ ▸ minicore-tui · gpt-6-luna/max · web · ask · Cache the p…  68.4k/200k (34.2%)

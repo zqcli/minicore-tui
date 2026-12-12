@@ -3,9 +3,9 @@ use std::time::Duration;
 use ratatui::text::Span;
 
 use super::footer::model_label;
-use super::working::notice_spans_fit;
 use super::{fit, minutes};
-use crate::app::{Notice, NoticeLevel};
+use crate::app::{FeedbackState, NoticeLevel};
+use crate::ui::chrome::feedback_badge;
 use crate::ui::theme::{Palette, Styles};
 use crate::wrap;
 
@@ -47,13 +47,14 @@ fn fitting_spans_ends_in_an_ellipsis() {
 
 #[test]
 fn error_notice_fit_keeps_error_command_hint_and_strips_target_header() {
-    let notice = Notice {
-        level: NoticeLevel::Error,
-        text: "Agent: k68znvv4tg1mfq6b0zhz\nSession: jqvw722rfskcnpvhe1pf\n\n[4211] model stream timed out after 120s (provider request_timeout_ms)".into(),
-        at: tokio::time::Instant::now(),
-    };
+    let mut feedback = FeedbackState::default();
+    feedback.push_notice(
+        NoticeLevel::Error,
+        "Agent: k68znvv4tg1mfq6b0zhz\nSession: jqvw722rfskcnpvhe1pf\n\n[4211] model stream timed out after 120s (provider request_timeout_ms)".into(),
+    );
     let styles = Styles::of(Palette::dark());
-    let rendered: String = notice_spans_fit(&notice, styles, 42)
+    let rendered: String = feedback_badge(&feedback, 42, styles)
+        .unwrap()
         .into_iter()
         .map(|span| span.content.into_owned())
         .collect();

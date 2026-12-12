@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.2` · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-12`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -173,7 +173,8 @@ queues a follow-up (`↳ next turn`).
 All keyboard shortcuts match ASCII letters case-insensitively (so Caps Lock
 never disables shortcuts), while typing in editors and filters preserves case.
 `F1` toggles the categorized in-app key & command reference with live
-filtering, and `F4` toggles the dark/light theme from any view.
+filtering (`model` and `/model` both find the command), and `F4` toggles the
+dark/light theme from any view.
 
 | Key | Action |
 |---|---|
@@ -214,7 +215,7 @@ filtering, and `F4` toggles the dark/light theme from any view.
 | `Ctrl+↑`, `Ctrl+↓` | Jump between user messages |
 | `Ctrl+O` | Global expand/fold for tools, thinking, summaries and failure details |
 | `Ctrl+T` | Hide or show thinking |
-| `Ctrl+F` | Find within the current loaded transcript; open a child Session to search its own history (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` prev) |
+| `Ctrl+F` | Search loaded history and reveal matches in folded messages (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` previous). Open a child Session to search its own history. |
 | `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions workspace, model picker, cycle model, cycle reasoning |
 | `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
 | Click tool / `∴` thinking / `▸ Worked` / `Context compacted` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content across screens with accelerating edge auto-scroll (chrome excluded) |
@@ -228,12 +229,17 @@ not trigger `c` or `s`.
 
 ## Pickers, views & interactions
 
+- **Feedback:** Success, error and information messages appear briefly at the
+  right end of the footer in every view. Open `/error` for the full last error.
+- **Sessions and Tasks:** The title shows up to four available shortcuts on
+  the right. They change with list, detail, composer or rename focus. See
+  `/help` (`F1`) for the rest.
 - **Unified bottom sheets** (`Ctrl+L` Models, `/network`,
   `/agents`, `/reasoning`, `/workspace`, `/inbox`, `/tree`, `F8`, `Find`,
   approvals, confirmations, and floating `/` / `@` completion popups): shared
   `ui::panel::Sheet` surface with aligned responsive columns, unified single-row
   `/ ` filter + clickable scope and view tabs (`Tab` or click, e.g. `/inbox`
-  and `/tree`), `▎ ✓` selection & current-item markers, tracked right-edge
+  and `/tree`), `▎` selection and `✓` where applicable, tracked right-edge
   scrollbars (wheel, click, drag), fixed preview heights (`Inbox` 3 lines,
   `Agents` locked per list) preventing height bounce during `↑`/`↓`, single-click
   highlight / double-click confirm, and `y`-only destructive confirmations.
@@ -258,7 +264,9 @@ not trigger `c` or `s`.
   an empty editor without sending.
 - **Diff (`/diff`)**: top `[Git]  Session` tabs switch between live Git worktree
   changes and the current Session's retained tool-write snapshots via `Tab` or
-  mouse click. Type to filter paths, `→`/`Enter` enters hunks, `F5`/`r`
+  mouse click. Wheel over filenames to browse without switching files or moving
+  the hunk. Type to filter paths; `→`/`Enter` reveals an offscreen selection or
+  enters the selected file's hunks. `F5`/`r`
   refreshes, `Ctrl+Y`/`c` copies. Line counts are filled when a file is opened;
   unmeasured files show a dot. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
@@ -300,7 +308,11 @@ not trigger `c` or `s`.
   its source, see `/context`. The `m` heatmap
   toggle offers tokens or Sessions; cost and request-success placeholders
   are not displayed. Committed usage refreshes the open view automatically.
-  Errors use the existing notice and short retry text. Press `r` to retry.
+  In Overall, press `k` to cycle to Top Sessions. Use `↑`/`↓` to select a row;
+  `Enter` opens it, or locates it first if you scrolled it out of view.
+  A failed background refresh marks only the affected statistic. A query you
+  request also shows a footer error and a retry hint (`r`). Both retain full
+  details in `/error`.
 - **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
   filters; `e` removes a User message from Host and loads it into the bottom
@@ -308,20 +320,23 @@ not trigger `c` or `s`.
   Switching Sessions or pressing `Esc` saves the edit and restores the old draft;
   `/inbox` resumes it with its original target. Failed or uncertain submissions
   retain their text in `F8`, including targets that are not open in the TUI.
-  Agent messages cannot be edited; `d` + `y` removes; `c` copies either origin;
+  F8 shows the edited text and target before resending. Agent messages cannot
+  be edited; `d` + `y` removes (changing rows cancels); `c` copies either origin;
   `Enter` jumps to the target Session). Clicking the 1-line User queue preview
   above the editor opens `User`; clicking the status bar Agent inbox badge
   (`N⇥ M↳ · /inbox`) opens `Agent`.
-- **Tool approvals**: 250 ms arming guard for tool approval (`y` allow once /
-  `n` or `Esc` deny). `Ctrl+R` and `Ctrl+B` remain available globally from any
+- **Tool approvals**: after the 250 ms guard, plain `Enter` activates the
+  selection, `y` allows once and `n` or `Esc` denies. Modified Enter events
+  do not approve. `Ctrl+R` and `Ctrl+B` remain available globally from any
   view, focus, or pending approval.
 
 ## Sessions workspace
 
 Open `/sessions` or press `Ctrl+R` from any view. The left sidebar shows top-level
-sessions with status, relative age, Agent, short ID, workspace when different,
-and child task badges (mouse wheel scrolls the sidebar viewport without changing
-selection). Selecting a session activates it directly in the right column, which
+sessions with status dots, relative age, Agent, short ID, workspace when different,
+and child task badges (wheel or drag the scrollbar to browse without changing
+selection). Finish inline rename with `Enter` or cancel with `Esc` before
+switching rows. Selecting a session activates it directly in the right column, which
 reuses the full `Ctrl+E` conversation engine (all `/` commands, `@` file
 browser, inline tool approvals, bottom picker sheets docked in the
 right column, and full-screen sub-views returning to `/sessions` on `Esc`)
@@ -355,7 +370,7 @@ the same keys to switch between list and detail.
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
 | `/new [path]`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), inspect, set default, or rename Sessions |
 | `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
-| `/workspace [path\|clear]` | Open the interactive workspace switcher sheet (also clickable on footer `◆ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
+| `/workspace [path\|clear]` | Open the interactive workspace switcher sheet (also clickable on footer `▸ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
 | `/tasks` (`Ctrl+B`) | Open the unified Async Tasks sidebar (2-line cards, full `Ctrl+E` child conversation engine, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |

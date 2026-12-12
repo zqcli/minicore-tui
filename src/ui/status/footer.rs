@@ -12,11 +12,10 @@ use crate::usage::{
 };
 use crate::wrap;
 
-/// Left-to-right footer: `◆ dir@branch · model/reasoning · web · auto/ask ·
+/// Left-to-right footer: `▸ dir@branch · model/reasoning · web · auto/ask ·
 /// title · 1 running`, with current-request usage & context window occupancy
 /// (`used/limit (pct%) ↓out Rcache`, matching `/usage`) pinned on the right.
-/// Short of room: cache/output fold first, then title, then `dir@branch`, then
-/// secondary single-word badges fold into `+N`; model and context % stay visible.
+/// Fold cache, speed and output before shortening the title, branch and badges.
 pub(super) fn footer(
     app: &App,
     styles: Styles,
@@ -47,7 +46,7 @@ pub(super) fn footer(
         .and_then(|session| session.branch.as_deref());
 
     // P0: `model/reasoning` (preserves hyphens verbatim).
-    let model_group = app.model_id().map_or_else(Vec::new, |id| {
+    let mut model = app.model_id().map_or_else(Vec::new, |id| {
         let label = wrap::truncate(&footer_model_label(app, id), 28);
         let mut spans = vec![Span::styled(label, styles.text())];
         if let Some(level) = app.reasoning() {
@@ -71,7 +70,7 @@ pub(super) fn footer(
         let approval = session.info.config.execution.approval;
         let is_auto = approval == ApprovalMode::Auto;
         badges.push((
-            !is_auto,
+            false,
             vec![Span::styled(
                 crate::app::overlay::approval_label(approval),
                 if is_auto {
@@ -102,76 +101,36 @@ pub(super) fn footer(
             )]
         })
         .unwrap_or_default();
-    let background = others(app, styles);
-
-    let assemble = |ident: &[Span<'static>],
-                    model: &[Span<'static>],
-                    badges: &[(bool, Vec<Span<'static>>)],
-                    folded: usize,
-                    title: &[Span<'static>],
-                    bg: &[Span<'static>]|
-     -> Vec<Span<'static>> {
-        let mut groups: Vec<Vec<Span<'static>>> = Vec::with_capacity(badges.len() + 5);
-        if !ident.is_empty() {
-            groups.push(ident.to_vec());
+    let (working, input) = app.background_counts();
+    let mut background = background_spans(working, input, styles);
+    let mut name = wrap::truncate(&wrap::sanitize(&workspace), 20);
+    let mut branch = branch.map_or_else(String::new, |b| {
+        format!("@{}", wrap::truncate(&wrap::sanitize(b), 16))
+    });
+    // Every group after the workspace includes its leading ` · `.
+    let group_width = |group: &[Span<'_>]| {
+        if group.is_empty() {
+            0
+        } else {
+            3 + spans_width(group)
         }
-        if !model.is_empty() {
-            groups.push(model.to_vec());
-        }
-        for (_, b) in badges {
-            groups.push(b.clone());
-        }
-        if folded > 0 {
-            groups.push(vec![Span::styled(format!("+{folded}"), styles.faint())]);
-        }
-        if !title.is_empty() {
-            groups.push(title.to_vec());
-        }
-        if !bg.is_empty() {
-            groups.push(bg.to_vec());
-        }
-        join(&groups, styles)
     };
-
-    // Right side: latest-request usage, decode speed & context window percentage
-    // (reusing `/usage`). Progressively drop `Rcache`, `t/s`, then `↓out` on narrow
-    // terminals so `model/reasoning` and `used/limit (pct%)` both remain readable.
-    let mandatory_badges: Vec<_> = badges
-        .iter()
-        .filter(|(foldable, _)| !*foldable)
-        .cloned()
-        .collect();
-    let foldable_count = badges.len() - mandatory_badges.len();
-    let min_left_width = spans_width(&assemble(
-        &[],
-        &model_group,
-        &mandatory_badges,
-        foldable_count,
-        &[],
-        &[],
-    ));
-    // Transient confirmation flashes (e.g. `✓ Copied!`) take the right edge
-    // of the global footer uniformly across every screen (conversation, bottom
-    // sheets, Tasks, and read-only full-screen panels).
-    let right = if let Some((text, _)) = &app.feedback.flash {
-        chrome::flash_badge(text, width, styles)
-    } else {
+    let left_width = 2
+        + wrap::width(&name)
+        + wrap::width(&branch)
+        + group_width(&model)
+        + badges.iter().map(|(_, b)| group_width(b)).sum::<usize>()
+        + group_width(&title)
+        + group_width(&background);
+    // Reserve up to a third for identity and its gap; let long diagnostics
+    // use any columns the left side does not need.
+    let feedback_room = width - (left_width + 2).min(width / 3);
+    let feedback = chrome::feedback_badge(&app.feedback, feedback_room, styles);
+    let right = feedback.unwrap_or_else(|| {
         session.map_or_else(Vec::new, |session| {
-            let full = session_usage_spans(app, session, styles, true, true, true);
-            if full.is_empty() || min_left_width + spans_width(&full) + 2 <= width {
-                return full;
-            }
-            let no_cache = session_usage_spans(app, session, styles, true, true, false);
-            if min_left_width + spans_width(&no_cache) + 2 <= width {
-                return no_cache;
-            }
-            let no_speed = session_usage_spans(app, session, styles, true, false, false);
-            if min_left_width + spans_width(&no_speed) + 2 <= width {
-                return no_speed;
-            }
-            session_usage_spans(app, session, styles, false, false, false)
+            session_usage_spans(app, session, styles, width.saturating_sub(left_width + 2))
         })
-    };
+    });
     let right_width = spans_width(&right);
     if right_width > 0 && right_width + 2 >= width {
         return (Line::from(fit(right, width)), None);
@@ -182,84 +141,88 @@ pub(super) fn footer(
         width.saturating_sub(right_width + 2)
     };
 
-    let mut folded = 0usize;
-    let fixed_without_ident = spans_width(&assemble(
-        &[],
-        &model_group,
-        &badges,
-        folded,
-        &title,
-        &background,
-    ));
-    let mut ident = identity(
-        &workspace,
-        branch,
-        room.saturating_sub(fixed_without_ident + 3).max(8),
-        styles,
-    );
-
-    // 1. Cut or drop the session title first.
-    let over = spans_width(&assemble(
-        &ident,
-        &model_group,
-        &badges,
-        folded,
-        &title,
-        &background,
-    ))
-    .saturating_sub(room);
+    let mut over = left_width.saturating_sub(room);
     if over > 0 && !title.is_empty() {
-        let own = spans_width(&title);
-        title = if own < over + 2 {
+        let before = group_width(&title);
+        let available = spans_width(&title).saturating_sub(over);
+        title = if available < 2 {
             Vec::new()
         } else {
-            fit(title, own - over)
+            fit(title, available)
         };
+        over = over.saturating_sub(before - group_width(&title));
     }
-
-    // 2. Shrink or drop `dir@branch` next.
-    let over = spans_width(&assemble(
-        &ident,
-        &model_group,
-        &badges,
-        folded,
-        &title,
-        &background,
-    ))
-    .saturating_sub(room);
-    if over > 0 && !ident.is_empty() {
-        let own = spans_width(&ident);
-        ident = if own <= over + 4 {
-            Vec::new()
+    if over > 0 && !branch.is_empty() {
+        let before = wrap::width(&branch);
+        let available = before.saturating_sub(over);
+        branch = if available < 3 {
+            String::new()
         } else {
-            identity(&workspace, branch, own - over, styles)
+            wrap::truncate(&branch, available)
         };
+        over = over.saturating_sub(before - wrap::width(&branch));
     }
-
-    // 3. Fold secondary single-word badges from the back into a single `+N` chip.
-    while spans_width(&assemble(
-        &ident,
-        &model_group,
-        &badges,
-        folded,
-        &title,
-        &background,
-    )) > room
+    let mut folded = 0;
+    while over > 0
+        && let Some(pos) = badges.iter().rposition(|(foldable, _)| *foldable)
     {
-        if let Some(pos) = badges.iter().rposition(|(foldable, _)| *foldable) {
-            badges.remove(pos);
-            folded += 1;
+        if folded == 0 {
+            over += 5; // ` · +N`
+        }
+        over = over.saturating_sub(group_width(&badges.remove(pos).1));
+        folded += 1;
+    }
+    if folded > 0 {
+        if over == 0 {
+            let count = Span::styled(format!("+{folded}"), styles.dim());
+            badges.push((false, vec![count]));
         } else {
-            break;
+            over = over.saturating_sub(5);
         }
     }
-
-    let ident_width = spans_width(&ident);
-    let workspace_cols = (ident_width > 0).then(|| (0, ident_width.min(room)));
-    let mut spans = fit(
-        assemble(&ident, &model_group, &badges, folded, &title, &background),
-        room,
-    );
+    if over > 0 && working > 0 {
+        let before = group_width(&background);
+        background = background_spans(0, input, styles);
+        over = over.saturating_sub(before - group_width(&background));
+    }
+    // Keep a recognizable folder and the approval/pause state even for long models.
+    if over > 0 {
+        let before = wrap::width(&name);
+        name = wrap::truncate(&name, before.saturating_sub(over).max(6));
+        over = over.saturating_sub(before - wrap::width(&name));
+    }
+    if over > 0 && model.len() > 1 {
+        over = over.saturating_sub(model[1].width());
+        model.truncate(1);
+    }
+    const MIN_MODEL_WIDTH: usize = 3;
+    if over > 0 && input > 0 && spans_width(&model) < over + MIN_MODEL_WIDTH {
+        over = over.saturating_sub(group_width(&background));
+        background.clear();
+    }
+    if over > 0 && !model.is_empty() {
+        let before = group_width(&model);
+        let available = spans_width(&model).saturating_sub(over);
+        model = if available < MIN_MODEL_WIDTH {
+            Vec::new()
+        } else {
+            fit(model, available)
+        };
+        over = over.saturating_sub(before - group_width(&model));
+    }
+    let mut ident = identity(&name, &branch, over, styles);
+    let workspace_cols = (!ident.is_empty()).then(|| (0, spans_width(&ident).min(room)));
+    for group in std::iter::once(model)
+        .chain(badges.into_iter().map(|(_, b)| b))
+        .chain([title, background])
+        .filter(|group| !group.is_empty())
+    {
+        if !ident.is_empty() {
+            ident.push(Span::styled(" · ", styles.meta()));
+        }
+        ident.extend(group);
+    }
+    let mut spans = fit(ident, room);
     if right_width > 0 {
         let gap = width.saturating_sub(right_width + spans_width(&spans));
         if gap > 0 {
@@ -278,9 +241,7 @@ fn session_usage_spans(
     app: &App,
     session: &Session,
     styles: Styles,
-    include_output: bool,
-    include_speed: bool,
-    include_cache: bool,
+    room: usize,
 ) -> Vec<Span<'static>> {
     let declared_window = app.declared_context_window(session);
     let current = CurrentRequestUsage::from_context(session.context.as_ref(), declared_window)
@@ -329,26 +290,34 @@ fn session_usage_spans(
             styles.meta(),
         ));
     }
-    if include_output && let Some(out) = current.output {
-        let prefix = if spans.is_empty() { "↓" } else { " ↓" };
-        spans.push(Span::styled(
-            format!("{prefix}{}", format_compact_tokens(Some(out))),
-            styles.meta(),
-        ));
-    }
-    if include_cache && let Some(cached) = current.cache_read.filter(|&v| v > 0) {
-        let prefix = if spans.is_empty() { "R" } else { " R" };
-        spans.push(Span::styled(
-            format!("{prefix}{}", format_compact_tokens(Some(cached))),
-            styles.dim(),
-        ));
-    }
-    if include_speed && let Some(tok_s) = speed {
-        let prefix = if spans.is_empty() { "" } else { " " };
-        spans.push(Span::styled(
-            format!("{prefix}{}", format_compact_speed(tok_s)),
-            styles.meta(),
-        ));
+    // Admit optional facts in priority order, then display cache before speed.
+    let mut used = spans_width(&spans);
+    let mut admit = |span: &Span<'_>| {
+        used += usize::from(used > 0) + span.width();
+        used <= room
+    };
+    let output = current
+        .output
+        .map(|n| {
+            Span::styled(
+                format!("↓{}", format_compact_tokens(Some(n))),
+                styles.meta(),
+            )
+        })
+        .filter(&mut admit);
+    let speed = speed
+        .map(|rate| Span::styled(format_compact_speed(rate), styles.meta()))
+        .filter(&mut admit);
+    let cache = current
+        .cache_read
+        .filter(|&n| n > 0)
+        .map(|n| Span::styled(format!("R{}", format_compact_tokens(Some(n))), styles.dim()))
+        .filter(admit);
+    for span in [output, cache, speed].into_iter().flatten() {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(span);
     }
     spans
 }
@@ -376,11 +345,12 @@ fn footer_model_label(app: &App, id: &str) -> String {
 /// parts that are not zero; empty when none needs attention.
 pub fn others(app: &App, styles: Styles) -> Vec<Span<'static>> {
     let (working, input) = app.background_counts();
+    background_spans(working, input, styles)
+}
+
+fn background_spans(working: usize, input: usize, styles: Styles) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     if working > 0 {
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", styles.meta()));
-        }
         spans.push(Span::styled(format!("{working} running"), styles.text()));
     }
     if input > 0 {
@@ -395,31 +365,19 @@ pub fn others(app: &App, styles: Styles) -> Vec<Span<'static>> {
     spans
 }
 
-/// `◆ dir@branch` in at most `room` cells: the directory is cut first (to 6
-/// cells at the least), then the branch goes, then the whole thing.
-fn identity(
-    workspace: &str,
-    branch: Option<&str>,
-    room: usize,
-    styles: Styles,
-) -> Vec<Span<'static>> {
-    let branch = branch.map(|branch| format!("@{}", wrap::truncate(branch, 16)));
-    let branch_width = branch.as_deref().map_or(0, wrap::width);
-    let workspace = wrap::truncate(workspace, 20);
-    let (name, branch) = if 2 + wrap::width(&workspace) + branch_width <= room {
-        (workspace, branch)
-    } else if room >= 2 + 6 + branch_width {
-        (wrap::truncate(&workspace, room - 2 - branch_width), branch)
-    } else if room >= 2 + 4 {
-        (wrap::truncate(&workspace, room - 2), None)
-    } else {
+/// Only the directory and critical state remain when `over` is nonzero.
+fn identity(workspace: &str, branch: &str, over: usize, styles: Styles) -> Vec<Span<'static>> {
+    let available = wrap::width(workspace).saturating_sub(over);
+    if available == 0 || (available == 1 && over > 0) {
         return Vec::new();
-    };
+    }
     let mut spans = vec![
-        Span::styled("◆ ", styles.accent()),
-        Span::styled(name, styles.text()),
+        Span::styled("▸ ", styles.accent()),
+        Span::styled(wrap::truncate(workspace, available), styles.text()),
     ];
-    spans.extend(branch.map(|branch| Span::styled(branch, styles.mint())));
+    if !branch.is_empty() {
+        spans.push(Span::styled(branch.to_owned(), styles.mint()));
+    }
     spans
 }
 
@@ -427,16 +385,4 @@ fn identity(
 /// stripping suffixes.
 pub(super) fn model_label(id: &str) -> String {
     wrap::sanitize(id.rsplit('/').next().unwrap_or(id)).into_owned()
-}
-
-/// The non-empty groups joined by a meta separator.
-fn join(groups: &[Vec<Span<'static>>], styles: Styles) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for group in groups.iter().filter(|group| !group.is_empty()) {
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", styles.meta()));
-        }
-        spans.extend(group.iter().cloned());
-    }
-    spans
 }

@@ -1,4 +1,3 @@
-
  ▎
  ▎ Why does the parser re-parse the whole message on every delta?
  ▎
@@ -13,8 +12,9 @@
 
    completed in 12s · 1 tool round · 2 file writes · /diff
 
+
  ▎
  ▎ Message… · / commands · @ files
  ▎
  ▎
- ◆ minicore-tui · gpt-6-luna/max · ask · Cache the parser
+ ▸ minicore-tui · gpt-6-luna/max · ask · Cache the parser

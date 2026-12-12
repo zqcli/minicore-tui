@@ -1,7 +1,7 @@
 # Engineering Rules
 
 > - **Purpose**: Single authoritative source of engineering, UI architecture, simplification/performance, verification, and Git rules for `minicore-tui`.
-> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
+> - **Baseline**: `0.17.2` · **Updated**: `2026-12-12`
 > - **Update when**: Any engineering principle, UI/interaction engineering rule, simplification/performance rule, verification gate, or cross-repo workflow rule changes. Keep visual/layout specs in [SPEC.md](../SPEC.md) and test/Visual QA/CI/release commands in [docs/development.md](development.md).
 
 Read this document before non-trivial implementation work. [AGENTS.md](../AGENTS.md) stays a concise navigation map with top-level red lines; this document consolidates the rules that previously lived across multiple files.
@@ -31,9 +31,11 @@ Read this document before non-trivial implementation work. [AGENTS.md](../AGENTS
 1. **Host authority, honest errors, and safe user sends.**
    Keep loading, success, absence, and failure distinct — never turn a failed lookup into "not configured", unknown into zero, or stale/differently scoped data into a current result. Route all Host `Fault`, `CallError`, and `HistoryError` formatting through `src/fault.rs`, and log client-side fatal/terminal/shutdown failures via `Scope::Client` diagnostics. Never automatically resend user input; pending/unknown sends stay in `F8` with explicit duplicate confirmation and a fresh Message ID.
 2. **Unified UI primitives and single global feedback entry.**
-   Reuse existing primitives (`ui::panel`, `ui::chrome`, `ui::views::{page,split}`, `ui::theme`) so peer windows stay visually identical; never duplicate borders, rules, scrollbars, tabs, or selection bands. Cross-surface interaction feedback and status notices (such as copy/Flash confirmation via `chrome::flash_badge` in `status::footer()`, errors, or hints) must use **one shared primitive and one global rendering entry point** — never maintain separate positions or parallel implementations for the conversation view vs full-screen panels. Preserve established muscle-memory ergonomics (4-row minimum composer height, margins, tool-card padding, 2-column grid alignment, `Esc`/`Ctrl+O` semantics) unless explicitly requested.
+   Reuse existing primitives (`ui::panel`, `ui::chrome`, `ui::views::{page,split}`, `ui::theme`) so peer windows stay visually identical; never duplicate borders, rules, scrollbars, tabs, or selection bands. Cross-surface interaction feedback and status notices (success, error, warning and information via `chrome::feedback_badge` in the global footer) must use **one shared primitive and one global rendering entry point** — never maintain separate positions or parallel implementations for the conversation view vs full-screen panels. Preserve established muscle-memory ergonomics (4-row minimum composer height, margins, tool-card padding, 2-column grid alignment, `Esc`/`Ctrl+O` semantics) unless explicitly requested.
 3. **Pure rendering, safe Rust, and zero credential leakage.**
    Stable Rust only; `unsafe` is forbidden. `ui::draw` performs zero Host calls or filesystem I/O, and idle views have no periodic timer. Never put real credentials or secrets in source code, logs, diagnostics, fixtures, tests, or examples (use `"$ENV_VAR"` in examples).
+4. **Keep presentation complexity proportional to user benefit.**
+   Start with one shared layout and interaction rule per role. Prefer a consistent label, spacing change or removal of a redundant element over conditional variants. Do not add state, thresholds, settings or cross-view visibility checks just to save a line, suppress a zero or tailor minor details. Before branching, identify what the common path would misrepresent, make unsafe or prevent the user from reading or doing. Reuse the underlying fact, action availability or measured space directly, and verify both sides of the boundary. If the benefit is only cosmetic, keep the common path. See the [design language](../SPEC.md#design-language).
 
 ## Simplification and performance rules
 

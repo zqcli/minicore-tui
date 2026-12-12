@@ -71,6 +71,8 @@ async fn complete_turn(native: &mut NativeHost) {
 
 #[tokio::test]
 async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
     let mut native = NativeHost::new().await;
     for _ in 0..3 {
         complete_turn(&mut native).await;
@@ -103,10 +105,11 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
     app.load_session_usage(target.clone(), false);
     assert!(!app.usage_reading(&target));
     app.overlay = Overlay::Usage(UsageOverlay::new(UsageTab::Session));
-    app.refresh_usage_for(&SessionRef {
+    let unrelated = SessionRef {
         agent_id: target.agent_id.clone(),
         session_id: "00000000000000000099".parse().unwrap(),
-    });
+    };
+    app.refresh_usage_for(&unrelated);
     assert!(
         app.usage_cache.scan_task.is_none(),
         "unrelated Session cannot invalidate the visible tree"
@@ -143,11 +146,57 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
         app.usage_cache.sessions[&target].state,
         UsageQueryState::Failed
     ));
-    app.load_session_usage(target.clone(), true);
+    assert!(app.feedback.notices.is_empty());
+    let detail = app.feedback.last_error.clone().unwrap();
+    assert!(detail.contains(target.session_id.as_str()));
+    assert!(detail.contains("fixture failure"));
+
+    app.open_usage(UsageTab::Session);
+    let active = app.usage_cache.session_task.as_ref().unwrap().1;
+    app.on_usage_session_loaded(failing, target.clone(), Err("late".into()), None, None);
+    app.on_usage_session_loaded(active, unrelated, Err("wrong session".into()), None, None);
+    assert!(app.usage_reading(&target));
+    assert!(app.feedback.notices.is_empty());
+    assert_eq!(app.feedback.last_error.as_ref(), Some(&detail));
+    app.on_usage_session_loaded(active, target.clone(), Err("foreground".into()), None, None);
+    let notice = app.feedback.notices.back().unwrap();
+    assert_eq!(notice.level, crate::app::NoticeLevel::Error);
+    assert_eq!(notice.text, "Usage query failed: foreground");
+    assert_eq!(app.feedback.last_error.as_ref(), Some(&notice.text));
+
+    app.on_usage_session_tree_loaded(
+        app.usage_cache.generation,
+        target.clone(),
+        Err("child discovery".into()),
+    );
+    assert_eq!(app.feedback.notices.len(), 1);
+    assert_eq!(
+        app.feedback.last_error.as_deref(),
+        Some("Usage query failed: foreground")
+    );
+
+    app.on_usage_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    assert!(app.usage_reading(&target));
     while app.usage_reading(&target) {
         app.on_msg(real_bounded(rx.recv()).await.unwrap());
     }
     assert_eq!(app.session_usage_result(&target).unwrap().requests_total, 3);
+    app.overlay = Overlay::Error {
+        text: "Reading the foreground error".into(),
+        scroll: 5,
+        visible_rows: 1,
+    };
+    app.load_session_usage(target.clone(), true);
+    let pending = app.usage_cache.session_task.as_ref().unwrap().1;
+    app.on_usage_session_loaded(pending, target, Err("background".into()), None, None);
+    assert!(
+        matches!(&app.overlay, Overlay::Error { text, scroll: 5, .. }
+        if text == "Reading the foreground error")
+    );
+    assert_eq!(
+        app.feedback.last_error.as_deref(),
+        Some("Usage query failed: foreground")
+    );
     drop(app);
     native.finish().await;
 }

@@ -39,7 +39,7 @@ pub enum Editor {
 }
 
 impl Editor {
-    /// Shown faint in place of an empty draft.
+    /// Shown in place of an empty draft.
     fn placeholder(self) -> &'static str {
         match self {
             Self::Live => "Message… · / commands · @ files",
@@ -313,7 +313,7 @@ pub fn render(
         let placeholder = editor.placeholder();
         body = vec![vec![Span::styled(
             wrap::truncate(placeholder, g.layout.limit),
-            styles.faint(),
+            styles.dim(),
         )]];
     }
     let width = usize::from(width).max(4);
@@ -322,7 +322,7 @@ pub fn render(
         .collect();
     lines.extend(body.into_iter().map(|spans| row(spans, width, styles)));
     lines.resize_with(g.target, || row(Vec::new(), width, styles));
-    if matches!(editor, Editor::TaskInactive) {
+    if matches!(editor, Editor::TaskInactive) && !composer.is_empty() {
         for span in lines.iter_mut().flat_map(|line| &mut line.spans) {
             span.style = span.style.patch(styles.faint());
         }
@@ -571,6 +571,15 @@ mod tests {
                     .all(|row| wrap::width(row) <= usize::from(width)),
                 "{width}: {rows:?}"
             );
+        }
+        for editor in [Editor::Live, Editor::TaskInactive] {
+            let (rows, _) = render(&Composer::new(), styles(), 60, 12, editor);
+            let hint = rows[1]
+                .spans
+                .iter()
+                .find(|span| span.content.starts_with("Message…"))
+                .unwrap();
+            assert_eq!(hint.style, styles().composer().patch(styles().dim()));
         }
         let (busy, _) = render(&Composer::new(), styles(), 50, 12, Editor::LiveBusy);
         assert!(busy[1].to_string().contains("Steer…"));

@@ -1,17 +1,77 @@
 use std::borrow::Cow;
 
+use minicore_host_protocol::SessionRef;
 use ratatui::style::Style;
 use ratatui::text::Span;
 
 use super::working::spinner;
 use crate::app::{App, Sidebar, TaskFocus};
-use crate::ui::chrome;
 use crate::ui::theme::Styles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RightKeyKind {
     Plain,
     InboxBadge,
+}
+
+/// Use the view's filtered selection, including read-only tasks without a live target.
+/// The last pair is always the exit; earlier pairs are in fitting priority order.
+pub(in crate::ui) fn sidebar_hints(
+    app: &App,
+    selected: bool,
+    target: Option<&SessionRef>,
+) -> Vec<(&'static str, &'static str)> {
+    let Some(sidebar) = app.sidebar.as_ref().filter(|_| app.overlay.is_none()) else {
+        return Vec::new();
+    };
+    if matches!(sidebar, Sidebar::Sessions(sb) if sb.renaming.is_some()) {
+        return vec![("enter", "save"), ("esc", "cancel")];
+    }
+    let current = app.resident.current();
+    let live = current.filter(|session| target.is_some_and(|t| session.address() == *t));
+    let message = live.is_some_and(|s| s.status().can_send() && s.interaction.is_none());
+    let mut hints = Vec::with_capacity(4);
+    match sidebar.focus() {
+        TaskFocus::List => {
+            if selected {
+                hints.push(("→/tab", "read"));
+            }
+            if message {
+                hints.push(("enter", "message"));
+            }
+            match sidebar {
+                Sidebar::Sessions(_) if selected || current.is_some() => {
+                    hints.push(("ctrl+b", "tasks"));
+                }
+                Sidebar::Tasks(_) => hints.push(("ctrl+r", "sessions")),
+                _ => {}
+            }
+            hints.push(("esc", "close"));
+        }
+        TaskFocus::Detail => {
+            if live.is_some() || (selected && matches!(sidebar, Sidebar::Tasks(_))) {
+                hints.push(("↑↓", "scroll"));
+            }
+            if live.is_some() {
+                hints.push(("ctrl+f", "find"));
+            }
+            if message {
+                hints.push(("enter", "message"));
+            }
+            hints.push(("esc", "list"));
+        }
+        TaskFocus::Composer => {
+            // Approval, text selection and queue editing consume Esc before the sidebar.
+            if live.is_none()
+                || (!app.has_interaction()
+                    && app.composer.selection().is_none()
+                    && app.dock.inbox_edit.is_none())
+            {
+                hints.push(("esc", "list"));
+            }
+        }
+    }
+    hints
 }
 
 /// The facts and keys that matter now, right of the activity: what Esc or
@@ -25,104 +85,12 @@ pub(super) fn right_keys(
     let mut keys: Vec<(RightKeyKind, Vec<Span<'static>>)> = Vec::new();
     let faint = styles.faint();
     let plain = |text: Cow<'static, str>| (RightKeyKind::Plain, vec![Span::styled(text, faint)]);
-    let key_pair = |key: &'static str, action: &'static str| {
-        (
-            RightKeyKind::Plain,
-            chrome::key_hints(&[(key, action)], styles),
-        )
-    };
-    if let Some(sidebar) = app.sidebar.as_ref().filter(|_| app.is_sidebar_visible()) {
-        match sidebar {
-            Sidebar::Sessions(sb) => {
-                if sb.renaming.is_some() {
-                    return vec![key_pair("enter", "save"), key_pair("esc", "cancel")];
-                }
-                let can_send = app.selected_session().is_some_and(|info| {
-                    info.status.can_send()
-                        && app.resident.current().is_some_and(|s| {
-                            s.address() == crate::app::overlay::session_target(info)
-                        })
-                });
-                match sb.focus {
-                    TaskFocus::Detail => {
-                        keys.push(key_pair("ctrl+f", "find"));
-                        keys.push(key_pair("ctrl+o", "fold"));
-                        keys.push(key_pair("ctrl+i", "inbox"));
-                        keys.push(key_pair("ctrl+b", "tasks"));
-                        keys.push(key_pair("ctrl+e", "full"));
-                        keys.push(key_pair("↑↓/jk", "scroll"));
-                        if can_send {
-                            keys.push(key_pair("enter", "msg"));
-                        }
-                        keys.push(key_pair("←/esc", "list"));
-                        return keys;
-                    }
-                    TaskFocus::List => {
-                        if !sb.list.filter.is_empty() {
-                            keys.push(key_pair("ctrl+u", "clear"));
-                        }
-                        keys.push(key_pair("type", "filter"));
-                        keys.push(key_pair("ctrl+d", "del"));
-                        keys.push(key_pair("ctrl+n", "rename"));
-                        keys.push(key_pair("⇧tab", "scope"));
-                        keys.push(key_pair("ctrl+b", "tasks"));
-                        keys.push(key_pair("ctrl+e", "full"));
-                        if can_send {
-                            keys.push(key_pair("enter", "msg"));
-                        }
-                        keys.push(key_pair("esc", "close"));
-                        return keys;
-                    }
-                    TaskFocus::Composer => {
-                        // Fall through to standard Ctrl+E right_keys + `esc list`.
-                    }
-                }
-            }
-            Sidebar::Tasks(tb) => {
-                let can_send = app.active_session_can_send();
-                match tb.focus {
-                    TaskFocus::Detail => {
-                        keys.push(key_pair("ctrl+y", "copy"));
-                        if !app.tasks_fallback_active() {
-                            keys.push(key_pair("ctrl+f", "find"));
-                            keys.push(key_pair("ctrl+esc", "stop"));
-                        }
-                        keys.push(key_pair("ctrl+o", "fold"));
-                        keys.push(key_pair("ctrl+i", "inbox"));
-                        keys.push(key_pair("ctrl+e", "full"));
-                        keys.push(key_pair("↑↓/jk", "scroll"));
-                        if can_send {
-                            keys.push(key_pair("enter", "msg"));
-                        }
-                        keys.push(key_pair("←/esc", "list"));
-                        return keys;
-                    }
-                    TaskFocus::List => {
-                        if !tb.list.filter.is_empty() {
-                            keys.push(key_pair("ctrl+u", "clear"));
-                        }
-                        keys.push(key_pair("type", "filter"));
-                        keys.push(key_pair("ctrl+y", "copy"));
-                        keys.push(key_pair("ctrl+g", "goto"));
-                        keys.push(key_pair("ctrl+i", "inbox"));
-                        keys.push(key_pair("→/tab", "scroll"));
-                        keys.push(key_pair("ctrl+e", "full"));
-                        if can_send {
-                            keys.push(key_pair("enter", "msg"));
-                        }
-                        keys.push(key_pair("esc", "back"));
-                        return keys;
-                    }
-                    TaskFocus::Composer => {
-                        if app.tasks_fallback_active() {
-                            keys.push(key_pair("esc", "list"));
-                            return keys;
-                        }
-                        // Fall through to standard Ctrl+E right_keys + `esc list`.
-                    }
-                }
-            }
-        }
+    if let Some(sidebar) = app.sidebar.as_ref().filter(|_| app.is_sidebar_visible())
+        && (sidebar.focus() != TaskFocus::Composer
+            || matches!(sidebar, Sidebar::Sessions(sb) if sb.renaming.is_some())
+            || app.sidebar_fallback_active())
+    {
+        return keys;
     }
     if !app.is_sidebar_visible()
         && let Some(label) = app.return_hint_label()
@@ -241,12 +209,51 @@ pub(super) fn right_keys(
                     styles.faint(),
                 );
             }
-            push_part(&mut group, "ctrl+b".into(), faint);
+            if !app.is_sidebar_visible() {
+                push_part(&mut group, "ctrl+b".into(), faint);
+            }
             keys.push((RightKeyKind::Plain, group));
         }
     }
-    if app.active_split_focus() == Some(TaskFocus::Composer) {
-        keys.push(key_pair("esc", "list"));
-    }
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::overlay::{SessionsSidebar, TasksSidebar};
+
+    #[test]
+    fn sidebar_hints_follow_the_selection_without_repeating_in_activity() {
+        let mut app = crate::ui::snapshots::app();
+        let root = app.resident.current().unwrap().address();
+        app.sidebar = Some(Sidebar::Tasks(TasksSidebar::new(root.clone())));
+        assert_eq!(
+            sidebar_hints(&app, false, None),
+            [("ctrl+r", "sessions"), ("esc", "close")]
+        );
+        assert!(right_keys(&app, app.view.styles, false).is_empty());
+        app.tasks_sidebar_mut().unwrap().focus = TaskFocus::Detail;
+        assert_eq!(
+            sidebar_hints(&app, true, None),
+            [("↑↓", "scroll"), ("esc", "list")]
+        );
+
+        let sessions = SessionsSidebar::new(app.session_rows(), Some(root.clone()));
+        app.sidebar = Some(Sidebar::Sessions(sessions));
+        assert_eq!(
+            sidebar_hints(&app, true, Some(&root)),
+            [
+                ("→/tab", "read"),
+                ("enter", "message"),
+                ("ctrl+b", "tasks"),
+                ("esc", "close")
+            ]
+        );
+        assert!(right_keys(&app, app.view.styles, false).is_empty());
+        app.sidebar = Some(Sidebar::Sessions(SessionsSidebar::new(Vec::new(), None)));
+        let empty = sidebar_hints(&app, false, None);
+        assert!(!empty.contains(&("→/tab", "read")));
+        assert!(!empty.contains(&("enter", "message")));
+    }
 }

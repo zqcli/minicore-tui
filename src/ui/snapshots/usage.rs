@@ -437,6 +437,69 @@ fn usage_overall_view_64x28() {
 }
 
 #[test]
+fn usage_top_sessions_reveals_before_opening() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    app.open_usage(crate::usage::UsageTab::Overall);
+    app.on_key(key(KeyCode::Char('k')));
+    app.on_key(key(KeyCode::Char('k')));
+    let loading = render(&mut app, 64, 28);
+    assert!(!loading.contains("enter open"), "{loading}");
+    assert!(!loading.contains("c copy"), "{loading}");
+    complete_overall_fixture(&mut app);
+    let first = render(&mut app, 64, 28);
+    assert!(first.contains("▸ Code Review 0.13.4"), "{first}");
+    assert!(first.contains("enter open"), "{first}");
+
+    app.on_key(key(KeyCode::Down));
+    let second = render(&mut app, 64, 28);
+    assert!(second.contains("▸ review-delegation"), "{second}");
+    assert!(app.on_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 3,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    }));
+    let away = render(&mut app, 64, 28);
+    assert!(!away.contains("▸ review-delegation"), "{away}");
+    assert!(away.contains("enter locate"), "{away}");
+    app.on_key(key(KeyCode::Char('r')));
+    assert!(render(&mut app, 64, 28).contains("Loading usage"));
+    complete_overall_fixture(&mut app);
+    let refreshed = render(&mut app, 64, 28);
+    assert_eq!(
+        refreshed, away,
+        "refresh must preserve the reading position"
+    );
+    app.on_key(key(KeyCode::Enter));
+    let located = render(&mut app, 64, 28);
+    assert!(located.contains("▸ review-delegation"), "{located}");
+
+    app.on_key(key(KeyCode::PageUp));
+    let away = render(&mut app, 64, 28);
+    assert!(!away.contains("▸ review-delegation"), "{away}");
+    app.on_key(key(KeyCode::Up));
+    let first = render(&mut app, 64, 28);
+    assert!(first.contains("▸ Code Review 0.13.4"), "{first}");
+
+    // A batched key or a replaced snapshot must not open an unseen destination.
+    app.on_key(key(KeyCode::Down));
+    app.on_key(key(KeyCode::Enter));
+    let second = render(&mut app, 64, 28);
+    assert!(second.contains("▸ review-delegation"), "{second}");
+    app.on_key(key(KeyCode::Char('1')));
+    complete_overall_fixture(&mut app);
+    app.on_key(key(KeyCode::Enter));
+    let first = render(&mut app, 64, 28);
+    assert!(first.contains("▸ Code Review 0.13.4"), "{first}");
+    app.on_key(key(KeyCode::Enter));
+    assert!(app.overlay.is_none());
+}
+
+#[test]
 fn usage_view_narrow_no_color_and_interactions() {
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -539,11 +602,13 @@ fn usage_view_narrow_no_color_and_interactions() {
     ));
     // `d` toggles include_delegated and reflects `Main only` in top subtitle.
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
-    let main_only = render(&mut app, 80, 28);
-    assert!(
-        main_only.contains("Main only"),
-        "toggling d should show Main only in header:\n{main_only}"
-    );
+    let main_only = render(&mut app, 60, 20);
+    let title = main_only.lines().next().unwrap();
+    assert!(title.contains("← Usage · All-Time · Main only"), "{title}");
+    assert_eq!(title.matches("Overall").count(), 1, "{title}");
+    assert!(title.contains("[Overall]"), "{title}");
+    assert!(!main_only.contains("tab tab"), "{main_only}");
+    assert!(main_only.contains("esc back"), "{main_only}");
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
     complete_overall_fixture(&mut app);
     // `k` cycles Models -> Keys -> Sessions -> Models.
@@ -672,6 +737,7 @@ fn usage_overall_uses_only_the_requested_host_snapshot() {
     app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
     let mut filtered = overall_fixture();
     filtered.tokens.total = Some(42_000);
+    filtered.top_sessions.clear();
     app.on_msg(Msg::UsageOverallLoaded {
         generation: app.usage_cache.generation,
         result: Ok(Box::new(filtered)),
@@ -679,6 +745,12 @@ fn usage_overall_uses_only_the_requested_host_snapshot() {
     let retried = render(&mut app, 100, 30);
     assert!(retried.contains("42k"), "{retried}");
     assert!(!retried.contains("14.82M"), "{retried}");
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let empty = render(&mut app, 120, 36);
+    assert!(empty.contains("TOP SESSIONS"), "{empty}");
+    assert!(!empty.contains("enter open"), "{empty}");
+    assert!(!empty.contains("↑/↓ select"), "{empty}");
 }
 
 #[test]
@@ -1047,6 +1119,10 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     assert!(main_screen.contains("reviewer"), "{main_screen}");
     assert!(main_screen.contains("All (+2)"), "{main_screen}");
     assert!(main_screen.contains("←/→ agent"), "{main_screen}");
+    let narrow = render(&mut app, 60, 20);
+    assert!(narrow.contains("[Main]"), "{narrow}");
+    assert!(!narrow.contains("tab tab"), "{narrow}");
+    assert!(narrow.contains("esc back"), "{narrow}");
 
     // Right arrow switches to first subagent (`edge_audit`) using the exact same Session layout.
     app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));

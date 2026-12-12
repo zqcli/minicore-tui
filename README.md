@@ -36,7 +36,8 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
   `/` / `@` completion popups (with aligned columns, clickable scope tabs,
   tracked scrollbars and fixed preview heights), incremental Markdown streaming
   with chrome-free code-block rails, foldable `Working`/`Worked` groups,
-  anchored scrolling and dark/light Catppuccin themes.
+  anchored scrolling, Find that reveals folded matches, a summary after every
+  Turn and dark/light Catppuccin themes.
 - **Unified sidebar & full-screen workspaces**: searchable `Ctrl+R` Sessions and
   `Ctrl+B` Async Tasks sidebars (`28..=36` cols, compact 2-line cards) sharing
   the full `Ctrl+E` foreground conversation engine (with read-only card preview
@@ -60,6 +61,7 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
 | [docs/architecture.md](docs/architecture.md) | Module boundaries, state projection, history, recovery & behavior contracts |
 | [docs/development.md](docs/development.md) | Verification commands, snapshots, Visual QA, CI & paired release workflow |
 | [docs/requirements.md](docs/requirements.md) | Active TUI feature roadmap & bug tracker |
+| [docs/ui-review.md](docs/ui-review.md) | Interaction review, simplification decisions and verification results |
 | [`../minicore-host/docs/error-codes.md`](../minicore-host/docs/error-codes.md) | Canonical `1xxx–4xxx` Host error code registry, `CallError` & `diagnostic_id` reference |
 | [CHANGELOG.md](CHANGELOG.md) | Versioned release history |
 

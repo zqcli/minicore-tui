@@ -17,6 +17,38 @@ impl App {
     /// have changed; plain pointer motion elsewhere does not.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
         let cell = (mouse.column, mouse.row);
+        if matches!(mouse.kind, MouseEventKind::Down(_)) || !self.is_sidebar_visible() {
+            self.hits.sidebar_scrollbar_grab = None;
+        }
+        if self.overlay.is_none()
+            && let Some(sb) = self.sessions_sidebar()
+            && sb.renaming.is_some()
+            && match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left)
+                | MouseEventKind::Drag(MouseButton::Left)
+                | MouseEventKind::Up(MouseButton::Left) => true,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    sb.hit.in_list(cell.0, cell.1)
+                }
+                _ => false,
+            }
+        {
+            self.hits.sidebar_scrollbar_grab = None;
+            return true;
+        }
+        if let Some(grab) = self.hits.sidebar_scrollbar_grab {
+            match mouse.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    self.sidebar_scrollbar(cell, Some(grab));
+                    return true;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.hits.sidebar_scrollbar_grab = None;
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if matches!(self.overlay, Overlay::Mermaid(_)) {
             return self.on_mermaid_mouse(mouse);
         }
@@ -129,6 +161,20 @@ impl App {
                 return true;
             }
         }
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && self.is_sidebar_visible()
+            && self.sidebar_scrollbar(cell, None)
+        {
+            self.hits.sheet_click = None;
+            self.hits.composer_dragging = false;
+            self.view.press = None;
+            self.view.clear_selection();
+            self.view.scrollbar_grab = None;
+            if let Some(tb) = self.tasks_sidebar_mut() {
+                tb.fallback.scrollbar_grab = None;
+            }
+            return true;
+        }
         let uncertain_edit = matches!(
             self.overlay,
             Overlay::Unconfirmed {
@@ -235,9 +281,15 @@ impl App {
                             self.scroll_by(delta);
                         }
                     }
-                    Overlay::Diff(ref diff) => {
+                    Overlay::Diff(ref mut diff) => {
                         if diff.hit.in_list(cell.0, cell.1) {
-                            self.overlay_move(delta.signum());
+                            let slots = diff
+                                .hit
+                                .list_area
+                                .height
+                                .saturating_sub(diff.hit.list_header_rows);
+                            let total = diff.matching_indices().len();
+                            diff.list.scroll_viewport(delta, total, usize::from(slots));
                         } else {
                             self.scroll_view(delta);
                         }
@@ -403,7 +455,9 @@ impl App {
                     .press
                     .as_ref()
                     .is_some_and(|press| !press.is_view && press.clicks == 1 && press.cell == cell)
-                    && self.on_tasks_fallback_jump_label(cell)
+                    && self
+                        .jump_label_at_row(cell.1)
+                        .is_some_and(|label| label.contains(&cell.0))
                 {
                     if let Some(tb) = self.tasks_sidebar_mut() {
                         tb.fallback.scroll = Scroll::Follow;

@@ -17,11 +17,10 @@ pub mod usage;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::commands::COMMANDS;
-use crate::app::{App, NoticeLevel, Overlay};
+use crate::app::{App, Overlay};
 use crate::usage::{ContextUsage, format_compact_tokens};
 
 use super::chrome as ui_chrome;
@@ -29,95 +28,45 @@ use super::theme::Styles;
 
 pub use ui_chrome::{key_hints, styled};
 
-/// Right-aligned latest notice shown on a full-screen view's bottom bar when
-/// the conversation activity line is hidden. Transient `app.flash` badges
-/// (such as `✓ Copied!`) live uniformly on the global footer right edge via
-/// [`super::chrome::flash_badge`].
-#[derive(Clone, Debug)]
-pub struct ViewFeedback {
-    pub text: String,
-    pub style: Style,
-    pub prefix: &'static str,
-}
-
-/// Extracts the latest non-flash notice for a full-screen view bottom bar.
-pub fn feedback(app: &App, styles: Styles) -> Option<ViewFeedback> {
-    let notice = app.feedback.notices.back()?;
-    let (style, prefix) = match notice.level {
-        NoticeLevel::Error => (styles.failure().add_modifier(Modifier::BOLD), "✗ "),
-        NoticeLevel::Usage => (styles.warning(), "⚠ "),
-        NoticeLevel::Info => (styles.dim(), ""),
+/// Fit whole actions in priority order, reserving the exit on either bar.
+fn fitted_hints(hints: &[(&str, &str)], mut room: usize, styles: Styles) -> Line<'static> {
+    let hint_width = |&(key, action): &(&str, &str)| {
+        crate::wrap::width(key) + usize::from(!action.is_empty()) + crate::wrap::width(action)
     };
-    Some(ViewFeedback {
-        text: notice.text.clone(),
-        style,
-        prefix,
-    })
+    let mut visible_hints = Vec::with_capacity(hints.len());
+    let exit = hints
+        .iter()
+        .find(|item| item.0 == "esc" && hint_width(item) <= room);
+    if let Some(exit) = exit {
+        room = room.saturating_sub(hint_width(exit) + 2);
+    }
+    for item in hints.iter().filter(|item| item.0 != "esc") {
+        let width = hint_width(item);
+        if width <= room {
+            visible_hints.push(*item);
+            room = room.saturating_sub(width + 2);
+        }
+    }
+    visible_hints.extend(exit.copied());
+    Line::from(key_hints(&visible_hints, styles))
 }
 
-/// Paints a view's bottom row with whole-item-fitted `hints` on the left and an
-/// optional right-aligned [`ViewFeedback`] badge that stays visible even when
-/// hints would otherwise fill the row.
 pub(super) fn draw_bottom_bar(
     frame: &mut Frame,
     area: Rect,
     hints: &[(&str, &str)],
-    feedback: Option<&ViewFeedback>,
     styles: Styles,
 ) {
     if area.height <= 1 {
         return;
     }
-    let width = usize::from(area.width);
-    let badge = feedback.map(|fb| {
-        let clean = crate::wrap::sanitize(&fb.text.replace('\n', " ")).into_owned();
-        let full = format!("{}{clean}", fb.prefix);
-        let text = if crate::wrap::width(&full) > width {
-            crate::wrap::truncate(&full, width)
-        } else {
-            full
-        };
-        (text, fb.style)
-    });
-    let badge_w = badge
-        .as_ref()
-        .map_or(0, |(text, _)| crate::wrap::width(text));
-    let max_left = if badge_w > 0 {
-        width.saturating_sub(badge_w + 2)
-    } else {
-        width
-    };
-    let mut visible_hints: Vec<(&str, &str)> = Vec::with_capacity(hints.len());
-    for &item in hints {
-        visible_hints.push(item);
-        let probe = key_hints(&visible_hints, styles);
-        let w: usize = probe
-            .iter()
-            .map(|span| crate::wrap::width(&span.content))
-            .sum();
-        if w > max_left {
-            visible_hints.pop();
-            break;
-        }
-    }
-    let mut spans = key_hints(&visible_hints, styles);
-    if let Some((text, style)) = badge {
-        let left_w: usize = spans
-            .iter()
-            .map(|span| crate::wrap::width(&span.content))
-            .sum();
-        if width > left_w + badge_w {
-            spans.push(Span::raw(" ".repeat(width - left_w - badge_w)));
-        }
-        spans.push(Span::styled(text, style));
-    }
+    let line = fitted_hints(hints, usize::from(area.width), styles);
     frame
         .buffer_mut()
-        .set_line(area.x, area.bottom() - 1, &Line::from(spans), area.width);
+        .set_line(area.x, area.bottom() - 1, &line, area.width);
 }
 
-/// Paints only the top title row and subtle divider rule (used by split
-/// conversation views whose unified status + key hints live in the dock).
+/// Paint the top title row and full-width divider.
 pub(super) fn top_chrome(frame: &mut Frame, area: Rect, styles: Styles, title: &str) {
     let (name, context) = title.split_once(" · ").unwrap_or((title, ""));
     let mut spans = vec![
@@ -135,17 +84,16 @@ pub(super) fn top_chrome(frame: &mut Frame, area: Rect, styles: Styles, title: &
 }
 
 /// The title row with its context in meta colour, a subtle divider rule below
-/// it when room allows, and the bottom key hints + transient feedback badge.
+/// it when room allows, and the bottom key hints.
 pub(super) fn chrome(
     frame: &mut Frame,
     area: Rect,
     styles: Styles,
     title: &str,
     hints: &[(&str, &str)],
-    feedback: Option<&ViewFeedback>,
 ) {
     top_chrome(frame, area, styles, title);
-    draw_bottom_bar(frame, area, hints, feedback, styles);
+    draw_bottom_bar(frame, area, hints, styles);
 }
 
 /// Number of header chrome rows painted at the top of a full-screen view.
@@ -169,7 +117,6 @@ pub fn draw_with_reserve(
     detail_bottom_reserve: u16,
 ) -> bool {
     let area = super::gutter(area);
-    let fb = feedback(app, styles);
     if let Overlay::SessionInfo { scroll } = app.overlay {
         let lines = session_info_lines(
             app,
@@ -193,7 +140,6 @@ pub fn draw_with_reserve(
                 lines: &lines,
                 scroll,
                 selection: app.view.selection,
-                feedback: fb.as_ref(),
             },
         );
         if let Overlay::SessionInfo { scroll } = &mut app.overlay {
@@ -211,7 +157,6 @@ pub fn draw_with_reserve(
             show_key,
             scroll,
             app.view.selection,
-            fb.as_ref(),
         );
         if let Overlay::Remote { scroll, .. } = &mut app.overlay {
             *scroll = clamped;
@@ -235,7 +180,6 @@ pub fn draw_with_reserve(
             declared_window,
             &mut scroll,
             selection,
-            fb.as_ref(),
         );
         if let Overlay::Context { scroll: dst } = &mut app.overlay {
             *dst = scroll;
@@ -245,12 +189,11 @@ pub fn draw_with_reserve(
     }
     match &mut app.overlay {
         Overlay::Mermaid(view) => {
-            mermaid::render(frame, area, styles, view, fb.as_ref());
+            mermaid::render(frame, area, styles, view);
             app.view.view_surface = None;
         }
         Overlay::Diff(diff) => {
-            app.view.view_surface =
-                diff::render_selected(frame, area, styles, diff, selection, fb.as_ref());
+            app.view.view_surface = diff::render_selected(frame, area, styles, diff, selection);
         }
         Overlay::Help(list) => {
             app.view.view_surface = Some(help::render(
@@ -261,7 +204,6 @@ pub fn draw_with_reserve(
                 &mut list.scroll,
                 &list.filter,
                 selection,
-                fb.as_ref(),
             ));
         }
         Overlay::Error {
@@ -277,7 +219,6 @@ pub fn draw_with_reserve(
                 scroll,
                 visible_rows,
                 selection,
-                fb.as_ref(),
             ));
         }
         Overlay::Usage(_) => {
@@ -455,6 +396,24 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
     lines.push(ui_chrome::section_header("Model & Usage", styles));
     lines.extend(ui_chrome::kv_lines(&model, styles, width));
     lines
+}
+
+#[test]
+fn bottom_bar_reserves_escape_and_fits_only_whole_hints() {
+    let styles = Styles::of(super::theme::Palette::dark());
+    let hints = [("r", "refresh"), ("c", "copy"), ("esc", "back")];
+    for (width, expected) in [
+        (15, "esc back"),
+        (16, "c copy  esc back"),
+        (19, "r refresh  esc back"),
+    ] {
+        let rows = capture(
+            |frame| draw_bottom_bar(frame, frame.area(), &hints, styles),
+            width,
+            2,
+        );
+        assert_eq!(rows[1], expected);
+    }
 }
 
 #[cfg(test)]

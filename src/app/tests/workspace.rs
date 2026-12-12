@@ -1056,7 +1056,7 @@ async fn new_with_path_preserves_settings_on_validation_failure_and_reports_host
 }
 
 #[tokio::test(start_paused = true)]
-async fn usage_notice_schedules_idle_expiry_and_leaves_errors_visible() {
+async fn notices_expire_at_idle_but_error_details_remain_available() {
     let mut h = Harness::opened().await;
     h.app.feedback.notices.clear();
     h.app.feedback.flash = None;
@@ -1076,7 +1076,8 @@ async fn usage_notice_schedules_idle_expiry_and_leaves_errors_visible() {
     tokio::time::advance(NOTICE_TTL + Duration::from_millis(1)).await;
     assert!(tokio::time::Instant::now() >= deadline);
     h.app.feedback.expire();
-    assert_eq!(h.notices(), ["Fixture error"]);
+    assert!(h.notices().is_empty());
+    assert_eq!(h.app.feedback.last_error.as_deref(), Some("Fixture error"));
     assert!(h.app.next_expiry().is_none());
     h.finish().await;
 }

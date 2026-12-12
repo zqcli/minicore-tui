@@ -17,9 +17,8 @@ use crate::ui::chrome::ScrollLines;
 use crate::ui::theme::Styles;
 use crate::usage::{OverallPane, OverallStats, UsageMetric, UsageRange, UsageTab};
 
-use super::ViewFeedback;
-
 pub use chrome::render_lines;
+pub(crate) use overall::build_overall_layout;
 pub use overall::{append_quota_section, build_overall_lines};
 pub use session::{build_session_lines, build_session_lines_scoped};
 
@@ -42,8 +41,10 @@ pub struct UsageChrome<'a> {
     pub session_title: Option<&'a str>,
     pub session_targets: &'a [String],
     pub selected_target: usize,
-    pub feedback: Option<&'a ViewFeedback>,
     pub scroll: usize,
+    pub session_row: Option<usize>,
+    pub reveal_session: bool,
+    pub can_copy: bool,
 }
 
 /// Inputs needed to build the `Overall` tab body lines.
@@ -87,11 +88,18 @@ pub struct UsageLayout {
     lines: Vec<Line<'static>>,
     copy_text: Arc<[String]>,
     clamped_selected: usize,
+    pub(crate) can_copy: bool,
+    pub(crate) selected_row: Option<usize>,
     #[cfg(test)]
     builds: usize,
 }
 
 impl UsageLayout {
+    pub(crate) fn session_row(&self, selected: usize) -> Option<usize> {
+        self.selected_row
+            .filter(|_| self.clamped_selected == selected)
+    }
+
     pub fn matches(&self, key: &UsageLayoutKey) -> bool {
         self.key.as_ref() == Some(key)
     }
@@ -127,6 +135,8 @@ impl UsageLayout {
         self.lines.clear();
         self.copy_text = Arc::default();
         self.clamped_selected = 0;
+        self.selected_row = None;
+        self.can_copy = false;
     }
 
     #[cfg(test)]

@@ -84,9 +84,19 @@ impl App {
                 KeyCode::Up => self.overlay_move(-1),
                 KeyCode::Down => self.overlay_move(1),
                 KeyCode::Right | KeyCode::Enter if !ctrl => {
-                    let has_file =
-                        matches!(&self.overlay, Overlay::Diff(d) if d.current().is_some());
-                    if has_file && let Overlay::Diff(diff) = &mut self.overlay {
+                    if let Overlay::Diff(diff) = &mut self.overlay
+                        && diff.current().is_some()
+                    {
+                        let hit = diff.hit;
+                        let slots =
+                            usize::from(hit.list_area.height.saturating_sub(hit.list_header_rows));
+                        diff.list.free_scroll = false;
+                        if slots > 0
+                            && !(hit.list_first..hit.list_first + slots)
+                                .contains(&diff.list.selected)
+                        {
+                            return;
+                        }
                         diff.focus = PaneFocus::Detail;
                         diff.detail_open = true;
                     }
@@ -115,73 +125,49 @@ impl App {
         let plain = is_plain(key);
         let code = ascii_key(key.code);
         let Overlay::Inbox {
-            tab,
-            target_scope,
             list,
             filtering,
             confirm_delete,
             ..
-        } = &self.overlay
+        } = &mut self.overlay
         else {
             return;
         };
-        let tab = tab.clone();
-        let target_scope = target_scope.clone();
-        let filter_snapshot = list.filter.clone();
-        let filtering = *filtering;
-        let selected_idx = list.selected;
-        let pending_confirm = confirm_delete.clone();
-
-        if let Some(entry_key) = pending_confirm {
+        if *filtering {
             match code {
-                KeyCode::Char('y') if plain => {
-                    if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
-                        *confirm_delete = None;
-                    }
-                    self.remove_inbox_item(entry_key.target, entry_key.message_id, None);
-                }
-                KeyCode::Esc | KeyCode::Enter => {
-                    if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
-                        *confirm_delete = None;
-                    }
-                }
-                KeyCode::Char('n') if plain => {
-                    if let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay {
-                        *confirm_delete = None;
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        if filtering {
-            match code {
-                KeyCode::Esc | KeyCode::Enter => {
-                    if let Overlay::Inbox { filtering, .. } = &mut self.overlay {
-                        *filtering = false;
-                    }
-                }
+                KeyCode::Esc | KeyCode::Enter => *filtering = false,
                 KeyCode::Tab | KeyCode::BackTab => {
                     self.cycle_inbox_tab(key.code == KeyCode::Tab);
                 }
                 KeyCode::Up => self.overlay_move(-1),
                 KeyCode::Down => self.overlay_move(1),
                 _ => {
-                    if let Overlay::Inbox { list, .. } = &mut self.overlay {
-                        list.handle_filter_key(key);
-                    }
+                    list.handle_filter_key(key);
                 }
             }
             return;
         }
 
-        let current_item = {
-            let all = inbox::collect_items(self, target_scope.as_ref());
-            let shown = inbox::filter_items(&all, &tab, &filter_snapshot);
-            let idx = selected_idx.min(shown.len().saturating_sub(1));
-            shown.get(idx).copied().cloned()
-        };
+        let pending = confirm_delete.take();
+        let current_item = self.selected_inbox_item();
+
+        if let Some(pending) = pending {
+            // The queue can change between drawing the preview and receiving y.
+            let valid = current_item
+                .as_ref()
+                .is_some_and(|item| item.matches_key(&pending));
+            match code {
+                KeyCode::Char('y') if plain && valid => {
+                    self.remove_inbox_item(pending.target, pending.message_id, None);
+                    return;
+                }
+                KeyCode::Esc | KeyCode::Enter => return,
+                KeyCode::Char('j' | 'k' | '/') if plain => {}
+                KeyCode::Char('u') if ctrl => {}
+                KeyCode::Char(_) => return,
+                _ => {}
+            }
+        }
 
         match code {
             KeyCode::Esc | KeyCode::Char('q') if code == KeyCode::Esc || plain => {

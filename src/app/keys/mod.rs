@@ -102,7 +102,7 @@ impl App {
         let answer = match code {
             KeyCode::Char('y') if plain => Answer::Allow,
             KeyCode::Char('n') if plain => Answer::Deny,
-            KeyCode::Enter => {
+            KeyCode::Enter if key.modifiers.is_empty() => {
                 if interaction.selected == 0 {
                     Answer::Allow
                 } else {

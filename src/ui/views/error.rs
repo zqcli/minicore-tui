@@ -3,12 +3,11 @@
 
 use ratatui::{Frame, layout::Rect};
 
-use super::{ViewFeedback, page};
+use super::page;
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 use crate::wrap;
 
-#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -17,7 +16,6 @@ pub fn render(
     scroll: &mut usize,
     visible_rows: &mut usize,
     selection: Option<crate::app::selection::Drag>,
-    feedback: Option<&ViewFeedback>,
 ) -> crate::app::selection::ViewSurface {
     let wrap_w = usize::from(area.width.saturating_sub(2)).max(1);
     let lines: Vec<_> = wrap::wrap(&wrap::sanitize(text), wrap_w)
@@ -40,7 +38,6 @@ pub fn render(
             lines: &lines,
             scroll: *scroll,
             selection,
-            feedback,
         },
     );
     *scroll = clamped;

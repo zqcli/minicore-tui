@@ -12,7 +12,7 @@ use super::{SessionTreeState, UsageQueryState, UsageQuotaState, UsageSessionTarg
 use crate::app::{App, Overlay, Session};
 use crate::ui::theme::Styles;
 use crate::ui::views::usage::{
-    OverallRender, UsageChrome, UsageLayoutKey, body_metrics, build_overall_lines,
+    OverallRender, UsageChrome, UsageLayoutKey, body_metrics, build_overall_layout,
     build_session_lines_scoped, heatmap_weeks_for_area, render_lines,
 };
 use crate::usage::{
@@ -32,6 +32,7 @@ impl App {
         let include_delegated = state.include_delegated;
         let selected_session = state.selected_session;
         let scroll = state.scroll;
+        let reveal_session = state.reveal_session;
         let has_session = self.resident.current().is_some();
 
         let (targets, selected_target) = if tab == UsageTab::Session {
@@ -82,8 +83,7 @@ impl App {
             }
         };
 
-        let fb = crate::ui::views::feedback(self, styles);
-        let chrome = UsageChrome {
+        let mut chrome = UsageChrome {
             tab,
             range,
             pane,
@@ -91,8 +91,10 @@ impl App {
             session_title: session_title.as_deref(),
             session_targets: if has_target_bar { &target_labels } else { &[] },
             selected_target,
-            feedback: fb.as_ref(),
             scroll,
+            reveal_session,
+            session_row: None,
+            can_copy: false,
         };
 
         let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar) else {
@@ -132,9 +134,12 @@ impl App {
         };
 
         if !self.usage_cache.layout.matches(&key) {
+            let mut session_row = None;
+            let mut can_copy = false;
             let (lines, clamped_selected) = match tab {
                 UsageTab::Session => {
                     if let Some(stats) = self.compute_session_target_stats(&active_target) {
+                        can_copy = true;
                         let combined = matches!(active_target, UsageSessionTarget::Combined { .. });
                         let context_label = match (combined, stats.context.source) {
                             (true, ContextOccupancySource::ExternalReported) => {
@@ -185,7 +190,8 @@ impl App {
                     {
                         let clamped_selected =
                             selected_session.min(stats.top_sessions.len().saturating_sub(1));
-                        let lines = build_overall_lines(
+                        can_copy = true;
+                        let (lines, row) = build_overall_layout(
                             &OverallRender {
                                 stats: &stats,
                                 metric,
@@ -200,6 +206,7 @@ impl App {
                             compact_v,
                             styles,
                         );
+                        session_row = row;
                         (lines, clamped_selected)
                     } else {
                         let line =
@@ -225,19 +232,28 @@ impl App {
             };
             let mut stored_key = key;
             stored_key.selected_session = clamped_selected;
-            self.usage_cache
-                .layout
-                .store(stored_key, lines, clamped_selected);
+            let layout = &mut self.usage_cache.layout;
+            layout.store(stored_key, lines, clamped_selected);
+            layout.selected_row = session_row;
+            layout.can_copy = can_copy;
         }
 
         let (lines, clamped_selected) = self.usage_cache.layout.lines_and_selected();
+        chrome.session_row = self.usage_cache.layout.selected_row;
+        chrome.can_copy = self.usage_cache.layout.can_copy;
         let (hit, clamped, surface) =
             render_lines(frame, area, styles, &chrome, lines, self.view.selection);
         self.hits.usage_hit = hit;
         self.view.view_surface = Some(surface);
-        if let Overlay::Usage(u) = &mut self.overlay {
+        // A temporary loading line has no meaningful scroll or ranking position.
+        if !matches!(self.overall_usage_state(), Some(UsageQueryState::Loading))
+            && let Overlay::Usage(u) = &mut self.overlay
+        {
             u.scroll = clamped;
             u.selected_session = clamped_selected;
+            if chrome.session_row.is_some() {
+                u.reveal_session = false;
+            }
         }
     }
 

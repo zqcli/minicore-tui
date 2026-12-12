@@ -9,6 +9,38 @@ use ratatui::text::Line;
 
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
+use crate::wrap;
+
+/// Keep the full-width divider and fit whole shortcuts beside the view name.
+/// Reserve the exit first, then spend any remaining space on title context.
+pub(super) fn sidebar_chrome(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    title: &str,
+    hints: &[(&str, &str)],
+) {
+    if area.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let name = title.split_once(" · ").map_or(title, |(name, _)| name);
+    let prefix = wrap::width("← ");
+    let name_width = wrap::width(name);
+    let room = width.saturating_sub(prefix + name_width + 2);
+    let right = super::fitted_hints(hints, room, styles);
+    let right_width = right.width();
+    let reserved = if right_width == 0 { 0 } else { right_width + 2 };
+    let left = width.saturating_sub(prefix + reserved);
+    let title = wrap::truncate(if left <= name_width { name } else { title }, left);
+    super::top_chrome(frame, area, styles, &title);
+    if right_width > 0 {
+        let x = area.right() - right_width as u16;
+        frame
+            .buffer_mut()
+            .set_line(x, area.y, &right, right_width as u16);
+    }
+}
 
 /// Terminals narrower than this switch between list and detail instead of splitting.
 pub const MIN_SPLIT_WIDTH: u16 = 96;
@@ -29,6 +61,7 @@ pub struct SplitHitAreas {
     pub list_area: Rect,
     pub detail_area: Rect,
     pub list_first: usize,
+    pub list_len: usize,
     pub item_height: usize,
     pub list_header_rows: u16,
 }
@@ -42,6 +75,7 @@ impl SplitHitAreas {
         self.list_area = Rect::default();
         self.detail_area = Rect::default();
         self.list_first = 0;
+        self.list_len = 0;
         self.item_height = item_height.max(1);
         self.list_header_rows = list_header_rows;
     }
@@ -197,39 +231,20 @@ pub fn draw_detail_header(
     }
 }
 
-/// Computes `(first_index, visible_slots)` for a scrolled list window.
+/// Mouse scrolling is independent of selection. Keyboard navigation brings
+/// the selected row back into view with the minimum necessary movement.
 pub fn list_window(
-    selected: usize,
-    total: usize,
-    list_height: usize,
-    item_height: usize,
-) -> (usize, usize) {
-    let slots = (list_height / item_height.max(1)).max(1);
-    let clamped = selected.min(total.saturating_sub(1));
-    let first = clamped.saturating_sub(slots.saturating_sub(1));
-    (first, slots)
-}
-
-/// Computes `(first_index, visible_slots)` preserving `current_first` whenever
-/// `selected` already falls within the visible window, avoiding jump-to-bottom.
-pub fn list_window_scrolled(
-    selected: usize,
+    follow: Option<usize>,
     total: usize,
     list_height: usize,
     item_height: usize,
     current_first: usize,
 ) -> (usize, usize) {
     let slots = (list_height / item_height.max(1)).max(1);
-    if total == 0 {
-        return (0, slots);
-    }
-    let clamped = selected.min(total - 1);
-    let max_first = total.saturating_sub(slots);
-    let mut first = current_first.min(max_first);
-    if clamped < first {
-        first = clamped;
-    } else if clamped >= first + slots {
-        first = clamped + 1 - slots;
+    let mut first = current_first.min(total.saturating_sub(slots));
+    if let Some(selected) = follow {
+        let row = selected.min(total.saturating_sub(1));
+        first = first.clamp((row + 1).saturating_sub(slots), row);
     }
     (first, slots)
 }

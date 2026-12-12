@@ -337,21 +337,23 @@ impl App {
         let title = info.title.clone().unwrap_or_default();
         let target = session_target(info);
         if let Some(sb) = self.sessions_sidebar_mut() {
+            sb.focus = crate::app::TaskFocus::List;
+            sb.detail_open = false;
+            sb.list.free_scroll = false;
             sb.renaming = Some((target, title));
         }
     }
 
     /// Keys while a title is being typed in the sessions sidebar.
     pub(in crate::app) fn on_rename_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if key.code == KeyCode::Enter {
+            let (target, title) = self.sessions_sidebar_mut()?.renaming.take()?;
+            return (session_target(self.selected_session()?) == target)
+                .then_some(Action::RenameSession { target, title });
+        }
         let sb = self.sessions_sidebar_mut()?;
-        let (target, title) = sb.renaming.as_mut()?;
+        let (_, title) = sb.renaming.as_mut()?;
         match key.code {
-            KeyCode::Enter => {
-                let title = std::mem::take(title);
-                let target = target.clone();
-                sb.renaming = None;
-                return Some(Action::RenameSession { target, title });
-            }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 title.clear();
             }

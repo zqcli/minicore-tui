@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
+> - **Baseline**: `0.17.2` · **Updated**: `2026-12-12`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -9,6 +9,33 @@
 ---
 
 ## Active Bugs & Improvements
+
+### Interaction review — completed
+
+Reproduction baseline: `dev` at `70a12ca`, Host `f1cd0b7`, Intel macOS CI run `48919958691`.
+PTY checks used the packaged application, isolated storage and a loopback provider.
+Each item states the observed behavior and the required outcome. See the [combined review](ui-review.md#decisions-across-both-rounds) for prioritization, scope limits and UX-12–18.
+
+| ID | Evidence | Reproduction → acceptance |
+|---|---|---|
+| [x] UX-01 · P1 | PTY + tool receipt | With **Allow once** selected after the 250 ms guard, Shift/Alt/Ctrl+Enter each approved a tool. Only unmodified Enter may activate the selection; retain explicit `y/n`, Esc denial and the guard. |
+| [x] UX-02 · P1 | PTY + queue | Pause, queue A and B, press `d` on A, click B, then `y`: the preview shows B but A is removed. Bind confirmation, preview and action to one target and message ID. Cancel on selection change or loss; never substitute a neighbor on reorder. |
+| [x] UX-03 · P1 | Host regression | `F8` → edit → Enter previewed the retained original but resent the editor contents. Show the pending text and target, preserve the duplicate warning when applicable, return to the edit on cancel and send only on explicit confirmation with a fresh ID. |
+| [x] UX-04 · P2 | PTY + saved titles | Rename A, click B, Enter: B is active but A is renamed. Keep the edit and visible target together until save or cancel; guard mouse, keyboard and catalog changes. |
+| [x] UX-05 · P2 | PTY (Sessions); Host tests (Tasks) | In an overflowing sidebar, clicking the track or thumb activates the underlying row. Track clicks and drags must only scroll the viewport, preserving selection, active session and draft. |
+| [x] UX-06 · P2 | PTY | Scroll a Diff hunk, wheel over the file list, then wheel back: the file changes and the hunk resets. Browse names without switching files, fetching a diff or moving the right pane. Keep explicit click and keyboard selection. |
+| [x] UX-07 · P2 | PTY + renderer | At 64 and 80 columns, search for a unique term on line 35 of a folded 40-line message. `1 of 1` leaves the match hidden. Open just its ancestors and block, reveal the actual match and highlight it, including across soft wraps. |
+| [x] UX-08 · P2 | PTY + session IDs | At 64×28, `/usage overall` → `k` twice → ↓ → Enter opened another session with only the ranking heading visible. Reveal selection on entry and movement; if scrolled offscreen, reveal before opening. |
+| [x] UX-09 · P2 | Host regression | On a narrow task deep link, `detail_open` can hide the list while it still owns input. Route keys to the visible pane, including after resize. Esc from detail returns to the list. Test with multiple children. |
+| [x] UX-10 · P3 | PTY + renderer | Empty Tasks offers unavailable actions, Sessions omits the read shortcut and compact Usage shows `tab tab` while dropping Esc. Keep exit and primary actions, show `→/tab read` where applicable and omit unavailable hints. |
+| [x] UX-11 · P3 | PTY | Inbox edit says `esc cancel` but saves for later. Describe the save, retain the original draft, `/inbox` resume and no automatic sending. The existing recovery notice was visible at 52, 80 and 120 columns. |
+
+**Follow-up decisions:**
+
+- [x] UX-A — Retain approval summary, input preview, risk and omission indicators. No unconditional duplicate field was found; avoid content-dependent deduplication.
+- [x] UX-B — Wrap Context compaction details, IDs, blocked reasons and failures to the available display width.
+- [x] UX-C — Shield underlying clicks and selection across the entire painted Jump row, including both blank ends.
+- [x] UX-D — Keep manually expanded live Working groups anchored; preserve normal tail following and explicit End/Jump recovery.
 
 ### P1 — Target Ownership & Draft Safety
 

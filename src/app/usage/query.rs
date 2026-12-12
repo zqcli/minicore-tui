@@ -56,11 +56,10 @@ impl App {
             self.close_overlay();
             if let Some(target) = self.tasks_selected_live_target()
                 && self.current_ref().as_ref() == Some(&target)
-                && !self
-                    .usage_cache
-                    .sessions
-                    .get(&target)
-                    .is_some_and(|cached| matches!(cached.state, UsageQueryState::Failed))
+                && !matches!(
+                    self.session_usage_state(&target),
+                    Some(UsageQueryState::Failed)
+                )
             {
                 self.load_session_usage(target, false);
             }
@@ -374,7 +373,8 @@ impl App {
         let state = match result {
             Ok(result) => UsageQueryState::Ready(result),
             Err(error) => {
-                self.notice(NoticeLevel::Error, format!("Usage query failed: {error}"));
+                let detail = format!("Usage query failed: {error}");
+                self.usage_failure(&target, detail, self.usage_session_visible(&target));
                 UsageQueryState::Failed
             }
         };
@@ -387,6 +387,18 @@ impl App {
                 .insert(target, SubagentUsageMeta { info, context });
         }
         self.usage_cache.bump();
+    }
+
+    fn usage_failure(&mut self, target: &SessionRef, detail: String, foreground: bool) {
+        if foreground {
+            self.notice(NoticeLevel::Error, detail);
+        } else {
+            // Background statistics must not replace a foreground diagnostic or
+            // reset the scroll position in an open /error view.
+            self.feedback
+                .last_error
+                .get_or_insert_with(|| crate::app::tasks::session_error(target, detail));
+        }
     }
 
     pub(super) fn start_overall_usage_scan(&mut self, force_quota: bool) {
@@ -527,10 +539,11 @@ impl App {
             }
             Err(error) => {
                 query.state = SessionTreeState::Failed;
-                self.notice(
-                    NoticeLevel::Error,
-                    format!("Combined usage query failed: {error}"),
-                );
+                // Main also requests this tree to discover child labels.
+                let combined = matches!(&self.overlay, Overlay::Usage(u)
+                    if u.tab == UsageTab::Session && u.selected_target == UsageTargetKey::Combined);
+                let detail = format!("Combined usage query failed: {error}");
+                self.usage_failure(&root, detail, combined);
             }
         }
         self.usage_cache.bump();

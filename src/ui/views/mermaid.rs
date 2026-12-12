@@ -3,18 +3,11 @@
 use ratatui::{Frame, layout::Rect, text::Line};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::ViewFeedback;
 use crate::app::{mermaid::Mermaid, scrollbar};
 use crate::ui::{chrome, theme::Styles};
 use crate::wrap;
 
-pub fn render(
-    frame: &mut Frame,
-    area: Rect,
-    styles: Styles,
-    view: &mut Mermaid,
-    feedback: Option<&ViewFeedback>,
-) {
+pub fn render(frame: &mut Frame, area: Rect, styles: Styles, view: &mut Mermaid) {
     let title = if view.showing_source {
         "Mermaid · source"
     } else {
@@ -25,7 +18,7 @@ pub fn render(
         hints.push(("s", "source/diagram"));
     }
     hints.extend([("c", "copy source"), ("esc", "back")]);
-    super::chrome(frame, area, styles, title, &hints, feedback);
+    super::chrome(frame, area, styles, title, &hints);
 
     let top = super::top_chrome_rows(area.height);
     let mut body = Rect {

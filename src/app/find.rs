@@ -1,14 +1,16 @@
 //! Find in the transcript.
 
 use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::Arc;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{App, Overlay, Scroll};
-use crate::transcript::layout::Fold;
 use crate::transcript::{Block, Transcript, UserKind};
-use crate::ui::blocks;
+use crate::ui::{blocks, rails};
 
 /// Which of a block's texts a match is in; some of them start folded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,12 +22,21 @@ pub enum Field {
 }
 
 /// One occurrence of the query in a block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindMatch {
     pub block: usize,
     pub field: Field,
     /// Its position among the block's occurrences, in reading order.
     pub ordinal: usize,
+    // All hits in a block share its normalized text in reading order.
+    source: Arc<String>,
+    hit: Range<usize>,
+}
+
+impl FindMatch {
+    pub(crate) fn needle(&self) -> &str {
+        &self.source[self.hit.clone()]
+    }
 }
 
 /// The texts of a block that find reads, in the order the block shows them.
@@ -123,87 +134,160 @@ pub fn find_matches(transcript: &Transcript, query: &str, show_reasoning: bool) 
         if transcript.absorbed(block) {
             continue;
         }
-        let mut ordinal = 0;
-        for (field, text) in searchable(content, show_reasoning) {
-            for _ in text.to_lowercase().matches(&needle) {
+        let first = found.len();
+        let mut fields = searchable(content, show_reasoning)
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty());
+        let Some((field, text)) = fields.next() else {
+            continue;
+        };
+        let mut source = text.to_lowercase();
+        let mut ranges = vec![(field, 0..source.len())];
+        for (field, text) in fields {
+            source.push('\n');
+            let start = source.len();
+            source.push_str(&text.to_lowercase());
+            ranges.push((field, start..source.len()));
+        }
+        let source = Arc::new(source);
+        for (field, range) in ranges {
+            for (at, _) in source[range.clone()].match_indices(&needle) {
+                let start = range.start + at;
                 found.push(FindMatch {
                     block,
                     field,
-                    ordinal,
+                    ordinal: found.len() - first,
+                    source: source.clone(),
+                    hit: start..start + needle.len(),
                 });
-                ordinal += 1;
             }
         }
     }
     found
 }
 
-/// The row of `lines` that holds the `ordinal`-th occurrence of the query, or
-/// the last row with one when the rows show fewer.
-fn match_row(lines: &[Line<'_>], query: &str, ordinal: usize) -> Option<usize> {
-    let needle = query.trim().to_lowercase();
-    let mut seen = 0;
-    let mut last = None;
-    for (row, line) in lines.iter().enumerate() {
-        let count = line.to_string().to_lowercase().matches(&needle).count();
-        if count > 0 {
-            if ordinal < seen + count {
-                return Some(row);
-            }
-            seen += count;
-            last = Some(row);
-        }
-    }
-    last
+/// Block-relative row and byte ranges in the rendered, lowercased lines.
+#[derive(Default)]
+pub(crate) struct Projection {
+    pub row: usize,
+    pub parts: Vec<Range<usize>>,
 }
 
-/// `line` with every occurrence of the query drawn in `style`, or `None` when it
-/// has none; matches are found on the rendered text, so formatting inside a word hides it.
-pub fn mark(line: &Line<'static>, query: &str, style: Style) -> Option<Line<'static>> {
-    let lower = |ch: char| ch.to_lowercase().next().unwrap_or(ch);
-    let needle: Vec<char> = query.trim().chars().map(lower).collect();
-    let chars: Vec<(char, usize)> = line
-        .spans
-        .iter()
-        .enumerate()
-        .flat_map(|(span, content)| content.content.chars().map(move |ch| (ch, span)))
-        .collect();
-    let folded: Vec<char> = chars.iter().map(|(ch, _)| lower(*ch)).collect();
-    let mut marked = vec![false; chars.len()];
-    let mut at = 0;
-    while !needle.is_empty() && at + needle.len() <= folded.len() {
-        if folded[at..].starts_with(&needle) {
-            marked[at..at + needle.len()].fill(true);
-            at += needle.len();
-        } else {
-            at += 1;
+/// Consume rows in source order, including Markdown prefixes omitted by the
+/// renderer. Keep the visible ordinal as a fallback for transformed content.
+pub(crate) fn project<'a>(
+    lines: impl Iterator<Item = &'a Line<'static>>,
+    found: &FindMatch,
+) -> Projection {
+    let hit = &found.hit;
+    let needle = found.needle();
+    let mut cursor = 0;
+    let mut seen = 0;
+    let mut fallback = Projection::default();
+    let mut projected = Projection::default();
+    for (row, line) in lines.enumerate() {
+        if rails::content_cells(line).is_empty() {
+            continue;
+        }
+        let rendered = line.to_string().to_lowercase();
+        let text = rendered.trim_start();
+        let body = text.strip_prefix(rails::RAIL).unwrap_or(text).trim();
+        if body.is_empty() {
+            continue;
+        }
+        if seen <= found.ordinal {
+            let count = body.matches(needle).count();
+            if count > 0 {
+                fallback.row = row;
+                seen += count;
+            }
+        }
+        let Some(skip) = found.source[cursor..].find(body) else {
+            continue;
+        };
+        let from = cursor + skip;
+        cursor = from + body.len();
+        if from >= hit.end {
+            if seen > found.ordinal {
+                break;
+            }
+            continue;
+        }
+        if cursor <= hit.start {
+            continue;
+        }
+        if projected.parts.is_empty() {
+            projected.row = row;
+            if cursor >= hit.end {
+                return projected;
+            }
+        }
+        let pad = rendered.trim_end().len() - body.len();
+        projected.parts.resize(row - projected.row, 0..0);
+        let start = pad + hit.start.saturating_sub(from);
+        let end = pad + hit.end.min(cursor) - from;
+        projected.parts.push(start..end);
+        if cursor >= hit.end {
+            return projected;
         }
     }
-    if !marked.contains(&true) {
+    fallback
+}
+
+/// Mark whole occurrences, including those split between styled spans.
+pub fn mark(line: &Line<'static>, query: &str, style: Style) -> Option<Line<'static>> {
+    mark_row(line, &query.trim().to_lowercase(), None, style)
+}
+
+pub(crate) fn mark_row(
+    line: &Line<'static>,
+    needle: &str,
+    wrapped: Option<&Range<usize>>,
+    style: Style,
+) -> Option<Line<'static>> {
+    if needle.is_empty() {
         return None;
     }
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut run = String::new();
-    let mut run_key: Option<(usize, bool)> = None;
-    for ((ch, span), on) in chars.into_iter().zip(marked) {
-        if run_key.is_some_and(|key| key != (span, on)) {
-            let (span, on) = run_key.take().unwrap_or_default();
-            spans.push(piece(
-                &line.spans[span],
-                std::mem::take(&mut run),
-                on,
-                style,
-            ));
-        }
-        run_key = Some((span, on));
-        run.push(ch);
+    let text = line.to_string().to_lowercase();
+    let mut hits = text.match_indices(needle).peekable();
+    if wrapped.is_none() && hits.peek().is_none() {
+        return None;
     }
-    if let Some((span, on)) = run_key {
-        spans.push(piece(&line.spans[span], run, on, style));
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    for span in &line.spans {
+        let mut run = String::new();
+        let mut marked = false;
+        for grapheme in span.content.graphemes(true) {
+            let end = offset
+                + grapheme
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .map(char::len_utf8)
+                    .sum::<usize>();
+            while hits
+                .peek()
+                .is_some_and(|(at, _)| *at + needle.len() <= offset)
+            {
+                hits.next();
+            }
+            let on = hits.peek().is_some_and(|(at, _)| *at < end)
+                || wrapped.is_some_and(|part| part.start < end && offset < part.end);
+            if on != marked && !run.is_empty() {
+                spans.push(piece(span, std::mem::take(&mut run), marked, style));
+            }
+            marked = on;
+            run.push_str(grapheme);
+            offset = end;
+        }
+        if !run.is_empty() {
+            spans.push(piece(span, run, marked, style));
+        }
     }
     Some(Line {
         spans,
-        ..line.clone()
+        style: line.style,
+        alignment: line.alignment,
     })
 }
 
@@ -216,84 +300,52 @@ impl App {
     /// Puts the find bar's current match in view: its block opens if the match
     /// is in folded text, and the view lands on the row that holds it.
     pub(super) fn show_match(&mut self) {
+        self.view.layout.state.find_projection = None;
         let Overlay::Find {
-            query,
-            matches,
-            current,
+            matches, current, ..
         } = &self.overlay
         else {
             return;
         };
-        let Some(found) = matches.get(*current).copied() else {
+        let Some(found) = matches.get(*current) else {
             return;
         };
-        let query = query.clone();
-        self.reveal(found);
-        let Some(session) = self.resident.current() else {
-            return;
-        };
-        let Some(block) = session.transcript.blocks().get(found.block) else {
-            return;
-        };
-        let grouping = session.transcript.grouping(found.block);
-        let width = self
-            .view
-            .layout
-            .viewport
-            .width
-            .max(blocks::INSET as u16 + 1);
-        let fold = Fold {
-            expanded: self.view.tools_expanded,
-            groups_expanded: self.view.groups_expanded,
-            show_reasoning: self.view.show_reasoning,
-        };
-        let lines = blocks::render_with(block, grouping, self.view.styles, width, fold);
-        // A block sits behind a separator row, or behind the welcome header.
-        let lead = match found.block {
-            0 => self.view.layout.state.header_rows,
-            _ => 1,
-        };
-        let row = match_row(&lines, &query, found.ordinal).map_or(0, |row| lead + row);
+        let block = found.block;
+        self.reveal(block, found.field);
+        // Resolve the exact offset after layout has opened and reflowed the block.
         self.view.held = false;
-        self.view.scroll = Scroll::Anchor {
-            block: found.block,
-            offset: row.saturating_sub(2).try_into().unwrap_or(u16::MAX),
-        };
+        self.view.scroll = Scroll::Anchor { block, offset: 0 };
     }
 
-    /// Opens any closed work group and folded thinking or tool output a match sits in.
-    fn reveal(&mut self, found: FindMatch) {
+    /// Open the containing group and the selected field's own fold only.
+    fn reveal(&mut self, block: usize, field: Field) {
         let all = self.view.tools_expanded;
         let Some(session) = self.resident.current_mut() else {
             return;
         };
-        let needs_group = match session.transcript.grouping(found.block) {
-            crate::transcript::Grouping::Tail { .. } => found.field == Field::Thinking,
+        let needs_group = match session.transcript.grouping(block) {
+            crate::transcript::Grouping::Tail { .. } => field == Field::Thinking,
             _ => true,
         };
         if needs_group {
             session
                 .transcript
-                .open_group(found.block, self.view.groups_expanded);
+                .open_group(block, self.view.groups_expanded);
         }
-        let folded = match (found.field, session.transcript.blocks().get(found.block)) {
+        let folded = match (field, session.transcript.blocks().get(block)) {
             (Field::Thinking, Some(Block::Assistant { expanded, .. })) => !expanded.unwrap_or(all),
-            (Field::Output, Some(Block::Tool(call))) => !call.is_expanded(all),
-            (Field::Output, Some(Block::WebSearch(step))) => !step.is_expanded(all),
+            (Field::Output | Field::Detail, Some(Block::Tool(call))) => !call.is_expanded(all),
+            (Field::Output | Field::Detail, Some(Block::WebSearch(step))) => !step.is_expanded(all),
             (
                 Field::Text,
-                Some(Block::User {
-                    kind: UserKind::Delegated,
-                    expanded,
-                    ..
-                })
+                Some(Block::User { expanded, .. })
                 | Some(Block::AgentMessage { expanded, .. })
                 | Some(Block::Compaction { expanded, .. }),
             ) => !expanded.unwrap_or(all),
             _ => false,
         };
         if folded {
-            match session.transcript.block_mut(found.block) {
+            match session.transcript.block_mut(block) {
                 Some(Block::Assistant { expanded, .. })
                 | Some(Block::User { expanded, .. })
                 | Some(Block::AgentMessage { expanded, .. })
@@ -530,31 +582,62 @@ mod tests {
             );
         }
         let result_hits = find_matches(&transcript, "Shibuya", true);
-        assert_eq!(
-            result_hits,
+        assert!(matches!(
+            result_hits.as_slice(),
             [FindMatch {
                 block: 2,
                 field: Field::Text,
-                ordinal: 0
+                ordinal: 0,
+                ..
             }]
-        );
+        ));
     }
 
     #[test]
     fn the_row_is_the_one_holding_the_nth_occurrence() {
-        let lines: Vec<Line> = ["intro", "cache and cache", "none", "last cache"]
+        let transcript = transcript([assistant("", "# foo\n\nfoo\n\nfoo and foo\n\nlast foo")]);
+        let matches = find_matches(&transcript, "foo", true);
+        let lines = ["foo", "", "foo", "", "foo and foo", "", "last foo"].map(Line::from);
+        let rows: Vec<_> = matches
+            .iter()
+            .map(|m| project(lines.iter(), m).row)
+            .collect();
+        assert_eq!(rows, [0, 2, 4, 4, 6]);
+        assert_eq!(project(lines[..3].iter(), &matches[4]).row, 2);
+        assert_eq!(project(lines[..0].iter(), &matches[0]).row, 0);
+    }
+
+    #[test]
+    fn a_split_hit_precedes_a_whole_hit_on_its_continuation_row() {
+        let transcript = transcript([assistant("foo", "foo foo")]);
+        let matches = find_matches(&transcript, "foo", true);
+        let lines = ["foo", "fo", "o foo"].map(Line::from);
+        assert_eq!(matches[1].field, Field::Text);
+        assert_eq!(matches[1].ordinal, 1);
+        let second = project(lines.iter(), &matches[1]);
+        assert_eq!(second.row, 1);
+        assert_eq!(second.parts, [0..2, 0..1]);
+        assert_eq!(project(lines.iter(), &matches[2]).row, 2);
+    }
+
+    #[test]
+    fn a_wrapped_occurrence_keeps_its_ordinal_and_unicode_boundaries() {
+        let transcript = transcript([user("中文\n中\n文\n前中文后\n中文")]);
+        let matches = find_matches(&transcript, "中文", true);
+        assert_eq!(matches.len(), 3);
+        let lines: Vec<_> = ["中文", "中", "文", "前中", "文后", "中文"]
             .into_iter()
             .map(Line::from)
             .collect();
-        assert_eq!(match_row(&lines, "cache", 0), Some(1));
-        assert_eq!(match_row(&lines, "cache", 1), Some(1));
-        assert_eq!(match_row(&lines, "cache", 2), Some(3));
-        assert_eq!(
-            match_row(&lines, "cache", 9),
-            Some(3),
-            "clamped to the last"
-        );
-        assert_eq!(match_row(&lines, "absent", 0), None);
+        for (found, expected) in matches.iter().zip([0, 3, 5]) {
+            let Projection { row, parts } = project(lines.iter(), found);
+            assert_eq!(row, expected);
+            if row == 3 {
+                assert_eq!(parts, [3..6, 0..3]);
+            } else {
+                assert!(parts.is_empty());
+            }
+        }
     }
 
     #[test]

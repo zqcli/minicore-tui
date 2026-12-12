@@ -10,7 +10,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::{scrollbar, selection};
+use crate::app::{FeedbackState, NoticeLevel, scrollbar, selection};
 use crate::ui::panel::truncate;
 use crate::ui::theme::Styles;
 use crate::wrap;
@@ -29,21 +29,44 @@ pub fn section_header(title: &str, styles: Styles) -> Line<'static> {
     ))
 }
 
-/// Unified transient confirmation badge (`✓ <message>`) rendered at the right
-/// edge of the global bottom footer across every view (conversation, bottom
-/// sheets, `Ctrl+B` Tasks, and read-only full-screen panels).
-pub fn flash_badge(text: &str, max_width: usize, styles: Styles) -> Vec<Span<'static>> {
-    let clean = wrap::sanitize(&text.replace('\n', " ")).into_owned();
-    let full = format!("✓ {clean}");
-    let fitted = if wrap::width(&full) > max_width {
-        wrap::truncate(&full, max_width)
+/// One footer slot on every surface. Keep the route to full error details
+/// visible even when a long message is clipped.
+pub fn feedback_badge(
+    feedback: &FeedbackState,
+    width: usize,
+    styles: Styles,
+) -> Option<Vec<Span<'static>>> {
+    let (prefix, text, style, suffix) = if let Some((flash, _)) = &feedback.flash {
+        (
+            "✓ ",
+            flash.as_str(),
+            styles.success().add_modifier(Modifier::BOLD),
+            "",
+        )
     } else {
-        full
+        let notice = feedback.notices.back()?;
+        let text = notice.text.as_str();
+        match notice.level {
+            NoticeLevel::Error => (
+                "✗ ",
+                crate::fault::strip_target_header(text),
+                styles.failure(),
+                " · /error",
+            ),
+            NoticeLevel::Usage => ("⚠ ", text, styles.warning(), ""),
+            NoticeLevel::Info => ("", text, styles.dim(), ""),
+        }
     };
-    vec![Span::styled(
-        fitted,
-        styles.success().add_modifier(Modifier::BOLD),
-    )]
+    let clean = wrap::sanitize(&text.replace('\n', " ")).into_owned();
+    let room = width.saturating_sub(wrap::width(suffix));
+    let mut spans = vec![Span::styled(
+        wrap::truncate(&format!("{prefix}{clean}"), room),
+        style,
+    )];
+    if !suffix.is_empty() {
+        spans.push(Span::styled(wrap::truncate(suffix, width), styles.dim()));
+    }
+    Some(spans)
 }
 
 /// Key hints: scannable bold-dim key, quiet faint verb, two spaces between pairs.
@@ -100,7 +123,7 @@ pub fn prompt_line(
     }
 }
 
-/// Unified `/ query▌` filter prompt used across sheets, split workspaces and Help.
+/// Unified `/ query▌` filter prompt for split workspaces.
 pub fn filter_line(
     query: &str,
     placeholder: &str,
@@ -125,13 +148,12 @@ pub fn draw_rule(buf: &mut Buffer, x: u16, y: u16, width: u16, focused: bool, st
     buf.set_line(x, y, &styled(&rule, style), width);
 }
 
-/// Draws the 2-row filter header (`/ query▌` + `───`) at the top of `area`
+/// Draws a two-row filter header (prompt + rule) at the top of `area`
 /// and returns the remaining body rect below it.
 pub fn draw_filter_header(
     frame: &mut Frame,
     area: Rect,
-    query: &str,
-    placeholder: &str,
+    line: Line<'_>,
     focused: bool,
     styles: Styles,
 ) -> Rect {
@@ -139,7 +161,6 @@ pub fn draw_filter_header(
         return Rect::default();
     }
     let buf = frame.buffer_mut();
-    let line = filter_line(query, placeholder, focused, usize::from(area.width), styles);
     buf.set_line(area.x, area.y, &line, area.width);
     if area.height == 1 {
         return Rect::default();

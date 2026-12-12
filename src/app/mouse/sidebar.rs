@@ -71,51 +71,54 @@ impl App {
         self.tasks_fallback_scroll_to(scrollbar::thumb_top(viewport.height, total, len, first));
     }
 
-    pub(super) fn on_tasks_fallback_jump_label(&self, (column, row): (u16, u16)) -> bool {
-        let Some(tb) = self.tasks_sidebar() else {
-            return false;
-        };
-        let viewport = tb.fallback.layout.viewport;
-        let area = viewport.area();
-        viewport.top + viewport.height < tb.fallback.layout.total_rows()
-            && row + 1 == area.bottom()
-            && column
-                .checked_sub(area.x)
-                .is_some_and(|col| scrollbar::jump_label(area.width).contains(&col))
-    }
-
     pub(super) fn scroll_sidebar_list_by(&mut self, delta: isize) {
-        let Some(sidebar) = &self.sidebar else {
+        let Some(sidebar) = &mut self.sidebar else {
             return;
         };
-        let (total, list_h, item_height) = match sidebar {
-            Sidebar::Sessions(sb) => (
-                self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter)
-                    .len(),
-                usize::from(
-                    sb.hit
-                        .list_area
-                        .height
-                        .saturating_sub(sb.hit.list_header_rows),
-                ),
-                sb.hit.item_height.max(1),
-            ),
-            Sidebar::Tasks(tb) => {
-                let all = async_tasks_for(self, &tb.root);
-                let total = matching_async_tasks(self, &all, &tb.list.filter).len();
-                let header_rows = if tb.hit.list_header_rows == 0 {
-                    2
-                } else {
-                    tb.hit.list_header_rows
-                };
-                let list_h = usize::from(tb.hit.list_area.height.saturating_sub(header_rows));
-                (total, list_h, tb.hit.item_height.max(1))
-            }
+        let hit = *sidebar.hit();
+        let height = usize::from(hit.list_area.height.saturating_sub(hit.list_header_rows));
+        let slots = height / hit.item_height.max(1);
+        sidebar
+            .list_mut()
+            .scroll_viewport(delta, hit.list_len, slots);
+    }
+
+    /// The track is measured in terminal rows; the viewport starts on a whole item.
+    pub(super) fn sidebar_scrollbar(
+        &mut self,
+        (col, row): (u16, u16),
+        grab: Option<usize>,
+    ) -> bool {
+        let Some(sidebar) = &mut self.sidebar else {
+            return false;
         };
-        let slots = (list_h / item_height).max(1);
-        if let Some(sidebar) = &mut self.sidebar {
-            sidebar.list_mut().scroll_viewport(delta, total, slots);
+        let hit = *sidebar.hit();
+        let y = hit.list_area.y.saturating_add(hit.list_header_rows);
+        if grab.is_none() && (!hit.in_list(col, row) || col + 1 != hit.list_area.right() || row < y)
+        {
+            return false;
         }
+        let height = usize::from(hit.list_area.bottom().saturating_sub(y));
+        let item = hit.item_height.max(1);
+        let total = hit.list_len * item;
+        let Some((start, len)) = scrollbar::thumb(height, total, hit.list_first * item) else {
+            return false;
+        };
+        let at = row as isize - y as isize;
+        let offset = match grab {
+            Some(offset) => offset,
+            None if (start..start + len).contains(&(at as usize)) => {
+                self.hits.sidebar_scrollbar_grab = Some(at as usize - start);
+                return true;
+            }
+            None => len / 2,
+        };
+        self.hits.sidebar_scrollbar_grab = Some(offset);
+        let top = scrollbar::thumb_top(height, total, len, at - offset as isize);
+        let list = sidebar.list_mut();
+        list.scroll = top.div_ceil(item).min(hit.list_len.saturating_sub(1));
+        list.free_scroll = true;
+        true
     }
 
     /// Handles left clicks on `/sessions` or `/tasks` sidebar chrome (scope tabs,
@@ -161,6 +164,7 @@ impl App {
                 let prev_target = sb.selected_target.clone();
                 if let Some(sb) = self.sessions_sidebar_mut() {
                     sb.focus = TaskFocus::List;
+                    sb.detail_open = false;
                 }
                 let Some((idx, target)) = picked else {
                     self.hits.sheet_click = None;
@@ -203,6 +207,7 @@ impl App {
                 };
                 if let Some(tb) = self.tasks_sidebar_mut() {
                     tb.focus = TaskFocus::List;
+                    tb.detail_open = false;
                 }
                 let Some((idx, target)) = picked else {
                     self.hits.sheet_click = None;

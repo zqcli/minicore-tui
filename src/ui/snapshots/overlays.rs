@@ -186,8 +186,10 @@ fn session_picker_keeps_ids_when_distinct_long_titles_clip_alike() {
             "{screen}"
         );
         if phase == "current" {
-            assert!(
-                first_title.contains('◆') && !second_title.contains('◆'),
+            assert!(first_title.trim_start().starts_with('▎'), "{screen}");
+            assert_eq!(
+                first_title.trim_start().strip_prefix('▎').unwrap(),
+                second_title.trim_start(),
                 "{screen}"
             );
         }
@@ -344,13 +346,8 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     app.catalog.agents[1].sessions.push(same_id.clone());
     app.open_panel(crate::app::Panel::Sessions);
     let screen = render(app, 110, 24);
-    let current_marks = screen
-        .lines()
-        .filter(|line| line.contains('│'))
-        .map(|line| line.split('│').next().unwrap_or(""))
-        .filter(|left| left.contains("◆ "))
-        .count();
-    assert_eq!(current_marks, 1, "{screen}");
+    assert!(screen.contains("▎  Coder · 000000"), "{screen}");
+    assert!(screen.contains("    Reviewer · 000000"), "{screen}");
     let confirmed = |app: &App| match &app.overlay {
         Overlay::Confirm {
             action: crate::app::Action::DeleteSession(target),
@@ -363,6 +360,10 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.sessions_sidebar_visible());
     app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let switching = render(app, 110, 24);
+    assert!(switching.contains("Loading conversation…"), "{switching}");
+    assert!(switching.contains("  ○ Cache the parser"), "{switching}");
+    assert!(switching.contains("▎  Reviewer · 000000"), "{switching}");
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(
         confirmed(app),

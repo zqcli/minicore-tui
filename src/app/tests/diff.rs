@@ -175,6 +175,70 @@ async fn session_diff_tab_needs_no_git_workspace_and_ignores_previous_view_resul
 }
 
 #[tokio::test(start_paused = true)]
+async fn diff_wheel_browses_files_without_changing_the_hunk() {
+    let mut h = Harness::opened().await;
+    let mut diff = DiffState::default();
+    diff.set_files(
+        (0..40)
+            .map(|n| DiffFile {
+                path: format!("file{n:02}.txt"),
+                kind: ChangeKind::Modified,
+                lines: None,
+                failed: false,
+                change_refs: Vec::new(),
+            })
+            .collect(),
+    );
+    diff.set_rows(
+        (0..60)
+            .map(|n| DiffRow::Note(format!("line {n}")))
+            .collect(),
+    );
+    diff.scroll = 4;
+    h.app.overlay = Overlay::Diff(Box::new(diff));
+    h.render_text(120, 24);
+    let Overlay::Diff(diff) = &h.app.overlay else {
+        unreachable!()
+    };
+    let list = diff.hit.list_area;
+    for (kind, first) in [
+        (MouseEventKind::ScrollDown, 1),
+        (MouseEventKind::ScrollUp, 0),
+    ] {
+        assert!(h.app.on_mouse(MouseEvent {
+            kind,
+            column: list.x + 1,
+            row: list.y + 3,
+            modifiers: KeyModifiers::NONE
+        }));
+        h.render_text(120, 24);
+        let Overlay::Diff(diff) = &h.app.overlay else {
+            unreachable!()
+        };
+        assert_eq!(diff.hit.list_first, first);
+        assert_eq!(diff.current().unwrap().path, "file00.txt");
+        assert_eq!((diff.scroll, diff.rows().len()), (4, 60));
+        assert!(diff.read_queries().is_empty());
+    }
+    h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: list.x + 1,
+        row: list.y + 3,
+        modifiers: KeyModifiers::NONE,
+    });
+    h.render_text(60, 20);
+    h.press(KeyCode::Enter);
+    h.render_text(60, 20);
+    assert!(
+        matches!(&h.app.overlay, Overlay::Diff(diff) if diff.hit.list_first == 0 && !diff.hit.list_area.is_empty())
+    );
+    h.press(KeyCode::Enter);
+    h.render_text(60, 20);
+    assert!(matches!(&h.app.overlay, Overlay::Diff(diff) if !diff.hit.detail_area.is_empty()));
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_diff_tabs_filter_files_and_right_enters_hunks() {
     let mut h = Harness::opened().await;
     // These in-memory paths must not inherit fuzzy matches from a random temp-dir prefix.
