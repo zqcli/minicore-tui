@@ -387,19 +387,24 @@ impl App {
         };
         let is_user =
             |block: &Block| matches!(block, Block::User { .. } | Block::AgentMessage { .. });
+        // Block zero may start with the banner or paging hint, before the message.
+        let start = |block| layout.state.header_rows_for(block) as u16;
         let target = if forward {
             blocks
                 .iter()
                 .enumerate()
-                .skip(top + 1)
+                .skip(top + usize::from(offset >= start(top)))
                 .find(|(_, block)| is_user(block))
                 .map(|(index, _)| index)
         } else {
-            let end = if offset > 0 { top + 1 } else { top };
+            let end = top + usize::from(offset > start(top));
             blocks[..end.min(blocks.len())].iter().rposition(is_user)
         };
         self.view.scroll = match target {
-            Some(block) => Scroll::Anchor { block, offset: 0 },
+            Some(block) => Scroll::Anchor {
+                block,
+                offset: start(block),
+            },
             None if forward => Scroll::Follow,
             None => self.view.scroll,
         };

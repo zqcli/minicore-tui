@@ -99,6 +99,27 @@ async fn workspace_command_updates_open_session_and_launch_workspace_and_clear_d
     let other_canonical = other.canonicalize().unwrap();
 
     let mut h = Harness::opened().await;
+    // Keep the same first block cached while the workspace changes twice.
+    h.app
+        .resident
+        .current_mut()
+        .unwrap()
+        .transcript
+        .push(crate::transcript::Block::User {
+            text: "Check workspace".into(),
+            kind: crate::transcript::UserKind::Prompt,
+            at: None,
+            expanded: None,
+        });
+    let banner = |h: &mut Harness| {
+        h.render_text(80, 24)
+            .lines()
+            .nth(2)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(banner(&mut h), "██ ▀▀ ██  No workspace");
     h.app.feedback.flash = None;
     set_workspace(&mut h, &other);
     let validated = take_workspace_validated(&mut h).await;
@@ -120,6 +141,7 @@ async fn workspace_command_updates_open_session_and_launch_workspace_and_clear_d
     );
 
     // `/workspace clear` clears both the current Session and launch_workspace.
+    assert!(banner(&mut h).ends_with("other-repo"));
     h.app.feedback.flash = None;
     h.app.on_action(Action::ClearWorkspace);
     assert!(h.app.feedback.flash.is_none());
@@ -131,6 +153,7 @@ async fn workspace_command_updates_open_session_and_launch_workspace_and_clear_d
     })
     .await;
     assert!(h.app.nav.launch_workspace.is_none());
+    assert_eq!(banner(&mut h), "██ ▀▀ ██  No workspace");
     h.finish().await;
 }
 

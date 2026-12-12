@@ -135,7 +135,7 @@ pub fn content_cells(line: &Line) -> Range<u16> {
 }
 
 /// `spans` cut at `width` cells.
-fn clip(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+pub(super) fn clip(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
     let mut left = width;
     let mut out = Vec::with_capacity(spans.len());
     for span in spans {

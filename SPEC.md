@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-13`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -148,7 +148,7 @@ place and the title the name's.
 
 | Layer | Rows | Content |
 |---|---|---|
-| Transcript | rest | Welcome card in an empty conversation, otherwise history and blocks; scrollbar; the jump bar when scrolled up |
+| Transcript | rest | Earlier-history indicator or welcome banner, then conversation blocks; scrollbar; the jump bar when scrolled up |
 | Dock | 1 + special rows + 0 or 2+ | The gap row; approval or warning rows when present; the activity line, queued messages and a blank row when there is activity |
 | Editor | 4–12 | Rail `▎` on the composer surface, a pad row, the draft from the second row; grows with content up to about a third of the height |
 | Footer | 1 | Location (left), metrics or transient feedback (right) |
@@ -203,19 +203,26 @@ In Overall, the tab identifies the view; the title retains range and scope.
 Entering Top Sessions or moving its selection reveals the row. Scroll freely
 to read other sections. Enter locates an offscreen selection before opening it.
 
-### Welcome card
+### Welcome banner
 
-Shown on an empty conversation. Loaded history starts with its own content
-or the earlier-history indicator. Long paths retain the workspace leaf:
+Every full-screen conversation has one banner at the start of its complete
+history. It appears in an empty draft and scrolls with the transcript after
+the first send and on resume. While earlier items remain unloaded or are
+loading, show the paging indicator in its place. Omit the banner from
+Sessions and Tasks sidebar previews.
+
+Leave one blank row above and below the three borderless rows. Place the M
+beside the name and build-time package version, workspace and shortcuts:
 
 ```
-╭─ minicore-tui 0.17.2 ────────────────────────────╮
-│ /work/project                                    │
-│ f1 keys and commands                             │
-╰──────────────────────────────────────────────────╯
+██▄  ▄██  MiniCore  v0.17.2
+██ ▀▀ ██  /work/project
+██    ██  ctrl+r sessions   f1 help
 ```
 
-Keep `/` and `@` hints in the composer. Ctrl+R lists recent Sessions.
+Elide long paths from the left to retain the workspace leaf. Keep `/` and
+`@` hints in the composer. The banner is display-only: never persist it or
+include it in transcript search or copied text.
 
 ### Sessions workspace
 
@@ -524,7 +531,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 | `success` | `✓`, added lines |
 | `failure` | `✗`, failure facts and reasons, error notices, removed lines, failure rail |
 | `warning` | Usage notices, risk labels, an Agent waiting for input |
-| `border` | Sheet rules, the welcome card |
+| `border` | Sheet rules |
 | `composer_bg` | Editor and user-message surface |
 | `card_bg` | Expanded card surface (success uses the same surface) |
 | `card_failure_bg` | Failed expanded card surface |

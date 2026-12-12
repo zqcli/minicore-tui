@@ -201,6 +201,13 @@ impl<S> Layout<S> {
         self.prefix.clear();
     }
 
+    /// Redraw block zero on the next settle when its leading chrome changes.
+    pub(crate) fn invalidate_first(&mut self) {
+        if let Some(first) = self.cached.first_mut() {
+            first.width = 0;
+        }
+    }
+
     /// Brings the cache up to date. `render_block` runs for blocks that are new
     /// or changed. A block is found again by its revision wherever it moved to,
     /// except across the first position, where the renderer adds the header.

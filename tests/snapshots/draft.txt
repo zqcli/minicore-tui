@@ -1,8 +1,8 @@
 
- ╭─ minicore-tui 0.17.2 ───────────────────────────────────────────╮
- │ /work/minicore-tui                                              │
- │ f1 keys and commands                                            │
- ╰─────────────────────────────────────────────────────────────────╯
+ ██▄  ▄██  MiniCore  v0.17.2
+ ██ ▀▀ ██  /work/minicore-tui
+ ██    ██  ctrl+r sessions   f1 help
+
 
 
 

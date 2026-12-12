@@ -65,6 +65,11 @@ impl Stream {
 }
 
 impl RenderState {
+    /// Leading UI rows before the block's own content, excluding separators.
+    pub(crate) fn header_rows_for(&self, block: usize) -> usize {
+        if block == 0 { self.header_rows } else { 0 }
+    }
+
     fn prepare(&mut self, key: (u16, Styles), blocks: &[Block]) {
         if self.key != Some(key) {
             self.key = Some(key);

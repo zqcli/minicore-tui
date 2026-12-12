@@ -299,7 +299,7 @@ fn the_draft_is_the_welcome_header_over_the_editor_and_the_footer() {
 
     app.feedback.ready = false;
     let screen = render(&mut app, 70, 16);
-    assert!(screen.contains("╭─ minicore-tui "), "{screen}");
+    assert!(screen.contains("██▄  ▄██  MiniCore  v"), "{screen}");
     assert!(screen.contains("Starting MiniCore Host…"), "{screen}");
 }
 
@@ -1628,10 +1628,13 @@ fn the_gutter_column_stays_blank_and_ignores_clicks() {
     let app = &mut fixture.app;
     let welcome = render(app, 70, 20);
     assert!(
-        welcome.contains(concat!("minicore-tui ", env!("CARGO_PKG_VERSION"))),
+        welcome.contains(concat!("██▄  ▄██  MiniCore  v", env!("CARGO_PKG_VERSION"))),
         "{welcome}"
     );
-    assert!(welcome.contains("f1 keys and commands"), "{welcome}");
+    assert!(
+        welcome.contains("██    ██  ctrl+r sessions   f1 help"),
+        "{welcome}"
+    );
     assert!(
         welcome.contains("Message… · / commands · @ files"),
         "{welcome}"
@@ -1639,7 +1642,7 @@ fn the_gutter_column_stays_blank_and_ignores_clicks() {
     assert!(welcome.contains("/work/minicore-tui"), "{welcome}");
     conversation(app);
     let screen = render(app, 70, 20);
-    assert_eq!(app.view.layout.state.header_rows, 0);
+    assert_eq!(app.view.layout.state.header_rows, 5);
     let area = app.view.layout.viewport.area();
     assert_eq!(area.x, 1);
     for line in screen.lines().take(area.height as usize) {
@@ -1681,14 +1684,82 @@ fn a_click_on_a_welcome_header_row_does_nothing() {
     let mut fixture = app();
     let _runtime = fixture._runtime.enter();
     let app = &mut fixture.app;
+    card_first(app);
     let welcome = render(app, 70, 30);
     let rows = app.view.layout.state.header_rows as u16;
-    assert!(rows > 0, "the empty session caches the welcome header");
+    assert_eq!(rows, 5);
     for row in 0..rows {
         click(app, 10, row);
     }
     assert_eq!(render(app, 70, 30), welcome);
     assert!(matches!(app.overlay, Overlay::None), "{:?}", app.overlay);
+}
+
+fn sessions_detail(app: &mut App) {
+    let current = app.resident.current().unwrap().address();
+    let mut sidebar = crate::app::overlay::SessionsSidebar::new(app.session_rows(), Some(current));
+    sidebar.focus = crate::app::TaskFocus::Detail;
+    sidebar.detail_open = true;
+    app.sidebar = Some(crate::app::Sidebar::Sessions(sidebar));
+}
+
+#[test]
+fn banner_scrolls_with_the_first_turn_and_stays_out_of_same_width_detail() {
+    let mut fixture = app();
+    let app = &mut fixture.app;
+    let initial = render(app, 70, 30);
+    conversation(app);
+    let full = render(app, 70, 30);
+    assert_eq!(
+        initial.lines().take(5).collect::<Vec<_>>(),
+        full.lines().take(5).collect::<Vec<_>>()
+    );
+    assert_eq!(full.matches("MiniCore  v").count(), 1);
+    sessions_detail(app);
+    let pane = render(app, 70, 30);
+    assert!(
+        pane.contains("Why does the parser") && !pane.contains("MiniCore  v"),
+        "{pane}"
+    );
+    app.sidebar = None;
+    assert_eq!(render(app, 70, 30), full);
+    let tail = render(app, 70, 16);
+    assert!(
+        !tail.contains("MiniCore  v") && tail.contains("completed in"),
+        "{tail}"
+    );
+    app.scroll_to(0);
+    let start = render(app, 70, 16);
+    assert!(
+        start.contains("MiniCore  v") && start.contains("Why does the parser"),
+        "{start}"
+    );
+}
+
+#[test]
+fn message_jumps_and_sidebar_keep_the_first_prompt_at_the_top() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut fixture = app();
+    let app = &mut fixture.app;
+    conversation_with_follow_up(app);
+    conversation(app);
+    render(app, 70, 18);
+    app.jump_to_top();
+    let jump = |app: &mut App, code| {
+        app.on_key(KeyEvent::new(code, KeyModifiers::CONTROL));
+        render(app, 70, 18)
+    };
+    let first = jump(app, KeyCode::Down);
+    assert_eq!(row_of(&first, " ▎ Why does the parser"), 1, "{first}");
+    let second = jump(app, KeyCode::Down);
+    assert_eq!(row_of(&second, " ▎ How does the cache"), 2, "{second}");
+    assert_eq!(jump(app, KeyCode::Up), first);
+
+    sessions_detail(app);
+    let detail = render(app, 70, 18);
+    assert!(detail.contains("Why does the parser"), "{detail}");
+    app.sidebar = None;
+    assert_eq!(render(app, 70, 18), first);
 }
 
 fn left(
@@ -2502,7 +2573,8 @@ fn live_web_search_in_working_expands_on_click_and_updates_in_place() {
     push_search(app, WebSearchPhase::InProgress, None);
     push_search(app, WebSearchPhase::Searching, None);
 
-    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    // Keep the live progress visible but the completed source below the fold.
+    let mut terminal = Terminal::new(TestBackend::new(100, 29)).unwrap();
     terminal
         .draw(|frame| {
             crate::ui::draw(frame, app);
@@ -2510,7 +2582,7 @@ fn live_web_search_in_working_expands_on_click_and_updates_in_place() {
         .unwrap();
     let render_screen = |terminal: &Terminal<TestBackend>| -> Vec<String> {
         let buf = terminal.backend().buffer();
-        (0..24)
+        (0..buf.area.height)
             .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect()
     };

@@ -1710,14 +1710,18 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
     use crossterm::event::{KeyCode, KeyEvent};
 
     let mut h = Harness::opened().await;
-    for prompt in ["First question", "Second question", "Third question"] {
+    for (i, prompt) in ["First question", "Second question", "Third question"]
+        .into_iter()
+        .enumerate()
+    {
         h.app.composer.set_text(prompt);
         h.app.on_action(Action::Submit { follow: false });
         let call = h.next_call().await;
         let reply = format!("Answer to {prompt}");
         call.text(&reply);
         call.finish();
-        h.until(|app| !app.is_busy()).await;
+        h.until(|app| !app.is_busy() && app.resident.current().unwrap().completed.len() == i + 1)
+            .await;
     }
 
     let target = h.native.target.clone();
@@ -1735,7 +1739,7 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
 
     let before = h.render_text(100, 20);
     assert!(
-        before.contains("earlier items"),
+        before.contains("earlier items") && !before.contains("MiniCore  v"),
         "expected earlier-history banner before Home:\n{before}"
     );
 
@@ -1765,6 +1769,12 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
             |block| matches!(block, Block::User { text, .. } if text.contains("First question")),
         );
     assert!(has_first, "expected earliest turn after pressing Home");
+    let loaded = h.render_text(100, 20);
+    assert_eq!(loaded.matches("MiniCore  v").count(), 1, "{loaded}");
+    assert!(
+        loaded.contains("First question") && !loaded.contains("earlier items"),
+        "{loaded}"
+    );
     h.finish().await;
 }
 

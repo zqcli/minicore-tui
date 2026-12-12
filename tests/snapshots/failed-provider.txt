@@ -1,3 +1,5 @@
+ ██    ██  ctrl+r sessions   f1 help
+
  ▎
  ▎ Summarise the changes
  ▎
@@ -6,8 +8,6 @@
    │ Rate limit reached for gpt-6-luna in organization org-7Zq on tokens per
    │ min (TPM): Limit 30000, Used 29250, Requested 4012.
    │ Please try again in 8.524s. Visit… · ctrl+o full message
-
-
 
  ▎
  ▎ Message… · / commands · @ files

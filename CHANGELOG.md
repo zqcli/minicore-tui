@@ -1,14 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-13`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
 
 - Require plain Enter for the selected tool approval, reserve interruption for `Ctrl+Esc` or `/stop`, and keep Inbox removal, F8 resends and inline renames tied to the displayed target.
 - Browse sidebar and Diff lists without changing the active item. Keep single-pane Tasks focus visible, reveal ranked sessions before opening, and find slash commands in Help.
-- Reveal folded and wrapped search hits, pin manually expanded live work and keep Jump from exposing hidden click targets. Show welcome only in empty conversations.
+- Reveal folded and wrapped search hits, pin manually expanded live work and keep Jump from exposing hidden click targets.
+- Show a borderless MiniCore banner once at the start of each full-screen conversation. It scrolls with the transcript after the first send and on resume. Earlier-history prompts take precedence, and sidebar previews omit the banner.
 - Leave one blank row before each Turn summary and between activity and the editor in chat, Sessions and Tasks. Keep every summary and confirmed zero value.
 - Remove diamonds from Session titles and Workspace rows, retaining selection backgrounds and status dots. Mark the footer workspace with `▸`.
 - Show up to four Sessions and Tasks shortcuts beside the title. Find the rest in `/help` (`F1`).

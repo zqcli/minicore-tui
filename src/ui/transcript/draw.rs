@@ -92,11 +92,7 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         area,
         styles,
         PaneChrome {
-            welcome: if session.transcript.blocks().is_empty() || earlier.is_some() {
-                Some(&welcome)
-            } else {
-                None
-            },
+            welcome: Some(&welcome),
             find: current_match(&app.overlay),
             scrollbar,
             scrollbar_x,
@@ -105,7 +101,7 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
 }
 
 /// Draws the foreground `Ctrl+E` transcript inside the `/sessions` right detail
-/// pane (already inside `ui::gutter`), omitting the redundant welcome card
+/// pane (already inside `ui::gutter`), omitting the redundant banner
 /// below the 4-row detail header while keeping Find highlights, fold state,
 /// selection, and scrollbar identical to `Ctrl+E`.
 pub fn draw_in_pane(
@@ -265,8 +261,13 @@ impl Pane<'_> {
         let key = (width, fold, styles);
         let blocks = transcript.blocks();
         layout.state.prepare((width, styles), blocks);
-        if welcome.is_none() {
-            layout.state.header_rows = 0;
+        // A narrow sidebar and the full conversation can have the same width.
+        // Only the first block differs, even when its content hasn't changed.
+        let old_header = layout.state.header_rows;
+        let had_rows = layout.total_rows() > 0;
+        let switch_pane = welcome.is_some() != (old_header > 0);
+        if switch_pane {
+            layout.invalidate_first();
         }
         // The header rides in front of block 0, so it scrolls and anchors with the
         // transcript without being a block.
@@ -276,12 +277,13 @@ impl Pane<'_> {
             } else {
                 state.render(block, transcript.grouping(index), key)
             };
-            if index == 0
-                && let Some(welcome) = welcome
-            {
-                let header = welcome();
-                state.header_rows = header.len();
-                rows.prepend(header);
+            if index == 0 {
+                state.header_rows = 0;
+                if let Some(welcome) = welcome {
+                    let header = welcome();
+                    state.header_rows = header.len();
+                    rows.prepend(header);
+                }
             }
             rows
         };
@@ -294,6 +296,23 @@ impl Pane<'_> {
             &mut render,
         );
         let height = area.height as usize;
+        if switch_pane && had_rows {
+            layout.settle(blocks, 0, 1, &mut render);
+        }
+        let header_changed = had_rows && layout.state.header_rows != old_header;
+        if header_changed {
+            layout.state.find_projection = None;
+            *selection = None;
+            // Row zero in a sidebar is already the first body row. A Home
+            // anchor on the paging indicator stays above the incoming banner.
+            if let Scroll::Anchor { block: 0, offset } = scroll
+                && (old_header == 0 || *offset > 0)
+            {
+                *offset = offset
+                    .saturating_sub(old_header as u16)
+                    .saturating_add(layout.state.header_rows as u16);
+            }
+        }
         let drawn = layout.viewport.height;
         let find = find.and_then(|found| {
             let revision = transcript.revisions().nth(found.block)?;
@@ -305,11 +324,7 @@ impl Pane<'_> {
             let block = found.block;
             // Reflowing the preceding block can move the target out of the window.
             while layout.settle(blocks, layout.anchor_row(block, 0), 1, &mut render) {}
-            let header = if block == 0 {
-                layout.state.header_rows
-            } else {
-                0
-            };
+            let header = layout.state.header_rows_for(block);
             let mut hit = find::project(layout.block_lines(block).skip(header), found);
             hit.row += header + usize::from(layout.anchor_row(block, 0) > 0);
             *scroll = Scroll::Anchor {
@@ -318,6 +333,8 @@ impl Pane<'_> {
             };
             layout.state.find_projection = Some((revision, hit));
         } else if let Scroll::Anchor { block, offset } = *scroll
+            && !header_changed
+            && (block, offset) != (0, 0)
             && drawn > 0
             && drawn != height
         {

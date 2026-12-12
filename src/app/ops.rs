@@ -146,6 +146,7 @@ impl App {
                         session.info = info;
                         if workspace_changed {
                             session.branch = None;
+                            session.transcript.bump_first();
                         }
                         let new_workspace = session
                             .info

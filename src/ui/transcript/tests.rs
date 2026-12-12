@@ -117,6 +117,22 @@ fn prepare_layout(
 }
 
 #[test]
+fn banner_fits_narrow_cells_and_excludes_chrome_from_copy() {
+    let path = std::path::Path::new("/long directory/工作区/示例项目");
+    for width in 0..=60 {
+        let rows = super::welcome::header(Styles::of(Palette::dark()), width, Some(path));
+        assert_eq!(rows.len(), 5);
+        for row in &rows {
+            assert!(row.width() <= usize::from(width), "{width}: {row}");
+            assert!(crate::ui::rails::content_cells(row).is_empty());
+        }
+        if width >= 20 {
+            assert!(rows[2].to_string().ends_with("示例项目"));
+        }
+    }
+}
+
+#[test]
 fn empty_assistants_stay_invisible_at_narrow_and_normal_widths() {
     let styles = Styles::of(Palette::dark());
     for width in (0..=10).chain([60]) {

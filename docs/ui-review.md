@@ -1,7 +1,7 @@
 # TUI design review — decisions across both rounds
 
 > - **Purpose**: Separate the two review rounds and prior acceptance evidence from the approved follow-up changes.
-> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-13`
 > - **Update when**: Revisiting these findings or recording the outcome of a design trial. Adopted interaction contracts belong in [SPEC.md](../SPEC.md).
 
 [Round one: UX-01–11 and UX-A–D](requirements.md#interaction-review--completed) retains the original reproductions. Apply the [engineering rules](rules.md#2-frontend-ui-and-runtime-rules) and [design language](../SPEC.md#design-language) to both rounds.
@@ -20,6 +20,10 @@
 | UX-A, UX-C, UX-D | Keep complete approval input. Verify Jump hit shielding and live reading anchors before changing behavior. | Defer content-dependent deduplication and new follow modes. Fix demonstrated failures in the shared paths. |
 
 ## Verification scope
+
+**Scrolling banner (UX-16, based on `6aeda06`).** Remote formatting, strict Linux and Windows GNU Clippy, strict rustdoc, Linux all-target tests (807 passed, 8 ignored) and all four opt-in performance tests passed. The Intel Mac release passed 18 isolated PTY cases, including first send, cold resume, scrolling, Home/End, Find and sidebar transitions. Visual QA covered 84 dark and light frames across six sizes from 60×20 through 180×42. Renderer and reducer tests also cover paging, workspace changes, message jumps and first-block clicks.
+
+**Earlier review (empty-conversation welcome card).**
 
 The follow-up based on `70a12ca` passed remote formatting, strict Linux and Windows GNU Clippy, strict rustdoc and Linux all-target tests (804 passed, 8 ignored). All four opt-in performance tests passed. The remotely built Intel Mac release passed 18 isolated PTY cases, including real approval receipts, session and queue identity, cold resume, contrast and narrow navigation. F8 retries, linked tasks, reflow, Jump and streaming anchors also have reducer or renderer tests. UX-A intentionally retains the separate approval fields.
 
@@ -66,9 +70,9 @@ Sources: [footer budget](../src/ui/status/footer.rs#L139), [welcome](../src/ui/t
 ### UX-16 · Conversation rhythm
 
 - **Keep** the one-cell outer margin, aligned rail and content columns, one blank row between independent blocks, four-row minimum composer and tool padding. Leave one blank row between working activity and the editor in chat, Sessions and Tasks.
-- **Welcome.** Use the existing empty-conversation surface for onboarding. Do not add a first-turn flag, timing rule or separate resume policy. Preserve workspace visibility (UX-14), loading and failures. Check cold resume and paging before removing the header from populated history.
+- **Welcome · Option A.** Show the [three-row borderless banner](../SPEC.md#welcome-banner) once at the start of each full-screen conversation. It scrolls with the text after the first send and on cold resume. The paging indicator takes precedence until the oldest page loads. Keep the banner out of sidebar previews, persisted history, search and copied text.
 - **Always show the Turn end.** Keep the current formatter and facts, even for `completed in 0.0s · 1 request`. Restore one blank row before each summary in the [shared transcript layout](../src/transcript/layout.rs). Preserve card padding, the next block's gap, failure details and `/diff`. Check completed, failed and cancelled turns in live and restored conversations, including folds, selection and hit positions.
-- **Keep detail predictable.** The [expanded Bash example](../tests/snapshots/expanded-cards.txt#L7) repeats a command and time. Keep a stable detail format. Do not compare rendered strings or track clipping to decide which facts to hide. Full commands, output and failure details must remain inspectable (also UX-A).
+- **Keep detail predictable.** The [expanded Bash example](../tests/snapshots/expanded-cards.txt#L6) repeats a command and time. Keep a stable detail format. Do not compare rendered strings or track clipping to decide which facts to hide. Full commands, output and failure details must remain inspectable (also UX-A).
 
 Sources: [welcome insertion](../src/ui/transcript/draw.rs#L54), [turn summary](../src/ui/blocks/turn_end.rs#L17), [Bash footer](../src/ui/blocks/tool/output.rs#L163).
 

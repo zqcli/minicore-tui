@@ -1,3 +1,8 @@
+
+ ██▄  ▄██  MiniCore  v0.17.2
+ ██ ▀▀ ██  /work/minicore-tui
+ ██    ██  ctrl+r sessions   f1 help
+
  ✓ bash   cargo test --lib                                      4.2s
    ▎
    ▎ $ cargo test --lib
@@ -15,11 +20,6 @@
    ▎ 2:     run();
    ▎ … 38 more lines
    ▎
-
-
-
-
-
 
 
 

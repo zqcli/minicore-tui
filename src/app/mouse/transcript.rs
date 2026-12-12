@@ -56,12 +56,7 @@ impl App {
         let Some((index, line)) = self.view.layout.hit(column, row) else {
             return false;
         };
-        // Block 0's rows start with the welcome header.
-        let header = if index == 0 {
-            self.view.layout.state.header_rows
-        } else {
-            0
-        };
+        let header = self.view.layout.state.header_rows_for(index);
         if line < header {
             return false;
         }
