@@ -61,6 +61,7 @@ impl Cards {
 }
 
 pub(super) struct Observer {
+    pub(super) activity: CardActivity,
     pub(super) location: Option<(u64, ToolCallRef)>,
     pub(super) card: Option<Box<AgentCard>>,
     pub(super) outputs: Vec<Output>,
@@ -78,6 +79,17 @@ pub(super) struct Observer {
 impl Observer {
     fn new(card: AgentCard) -> Self {
         Self {
+            activity: CardActivity {
+                root: card
+                    .association
+                    .root
+                    .as_ref()
+                    .unwrap_or(&card.association.parent)
+                    .clone(),
+                observed: card.state.as_ref().map(|state| state.data.status),
+                fallback: card.live_status(),
+                unavailable: card.history_unavailable,
+            },
             location: None,
             card: Some(Box::new(card)),
             outputs: Vec::new(),
@@ -91,6 +103,15 @@ impl Observer {
             finished_turns: Vec::new(),
         }
     }
+}
+
+/// A render-wake hint kept in step with the observer's card, so the timer
+/// check never has to find an attached card in the historical transcript.
+pub(super) struct CardActivity {
+    pub(super) root: SessionRef,
+    pub(super) observed: Option<SessionStatus>,
+    pub(super) fallback: Option<SessionStatus>,
+    pub(super) unavailable: bool,
 }
 
 pub(super) struct Output {
@@ -487,6 +508,17 @@ impl App {
         let label = (card.agent_name.clone(), card.association.name.clone());
         let rounds = card.turn.as_ref().map(|(_, turn)| turn.tool_rounds);
         edit(self, &mut observer, &mut card);
+        let root = card
+            .association
+            .root
+            .as_ref()
+            .unwrap_or(&card.association.parent);
+        if observer.activity.root != *root {
+            observer.activity.root.clone_from(root);
+        }
+        observer.activity.observed = card.state.as_ref().map(|state| state.data.status);
+        observer.activity.fallback = card.live_status();
+        observer.activity.unavailable = card.history_unavailable;
         let regroup = step.0 != card.task || step.1 != card.outcome();
         let visible_change = step.0 != card.task
             || step.2 != card.live_status()
@@ -515,6 +547,14 @@ impl App {
             None => observer.card = Some(card),
         }
         self.agent_cards.observers.insert(key.clone(), observer);
+    }
+
+    pub(super) fn evict_idle_sessions(&mut self, keep: &[&SessionRef], limit: usize) {
+        let before = self.resident.len();
+        self.resident.evict_idle_except(keep, limit);
+        if self.resident.len() != before {
+            self.retire_agent_observers();
+        }
     }
 
     pub(super) fn retire_agent_observers(&mut self) {

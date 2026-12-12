@@ -93,22 +93,13 @@ impl<'a> AsyncTaskItem<'a> {
     /// Authoritative unified lifecycle status for this async task item (`None` = released/unloaded).
     pub fn effective_status(&self, app: &App) -> Option<minicore_host_protocol::SessionStatus> {
         match self {
-            Self::Agent(card) => {
-                if card.history_unavailable {
-                    return None;
-                }
-                if let Some(session) = app.resident.find(&card.key.child) {
-                    return Some(session.status());
-                }
-                if let Some(state) = &card.state {
-                    return Some(state.data.status);
-                }
-                if let Some(summary) = app.session_summary(&card.key.child) {
-                    return Some(summary.status);
-                }
-                card.live_status()
-            }
-            Self::StandaloneDelegated { .. } => None,
+            Self::Agent(card) if !card.history_unavailable => agent_session_status(
+                app,
+                &card.key.child,
+                card.state.as_ref().map(|state| state.data.status),
+            )
+            .or_else(|| card.live_status()),
+            _ => None,
         }
     }
 
@@ -484,4 +475,17 @@ impl<'a> AsyncTaskItem<'a> {
             Self::StandaloneDelegated { .. } => None,
         }
     }
+}
+
+/// Status of the same child Session, from the closest existing Host observation.
+pub(in crate::app) fn agent_session_status(
+    app: &App,
+    target: &SessionRef,
+    observed: Option<minicore_host_protocol::SessionStatus>,
+) -> Option<minicore_host_protocol::SessionStatus> {
+    app.resident
+        .find(target)
+        .map(|session| session.status())
+        .or(observed)
+        .or_else(|| app.session_summary(target).map(|summary| summary.status))
 }

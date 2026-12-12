@@ -4,14 +4,52 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent};
+use minicore_host::HostClient;
 use minicore_host_protocol::{
     DirectoryEntry, DirectoryListRequest, DirectoryListResult, DirectoryMkdirRequest,
-    DirectoryMkdirResult,
+    DirectoryMkdirResult, SessionRef,
 };
 
 use super::{WorkspacePicker, WorkspaceRow, looks_like_path, resolve_workspace_path};
 use crate::app::filter_list::sanitize_single_line;
 use crate::app::{App, Msg, Overlay, keys, tasks};
+
+pub(in crate::app) async fn list_entries(
+    client: &HostClient,
+    path: String,
+    include_files: bool,
+    workspace_session: Option<SessionRef>,
+) -> Result<DirectoryListResult, String> {
+    let mut request = DirectoryListRequest {
+        path,
+        hidden: false,
+        include_files,
+        workspace_session,
+        cursor: None,
+        // Both pickers filter the complete result; only remote reads need bounded wire pages.
+        limit: if client.host().is_some() {
+            usize::MAX
+        } else {
+            500
+        },
+    };
+    let mut entries = Vec::new();
+    loop {
+        let mut page = client
+            .workspace_list(request.clone(), tasks::options())
+            .await
+            .map_err(|e| crate::fault::call_error(&e))?;
+        let Some(cursor) = page.next_cursor.take() else {
+            if !entries.is_empty() {
+                entries.append(&mut page.entries);
+                page.entries = entries;
+            }
+            return Ok(page);
+        };
+        entries.append(&mut page.entries);
+        request.cursor = Some(cursor);
+    }
+}
 
 fn local_list_dirs(path: &Path) -> Result<DirectoryListResult, String> {
     let canonical = std::fs::canonicalize(path)
@@ -106,39 +144,18 @@ impl App {
         let client = self.host.client.clone();
         let embedded = client.host().is_some();
         self.spawn_msg(async move {
-            let roots: Vec<String> = client
-                .workspace_roots(tasks::options())
-                .await
-                .map(|res| res.roots.into_iter().map(|entry| entry.path).collect())
-                .unwrap_or_default();
-            let result = if !roots.is_empty() {
-                async {
-                    let mut entries = Vec::new();
-                    let mut cursor = None;
-                    loop {
-                        let mut page = client
-                            .workspace_list(
-                                DirectoryListRequest {
-                                    path: path.clone(),
-                                    hidden: false,
-                                    include_files: false,
-                                    workspace_session: None,
-                                    cursor,
-                                    limit: 500,
-                                },
-                                tasks::options(),
-                            )
-                            .await
-                            .map_err(|e| crate::fault::call_error(&e))?;
-                        entries.append(&mut page.entries);
-                        cursor = page.next_cursor.take();
-                        if cursor.is_none() {
-                            page.entries = entries;
-                            break Ok(page);
-                        }
-                    }
+            let roots: Vec<String> = match client.workspace_roots(tasks::options()).await {
+                Ok(result) => result.roots.into_iter().map(|entry| entry.path).collect(),
+                Err(error) => {
+                    return Msg::WorkspaceListed {
+                        request,
+                        roots: None,
+                        result: Err(crate::fault::call_error(&error)),
+                    };
                 }
-                .await
+            };
+            let result = if !roots.is_empty() {
+                list_entries(&client, path, false, None).await
             } else if embedded {
                 let target = PathBuf::from(&path);
                 tokio::task::spawn_blocking(move || local_list_dirs(&target))
@@ -149,7 +166,7 @@ impl App {
             };
             Msg::WorkspaceListed {
                 request,
-                roots,
+                roots: Some(roots),
                 result,
             }
         });
@@ -158,7 +175,7 @@ impl App {
     pub(in crate::app) fn on_workspace_listed(
         &mut self,
         request: u64,
-        roots: Vec<String>,
+        roots: Option<Vec<String>>,
         result: Result<DirectoryListResult, String>,
     ) {
         let Overlay::Workspace(picker) = &mut self.overlay else {
@@ -199,9 +216,15 @@ impl App {
         let request = self.next_operation();
         let use_host_rpc = match &mut self.overlay {
             Overlay::Workspace(picker) => {
+                let Some(roots) = &picker.roots else {
+                    picker.error =
+                        Some("Cannot create a folder without available workspace roots".into());
+                    return;
+                };
+                let use_host_rpc = !roots.is_empty();
                 picker.pending = Some(request);
                 picker.error = None;
-                !picker.roots.is_empty()
+                use_host_rpc
             }
             _ => return,
         };

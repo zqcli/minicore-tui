@@ -3,12 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent};
-use minicore_host_protocol::{
-    DirectoryEntry, DirectoryListRequest, DirectoryListResult, SessionRef,
-};
+use minicore_host_protocol::{DirectoryEntry, DirectoryListResult, SessionRef};
 
 use super::filter_list::FilterList;
-use super::{App, Msg, NoticeLevel, Overlay, tasks};
+use super::{App, Msg, NoticeLevel, Overlay, workspace};
 
 #[derive(Debug, Default)]
 pub struct FileBrowser {
@@ -140,33 +138,7 @@ impl App {
         let client = self.host.client.clone();
         let workspace_session = self.reference_session();
         self.spawn_msg(async move {
-            let result = async {
-                let mut entries = Vec::new();
-                let mut cursor = None;
-                loop {
-                    let mut page = client
-                        .workspace_list(
-                            DirectoryListRequest {
-                                path: path.clone(),
-                                hidden: false,
-                                include_files: true,
-                                workspace_session: workspace_session.clone(),
-                                cursor,
-                                limit: 500,
-                            },
-                            tasks::options(),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    entries.append(&mut page.entries);
-                    cursor = page.next_cursor.take();
-                    if cursor.is_none() {
-                        page.entries = entries;
-                        break Ok(page);
-                    }
-                }
-            }
-            .await;
+            let result = workspace::list_entries(&client, path, true, workspace_session).await;
             Msg::Files(request, result)
         });
     }

@@ -2,6 +2,7 @@
 //! for draft/new sessions (`/new [path]`) and open sessions (`session.update`).
 
 mod browse;
+pub(super) use browse::list_entries;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -74,7 +75,7 @@ pub struct WorkspacePicker {
     pub parent: Option<String>,
     pub list: FilterList,
     pub entries: Vec<DirectoryEntry>,
-    pub roots: Vec<String>,
+    pub roots: Option<Vec<String>>,
     pub recent: Vec<String>,
     /// Inline new-folder name input toggled via `Ctrl+N`.
     pub creating: Option<String>,
@@ -111,7 +112,7 @@ impl WorkspacePicker {
             .recent
             .iter()
             .map(|path| Recent(path))
-            .chain(self.roots.iter().map(|path| Root(path)))
+            .chain(self.roots.iter().flatten().map(|path| Root(path)))
         {
             let key = path.path();
             if !seen.contains(key) && (matches(key) || matches(&display_path(key))) {

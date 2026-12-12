@@ -44,7 +44,7 @@ pub enum Msg {
     Files(u64, Result<DirectoryListResult, String>),
     WorkspaceListed {
         request: u64,
-        roots: Vec<String>,
+        roots: Option<Vec<String>>,
         result: Result<DirectoryListResult, String>,
     },
     WorkspaceCreated {
@@ -198,11 +198,11 @@ impl App {
                         match &self.sidebar {
                             Some(overlay::Sidebar::Tasks(tb)) => {
                                 let root = tb.root.clone();
-                                self.resident.evict_idle_except(&[&target, &root], 8);
+                                self.evict_idle_sessions(&[&target, &root], 8);
                                 self.load_session_usage(target.clone(), false);
                             }
                             Some(overlay::Sidebar::Sessions(_)) => {
-                                self.resident.evict_idle_except(&[&target], 8);
+                                self.evict_idle_sessions(&[&target], 8);
                                 self.load_session_usage(target.clone(), false);
                             }
                             None => {}
@@ -364,7 +364,6 @@ impl App {
             ),
         }
         self.retire_removed_sessions();
-        self.retire_agent_observers();
         self.resolve_agent_location();
         true
     }
@@ -477,16 +476,7 @@ impl App {
                 .filter(|id| self.catalog.agents.iter().any(|agent| &agent.id == id))
                 .or_else(|| self.catalog.agents.first().map(|agent| agent.id.clone()));
         }
-        let observed: Vec<_> = self
-            .nav
-            .pending_states
-            .values()
-            .cloned()
-            .chain(self.resident.iter().map(|session| session.state.clone()))
-            .collect();
-        for snapshot in observed {
-            self.project_catalog_state(&snapshot);
-        }
+        self.project_catalog_batch();
         if self.sessions_sidebar().is_some() {
             let order = self.session_rows();
             if let Some(sb) = self.sessions_sidebar_mut() {

@@ -2,7 +2,7 @@
 
 use minicore_host_protocol::SessionRef;
 
-use super::AsyncTaskItem;
+use super::{AsyncTaskItem, task_item::agent_session_status};
 use crate::app::{App, Session, agent_cards, resident};
 
 /// The root conversation whose delegated tasks are currently in scope:
@@ -61,7 +61,7 @@ pub(crate) fn task_card_for<'a>(
 }
 
 /// Unique agent tasks under `root`, without parsing historical result messages or
-/// sorting the visible list. Animation needs only this live-state projection.
+/// sorting the visible list.
 fn agent_tasks_for<'a>(
     app: &'a App,
     root: &SessionRef,
@@ -80,7 +80,18 @@ pub(in crate::app) fn has_running_tasks(app: &App) -> bool {
     let Some(root) = tasks_root(app) else {
         return false;
     };
-    agent_tasks_for(app, &root).any(|card| AsyncTaskItem::Agent(card).is_running(app))
+    app.agent_cards.observers.iter().any(|(key, observer)| {
+        let activity = &observer.activity;
+        !activity.unavailable
+            && activity.root == root
+            && matches!(
+                agent_session_status(app, &key.child, activity.observed).or(activity.fallback),
+                Some(
+                    minicore_host_protocol::SessionStatus::Running
+                        | minicore_host_protocol::SessionStatus::Compacting
+                )
+            )
+    })
 }
 
 #[derive(Default)]

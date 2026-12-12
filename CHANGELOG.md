@@ -1,10 +1,17 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.1` · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.2` · **Updated**: `2026-12-12`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.2 — 2026-12-12
+
+- Embed Host 0.17.2 at the exact tested Git revision.
+- Remove unrelated live-update history scans, update catalog selection once per batch, and reuse directory reads while preserving cursor and Session boundaries.
+- **Behavior change:** Find in a parent transcript no longer searches hidden child-session content. Open the child Session to search its full history.
+- Reuse cached quota when switching Usage tabs; only explicit refresh bypasses the cache. Restore the visible Tasks usage target after closing Usage.
 
 ## 0.17.1 — 2026-12-12
 

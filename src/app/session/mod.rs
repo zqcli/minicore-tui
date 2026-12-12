@@ -251,25 +251,29 @@ impl Session {
             | SessionStatus::Closed => LiveStatus::Idle,
         }
     }
+    pub(super) fn animating(&self) -> bool {
+        self.interaction.is_some()
+            || self.compacting()
+            || (self.is_busy() && !self.is_paused_at_boundary())
+    }
+
     pub fn status_label(&self) -> Option<&'static str> {
-        if self.interaction.is_some() {
-            Some("Waiting for input")
-        } else if self.compacting() {
-            Some("Compacting")
-        } else if self.state.data.owned_work.preparing {
-            Some("Preparing")
-        } else if self.is_paused_at_boundary() {
-            None
-        } else if self.is_busy() {
-            Some(match self.live.as_ref().map(|live| live.state.state) {
-                Some(TurnState::Cancelling) => "Cancelling",
-                Some(TurnState::Finalizing) => "Finishing",
-                _ if self.waiting_on_tasks().is_some() => "Waiting on tasks",
-                _ => "Working",
-            })
-        } else {
-            None
-        }
+        self.animating().then(|| {
+            if self.interaction.is_some() {
+                "Waiting for input"
+            } else if self.compacting() {
+                "Compacting"
+            } else if self.state.data.owned_work.preparing {
+                "Preparing"
+            } else {
+                match self.live.as_ref().map(|live| live.state.state) {
+                    Some(TurnState::Cancelling) => "Cancelling",
+                    Some(TurnState::Finalizing) => "Finishing",
+                    _ if self.waiting_on_tasks().is_some() => "Waiting on tasks",
+                    _ => "Working",
+                }
+            }
+        })
     }
     pub fn hidden_items(&self) -> usize {
         self.history

@@ -180,6 +180,10 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     parent.finish();
     h.until(|app| !app.resident.current().unwrap().is_busy())
         .await;
+    assert!(
+        h.app.animating(),
+        "the idle parent still animates the independently running children"
+    );
     let original_load = h.app.resident.current().unwrap().state.data.load_id.clone();
     h.app.on_action(Action::Unload);
     h.until(|app| app.resident.current().unwrap().state.data.residency == Residency::Unloaded)
@@ -1024,6 +1028,15 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         );
     }
 
+    h.screen(110, 24);
+    h.ctrl(KeyCode::Char('f'));
+    h.type_text("Found 3 API routes");
+    assert!(matches!(
+        &h.app.overlay,
+        crate::app::Overlay::Find { matches, .. } if matches.len() == 1
+    ));
+    h.press(KeyCode::Esc);
+
     // 2. Keep a draft in parent composer to verify complete per-session isolation.
     h.app.composer.set_text("Parent draft stays intact");
 
@@ -1056,6 +1069,28 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
             .unwrap_or("")
             .contains("Found 3 API routes")
     );
+
+    // Closing /usage aborts its own read, then resumes the previously selected
+    // Task's header query instead of leaving a cancelled Loading entry behind.
+    h.app.open_usage(crate::usage::UsageTab::Session);
+    assert!(h.app.usage_reading(&child));
+    h.press(KeyCode::Esc);
+    assert!(h.app.is_tasks_sidebar_visible());
+    assert_eq!(
+        h.app.tasks_sidebar().unwrap().selected_target.as_ref(),
+        Some(&child)
+    );
+    assert!(h.app.usage_reading(&child));
+    h.until(|app| app.usage_complete(&child)).await;
+
+    h.screen(110, 24);
+    h.ctrl(KeyCode::Char('f'));
+    h.type_text("Found 3 API routes");
+    assert!(matches!(
+        &h.app.overlay,
+        crate::app::Overlay::Find { matches, .. } if matches.len() == 1
+    ));
+    h.press(KeyCode::Esc);
 
     let selected = h.app.resident.current().unwrap();
     let expected_model = format!(
@@ -3214,9 +3249,12 @@ async fn reused_child_history_reload_keeps_original_task_boundary() {
     settle(&mut h).await;
     h.until(|app| !app.agent_cards.is_reading()).await;
 
-    // Model normal resident eviction, then reopen through the production loader.
-    h.app.resident.remove(&target);
-    h.app.retire_agent_observers();
+    // Normal eviction retires the root's readers before stale replies can arrive.
+    let other = h.another_session().await;
+    h.open(&other).await;
+    h.app.evict_idle_sessions(&[&other], 1);
+    assert!(h.app.resident.find(&target).is_none());
+    assert!(h.app.agent_cards.observers.is_empty());
     h.open(&target).await;
     h.until(|app| card(app, "first-task").is_some() && !app.agent_cards.is_reading())
         .await;

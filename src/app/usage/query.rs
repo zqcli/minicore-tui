@@ -44,7 +44,7 @@ impl App {
         self.refresh_context();
         match tab {
             UsageTab::Session => self.start_session_usage_scan(),
-            UsageTab::Overall => self.start_overall_usage_scan(),
+            UsageTab::Overall => self.start_overall_usage_scan(false),
         }
     }
 
@@ -54,6 +54,16 @@ impl App {
         self.usage_cache.target_hits.clear();
         if matches!(self.overlay, Overlay::Usage(_)) {
             self.close_overlay();
+            if let Some(target) = self.tasks_selected_live_target()
+                && self.current_ref().as_ref() == Some(&target)
+                && !self
+                    .usage_cache
+                    .sessions
+                    .get(&target)
+                    .is_some_and(|cached| matches!(cached.state, UsageQueryState::Failed))
+            {
+                self.load_session_usage(target, false);
+            }
         }
     }
 
@@ -379,11 +389,7 @@ impl App {
         self.usage_cache.bump();
     }
 
-    pub(super) fn start_overall_usage_scan(&mut self) {
-        self.start_overall_usage_scan_inner(false);
-    }
-
-    pub(super) fn start_overall_usage_scan_inner(&mut self, force_quota: bool) {
+    pub(super) fn start_overall_usage_scan(&mut self, force_quota: bool) {
         let Overlay::Usage(state) = &self.overlay else {
             return;
         };

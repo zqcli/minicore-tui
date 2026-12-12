@@ -1,6 +1,8 @@
 //! Host-level state events, subscription baselines, snapshot application, and
 //! catalog lifecycle projection.
 
+use std::collections::HashMap;
+
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 
@@ -207,80 +209,72 @@ impl App {
     }
 
     pub(in crate::app) fn project_catalog_state(&mut self, snapshot: &SessionSnapshot) {
-        if snapshot
-            .data
-            .deletion
-            .as_ref()
-            .is_some_and(|deletion| deletion.data.removed())
-        {
-            let keep = |row: &SessionSummary| {
-                row.agent_id != snapshot.agent_id || row.id != snapshot.session_id
-            };
-            for agent in &mut self.catalog.agents {
-                agent.sessions.retain(keep);
+        let sessions = self
+            .catalog
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == snapshot.agent_id)
+            .map(|agent| &mut agent.sessions);
+        if is_removed(&snapshot.data) {
+            if let Some(sessions) = sessions {
+                sessions.retain(|row| row.id != snapshot.session_id);
             }
-            if self.sessions_sidebar().is_some() {
-                let target = SessionRef {
-                    agent_id: snapshot.agent_id.clone(),
-                    session_id: snapshot.session_id.clone(),
+            if let Some(sb) = self.sessions_sidebar_mut() {
+                let removed = |target: &SessionRef| {
+                    target.agent_id == snapshot.agent_id && target.session_id == snapshot.session_id
                 };
-                if let Some(sb) = self.sessions_sidebar_mut() {
-                    sb.rows.retain(|row| {
-                        row.agent_id != snapshot.agent_id || row.session_id != snapshot.session_id
-                    });
-                    if sb
-                        .renaming
-                        .as_ref()
-                        .is_some_and(|(known, _)| known == &target)
-                    {
-                        sb.renaming = None;
-                    }
-                    if sb.selected_target.as_ref() == Some(&target) {
-                        sb.selected_target = None;
-                    }
-                }
-                let visible = self.sessions_sidebar().map_or(0, |sb| {
-                    self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter)
-                        .len()
-                });
-                if let Some(sb) = self.sessions_sidebar_mut() {
-                    sb.list.clamp(visible);
-                }
-                self.reconcile_sessions_sidebar();
+                sb.rows.retain(|row| !removed(row));
+                sb.renaming.take_if(|(target, _)| removed(target));
+                sb.selected_target.take_if(|target| removed(target));
             }
-            return;
-        }
-        let apply = |row: &mut SessionSummary| {
-            if row.agent_id != snapshot.agent_id || row.id != snapshot.session_id {
-                return;
-            }
-            let state = &snapshot.data;
-            row.lifecycle = state.lifecycle;
-            row.status = state.status;
-            row.last_outcome = state.last_outcome;
-            row.scheduling = state.scheduling;
-            row.pause_reasons.clone_from(&state.pause_reasons);
-            row.residency = state.residency;
-            row.active_turn_id.clone_from(&state.active_turn_id);
-            row.next_step = state.next_step.len();
-            row.next_turn = state.next_turn.len();
-            row.agent_next_step = state.agent_next_step.len();
-            row.agent_next_turn = state.agent_next_turn.len();
-            row.pending_interactions = state.pending_interactions.len();
-            row.owned_work.clone_from(&state.owned_work);
-            row.block_reason.clone_from(&state.block_reason);
-            row.end_reason.clone_from(&state.end_reason);
-            row.deletion = state
-                .deletion
-                .as_ref()
-                .map(|deletion| deletion.data.clone());
-        };
-        for agent in &mut self.catalog.agents {
-            for row in &mut agent.sessions {
-                apply(row);
-            }
+        } else if let Some(row) = sessions.and_then(|sessions| {
+            sessions
+                .iter_mut()
+                .find(|row| row.id == snapshot.session_id)
+        }) {
+            project_summary(row, &snapshot.data);
         }
         self.reconcile_sessions_sidebar();
+    }
+
+    pub(in crate::app) fn project_catalog_batch(&mut self) {
+        let mut states = HashMap::new();
+        for snapshot in self
+            .nav
+            .pending_states
+            .values()
+            .chain(self.resident.iter().map(|session| &session.state))
+        {
+            states
+                .entry((&snapshot.agent_id, &snapshot.session_id))
+                .and_modify(|state: &mut &SessionStateData| {
+                    if !is_removed(state) {
+                        *state = &snapshot.data;
+                    }
+                })
+                .or_insert(&snapshot.data);
+        }
+        for agent in &mut self.catalog.agents {
+            agent.sessions.retain_mut(|row| {
+                let Some(state) = states.get(&(&row.agent_id, &row.id)) else {
+                    return true;
+                };
+                if is_removed(state) {
+                    return false;
+                }
+                project_summary(row, state);
+                true
+            });
+        }
+        if let Some(crate::app::overlay::Sidebar::Sessions(sb)) = &mut self.sidebar {
+            let removed = |target: &SessionRef| {
+                states
+                    .get(&(&target.agent_id, &target.session_id))
+                    .is_some_and(|state| is_removed(state))
+            };
+            sb.renaming.take_if(|(target, _)| removed(target));
+            sb.selected_target.take_if(|target| removed(target));
+        }
     }
 
     /// Run after one complete message reduction, so a final baseline can finish
@@ -289,16 +283,10 @@ impl App {
         let removed: Vec<_> = self
             .resident
             .iter()
-            .filter(|session| {
-                session
-                    .state
-                    .data
-                    .deletion
-                    .as_ref()
-                    .is_some_and(|deletion| deletion.data.removed())
-            })
+            .filter(|session| is_removed(&session.state.data))
             .map(|session| (session.epoch, session.address(), session.state.clone()))
             .collect();
+        let observers_may_be_orphaned = !removed.is_empty();
         for (epoch, target, snapshot) in removed {
             let current = self.resident.is_current(epoch);
             if current {
@@ -365,7 +353,39 @@ impl App {
                 format!("Session {} was removed", target.session_id),
             );
         }
+        if observers_may_be_orphaned {
+            self.retire_agent_observers();
+        }
     }
+}
+
+fn is_removed(state: &SessionStateData) -> bool {
+    state
+        .deletion
+        .as_ref()
+        .is_some_and(|deletion| deletion.data.removed())
+}
+
+fn project_summary(row: &mut SessionSummary, state: &SessionStateData) {
+    row.lifecycle = state.lifecycle;
+    row.status = state.status;
+    row.last_outcome = state.last_outcome;
+    row.scheduling = state.scheduling;
+    row.pause_reasons.clone_from(&state.pause_reasons);
+    row.residency = state.residency;
+    row.active_turn_id.clone_from(&state.active_turn_id);
+    row.next_step = state.next_step.len();
+    row.next_turn = state.next_turn.len();
+    row.agent_next_step = state.agent_next_step.len();
+    row.agent_next_turn = state.agent_next_turn.len();
+    row.pending_interactions = state.pending_interactions.len();
+    row.owned_work.clone_from(&state.owned_work);
+    row.block_reason.clone_from(&state.block_reason);
+    row.end_reason.clone_from(&state.end_reason);
+    row.deletion = state
+        .deletion
+        .as_ref()
+        .map(|deletion| deletion.data.clone());
 }
 
 fn active_compaction_key(snapshot: &SessionSnapshot) -> Option<String> {

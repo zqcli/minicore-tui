@@ -175,7 +175,7 @@ impl App {
     fn refresh_after_remote(&mut self) {
         self.refresh_configuration_catalogs();
         if let Some(cur) = self.resident.current().map(|s| s.address()) {
-            self.resident.evict_idle_except(&[&cur], 1);
+            self.evict_idle_sessions(&[&cur], 1);
         }
         if let Some(epoch) = self.resident.current().map(|session| session.epoch)
             && !self.session_mut(epoch).is_reclaimed_memory()

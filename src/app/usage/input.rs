@@ -64,7 +64,7 @@ impl App {
                     false
                 };
                 if changed {
-                    self.start_overall_usage_scan();
+                    self.start_overall_usage_scan(false);
                 }
             }
             KeyCode::Char(ch @ '1'..='5') if plain => {
@@ -86,7 +86,7 @@ impl App {
                     false
                 };
                 if changed {
-                    self.start_overall_usage_scan();
+                    self.start_overall_usage_scan(false);
                 }
             }
             KeyCode::Char('k') if plain => {
@@ -108,7 +108,7 @@ impl App {
                     false
                 };
                 if changed {
-                    self.start_overall_usage_scan();
+                    self.start_overall_usage_scan(false);
                 }
             }
             KeyCode::Char('r') if plain => {
@@ -119,7 +119,7 @@ impl App {
                 if let Some(tab) = tab {
                     match tab {
                         UsageTab::Session => self.scan_selected_session_target(),
-                        UsageTab::Overall => self.start_overall_usage_scan_inner(true),
+                        UsageTab::Overall => self.start_overall_usage_scan(true),
                     }
                 }
             }
@@ -172,38 +172,25 @@ impl App {
     }
 
     fn toggle_usage_tab(&mut self) {
-        let next_tab = if let Overlay::Usage(u) = &mut self.overlay {
-            u.tab = u.tab.toggle();
-            u.scroll = 0;
-            Some(u.tab)
-        } else {
-            None
-        };
-        if let Some(tab) = next_tab {
-            match tab {
-                UsageTab::Session => self.scan_selected_session_target(),
-                UsageTab::Overall => self.start_overall_usage_scan_inner(true),
-            }
+        if let Overlay::Usage(u) = &self.overlay {
+            self.select_usage_tab(u.tab.toggle());
         }
     }
 
     fn select_usage_tab(&mut self, tab: UsageTab) -> bool {
-        let changed = if let Overlay::Usage(u) = &mut self.overlay
-            && u.tab != tab
-        {
-            u.tab = tab;
-            u.scroll = 0;
-            true
-        } else {
-            false
+        let Overlay::Usage(u) = &mut self.overlay else {
+            return false;
         };
-        if changed {
-            match tab {
-                UsageTab::Session => self.scan_selected_session_target(),
-                UsageTab::Overall => self.start_overall_usage_scan(),
-            }
+        if u.tab == tab {
+            return false;
         }
-        changed
+        u.tab = tab;
+        u.scroll = 0;
+        match tab {
+            UsageTab::Session => self.scan_selected_session_target(),
+            UsageTab::Overall => self.start_overall_usage_scan(false),
+        }
+        true
     }
 
     fn open_selected_usage_session(&mut self) {

@@ -232,7 +232,7 @@ impl App {
 
     pub(super) fn refresh_usage_scope(&mut self) {
         match &self.overlay {
-            Overlay::Usage(u) if u.tab == UsageTab::Overall => self.start_overall_usage_scan(),
+            Overlay::Usage(u) if u.tab == UsageTab::Overall => self.start_overall_usage_scan(false),
             Overlay::Usage(u)
                 if matches!(
                     u.selected_target,

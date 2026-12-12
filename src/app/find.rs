@@ -64,47 +64,19 @@ fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)>
                 .chain([(Field::Text, text.as_str().into())])
                 .collect()
         }
-        Block::Tool(call) if call.agent_card.is_some() => {
-            let card = call.agent_card.as_deref().expect("checked");
-            let mut body: Vec<Cow<'_, str>> = Vec::new();
+        Block::Tool(call) if let Some(card) = call.agent_card.as_deref() => {
+            // The child preview provides no searchable text in the parent transcript.
+            let mut fields = vec![
+                (Field::Output, card.task.as_str().into()),
+                (Field::Detail, card.key.child.session_id.as_str().into()),
+            ];
             if let Some(name) = card.agent_name.as_deref() {
-                body.push(name.into());
+                fields.push((Field::Detail, name.into()));
             }
-            body.push(card.key.child.session_id.as_str().into());
-            let delivered = card
-                .result
-                .as_deref()
-                .and_then(crate::ui::delegated::summary);
-            let result = match delivered {
-                Some(summary) => [summary.fault, summary.answer],
-                None => [card.fault(), card.transcript.last_answer()],
-            };
-            body.extend(result.into_iter().flatten().map(Cow::Borrowed));
-            for step in card.transcript.blocks() {
-                match step {
-                    Block::Tool(child_call) => {
-                        if child_call.detail.is_empty() {
-                            body.push(child_call.name.as_str().into());
-                        } else {
-                            body.push(format!("{} {}", child_call.name, child_call.detail).into());
-                        }
-                    }
-                    Block::Assistant {
-                        text, reasoning, ..
-                    } => {
-                        if !text.trim().is_empty() {
-                            body.push(text.as_str().into());
-                        } else if show_reasoning && !reasoning.trim().is_empty() {
-                            body.push(reasoning.as_str().into());
-                        }
-                    }
-                    _ => {}
-                }
+            if let Some(error) = call.result_error.as_deref() {
+                fields.push((Field::Output, error.into()));
             }
-            vec![
-                (Field::Detail, card.task.as_str().into()),
-                (Field::Output, body.join("\n").into()),
-            ]
+            fields
         }
         Block::Tool(call) => {
             let mut fields = vec![
@@ -470,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn find_searches_agent_card_fields_and_skips_absorbed_blocks() {
+    fn find_searches_only_the_parent_dispatch_and_inline_result() {
         use crate::transcript::agent_card::AgentCard;
         use minicore_host_protocol::{DelegationAssociation, SessionRef, ToolCallRef};
 
@@ -500,7 +472,11 @@ mod tests {
         };
         let mut card = AgentCard::new("00000000000000000006".parse().unwrap(), association);
         card.agent_name = Some("tokyo-agent".into());
-        card.task = "Inspect weather".into();
+        card.task = "Inspect weather for tomorrow over the entire coastal region".into();
+        card.transcript = transcript([
+            tool("HIDDEN_CHILD_STEP", &[]),
+            assistant("HIDDEN_CHILD_REASONING", "HIDDEN_CHILD_ANSWER"),
+        ]);
         let mut call = crate::transcript::ToolCall::new(origin, "agent");
         call.agent_card = Some(Box::new(card));
         let result = Block::User {
@@ -538,26 +514,29 @@ mod tests {
             !transcript.absorbed(2),
             "delivered final result stays visible inline as a tool-style step"
         );
-        let task_hits = find_matches(&transcript, "weather", true);
+        let task_hits = find_matches(&transcript, "tomorrow over the entire coastal", true);
         assert_eq!(task_hits.len(), 1);
-        assert_eq!((task_hits[0].block, task_hits[0].field), (0, Field::Detail));
-        assert!(
-            find_matches(&transcript, "HIDDEN_CONTROL_PAYLOAD", true).is_empty(),
-            "absorbed control blocks are skipped by find"
-        );
+        assert_eq!((task_hits[0].block, task_hits[0].field), (0, Field::Output));
+        for hidden in [
+            "HIDDEN_CONTROL_PAYLOAD",
+            "HIDDEN_CHILD_STEP",
+            "HIDDEN_CHILD_REASONING",
+            "HIDDEN_CHILD_ANSWER",
+            "click or ctrl+b",
+        ] {
+            assert!(
+                find_matches(&transcript, hidden, true).is_empty(),
+                "{hidden}"
+            );
+        }
         let result_hits = find_matches(&transcript, "Shibuya", true);
         assert_eq!(
-            result_hits.len(),
-            2,
-            "delivered result is searchable on both the linked task card and the inline final step"
-        );
-        assert_eq!(
-            (result_hits[0].block, result_hits[0].field),
-            (0, Field::Output)
-        );
-        assert_eq!(
-            (result_hits[1].block, result_hits[1].field),
-            (2, Field::Text)
+            result_hits,
+            [FindMatch {
+                block: 2,
+                field: Field::Text,
+                ordinal: 0
+            }]
         );
     }
 

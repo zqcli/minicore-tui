@@ -108,7 +108,7 @@ impl App {
     }
 
     pub fn animating(&self) -> bool {
-        self.status_label().is_some() || overlay::has_running_tasks(self)
+        self.resident.current().is_some_and(Session::animating) || overlay::has_running_tasks(self)
     }
 
     pub fn next_expiry(&self) -> Option<tokio::time::Instant> {

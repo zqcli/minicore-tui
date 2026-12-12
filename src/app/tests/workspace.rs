@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host::HostClient;
 use minicore_host_core::{Host, HostSettings, ResourceFuture, ResourceResolver};
 use minicore_host_protocol::{
@@ -179,6 +179,41 @@ async fn clear_sets_the_plain_new_default_before_the_origin_write_finishes() {
     let (flash, _) = h.app.feedback.flash.as_ref().unwrap();
     assert!(flash.starts_with("Workspace cleared for "));
     h.finish().await;
+}
+
+#[tokio::test]
+async fn failed_host_workspace_roots_does_not_browse_or_create_locally() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("local-only")).unwrap();
+    let native = crate::testing::NativeHost::new().await;
+    let disconnected = HostClient::in_process(native.client.host().unwrap()).unwrap();
+    disconnected.close();
+    let error = disconnected
+        .workspace_roots(tasks::options())
+        .await
+        .unwrap_err();
+    let (tx, mut messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
+    let mut app = App::new(disconnected, tx, dir.path().to_path_buf());
+
+    app.open_workspace_picker();
+    let listed = take_app_msg(&mut app, &mut messages, |msg| {
+        matches!(msg, Msg::WorkspaceListed { .. })
+    })
+    .await;
+    app.on_msg(listed);
+    let Overlay::Workspace(picker) = &app.overlay else {
+        panic!("workspace picker closed on a read failure");
+    };
+    assert_eq!(picker.error, Some(crate::fault::call_error(&error)));
+    assert!(picker.entries.is_empty());
+
+    app.on_workspace_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    app.edit_workspace_filter("must-not-create");
+    app.on_workspace_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(&app.overlay, Overlay::Workspace(picker)
+        if picker.pending.is_none() && picker.error.is_some()));
+    assert!(!dir.path().join("must-not-create").exists());
+    native.finish().await;
 }
 
 #[tokio::test]

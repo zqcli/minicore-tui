@@ -250,8 +250,8 @@ mod external_compaction {
     use minicore_host_core::{
         ActivityEvent, BoundHarnessResources, CompactionSource, HarnessCompactionFuture,
         HarnessCompactionRequest, HarnessCompactionResult, HarnessResourceFuture, HarnessRunner,
-        HarnessTurnRequest, HistoryItemData, Host, PreparedTurnBinding, ResourceFuture,
-        ResourceResolver,
+        HarnessTurnRequest, HistoryItemData, Host, PreparedTurnBinding, QuotaAgentTarget,
+        QuotaQueryFuture, ResourceFuture, ResourceResolver, UsageQuotaRequest, UsageQuotaResult,
     };
     use minicore_host_protocol::{
         AgentConfig, AgentCreate, CompactionOutcome, CompactionState, ExternalCompaction,
@@ -283,6 +283,7 @@ mod external_compaction {
     struct AgyFixture {
         turn: Arc<AgyTurn>,
         compactions: Mutex<VecDeque<(CompactionOutcome, oneshot::Receiver<()>)>>,
+        quota_forces: Arc<Mutex<Vec<bool>>>,
     }
 
     fn external_session() -> ExternalSessionRef {
@@ -352,6 +353,15 @@ mod external_compaction {
             })
         }
 
+        fn query_quota<'a>(
+            &'a self,
+            request: UsageQuotaRequest,
+            _: Vec<QuotaAgentTarget>,
+        ) -> QuotaQueryFuture<'a> {
+            self.quota_forces.lock().unwrap().push(request.force);
+            Box::pin(async { Ok(UsageQuotaResult::default()) })
+        }
+
         fn compact_external_session(
             self: Arc<Self>,
             request: HarnessCompactionRequest,
@@ -408,6 +418,7 @@ mod external_compaction {
         client: HostClient,
         target: SessionRef,
         releases: VecDeque<oneshot::Sender<()>>,
+        quota_forces: Arc<Mutex<Vec<bool>>>,
     }
 
     impl Fixture {
@@ -431,9 +442,11 @@ mod external_compaction {
                     (release, (outcome, gate))
                 })
                 .unzip();
+            let quota_forces = Arc::new(Mutex::new(Vec::new()));
             let host = Host::memory(Arc::new(AgyFixture {
                 turn: Arc::new(AgyTurn(descriptor)),
                 compactions: Mutex::new(compactions),
+                quota_forces: quota_forces.clone(),
             }))
             .unwrap();
             let client = HostClient::in_process(host.clone()).unwrap();
@@ -491,6 +504,7 @@ mod external_compaction {
                 client,
                 target,
                 releases,
+                quota_forces,
             }
         }
 
@@ -524,6 +538,39 @@ mod external_compaction {
             .await;
             self.client.close();
         }
+    }
+
+    #[tokio::test]
+    async fn keyboard_and_mouse_usage_tabs_both_use_cached_host_quota() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::layout::Rect;
+
+        let fixture = Fixture::seeded([]).await;
+        let (mut app, mut rx) = fixture.app();
+        app.catalog.agents = fixture.client.agents(CallOptions::default()).await.unwrap();
+        let session = fixture.client.session(fixture.target.clone());
+        let info = session.info(CallOptions::default()).await.unwrap();
+        let state = session.state(CallOptions::default()).await.unwrap();
+        app.resident
+            .insert(crate::app::Session::new(info, state, 1, session));
+        app.resident.select(Some(1));
+        app.open_usage(UsageTab::Session);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let quota_ready =
+            |app: &App| matches!(app.usage_cache.quota, Some(UsageQuotaState::Ready(_)));
+        app.on_usage_key(key(KeyCode::Tab));
+        until(&mut app, &mut rx, quota_ready).await;
+
+        app.hits.usage_hit.session_tab = Rect::new(0, 0, 5, 1);
+        app.hits.usage_hit.overall_tab = Rect::new(5, 0, 5, 1);
+        assert!(app.on_usage_mouse((0, 0), true, 0));
+        assert!(app.on_usage_mouse((5, 0), true, 0));
+        until(&mut app, &mut rx, quota_ready).await;
+
+        app.on_usage_key(key(KeyCode::Char('r')));
+        until(&mut app, &mut rx, quota_ready).await;
+        assert_eq!(*fixture.quota_forces.lock().unwrap(), [false, false, true]);
+        fixture.finish(app, rx).await;
     }
 
     async fn start_compaction(session: &SessionClient) -> OperationId {

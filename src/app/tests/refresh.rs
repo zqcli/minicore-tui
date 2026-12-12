@@ -138,3 +138,88 @@ async fn unrelated_global_outputs_do_not_request_frames_but_session_events_still
     )));
     h.finish().await;
 }
+
+#[tokio::test]
+async fn catalog_batch_preserves_running_selection_and_draft_with_stale_list_facts() {
+    use minicore_host_protocol::SessionStatus;
+
+    let mut h = super::harness::Harness::opened().await;
+    let target = h.another_session().await;
+    let other = h.another_session().await;
+    h.until(|app| app.session_summary(&target).is_some() && app.session_summary(&other).is_some())
+        .await;
+
+    h.app.open_sessions_sidebar();
+    let sidebar = h.app.sessions_sidebar_mut().unwrap();
+    sidebar.scope = crate::app::overlay::SessionScope::Running;
+    sidebar.selected_target = Some(target.clone());
+    sidebar.focus = crate::app::TaskFocus::Composer;
+    h.app.composer.set_text("keep the pending draft");
+
+    // List arrives out of date; the two observations put the rows into their
+    // final Running scope. Do not navigate through the intermediate list.
+    let mut agents = h.app.catalog.agents.clone();
+    for row in agents.iter_mut().flat_map(|agent| &mut agent.sessions) {
+        if row.id == other.session_id {
+            row.status = SessionStatus::Running;
+        }
+    }
+    for (reference, status) in [
+        (target.clone(), SessionStatus::Running),
+        (other.clone(), SessionStatus::Idle),
+    ] {
+        let mut snapshot = h
+            .native
+            .client
+            .session(reference.clone())
+            .state(tasks::options())
+            .await
+            .unwrap();
+        snapshot.data.status = status;
+        h.app.nav.pending_states.insert(reference, snapshot);
+    }
+
+    let generation = h.app.nav.open_generation;
+    h.app.on_msg(Msg::Catalogs(Ok(crate::app::Ready {
+        agents,
+        config: None,
+        selected_agent: None,
+    })));
+    assert_eq!(h.app.nav.open_generation, generation);
+    assert_eq!(h.app.composer.text(), "keep the pending draft");
+    assert_eq!(
+        h.app.session_summary(&target).unwrap().status,
+        SessionStatus::Running
+    );
+    assert_eq!(
+        h.app.session_summary(&other).unwrap().status,
+        SessionStatus::Idle
+    );
+    let sidebar = h.app.sessions_sidebar().unwrap();
+    assert_eq!(sidebar.selected_target.as_ref(), Some(&target));
+    assert_eq!(sidebar.focus, crate::app::TaskFocus::Composer);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn catalog_batch_does_not_restore_a_confirmed_removal_from_resident_facts() {
+    use minicore_host_protocol::{DataDeletion, SessionDeletionState};
+
+    let mut h = super::harness::Harness::opened().await;
+    let target = h.native.target.clone();
+    let mut removed = h.app.resident.current().unwrap().state.clone();
+    removed.data.deletion = Some(SessionDeletionState {
+        close: true,
+        data: DataDeletion::Deleted {},
+    });
+    h.app.nav.pending_states.insert(target.clone(), removed);
+    let agents = h.app.catalog.agents.clone();
+    assert!(h.app.session_summary(&target).is_some());
+    h.app.on_msg(Msg::Catalogs(Ok(crate::app::Ready {
+        agents,
+        config: None,
+        selected_agent: None,
+    })));
+    assert!(h.app.session_summary(&target).is_none());
+    h.finish().await;
+}
