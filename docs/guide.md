@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.3` · **Updated**: `2026-12-13`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -348,9 +348,9 @@ the same keys to switch between list and detail.
 | Global (any view or focus) | `Ctrl+R`, `Ctrl+B` | Toggle `/sessions` sidebar or switch between `/sessions`, `/tasks`, and other views at any time |
 | List | Type or paste, `Backspace`, `Ctrl+U` | Filter by title, prompt preview or ID; remove the last filter character or clear the filter |
 | List | `↑`/`↓`, click a row | Switch active session (saving per-session drafts); double-click closes sidebar into full view |
-| List | `Shift+Tab`, click scope tab | Cycle `All`, `Running`, and the current workspace when multiple workspaces are present |
+| List | `Shift+Tab`, click scope tab | Cycle `All`, `Active` (running, compacting, waiting for input, paused or blocked), and the current workspace when multiple workspaces are present |
 | List | `→`, `Tab` | Focus the selected session’s transcript (`Detail`) |
-| List or detail | `Enter` (also `Tab` in detail) | Focus the right-pane `Ctrl+E` composer (or answer pending approval inline) |
+| List or detail | `Enter` (also `Tab` in detail) | Focus the composer or review a pending approval. Moving focus does not approve the request. |
 | Detail | `↑`/`↓`, `j`/`k`, wheel | Scroll the transcript |
 | List, detail or composer | `PgUp`/`PgDn` | Page through the transcript |
 | List or detail | `Home`/`End` | Load earlier history or jump to the latest message |

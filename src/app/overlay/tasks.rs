@@ -115,9 +115,11 @@ pub(crate) fn task_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> TaskCounts 
             Some(SessionStatus::Blocked) => counts.blocked += 1,
             Some(SessionStatus::Paused) => counts.paused += 1,
             Some(SessionStatus::Idle) => {
-                counts.idle += 1;
-                counts.failed +=
-                    usize::from(item.effective_last_outcome(app) == Some(TurnOutcome::Failed));
+                if item.effective_last_outcome(app) == Some(TurnOutcome::Failed) {
+                    counts.failed += 1;
+                } else {
+                    counts.idle += 1;
+                }
             }
             Some(SessionStatus::Closing | SessionStatus::Closed) | None => counts.closed += 1,
         }

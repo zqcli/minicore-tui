@@ -5,7 +5,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 
 use super::working::spinner;
-use crate::app::{App, Sidebar, TaskFocus};
+use crate::app::{App, Session, Sidebar, TaskFocus};
 use crate::ui::theme::Styles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,15 +29,21 @@ pub(in crate::ui) fn sidebar_hints(
     }
     let current = app.resident.current();
     let live = current.filter(|session| target.is_some_and(|t| session.address() == *t));
-    let message = live.is_some_and(|s| s.status().can_send() && s.interaction.is_none());
+    let enter = live.and_then(|session| {
+        if session.interaction.is_some() {
+            Some("review")
+        } else {
+            session.status().can_send().then_some("message")
+        }
+    });
     let mut hints = Vec::with_capacity(4);
     match sidebar.focus() {
         TaskFocus::List => {
             if selected {
                 hints.push(("→/tab", "read"));
             }
-            if message {
-                hints.push(("enter", "message"));
+            if let Some(action) = enter {
+                hints.push(("enter", action));
             }
             match sidebar {
                 Sidebar::Sessions(_) if selected || current.is_some() => {
@@ -55,8 +61,8 @@ pub(in crate::ui) fn sidebar_hints(
             if live.is_some() {
                 hints.push(("ctrl+f", "find"));
             }
-            if message {
-                hints.push(("enter", "message"));
+            if let Some(action) = enter {
+                hints.push(("enter", action));
             }
             hints.push(("esc", "list"));
         }
@@ -79,38 +85,37 @@ pub(in crate::ui) fn sidebar_hints(
 /// and the single-line async task status summary (`ctrl+b`).
 pub(super) fn right_keys(
     app: &App,
+    target: Option<&Session>,
     styles: Styles,
     waiting_on_tasks: bool,
 ) -> Vec<(RightKeyKind, Vec<Span<'static>>)> {
     let mut keys: Vec<(RightKeyKind, Vec<Span<'static>>)> = Vec::new();
     let faint = styles.faint();
     let plain = |text: Cow<'static, str>| (RightKeyKind::Plain, vec![Span::styled(text, faint)]);
-    if let Some(sidebar) = app.sidebar.as_ref().filter(|_| app.is_sidebar_visible())
-        && (sidebar.focus() != TaskFocus::Composer
-            || matches!(sidebar, Sidebar::Sessions(sb) if sb.renaming.is_some())
-            || app.sidebar_fallback_active())
-    {
-        return keys;
-    }
     if !app.is_sidebar_visible()
         && let Some(label) = app.return_hint_label()
         && app.composer.is_empty()
     {
         keys.push(plain(label.into()));
     }
-    let Some(session) = app.resident.current() else {
+    let Some(session) = target else {
         return keys;
     };
-    if app.has_interaction() {
+    if session.interaction.is_some() {
         return keys;
     }
-    let drafting = !app.composer.is_empty();
+    // Only draft actions require editor focus. Ctrl+Esc and the session's
+    // activity, task counts and inbox are shared by all three panes.
+    let drafting = !app.composer.is_empty()
+        && app
+            .active_split_focus()
+            .is_none_or(|focus| focus == TaskFocus::Composer);
     if session.paused() {
         keys.push(plain(
             if drafting {
-                "paused · enter sends"
+                "enter sends"
             } else {
-                "paused · /continue resumes"
+                "/continue resumes"
             }
             .into(),
         ));
@@ -148,7 +153,6 @@ pub(super) fn right_keys(
                 failed,
                 closed,
             } = crate::app::overlay::task_counts(app, &tasks);
-            let idle = idle.saturating_sub(failed);
             let main_actively_working = session.is_busy() && !waiting_on_tasks;
             let mut group = vec![Span::styled("Tasks: ", styles.meta())];
             let mut first_part = true;
@@ -232,7 +236,7 @@ mod tests {
             sidebar_hints(&app, false, None),
             [("ctrl+r", "sessions"), ("esc", "close")]
         );
-        assert!(right_keys(&app, app.view.styles, false).is_empty());
+        assert!(right_keys(&app, None, app.view.styles, false).is_empty());
         app.tasks_sidebar_mut().unwrap().focus = TaskFocus::Detail;
         assert_eq!(
             sidebar_hints(&app, true, None),
@@ -250,7 +254,7 @@ mod tests {
                 ("esc", "close")
             ]
         );
-        assert!(right_keys(&app, app.view.styles, false).is_empty());
+        assert!(right_keys(&app, app.resident.current(), app.view.styles, false).is_empty());
         app.sidebar = Some(Sidebar::Sessions(SessionsSidebar::new(Vec::new(), None)));
         let empty = sidebar_hints(&app, false, None);
         assert!(!empty.contains(&("→/tab", "read")));

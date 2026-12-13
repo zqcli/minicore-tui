@@ -1,10 +1,14 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.3` · **Updated**: `2026-12-13`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.3 — 2026-12-13
+
+- Label all incoming messages as `Inputs` in Usage and copied summaries, including messages from delegated Agents.
 
 - Require plain Enter for the selected tool approval, reserve interruption for `Ctrl+Esc` or `/stop`, and keep Inbox removal, F8 resends and inline renames tied to the displayed target.
 - Browse sidebar and Diff lists without changing the active item. Keep single-pane Tasks focus visible, reveal ranked sessions before opening, and find slash commands in Help.
@@ -13,6 +17,8 @@
 - Leave one blank row before each Turn summary and between activity and the editor in chat, Sessions and Tasks. Keep every summary and confirmed zero value.
 - Remove diamonds from Session titles and Workspace rows, retaining selection backgrounds and status dots. Mark the footer workspace with `▸`.
 - Show up to four Sessions and Tasks shortcuts beside the title. Find the rest in `/help` (`F1`).
+- Keep work status, task counts and inbox badges stable when switching between the list, conversation and editor. Let optional shortcuts yield to status on narrow screens, and keep failed tasks separate from idle counts.
+- Rename the Sessions `Running` filter to `Active` to reflect its existing scope, including paused and blocked sessions and those awaiting input.
 - Show brief success, error and information messages on the right of the global footer. Keep full errors in `/error`. Background Usage failures mark only the affected statistic; explicit queries still offer retry.
 - Improve selected-row contrast, narrow footer priorities, Context wrapping and shortcut hints; keep Inbox and Tasks zero counts visible.
 

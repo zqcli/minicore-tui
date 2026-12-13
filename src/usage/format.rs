@@ -288,7 +288,7 @@ pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) 
         ),
         format!("{context_title}: {context_value}"),
         format!(
-            "Messages: {} total (User {}, Assistant {}, Tool {}, Err {})",
+            "Messages: {} total (Inputs {}, Assistant {}, Tool {}, Err {})",
             stats.messages.total(),
             stats.messages.user,
             stats.messages.assistant,

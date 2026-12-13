@@ -164,47 +164,38 @@ fn draw_tabs(
 ) -> Vec<(Rect, SessionScope)> {
     let counts = view.counts;
     let all_label = format!("All ({})", counts.total);
-    let run_full = format!("Running ({})", counts.running);
-    let run_short = format!("Run ({})", counts.running);
     let width = usize::from(area.width);
-    let ws_name = app
-        .nav
-        .workspace
-        .file_name()
-        .map(|n| wrap::sanitize(&n.to_string_lossy()).into_owned())
-        .unwrap_or_else(|| "ws".to_owned());
-
-    let mut owned: Vec<(SessionScope, String)> = Vec::with_capacity(3);
-    if counts.has_multi_workspace {
-        let run_label = if width >= 40 { run_full } else { run_short };
-        let used = (wrap::width(&all_label) + 2) + (wrap::width(&run_label) + 2);
-        let ws_suffix = format!(" ({})", counts.same_workspace);
-        let ws_room = width.saturating_sub(used + 2 + ws_suffix.len());
-        owned.push((SessionScope::All, all_label));
-        owned.push((SessionScope::Running, run_label));
-        if ws_room >= 2 {
-            let ws_label = format!("{}{ws_suffix}", wrap::truncate(&ws_name, ws_room));
-            owned.push((SessionScope::Workspace, ws_label));
-        }
+    let active = if counts.has_multi_workspace && width < 40 {
+        format!("Active {}", counts.running)
     } else {
-        let run_label = if width >= wrap::width(&all_label) + wrap::width(&run_full) + 4 {
-            run_full
-        } else {
-            run_short
-        };
-        owned.push((SessionScope::All, all_label));
-        owned.push((SessionScope::Running, run_label));
+        format!("Active ({})", counts.running)
+    };
+    let mut tabs = vec![
+        (SessionScope::All, all_label.as_str()),
+        (SessionScope::Running, active.as_str()),
+    ];
+    let ws_label;
+    if counts.has_multi_workspace {
+        let used = chrome::tabs_width(&[&all_label, &active]);
+        let ws_suffix = format!(" ({})", counts.same_workspace);
+        let ws_room = width.saturating_sub(usize::from(used) + 2 + ws_suffix.len());
+        if ws_room >= 2 {
+            let ws_name = app
+                .nav
+                .workspace
+                .file_name()
+                .map(|n| wrap::sanitize(&n.to_string_lossy()).into_owned())
+                .unwrap_or_else(|| "ws".to_owned());
+            ws_label = format!("{}{ws_suffix}", wrap::truncate(&ws_name, ws_room));
+            tabs.push((SessionScope::Workspace, &ws_label));
+        }
     }
-    let refs: Vec<(SessionScope, &str)> = owned
-        .iter()
-        .map(|(scope, label)| (*scope, label.as_str()))
-        .collect();
     let (_, hits) = chrome::render_tabs(
         frame.buffer_mut(),
         area.x,
         area.y + 1,
         area.right(),
-        &refs,
+        &tabs,
         view.scope,
         styles,
     );
@@ -270,14 +261,14 @@ fn list_item(
         .as_ref()
         .filter(|ws| ws.path != app.nav.workspace.to_string_lossy())
         .and_then(|_| workspace_name(info));
-    let badge = child_badge(app.session_child_counts(&target), styles);
-    let status_note = match state.label.as_str() {
+    // A warning on the session itself takes priority over child counts.
+    let children = child_badge(app.session_child_counts(&target), styles);
+    let right_badge = match state.label.as_str() {
         "needs approval" | "needs input" => Some(Span::styled(" · input", styles.warning())),
-        "failed" | "blocked" => Some(Span::styled(
-            format!(" · {}", state.label),
-            styles.failure(),
-        )),
-        "paused" => Some(Span::styled(" · paused", styles.warning())),
+        "idle · failed" => Some(Span::styled(" · failed", styles.failure())),
+        "blocked" => Some(Span::styled(" · blocked", styles.failure())),
+        "paused" | "paused (parent)" => Some(Span::styled(" · paused", styles.warning())),
+        _ if children.is_some() => children,
         label if label.starts_with("running") => Some(Span::styled(
             format!(" · {}", label.replacen("running", "run", 1)),
             styles.accent(),
@@ -286,7 +277,6 @@ fn list_item(
         "closed" => Some(Span::styled(" · closed", styles.faint())),
         _ => None,
     };
-    let right_badge = badge.or(status_note);
     let badge_w = right_badge.as_ref().map_or(0, Span::width);
     // `▎  <agent> · <short_id>`
     let reserved = 3 + wrap::width(short_id) + 3 + badge_w;
@@ -295,7 +285,8 @@ fn list_item(
     let agent = wrap::truncate(
         &wrap::sanitize(&agent),
         if workspace.is_some() {
-            agent_room.min(10)
+            // Share the space after the separator with the other workspace.
+            agent_room.saturating_sub(3) / 2
         } else {
             agent_room
         },

@@ -93,7 +93,7 @@ fn narrow_view_switches_between_list_and_detail() {
 fn workspace_scope_appears_only_with_multiple_workspaces_and_records_hits() {
     let mut app = fixture();
     let single = screen(&mut app, 112);
-    assert!(single.contains("[All (1)] Running (0)"));
+    assert!(single.contains("[All (1)] Active (0)"));
     assert_eq!(app.sessions_sidebar().unwrap().tab_hits.len(), 2);
 
     let mut other = app.catalog.agents[0].sessions[0].clone();
@@ -118,6 +118,12 @@ fn workspace_scope_appears_only_with_multiple_workspaces_and_records_hits() {
         hit.list_item_at(hit.list_area.x, hit.list_area.y + 3, 2),
         Some(0)
     );
+
+    app.catalog.agents[0].sessions[1].last_outcome =
+        Some(minicore_host_protocol::TurnOutcome::Failed);
+    let failed = screen(&mut app, 112);
+    let meta = failed.lines().find(|line| line.contains("123456")).unwrap();
+    assert!(meta.contains("123456 · o… · failed"), "{failed}");
 }
 
 #[test]
@@ -170,4 +176,24 @@ fn list_badge_and_detail_show_child_count_and_pending_input() {
     assert!(tasks.x >= hits.detail_area.x && tasks.right() <= hits.detail_area.right());
     assert!(lines[usize::from(tasks.y)].contains("Tasks 1"));
     assert_eq!(usize::from(tasks.width), "Tasks 1".len());
+
+    // Reading the session clears its unread flag, not its last failure. Child
+    // counts stay available in the detail header while the row shows failure.
+    snapshots::failed_turn(&mut app, "Request failed");
+    for unseen in [true, false] {
+        app.resident.current_mut().unwrap().unseen = unseen;
+        let frame = screen(&mut app, 112);
+        let row = frame.lines().nth(parent_row + 1).unwrap();
+        assert!(
+            row.chars()
+                .take(hits.list_area.width.into())
+                .collect::<String>()
+                .contains(" · failed"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains("idle · failed") && frame.contains("Tasks 1"),
+            "{frame}"
+        );
+    }
 }

@@ -381,7 +381,7 @@ fn push_messages_section(
             .unwrap_or(0)
     };
     let entries = [
-        (0, "User", msgs.user),
+        (0, "Inputs", msgs.user),
         (1, "Assistant", msgs.assistant),
         (2, "Tool", msgs.tool),
         (3, "Err", msgs.err),

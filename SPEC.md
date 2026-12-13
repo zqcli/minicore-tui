@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.3` · **Updated**: `2026-12-13`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -75,7 +75,7 @@ Use these defaults for new features and changes to existing surfaces:
 | Hierarchy | Lead with the content and its target. Keep identity, status and actions in predictable positions. Use alignment and weight before colour; reserve details for the existing expansion or detail surface. |
 | Spacing | Align glyphs and text to the [grid](#grid). Keep labels beside their values. Use one blank row between independent groups; keep the same spacing as values change. |
 | State | Update values in place. Keep confirmed `0` in the same field as positive counts. Distinguish unknown, loading and failure. Hide an unavailable action, not the fact that explains why it is unavailable. |
-| Focus | Distinguish the selected row, current target and input cursor without relying on colour. Keyboard focus belongs to a visible control. Preview, confirmation and execution must refer to the same target and content. |
+| Focus | Distinguish the selected row, current target and input cursor without relying on colour. Moving focus within the same conversation changes the cursor, focus treatment and available actions. Keep status, counts and their positions stable. Preview, confirmation and execution must refer to the same target and content. |
 | Space pressure | Use a fixed priority order within each surface. Preserve target, scope, critical status, primary action and exit before optional metrics or secondary hints. Measure terminal cells, including CJK text. |
 
 ## Host authority and TUI projections
@@ -167,7 +167,8 @@ full-screen views render bottom key hints.
 
 Sessions and Tasks put up to four navigation groups to the right of the
 view title, never in the dock. Show only available actions for the filtered
-selection and focus. Reserve the exit first, then fit whole groups in order:
+selection and focus. Reserve the title, status counts and exit first, then fit
+whole action groups in order. Optional shortcuts give way before status text:
 
 | Focus | Actions | Exit |
 |---|---|---|
@@ -176,7 +177,10 @@ selection and focus. Reserve the exit first, then fit whole groups in order:
 | Composer | — | `esc list` only when Esc returns to the list |
 | Inline rename | `enter save` | `esc cancel` |
 
-Hide sidebar hints under overlays. Other shortcuts live in `/help` (`F1`).
+For a pending approval, `enter review` focuses the approval sheet. The status
+badge and activity line identify the wait in every focus; no separate banner
+is inserted above the conversation. Hide sidebar hints under overlays. Other
+shortcuts live in `/help` (`F1`).
 
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
 tiles (distinct shades for no-date/future, quiet dates and 4 active levels).
@@ -195,6 +199,7 @@ native Sessions use the last single request's full prompt count while its
 model and compaction projection still match. `/context` labels the occupancy
 source (`reported`, `last single request`, or `unknown`), identifies external
 compaction, and shows latest response usage separately with its scope.
+The `Inputs` count in Usage and copied summaries includes both user and Agent inputs.
 Usage refreshes at committed response/turn/compaction events, coalescing
 in-flight requests without polling. Background query failures mark only the
 affected statistic and retain details in `/error`, without a footer notice.
@@ -215,7 +220,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.17.2
+██▄  ▄██  MiniCore  v0.17.3
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -230,14 +235,17 @@ include it in transcript search or copied text.
 selected session’s live transcript. The left sidebar uses an adaptive compact
 width (`28..=36` columns, ~24% of viewport) spanning full height to the footer
 with a filter or inline rename field, unified clickable `[All (N)]` /
-`Running (M)` tabs (plus the current workspace when multiple workspaces are
+`Active (M)` tabs (plus the current workspace when multiple workspaces are
 present; `Shift+Tab` cycles scopes), a focus-aware divider rule, stateful
-smooth scrolling, and a right-edge scrollbar when overflowing. Each two-line
+smooth scrolling, and a right-edge scrollbar when overflowing. `Active` includes
+running, compacting, waiting for input, paused and blocked sessions. Each two-line
 entry (`ITEM_HEIGHT = 2`) carries a `▎` selection rail on Row 1 alongside the
 tree prefix, status dot, display title and relative age. Keep the selection
 background. Session titles and Workspace rows have no diamond or `current`
 label. Row 2 shows Agent, `#short_id`, other workspace, and
-child task counts or non-idle status. Entries active within the last 8 hours or
+child task counts or non-idle status. Prioritize the session's own waiting,
+blocked, paused or failed state over child counts. Reading a failure clears only
+the unread marker. Entries active within the last 8 hours or
 currently running use `accent` for title and relative age. Forks remain under
 their `tree_parent` in subtree-ranked DFS order. The display title falls back
 from explicit nonblank title to Host’s first user prompt preview to the short
@@ -268,16 +276,21 @@ One row when populated. Keep the [editor gap](#vertical-rhythm) in every convers
 
 - **Left, what is happening:** the spinner in the rail column, then
   `Working 3m · running bash · request 4`, or
-  `Waiting for approval`, `Interrupting…`, a compaction phase. Tool counts live
+  `Waiting for approval`, `⏸ Paused`, `Interrupting…`, a compaction phase. Tool counts live
   on the transcript's `Working`/`Worked` group row rather than repeating tool
   rounds here.
-- **Right, keys that work now**, separated by two spaces, in this order:
+- **Right, status and available actions**, separated by two spaces. Keep
+  interruption, pause, Agent inbox and task information visible across list,
+  transcript and editor focus. Only show draft submission shortcuts while the
+  editor accepts them. In order:
   `↰ esc tasks` or `↰ esc back` when a return destination is
-  available; `paused · /continue resumes` or `enter steer · alt+enter follow-up`
+  available; `/continue resumes`, `enter sends` or `enter steer · alt+enter follow-up`
   when applicable; `ctrl+esc interrupt` while working or compacting; clickable
   Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
   messages wait across the collaboration scope, clicking opens `/inbox` on `Agent`);
   async task status (`⚠ N needs input · M running · ctrl+b` or `N running · ctrl+b`).
+  Both this summary and the Tasks title count idle tasks whose last turn
+  failed under `failed` only.
 - **Narrow terminals:** the left keeps at least 28 columns (or its own width).
   Key hints are dropped from the front, so the mode hint goes before the counts.
 - **User queued message bar** appears as a single line before the editor gap

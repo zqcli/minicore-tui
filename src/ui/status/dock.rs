@@ -129,7 +129,8 @@ pub fn dock_with_footer(
     // The activity row appears only with something to say, so an idle screen
     // has one blank row above the editor like every other gap. The editor is
     // pinned to the bottom; only the transcript gives up the row.
-    let (activity, badge_cols) = activity_line(app, styles, width, working, wait.is_some());
+    let keys = right_keys(app, target_session, styles, wait.is_some());
+    let (activity, badge_cols) = activity_line(styles, width, working, keys);
     let mut inbox_badge_hit = None;
     if !activity.spans.is_empty() {
         inbox_badge_hit = badge_cols.map(|(start, end)| (above.len(), start, end));
@@ -269,18 +270,16 @@ const LEFT_ROOM: usize = 28;
 /// Returns the rendered line plus the column span of the clickable Agent inbox
 /// badge if visible.
 fn activity_line(
-    app: &App,
     styles: Styles,
     width: u16,
     working: Option<Vec<Span<'static>>>,
-    waiting_on_tasks: bool,
+    mut keys: Vec<(RightKeyKind, Vec<Span<'static>>)>,
 ) -> (Line<'static>, Option<(usize, usize)>) {
     let left = working.unwrap_or_default();
     let width = usize::from(width);
     // The status on the left keeps room to be read; key hints give way first,
     // the earliest (the mode hint) before the counts.
     let wanted = spans_width(&left).min(LEFT_ROOM);
-    let mut keys = right_keys(app, styles, waiting_on_tasks);
     let keys_width = |keys: &[(RightKeyKind, Vec<Span<'static>>)]| {
         keys.iter()
             .map(|(_, group)| spans_width(group) + 2)

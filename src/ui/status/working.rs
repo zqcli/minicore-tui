@@ -68,13 +68,13 @@ pub(super) fn working_line(
         "Waiting for approval"
     } else if interrupting {
         "Interrupting…"
-    } else if session.is_some_and(Session::is_paused_at_boundary) {
+    } else if session.is_some_and(|s| s.paused() && (!s.is_busy() || s.is_paused_at_boundary())) {
         return Some(vec![
             Span::styled("⏸", styles.warning()),
             Span::raw(" "),
-            Span::styled("Paused · /continue to resume", styles.dim()),
+            Span::styled("Paused", styles.dim()),
         ]);
-    } else if session.is_some_and(|s| s.paused() && s.is_busy()) {
+    } else if session.is_some_and(Session::paused) {
         "Pausing after current step"
     } else if let Some(wait) = wait {
         let elapsed = wait

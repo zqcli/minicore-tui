@@ -18,7 +18,7 @@ use crate::ui::theme::Styles;
 use super::split;
 
 pub use super::split::MIN_SPLIT_WIDTH;
-pub(super) use header::{draw_waiting_banner, inline_inbox_spans};
+pub(super) use header::inline_inbox_spans;
 
 /// Compact 2-row items in the left task list.
 pub const ITEM_HEIGHT: usize = 2;
@@ -107,7 +107,6 @@ pub fn render_with_reserve(
         target_ref,
         preview_usage,
         preview_mode,
-        needs_input_banner,
         selected_agent,
         selected_agent_short,
         selected_role,
@@ -121,9 +120,9 @@ pub fn render_with_reserve(
             running,
             blocked,
             paused,
+            failed,
             idle,
             closed,
-            ..
         } = crate::app::overlay::task_counts(app, &all);
 
         let mut summary = Vec::new();
@@ -141,6 +140,9 @@ pub fn render_with_reserve(
         }
         if paused > 0 {
             summary.push(format!("{paused} paused"));
+        }
+        if failed > 0 {
+            summary.push(format!("{failed} failed"));
         }
         if idle > 0 {
             summary.push(format!("{idle} idle"));
@@ -192,7 +194,6 @@ pub fn render_with_reserve(
             ),
             _ => (TokenTotals::default(), None),
         };
-        let needs_input_banner = current.is_some_and(|item| item.needs_input(app));
         let selected_agent = current.and_then(|item| item.agent_name(app));
         let selected_agent_short = current
             .and_then(|item| item.agent_short_id())
@@ -227,7 +228,6 @@ pub fn render_with_reserve(
             target_ref,
             preview_usage,
             preview_mode,
-            needs_input_banner,
             selected_agent,
             selected_agent_short,
             selected_role,
@@ -303,7 +303,6 @@ pub fn render_with_reserve(
             dispatched_by: dispatched_by.as_deref(),
             preview_usage,
             preview_mode,
-            needs_input_banner,
             selected_agent: selected_agent.as_deref(),
             selected_agent_short: selected_agent_short.as_deref(),
             selected_role: selected_role.as_deref(),
@@ -318,10 +317,6 @@ pub fn render_with_reserve(
     }
     if transcript_area.is_empty() {
         return;
-    }
-
-    if needs_input_banner && focus == TaskFocus::List {
-        transcript_area = draw_waiting_banner(frame, transcript_area, styles);
     }
 
     if let Some(target) = target

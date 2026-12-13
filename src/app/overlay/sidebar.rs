@@ -39,7 +39,7 @@ pub struct SessionsSidebar {
     pub selected_target: Option<SessionRef>,
     /// Display order, refreshed on open and catalog updates.
     pub rows: Vec<SessionRef>,
-    /// Scope filter tab (`All` / `Running` / `Workspace`).
+    /// Scope filter tab (`All` / `Active` / `Workspace`).
     pub scope: SessionScope,
     pub focus: TaskFocus,
     pub detail_open: bool,

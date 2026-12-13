@@ -77,7 +77,7 @@ pub fn render_with_reserve(
     let empty = if !filter.trim().is_empty() {
         "No matching sessions · ctrl+u clears filter"
     } else if scope == SessionScope::Running {
-        "No running sessions"
+        "No active sessions"
     } else {
         "No sessions found"
     };
@@ -86,7 +86,7 @@ pub fn render_with_reserve(
         crate::ui::blocks::plural(counts.total as u64, "session")
     );
     if counts.running > 0 {
-        title.push_str(&format!(" · {} running", counts.running));
+        title.push_str(&format!(" · {} active", counts.running));
     }
     if !filter.trim().is_empty() {
         title.push_str(&format!(" · showing {}/{}", shown.len(), counts.total));

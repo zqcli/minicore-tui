@@ -1,4 +1,4 @@
-//! Compact 4-row detail header, waiting banner, and inbox badge for `/tasks`.
+//! Compact 4-row detail header and inbox badge for `/tasks`.
 
 use minicore_host_protocol::{ReasoningPreference, Residency, SessionRef, StorageMode};
 use ratatui::Frame;
@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 
 use crate::app::App;
 use crate::app::overlay::{AsyncTaskItem, TaskFocus};
+use crate::app::usage::UsageQueryState;
 use crate::transcript::TokenTotals;
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
@@ -19,7 +20,6 @@ pub(super) struct DetailHeader<'a> {
     pub(super) dispatched_by: Option<&'a str>,
     pub(super) preview_usage: TokenTotals,
     pub(super) preview_mode: Option<StorageMode>,
-    pub(super) needs_input_banner: bool,
     pub(super) selected_agent: Option<&'a str>,
     pub(super) selected_agent_short: Option<&'a str>,
     pub(super) selected_role: Option<&'a str>,
@@ -48,19 +48,18 @@ pub(super) fn render_detail_header(
         })
         .or_else(|| catalog.map(|session| (session.model.as_str(), session.reasoning)));
     let (usage, usage_label) = if let Some(target) = detail.target {
-        if let Some(result) = app.session_usage_result(target) {
-            (
+        match app.session_usage_state(target) {
+            Some(UsageQueryState::Ready(result)) => (
                 [
                     (result.tokens.input, false),
                     (result.tokens.generated_output, false),
                     (result.tokens.cache_read, false),
                 ],
                 None,
-            )
-        } else if app.usage_reading(target) {
-            ([(None, false); 3], Some("Loading tokens…"))
-        } else {
-            ([(None, false); 3], Some("Usage unavailable"))
+            ),
+            Some(UsageQueryState::Failed) => ([(None, false); 3], Some("Usage unavailable")),
+            _ if app.usage_reading(target) => ([(None, false); 3], Some("Loading…")),
+            _ => ([(None, false); 3], None),
         }
     } else {
         (detail.preview_usage.counts(), None)
@@ -89,8 +88,7 @@ pub(super) fn render_detail_header(
     transcript_area.y += 1;
     transcript_area.height = transcript_area.height.saturating_sub(1);
 
-    let show_meta = transcript_area.height >= 4 + u16::from(detail.needs_input_banner);
-    if show_meta {
+    if transcript_area.height >= 4 {
         let identity_line = compact_identity_line(
             (
                 detail.selected_agent,
@@ -149,31 +147,6 @@ pub(super) fn render_detail_header(
     }
 
     (transcript_area, inbox_hit)
-}
-
-pub(in crate::ui::views) fn draw_waiting_banner(
-    frame: &mut Frame,
-    area: Rect,
-    styles: Styles,
-) -> Rect {
-    if area.height > 1 {
-        frame.buffer_mut().set_line(
-            area.x,
-            area.y,
-            &Line::styled(
-                "⚠ Waiting for approval or input · press enter to answer",
-                styles.warning(),
-            ),
-            area.width,
-        );
-        Rect {
-            y: area.y + 1,
-            height: area.height - 1,
-            ..area
-        }
-    } else {
-        area
-    }
 }
 
 /// Single-line compact identity & runtime row for `/tasks` detail header:

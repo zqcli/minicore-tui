@@ -11,8 +11,8 @@ use crate::ui::chrome;
 use crate::ui::theme::Styles;
 use crate::wrap;
 
-/// Keep the full-width divider and fit whole shortcuts beside the view name.
-/// Reserve the exit first, then spend any remaining space on title context.
+/// Budget the title independently of focus. Keep space for the longest exit
+/// hint, then fit optional actions in the space left by the actual title.
 pub(super) fn sidebar_chrome(
     frame: &mut Frame,
     area: Rect,
@@ -26,13 +26,15 @@ pub(super) fn sidebar_chrome(
     let width = usize::from(area.width);
     let name = title.split_once(" · ").map_or(title, |(name, _)| name);
     let prefix = wrap::width("← ");
-    let name_width = wrap::width(name);
-    let room = width.saturating_sub(prefix + name_width + 2);
+    let title_room = width.saturating_sub(prefix + 2 + wrap::width("esc cancel"));
+    let title = if title_room > wrap::width(name) {
+        wrap::truncate(title, title_room)
+    } else {
+        name.to_owned()
+    };
+    let room = width.saturating_sub(prefix + wrap::width(&title) + 2);
     let right = super::fitted_hints(hints, room, styles);
     let right_width = right.width();
-    let reserved = if right_width == 0 { 0 } else { right_width + 2 };
-    let left = width.saturating_sub(prefix + reserved);
-    let title = wrap::truncate(if left <= name_width { name } else { title }, left);
     super::top_chrome(frame, area, styles, &title);
     if right_width > 0 {
         let x = area.right() - right_width as u16;

@@ -75,7 +75,13 @@ pub fn reasoning_description(level: ReasoningPreference) -> &'static str {
 /// authoritative `SessionStatus` and orthogonal `last_outcome` (Main & Subagent alike).
 pub(crate) fn session_state_badge(live: Option<&Session>, info: &SessionSummary) -> StateBadge {
     let status = live.map_or(info.status, Session::status);
-    let last_outcome = live.and_then(Session::last_outcome).or(info.last_outcome);
+    let last_outcome = live
+        .and_then(Session::last_outcome)
+        .or(info.last_outcome)
+        .or_else(|| match live?.transcript.blocks().last()? {
+            Block::TurnEnd { outcome, .. } => Some(*outcome),
+            _ => None,
+        });
     let pause_reasons = live.map_or(info.pause_reasons.as_slice(), |s| {
         s.state.data.pause_reasons.as_slice()
     });
@@ -151,7 +157,7 @@ pub(crate) fn session_state_badge(live: Option<&Session>, info: &SessionSummary)
             }
         }
         SessionStatus::Idle => {
-            if last_outcome == Some(TurnOutcome::Failed) || live.is_some_and(failed_unseen) {
+            if last_outcome == Some(TurnOutcome::Failed) {
                 StateBadge {
                     glyph: "✗ ",
                     glyph_tone: Tone::Failure,
@@ -181,18 +187,6 @@ pub(crate) fn session_state_badge(live: Option<&Session>, info: &SessionSummary)
             }
         }
     }
-}
-
-/// A background turn ended in failure and the session was not opened since.
-fn failed_unseen(session: &Session) -> bool {
-    session.unseen
-        && matches!(
-            session.transcript.blocks().last(),
-            Some(Block::TurnEnd {
-                outcome: TurnOutcome::Failed,
-                ..
-            })
-        )
 }
 
 /// Window within which a session counts as recently active in `/sessions` (8 hours).

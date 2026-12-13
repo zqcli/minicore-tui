@@ -360,7 +360,9 @@ fn session_summary_text_labels_context_source_and_handles_missing_window() {
         copy.contains("Context Window (Reported): 0\n"),
         "expected reported used-only context line: {copy}"
     );
+    stats.messages.user = 3;
     let combined_copy = format_session_summary_text_scoped(&stats, true);
+    assert!(combined_copy.contains("Messages: 3 total (Inputs 3, Assistant 0, Tool 0, Err 0)"));
     assert!(
         combined_copy.contains("Main Context Window (Reported): 0\n"),
         "expected combined summary to label main context window: {combined_copy}"

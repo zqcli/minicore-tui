@@ -989,7 +989,7 @@ fn hint_row(rendered: &str) -> Option<&str> {
             [
                 "steer ·",
                 "queued ·",
-                "paused ·",
+                "⏸ Paused",
                 "ctrl+esc interrupt",
                 "/inbox",
             ]
@@ -1037,10 +1037,12 @@ fn a_paused_queue_says_how_to_go_on() {
         paused.contains("after the stop · click / alt+↑ edit"),
         "{paused}"
     );
-    assert_eq!(hint_row(&paused), Some("paused · /continue resumes"));
+    let activity = hint_row(&paused).unwrap();
+    assert!(activity.starts_with("⏸ Paused  ") && activity.ends_with("/continue resumes"));
     app.composer.set_text("draft");
     let drafting = render(&mut app, 70, 12);
-    assert_eq!(hint_row(&drafting), Some("paused · enter sends"));
+    let activity = hint_row(&drafting).unwrap();
+    assert!(activity.starts_with("⏸ Paused  ") && activity.ends_with("enter sends"));
 }
 
 #[test]
@@ -1094,8 +1096,35 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     assert!(!rendered.contains("<delegation-result"), "{rendered}");
     assert!(!rendered.contains(&child_a), "{rendered}");
     let hints = hint_row(&rendered).unwrap();
-    assert!(hints.contains("paused · /continue resumes"), "{hints}");
+    assert!(
+        hints.starts_with("⏸ Paused  ") && hints.contains("/continue resumes"),
+        "{hints}"
+    );
     assert!(hints.contains("2⇥ · /inbox"), "{hints}");
+
+    sessions_detail(&mut app);
+    for focus in [
+        crate::app::TaskFocus::List,
+        crate::app::TaskFocus::Detail,
+        crate::app::TaskFocus::Composer,
+    ] {
+        app.sessions_sidebar_mut().unwrap().focus = focus;
+        let screen = render(&mut app, 120, 26);
+        let hit = app.hits.inbox_badge_hit;
+        assert!(!hit.is_empty(), "{screen}");
+        let row = screen.lines().nth(usize::from(hit.y)).unwrap();
+        assert!(
+            row.contains("⏸ Paused") && row.ends_with("/continue resumes  2⇥ · /inbox"),
+            "{screen}"
+        );
+        // At 32 columns the optional action gives way, never the paused state.
+        let narrow = render(&mut app, 32, 24);
+        let row = hint_row(&narrow).unwrap();
+        assert!(
+            row.starts_with("⏸ Paused") && row.ends_with("2⇥ · /inbox"),
+            "{narrow}"
+        );
+    }
 }
 
 #[test]
@@ -1468,7 +1497,7 @@ fn collapsing_a_card_at_the_end_closes_in_place_until_the_view_scrolls() {
     assert_eq!(app.view.scroll, Scroll::Follow);
 }
 
-fn failed_turn(app: &mut App, reason: &str) {
+pub(super) fn failed_turn(app: &mut App, reason: &str) {
     let transcript = &mut app.resident.current_mut().unwrap().transcript;
     transcript.push(Block::User {
         text: "Summarise the changes".into(),
@@ -2060,6 +2089,48 @@ fn working_and_editor_stay_aligned_across_sidebar_and_feedback_changes() {
     assert_eq!(after_copy, y);
     assert!(footer.ends_with("✓ Copied"));
     assert_eq!(app.feedback.last_error.as_deref(), Some("Copy failed"));
+}
+
+#[test]
+fn sidebar_focus_preserves_running_status_and_only_offers_draft_actions_when_editing() {
+    use crate::app::TaskFocus;
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    conversation(app);
+    running_bash(app);
+    sessions_detail(app);
+    for width in [64, 120] {
+        for focus in [TaskFocus::List, TaskFocus::Detail, TaskFocus::Composer] {
+            let sidebar = app.sessions_sidebar_mut().unwrap();
+            sidebar.focus = focus;
+            sidebar.detail_open = focus != TaskFocus::List;
+            let screen = render(app, width, 28);
+            let title = screen.lines().next().unwrap();
+            assert!(
+                title.contains("1 active") && title.contains("esc "),
+                "{screen}"
+            );
+            let row = screen
+                .lines()
+                .nth(usize::from(app.hits.composer_area.y - 2))
+                .unwrap();
+            assert!(
+                row.contains("Working 0m · running bash") && row.ends_with("ctrl+esc interrupt"),
+                "{screen}"
+            );
+        }
+    }
+    app.composer.set_text("draft");
+    assert!(render(app, 120, 28).contains("enter steer"));
+    let body = app.view.layout.viewport.area();
+    click(app, body.x + 2, body.y + 2);
+    assert_eq!(app.active_split_focus(), Some(TaskFocus::Detail));
+    let screen = render(app, 120, 28);
+    assert!(
+        screen.contains("ctrl+esc interrupt") && !screen.contains("enter steer"),
+        "{screen}"
+    );
 }
 
 #[test]

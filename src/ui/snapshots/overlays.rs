@@ -82,6 +82,24 @@ fn pending_and_submitted_interactions_allow_session_navigation_without_losing_th
                 .is_none()
         );
         assert!(app.sessions_sidebar_visible());
+        let list = render(app, 120, 34);
+        let top = app.view.layout.viewport.origin;
+        assert!(
+            list.lines().next().unwrap().contains("enter review"),
+            "{list}"
+        );
+        assert!(
+            list.contains("needs approval") && list.contains("Waiting for approval"),
+            "{list}"
+        );
+        app.on_key(KeyEvent::from(KeyCode::Tab));
+        let detail = render(app, 120, 34);
+        assert_eq!(app.view.layout.viewport.origin, top);
+        assert!(
+            detail.contains("needs approval") && detail.contains("Waiting for approval"),
+            "{detail}"
+        );
+        app.on_key(KeyEvent::from(KeyCode::Esc));
         app.on_key(KeyEvent::from(KeyCode::Esc));
         assert!(!app.sessions_sidebar_visible());
         let session = app.resident.current().unwrap();
@@ -596,22 +614,31 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
     idle.title = Some("Finished archive".into());
     idle.active_turn_id = None;
 
-    app.catalog.agents[0].sessions = vec![running, idle];
+    let mut paused = idle.clone();
+    paused.id = "33333333333333333333".parse().unwrap();
+    paused.title = Some("Paused review".into());
+    paused.status = SessionStatus::Paused;
+    app.catalog.agents[0].sessions = vec![running, paused, idle];
     app.open_panel(crate::app::Panel::Sessions);
 
     let all_view = render(app, 96, 20);
-    assert!(all_view.contains("All (2)"), "{all_view}");
-    assert!(all_view.contains("Running (1)"), "{all_view}");
+    assert!(all_view.contains("All (3)"), "{all_view}");
+    assert!(all_view.contains("Active (2)"), "{all_view}");
+    assert!(
+        all_view.lines().next().unwrap().contains("2 active"),
+        "{all_view}"
+    );
     assert!(all_view.contains("Active build task"), "{all_view}");
     assert!(all_view.contains("Finished archive"), "{all_view}");
 
-    // Shift+Tab switches to Running scope showing only running sessions.
+    // The Active scope includes paused sessions as well as running ones.
     app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
     let running_view = render(app, 96, 20);
     assert!(running_view.contains("Active build task"), "{running_view}");
+    assert!(running_view.contains("Paused review"), "{running_view}");
     assert!(
         !running_view.contains("Finished archive"),
-        "idle session must be excluded under Running tab:\n{running_view}"
+        "idle session must be excluded under Active tab:\n{running_view}"
     );
 
     // Next Shift+Tab cycles back to All when only one workspace exists.

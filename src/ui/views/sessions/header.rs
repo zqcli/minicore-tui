@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use minicore_host_core::SessionSummary;
-use minicore_host_protocol::{Residency, SessionStatus, StorageMode};
+use minicore_host_protocol::{Residency, StorageMode};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -60,8 +60,6 @@ pub(super) fn render_detail(
         Span::styled(focus_badge.to_owned(), styles.accent()),
     ]);
 
-    let waiting =
-        session.map_or(info.status, crate::app::Session::status) == SessionStatus::WaitingInput;
     let inbox = crate::app::inbox::session_pending_counts(app, &target, None);
     let show_inbox = inbox != (0, 0);
 
@@ -73,8 +71,7 @@ pub(super) fn render_detail(
     let mut body = area;
     draw_row(frame, &mut body, &header);
 
-    let show_meta = body.height >= 4 + u16::from(waiting);
-    if show_meta {
+    if body.height >= 4 {
         let identity = compact_identity_line(app, info, usize::from(body.width), styles);
         draw_row(frame, &mut body, &identity);
 
@@ -119,9 +116,6 @@ pub(super) fn render_detail(
         body.height = body.height.saturating_sub(1);
     }
 
-    if waiting && focus == TaskFocus::List {
-        body = tasks::draw_waiting_banner(frame, body, styles);
-    }
     let is_current = app
         .resident
         .current()

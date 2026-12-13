@@ -1717,6 +1717,32 @@ async fn sessions_unavailable_and_blocked_tasks_preserve_target_and_idle_invaria
     assert_eq!(counts.running, 0);
     assert_eq!(counts.blocked, 1);
 
+    // An idle child whose last turn failed belongs only in the failed count.
+    let transcript = &mut h.app.resident.find_mut(&first).unwrap().transcript;
+    let (call, _) = transcript.ensure_tool(&origin, "agent");
+    let card = call.agent_card.as_mut().unwrap();
+    let state = card.state.as_mut().unwrap();
+    state.data.status = SessionStatus::Idle;
+    state.data.block_reason = None;
+    state.data.last_outcome = Some(TurnOutcome::Failed);
+    let tasks = crate::app::overlay::async_tasks_for(&h.app, &first);
+    let counts = crate::app::overlay::task_counts(&h.app, &tasks);
+    assert_eq!(counts.failed, 1);
+    assert_eq!(counts.idle, 0);
+    assert!(h.render_text(120, 26).contains("Tasks: 1 failed"));
+    h.app.sidebar = Some(crate::app::Sidebar::Tasks(
+        crate::app::overlay::TasksSidebar::new(first),
+    ));
+    let screen = h.render_text(120, 26);
+    assert!(
+        screen
+            .lines()
+            .next()
+            .unwrap()
+            .contains("Async Tasks · 1 failed"),
+        "{screen}"
+    );
+
     h.finish().await;
 }
 
