@@ -364,8 +364,10 @@ impl App {
         let total = layout.total_rows();
         let height = layout.viewport.height;
         if total <= height {
-            // Nothing to scroll, but a short page is when older history is
-            // worth asking for.
+            // A fold can leave the top pinned below row zero even on a short page.
+            if self.view.held {
+                self.scroll_to(0);
+            }
             if delta < 0 {
                 self.load_older();
             }

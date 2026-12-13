@@ -1,12 +1,12 @@
 //! On-demand remote WebSocket (`wss://` or `ws://`) listener backed by the
-//! embedded Host and a one-time in-memory access key.
+//! embedded Host and a configured or per-start access key.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use minicore_host::{load_tls_server_config, serve_ws, serve_wss};
-use minicore_host_core::{Host, NetworkStatus};
+use minicore_host_core::{DollarValue, Host, NetworkStatus};
 use minicore_host_protocol::OperationId;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -90,6 +90,7 @@ pub struct RemoteServer {
     pub used_public_url: bool,
     pub tls: bool,
     pub access_key: String,
+    pub fixed_key: bool,
     pub status: NetworkStatus,
     pub workspace_roots_empty: bool,
     server_task: JoinHandle<()>,
@@ -127,6 +128,14 @@ impl RemoteServer {
             })
             .unwrap_or(DEFAULT_LISTEN);
         let endpoint = parse_remote_endpoint(listen_raw)?;
+        let source = config.access_key_source()?;
+        let fixed_key = source.is_some();
+        let access_key = match source {
+            None => generate_access_key()?,
+            Some(DollarValue::Literal(value)) => value.into_owned(),
+            Some(DollarValue::Env(name)) => std::env::var(name)
+                .map_err(|_| format!("remote.access_key: {name} is unavailable"))?,
+        };
 
         let cert = config
             .tls_cert
@@ -172,9 +181,8 @@ impl RemoteServer {
         let listen_addr = listener
             .local_addr()
             .map_err(|error| format!("cannot inspect bound remote address: {error}"))?;
-        let access_key = generate_access_key()?;
         host.set_network_access_override(Some(access_key.clone()))
-            .map_err(|fault| fault.to_string())?;
+            .map_err(|fault| format!("remote.access_key: {}", crate::fault::summary(&fault)))?;
 
         let tls = tls_config.is_some();
         let scheme = if tls {
@@ -226,6 +234,7 @@ impl RemoteServer {
             used_public_url,
             tls,
             access_key,
+            fixed_key,
             status,
             workspace_roots_empty,
             server_task,
@@ -234,10 +243,13 @@ impl RemoteServer {
     }
 
     pub fn rotate_key(&mut self) -> Result<(), String> {
+        if self.fixed_key {
+            return Err("Fixed key: change remote.access_key and restart the TUI".into());
+        }
         let next = generate_access_key()?;
         self.host
             .set_network_access_override(Some(next.clone()))
-            .map_err(|fault| fault.to_string())?;
+            .map_err(|fault| crate::fault::summary(&fault))?;
         self.access_key = next;
         self.status = self.host.network_status();
         Ok(())

@@ -438,6 +438,8 @@ async fn followups_keep_one_card_and_a_reused_session_gets_a_new_frozen_boundary
 
 #[tokio::test]
 async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_is_gone() {
+    use crossterm::event::KeyCode;
+
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
     h.app.composer.set_text("Create a short memory child");
     h.app.on_action(Action::Submit { follow: false });
@@ -481,7 +483,8 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
         agent_id: serde_json::from_value(receipt["agent_id"].clone()).unwrap(),
         session_id: serde_json::from_value(receipt["session_id"].clone()).unwrap(),
     };
-    child.reasoning("captured thought\nsecond thought");
+    let thought = "captured thought\nsecond thought\n".repeat(20);
+    child.reasoning(&thought);
     child.text("retained before failure\nlast real bytes");
     child.fail("Actual short-child failure");
     real_bounded(async {
@@ -526,7 +529,11 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
             .unwrap()
             .contains("Actual short-child failure")
     );
-    assert!(retained.transcript.blocks().iter().any(|block| matches!(block, Block::Assistant { reasoning, .. } if reasoning == "captured thought\nsecond thought")));
+    assert!(
+        retained.transcript.blocks().iter().any(
+            |block| matches!(block, Block::Assistant { reasoning, .. } if reasoning == &thought)
+        )
+    );
     parent.text("Observed memory child result");
     parent.finish();
     settle(&mut h).await;
@@ -549,10 +556,21 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
         h.app.hits.composer_area.is_empty(),
         "evicted memory child fallback must hide the composer"
     );
-    h.ctrl(crossterm::event::KeyCode::Char('e'));
+
+    // A long thought folded at the tail must not trap the preview below its first row.
+    h.ctrl(KeyCode::Char('o'));
+    h.render_text(120, 24);
+    h.press(KeyCode::End);
+    h.render_text(120, 24);
+    h.ctrl(KeyCode::Char('o'));
+    assert!(!h.render_text(120, 24).contains("retained before failure"));
+    h.press(KeyCode::PageUp);
+    assert!(h.render_text(120, 24).contains("retained before failure"));
+
+    h.ctrl(KeyCode::Char('e'));
     assert!(h.app.is_tasks_sidebar_visible());
     assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
-    h.press(crossterm::event::KeyCode::Esc);
+    h.press(KeyCode::Esc);
     assert!(!h.app.is_tasks_sidebar_visible());
     assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     assert_eq!(

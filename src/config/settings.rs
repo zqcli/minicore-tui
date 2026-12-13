@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use minicore_host_core::{DollarValue, parse_dollar_value};
 use serde::{Deserialize, Serialize};
 
 use super::write_atomic;
@@ -62,7 +63,7 @@ impl Default for Ui {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Remote {
     /// Bind endpoint for `/remote` (`[ws(s)://]ip:port`, IPv4 or IPv6, e.g.
@@ -72,12 +73,27 @@ pub struct Remote {
     /// Public URL displayed in the `/remote` overlay (e.g. a Cloudflare-proxied `wss://...`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
+    /// Literal or `$ENV_VAR`. Store the source, never the resolved environment value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<String>,
     /// PEM certificate chain path for WSS; omit with `tls_key` for plain WS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_cert: Option<String>,
     /// PEM private key path for WSS; omit with `tls_cert` for plain WS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_key: Option<String>,
+}
+
+impl Remote {
+    pub(crate) fn access_key_source(&self) -> Result<Option<DollarValue<'_>>, String> {
+        self.access_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(parse_dollar_value)
+            .transpose()
+            .map_err(|fault| format!("remote.access_key: {}", crate::fault::summary(&fault)))
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]

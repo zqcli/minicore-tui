@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.3` · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -70,8 +70,9 @@ root at a time.
     "bell": true
   },
   "remote": {
-    "listen": "ws://0.0.0.0:8443",
+    "listen": "wss://0.0.0.0:8443",
     "public_url": "wss://mini.example.com/",
+    "access_key": "$MINICORE_REMOTE_KEY",
     "tls_cert": "/path/to/fullchain.pem",
     "tls_key": "/path/to/privkey.pem"
   }
@@ -93,8 +94,16 @@ root at a time.
   `ip:port` enables TLS iff both `tls_cert` and `tls_key` are set. Passing an
   endpoint to `/remote on <ws(s)://ip:port>` (or `/remote <ws(s)://ip:port>`)
   overrides `remote.listen` for that run and smoothly restarts an active
-  listener. Access keys are one-time in-memory CSPRNG tokens required on every
-  connection.
+  listener. Every connection requires a key. Use WSS outside a trusted network.
+- **`remote.access_key`**: omit it or leave it blank to generate a fresh random
+  key on each start. For a reusable key, export a strong random value as
+  `MINICORE_REMOTE_KEY` before launching the TUI and use the reference above.
+  A missing or blank variable fails `/remote` without handing off control.
+  A literal is stored in plaintext; use `$$` for a literal leading `$`.
+  Fixed keys start masked. Press `s` to reveal or hide and `c` to copy.
+  Only generated keys rotate with `r` or `/remote key`. To replace a fixed key,
+  stop remote access, change the setting or environment and restart the TUI;
+  `/reload` applies Host configuration only.
 
 ## Host resources, Roles, Agents & Reload
 

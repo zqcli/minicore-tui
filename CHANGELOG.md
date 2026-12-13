@@ -1,10 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.3` · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.4 — 2026-12-13
+
+- Set `remote.access_key` in `tui.json` to a literal or `"$ENV_VAR"` to reuse a masked key across `/remote` starts. Omit it or leave it blank to generate a fresh key each time.
+- Scrolling after a fold now reveals earlier steps even when the entire transcript fits on one screen. The fold still stays in place until the first scroll.
 
 ## 0.17.3 — 2026-12-13
 

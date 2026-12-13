@@ -7,7 +7,7 @@ use crate::app::{App, Msg, NoticeLevel, Overlay, Reloaded, tasks, templates};
 
 impl App {
     pub(super) fn start_remote(&mut self, listen_override: Option<String>) {
-        if self.host.remote.is_some() {
+        if let Some(remote) = &self.host.remote {
             let Some(override_addr) = listen_override
                 .as_deref()
                 .map(str::trim)
@@ -15,7 +15,7 @@ impl App {
                 .map(str::to_owned)
             else {
                 self.overlay = Overlay::Remote {
-                    show_key: true,
+                    show_key: !remote.fixed_key,
                     scroll: 0,
                 };
                 return;
@@ -98,11 +98,11 @@ impl App {
                     self.notice(NoticeLevel::Error, crate::fault::call_error_details(&error));
                     return;
                 }
-                self.host.remote = Some(*server);
                 self.overlay = Overlay::Remote {
-                    show_key: true,
+                    show_key: !server.fixed_key,
                     scroll: 0,
                 };
+                self.host.remote = Some(*server);
             }
             Err(error) => self.notice(NoticeLevel::Error, error),
         }

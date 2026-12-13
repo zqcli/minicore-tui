@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.3` · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -699,6 +699,9 @@ with `← Title`: the arrow says Esc goes back.
   close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, and `c` copy. `/session` surfaces
   Host's authoritative `status` (paired with orthogonal `last turn` outcome)
   at the top of Runtime State.
+- **Remote** shows a newly generated access key on entry, but masks a configured
+  key and labels it fixed. Both can be revealed or copied explicitly; only
+  generated keys offer in-place rotation.
 
 ### Confirmations
 

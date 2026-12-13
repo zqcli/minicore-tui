@@ -235,7 +235,7 @@ impl App {
                     "off",
                     "Cancel startup or stop remote access and restore terminal control",
                 ),
-                ("key", "Generate a fresh one-time access key"),
+                ("key", "Rotate the access key (generated keys only)"),
             ]),
             _ => unreachable!(),
         };

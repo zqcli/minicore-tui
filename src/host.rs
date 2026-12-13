@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use minicore_host::HostClient;
 use minicore_host_core::runtime_resources::HostResourceBuilder;
-use minicore_host_core::{Host, HostProcessControl, HostProcessSnapshot};
+use minicore_host_core::{DollarValue, Host, HostProcessControl, HostProcessSnapshot};
 use minicore_host_protocol::{
     Fault, FaultKind, HostLifecycle, HostShutdownReceipt, HostShutdownRequest,
     HostShutdownStrategy, OperationId,
@@ -60,6 +60,10 @@ impl Hosted {
         )
         .await
         .map_err(|fault| preparation_error.unwrap_or_else(|| startup_fault(fault)))?;
+        // Protect the variable before any tool runs. Resolve/report it only on /remote.
+        if let Ok(Some(DollarValue::Env(name))) = launch.remote.access_key_source() {
+            host.exclude_tool_environment_variable(name);
+        }
         if let Some(diagnostics) = diagnostics.as_ref() {
             let _ = host.bind_logging_health(diagnostics.health());
         }

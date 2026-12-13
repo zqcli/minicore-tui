@@ -58,13 +58,11 @@ pub fn render(
     let content_w = usize::from(area.width.saturating_sub(2)).max(1);
     let lines = build_lines(app, remote, show_key, styles, content_w);
     let toggle_label = if show_key { "hide key" } else { "show key" };
-    let hints = [
-        ("c", "copy key"),
-        ("u", "copy url"),
-        ("s", toggle_label),
-        ("r", "rotate key"),
-        ("esc/q", "stop & return"),
-    ];
+    let mut hints = vec![("c", "copy key"), ("u", "copy url"), ("s", toggle_label)];
+    if !remote.fixed_key {
+        hints.push(("r", "rotate key"));
+    }
+    hints.push(("esc/q", "stop & return"));
     let (clamped, _, surface) = super::page::render(
         frame,
         area,
@@ -141,6 +139,8 @@ fn build_lines(
     };
     let key_display = if show_key {
         remote.access_key.clone()
+    } else if remote.fixed_key {
+        "•••••••• (fixed)".to_owned()
     } else {
         "•".repeat(remote.access_key.len())
     };

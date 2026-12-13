@@ -195,7 +195,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Navigation & Views",
         keys: "remote: /remote",
-        action: "expose this Host over WSS/WS for minicore-web; c copy key · u copy url · s hide · r rotate · esc/q stop",
+        action: "expose this Host over WSS/WS for minicore-web; c copy key · u copy url · s show/hide · r rotate generated key · esc/q stop",
     },
     KeyRow {
         category: "Navigation & Views",

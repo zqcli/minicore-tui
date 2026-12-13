@@ -103,17 +103,18 @@ fn missing_ui_uses_defaults_and_obsolete_toml_is_not_read() {
 }
 
 #[test]
-fn saving_theme_preserves_editor_and_bell_and_does_not_touch_host_config() {
+fn saving_theme_preserves_editor_bell_and_key_source_without_touching_host_config() {
     let (_temp, directory) = directory();
     let host_file = directory.dir().join("host.json");
     std::fs::write(&host_file, "Host-owned configuration").unwrap();
     std::fs::write(
         directory.ui_file(),
-        r#"{"ui":{"bell":false,"editor":["code","--wait"]}}"#,
+        r#"{"ui":{"bell":false,"editor":["code","--wait"]},"remote":{"access_key":"$MINICORE_REMOTE_KEY"}}"#,
     )
     .unwrap();
     save_theme(&directory.ui_file(), ThemeKind::Light).unwrap();
-    let ui = load_ui(&directory).unwrap();
+    let Settings { ui, remote } = load_settings(&directory.ui_file()).unwrap();
+    assert_eq!(remote.access_key.as_deref(), Some("$MINICORE_REMOTE_KEY"));
     assert_eq!(ui.theme, Some(ThemeKind::Light));
     assert!(!ui.bell);
     assert_eq!(ui.editor, ["code", "--wait"]);

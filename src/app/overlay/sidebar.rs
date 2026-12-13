@@ -131,10 +131,10 @@ impl EvictedPreviewState {
             self.fallback_scroll = self.fallback_scroll.saturating_add_signed(delta);
             return true;
         }
-        if total <= height {
+        let max_top = total.saturating_sub(height);
+        if max_top == 0 && !self.held {
             return false;
         }
-        let max_top = total - height;
         let top = match self.scroll {
             Scroll::Follow => max_top,
             Scroll::Anchor { block, offset } => self.layout.anchor_row(block, offset).min(max_top),

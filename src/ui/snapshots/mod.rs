@@ -1965,6 +1965,47 @@ fn manually_opened_working_stays_put_until_end_resumes_following() {
 }
 
 #[test]
+fn wheel_up_reveals_earlier_steps_after_a_working_card_folds_to_one_page() {
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+    let mut fixture = app();
+    let _runtime = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    app.view.groups_expanded = true;
+    app.view.tools_expanded = true;
+    let session = app.resident.current_mut().unwrap();
+    set_running(session, live(1));
+    let mut call = ToolCall::new(
+        ToolCallRef {
+            turn_id: turn_id(1),
+            tool_call_id: "call_2".parse().unwrap(),
+        },
+        "bash",
+    );
+    call.state = ToolState::Running;
+    call.output = (0..30).map(|i| format!("progress {i}")).collect();
+    session.transcript.push(Block::Tool(Box::new(tool())));
+    session.transcript.push(Block::Tool(Box::new(call)));
+    session.transcript.regroup(&turn_id(1));
+
+    let open = render(app, 98, 32);
+    let row = row_of(&open, "     ▎ progress 28");
+    click(app, 10, row);
+    let pinned = render(app, 98, 32);
+    assert!(app.view.layout.total_rows() <= app.viewport_rows());
+    assert!(!pinned.contains("cargo test"), "{pinned}");
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 10,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    let restored = render(app, 98, 32);
+    assert!(restored.contains("cargo test"), "{restored}");
+    assert_eq!(app.view.layout.viewport.top, 0);
+}
+
+#[test]
 fn the_scrollbar_shows_after_a_scroll_and_its_track_jumps() {
     use crossterm::event::MouseEventKind::{Down, Drag, Up};
     let mut fixture = app();

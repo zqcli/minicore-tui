@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.17.2` · **Updated**: `2026-12-12`
+> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -12,7 +12,8 @@ persistence; the TUI owns terminal interaction and presentation.
 
 The backend is pinned to an immutable Git revision in `Cargo.toml` and locked
 by `Cargo.lock`. Run `/remote` inside the TUI to expose the embedded Host over
-WSS or authenticated local WS for `minicore-web` using a one-time access key.
+WSS or authenticated local WS for `minicore-web`. Each start generates a fresh
+access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 

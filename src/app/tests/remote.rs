@@ -93,6 +93,53 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
 }
 
 #[tokio::test]
+async fn fixed_remote_key_survives_restart_and_cannot_be_rotated_in_memory() {
+    let mut h = Harness::opened().await;
+    let host = h.app.host.client.host().unwrap();
+    let key = crate::host::remote::generate_access_key().unwrap();
+    h.app.host.remote_config.access_key = Some(key.clone());
+
+    for _ in 0..2 {
+        h.type_text("/remote 127.0.0.1:0");
+        h.press(KeyCode::Enter);
+        h.until(|app| app.host.remote.is_some()).await;
+        let screen = render_screen(&mut h, 100, 28);
+        assert!(screen.contains("•••••••• (fixed)"));
+        assert!(!screen.contains(&key) && !screen.contains("rotate key"));
+        h.press(KeyCode::Char('s'));
+        assert!(render_screen(&mut h, 100, 28).contains(&key));
+
+        assert!(host.connect_network("wrong").is_err());
+        let peer = host.connect_network(&key).unwrap();
+        assert!(peer.initial_info().can_operate);
+        h.press(KeyCode::Char('r'));
+        assert!(h.notices().iter().any(|msg| msg.contains("Fixed key")));
+        assert!(host.network_status().operator_is_network);
+        h.press(KeyCode::Esc);
+        assert!(host.connect_network(&key).is_err());
+        assert!(h.app.can_operate());
+    }
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn missing_remote_key_variable_does_not_start_a_random_listener() {
+    let mut h = Harness::opened().await;
+    h.app.host.remote_config.access_key = Some("$MINICORE_TEST_MISSING_REMOTE_KEY".into());
+    h.type_text("/remote 127.0.0.1:0");
+    h.press(KeyCode::Enter);
+    h.until(|app| app.host.remote_start == RemoteStartup::Idle)
+        .await;
+    assert!(h.app.host.remote.is_none() && h.app.can_operate());
+    assert!(
+        h.notices()
+            .iter()
+            .any(|msg| msg.contains("remote.access_key"))
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn remote_rejects_mismatched_tls_pair() {
     let mut harness = Harness::opened().await;
     harness.app.host.remote_config.tls_cert = Some("/nonexistent/cert.pem".into());
@@ -158,6 +205,7 @@ async fn remote_off_cancels_pending_start_before_handoff_and_key_replacement() {
     h.another_session().await; // The actual Host still recognizes terminal operation rights.
 
     h.press(KeyCode::Esc);
+    h.app.host.remote_config.access_key = Some("  ".into());
     h.type_text("/remote 127.0.0.1:0");
     h.press(KeyCode::Enter);
     h.until(|app| app.host.remote.is_some()).await;
