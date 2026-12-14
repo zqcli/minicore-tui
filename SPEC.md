@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.5` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.6` · **Updated**: `2026-12-14`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -220,7 +220,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.17.3
+██▄  ▄██  MiniCore  v0.17.6
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
