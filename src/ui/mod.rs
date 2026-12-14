@@ -94,7 +94,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     } else {
         area.height.saturating_sub(2)
     };
-    let sheet = sheets::sheet(app, styles).filter(|_| !read_only_view);
+    let sheet = sheets::sheet(app, styles, dock_width, room).filter(|_| !read_only_view);
     let completion =
         sheets::completion_sheet(app, styles).filter(|_| !read_only_view && !tasks_fallback);
     let show_editor = sheet.is_none()

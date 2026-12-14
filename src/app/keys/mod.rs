@@ -92,6 +92,7 @@ impl App {
         let ctrl = is_ctrl(key);
         let plain = is_plain(key);
         let code = ascii_key(key.code);
+        let last_page = self.hits.sheet_hit.page_count.saturating_sub(1);
         let session = self.resident.current_mut()?;
         // Answer keys wait for the arming, so typing under way cannot answer.
         let armed = now >= session.armed_at;
@@ -116,6 +117,19 @@ impl App {
                 return self.on_composer_key(key);
             }
             KeyCode::Char('o' | 't') if ctrl => return self.on_composer_key(key),
+            KeyCode::Left | KeyCode::Right
+                if key.modifiers.is_empty()
+                    && last_page > 0
+                    && interaction.tool_name() == "apply_patch" =>
+            {
+                let page = interaction.review_page.min(last_page);
+                interaction.review_page = if code == KeyCode::Left {
+                    page.saturating_sub(1)
+                } else {
+                    (page + 1).min(last_page)
+                };
+                return None;
+            }
             KeyCode::Up => {
                 interaction.selected = interaction.selected.saturating_sub(1);
                 return None;

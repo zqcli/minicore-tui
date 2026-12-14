@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.5` · **Updated**: `2026-12-14`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -50,7 +50,8 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
 - **Safe native operations**: `Enter` steer vs `Alt+Enter`/`Ctrl+Enter`
   follow-up, `/pause` & `/continue` (cascading to delegated subagents),
   explicit `F8` confirmation review for uncertain sends, `@` Host file picker,
-  `/cmd` prompt templates and graceful Host shutdown.
+  `/cmd` prompt templates, reviewable multi-file patch approvals and graceful
+  Host shutdown.
 
 ## Documentation
 

@@ -21,6 +21,8 @@ pub struct Sheet {
     pub tabs: Vec<TabItem>,
     /// Non-selectable context lines between the toolbar and the list (e.g. path breadcrumb).
     pub body: Vec<Line<'static>>,
+    /// Number of pages when the caller supplies one page of body text.
+    pub page_count: usize,
     /// Column specs for `row.lead_cells`.
     pub lead_columns: Vec<ColumnSpec>,
     /// Column specs for `row.cells`.
@@ -58,6 +60,7 @@ impl Sheet {
             filter_bar: None,
             tabs: Vec::new(),
             body: Vec::new(),
+            page_count: 1,
             lead_columns: Vec::new(),
             columns: Vec::new(),
             rows: Vec::new(),

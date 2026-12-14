@@ -39,7 +39,7 @@ pub(crate) struct StateBadge {
 }
 
 /// The sheet for the current overlay; a pending interaction is one too, as it owns the keyboard.
-pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
+pub fn sheet(app: &App, styles: Styles, width: u16, room: u16) -> Option<Sheet> {
     Some(match &app.overlay {
         Overlay::Confirm { title, lines, .. } => Sheet::new(title)
             .footer(vec![
@@ -165,7 +165,7 @@ pub fn sheet(app: &App, styles: Styles) -> Option<Sheet> {
             return app
                 .resident
                 .current()
-                .and_then(|session| approval::interaction_sheet_for(session, styles));
+                .and_then(|session| approval::interaction_sheet_for(session, styles, width, room));
         }
         Overlay::Models(list) => pickers::models_sheet(app, &list.filter, list.selected, styles),
         Overlay::Network(list) => pickers::network_sheet(app, &list.filter, list.selected, styles),

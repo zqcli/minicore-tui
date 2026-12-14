@@ -1,10 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.5` · **Updated**: `2026-12-14`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.5 — 2026-12-14
+
+- Embed Host 0.17.5 at the exact Git revision.
+- Review all paths in a multi-file `apply_patch` approval with `←` / `→` without hiding the Allow once and Deny rows.
 
 ## 0.17.4 — 2026-12-13
 

@@ -146,6 +146,7 @@ pub fn render_hit(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) 
         area,
         list_y,
         list_rows: layout.rendered_rows,
+        page_count: sheet.page_count,
         first: layout.first,
         total: sheet.len(),
         tabs: tabs_hits,

@@ -10,7 +10,7 @@ fn approval() -> crate::app::PendingInteraction {
 fn interaction(request: Value, name: &str, call: &str) -> crate::app::PendingInteraction {
     crate::app::PendingInteraction {
         data:serde_json::from_value(json!({"interaction_id":native_id(1),"tool_call_id":call,"name":name,"request":request})).unwrap(),
-        turn_id:turn_id(9),load_id:native_id(1).parse().unwrap(),selected:0,submitted:false,
+        turn_id:turn_id(9),load_id:native_id(1).parse().unwrap(),selected:0,review_page:0,submitted:false,
     }
 }
 
@@ -59,6 +59,58 @@ fn an_approval_shows_the_tool_its_target_and_its_input() {
     );
     assert!(!rendered.contains("allow for session"));
     assert!(!rendered.contains("Wrong turn input"));
+}
+
+#[test]
+fn patch_approval_pages_show_every_host_path_and_keep_the_answer_rows() {
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let additions: Vec<_> = (0..13).map(|i| format!("Add new-{i:02}.txt")).collect();
+    let delete = format!(
+        "Delete {}danger-last.txt (outside workspace)",
+        "long-directory/".repeat(10)
+    );
+    let prompt = format!(
+        "Allow apply_patch on 14 files?\n{}\n{delete}",
+        additions.join("\n")
+    );
+    for (width, height, palette) in [(120, 34, Palette::dark()), (64, 16, Palette::light())] {
+        let mut fixture = app();
+        let _guard = fixture._runtime.enter();
+        let app = &mut fixture.app;
+        app.view.styles = Styles::of(palette);
+        set_interaction(
+            app.resident.current_mut().unwrap(),
+            interaction(
+                json!({"kind":"approval","prompt":prompt,"risk":"high"}),
+                "apply_patch",
+                "call_patch",
+            ),
+        );
+
+        let first = render(app, width, height);
+        let pages = app.hits.sheet_hit.page_count;
+        assert_eq!(pages > 1, width == 64);
+        assert!(first.contains("Allow apply_patch on 14 files?"), "{first}");
+        assert_eq!(first.contains("→ review paths"), pages > 1);
+        let mut seen = String::new();
+        for _ in 0..pages {
+            let rendered = render(app, width, height);
+            assert_eq!(app.hits.sheet_hit.list_rows, 2, "{rendered}");
+            assert!(rendered.contains("Risk: high"), "{rendered}");
+            seen.push_str(&rendered);
+            assert!(app.on_key(KeyEvent::from(KeyCode::Right)).is_none());
+        }
+        for addition in &additions {
+            assert!(seen.contains(addition), "{addition} missing from {seen}");
+        }
+        let last = render(app, width, height);
+        assert!(last.contains("danger-last.txt"), "{last}");
+        for _ in 0..pages {
+            assert!(app.on_key(KeyEvent::from(KeyCode::Left)).is_none());
+        }
+        assert_eq!(render(app, width, height), first);
+    }
 }
 
 #[test]

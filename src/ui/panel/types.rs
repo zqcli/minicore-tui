@@ -206,6 +206,7 @@ pub struct SheetHitArea {
     pub area: Rect,
     pub list_y: u16,
     pub list_rows: usize,
+    pub page_count: usize,
     pub first: usize,
     pub total: usize,
     pub tabs: Vec<(Rect, usize)>,

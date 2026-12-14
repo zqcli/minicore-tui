@@ -287,6 +287,11 @@ const KEYS: &[KeyRow] = &[
         keys: "approval: y / n, esc",
         action: "allow this call / deny this call",
     },
+    KeyRow {
+        category: "Interactions",
+        keys: "apply_patch: ←/→",
+        action: "review more paths in a multi-file approval",
+    },
 ];
 
 /// Width of the key column; a description wraps in what is left.

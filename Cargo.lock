@@ -1227,8 +1227,8 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "minicore-host"
-version = "0.17.4"
-source = "git+https://github.com/zqcli/minicore-host?rev=366d3652bb8530f177f4867488349c10c671a394#366d3652bb8530f177f4867488349c10c671a394"
+version = "0.17.5"
+source = "git+https://github.com/zqcli/minicore-host?rev=d980a025093c9a0bfa06385947416c54c98eab37#d980a025093c9a0bfa06385947416c54c98eab37"
 dependencies = [
  "futures-util",
  "minicore-host-core",
@@ -1245,8 +1245,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-core"
-version = "0.17.4"
-source = "git+https://github.com/zqcli/minicore-host?rev=366d3652bb8530f177f4867488349c10c671a394#366d3652bb8530f177f4867488349c10c671a394"
+version = "0.17.5"
+source = "git+https://github.com/zqcli/minicore-host?rev=d980a025093c9a0bfa06385947416c54c98eab37#d980a025093c9a0bfa06385947416c54c98eab37"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1277,8 +1277,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-protocol"
-version = "0.17.4"
-source = "git+https://github.com/zqcli/minicore-host?rev=366d3652bb8530f177f4867488349c10c671a394#366d3652bb8530f177f4867488349c10c671a394"
+version = "0.17.5"
+source = "git+https://github.com/zqcli/minicore-host?rev=d980a025093c9a0bfa06385947416c54c98eab37#d980a025093c9a0bfa06385947416c54c98eab37"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -1288,8 +1288,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-provider"
-version = "0.17.4"
-source = "git+https://github.com/zqcli/minicore-host?rev=366d3652bb8530f177f4867488349c10c671a394#366d3652bb8530f177f4867488349c10c671a394"
+version = "0.17.5"
+source = "git+https://github.com/zqcli/minicore-host?rev=d980a025093c9a0bfa06385947416c54c98eab37#d980a025093c9a0bfa06385947416c54c98eab37"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1313,8 +1313,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-runtime"
-version = "0.17.4"
-source = "git+https://github.com/zqcli/minicore-host?rev=366d3652bb8530f177f4867488349c10c671a394#366d3652bb8530f177f4867488349c10c671a394"
+version = "0.17.5"
+source = "git+https://github.com/zqcli/minicore-host?rev=d980a025093c9a0bfa06385947416c54c98eab37#d980a025093c9a0bfa06385947416c54c98eab37"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1331,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "minicore-tui"
-version = "0.17.4"
+version = "0.17.5"
 dependencies = [
  "arboard",
  "base64 0.22.1",

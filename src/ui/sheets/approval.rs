@@ -6,26 +6,44 @@ use crate::app::Session;
 use crate::ui::panel::{FilterBar, FooterItem, Kind, Row, Sheet, Tone, body_lines, truncate};
 use crate::ui::theme::Styles;
 
-pub(super) fn interaction_sheet_for(session: &Session, styles: Styles) -> Option<Sheet> {
+pub(super) fn interaction_sheet_for(
+    session: &Session,
+    styles: Styles,
+    width: u16,
+    room: u16,
+) -> Option<Sheet> {
     let interaction = session.interaction.as_ref()?;
     let InteractionRequestData::Approval { prompt, risk } = interaction.request();
     let options = vec!["Allow once".to_owned(), "Deny".to_owned()];
-    let call = session.transcript.tool_calls().find(|call| {
-        call.key.turn_id() == Some(&interaction.turn_id)
-            && call.key.tool_call_id() == interaction.tool_call_id()
-    });
-    let subject = Subject {
-        tool: call.map_or(interaction.tool_name(), |call| call.name.as_str()),
-        detail: call.map_or("", |call| call.detail.as_str()),
-        input: call.and_then(|call| call.expanded_input()),
-    };
-    let mut sheet = approval_sheet(prompt, &subject, &options, interaction.selected, styles);
     let level = match risk {
         ApprovalRisk::Low => "low",
         ApprovalRisk::Medium => "medium",
         ApprovalRisk::High => "high",
     };
-    sheet.status = Some(format!("Risk: {level}"));
+    let heading = format!("Risk: {level}");
+    let mut sheet = if interaction.tool_name() == "apply_patch" && prompt.contains('\n') {
+        let mut sheet = approval_controls(&options, interaction.selected).status(heading);
+        patch_review(
+            &mut sheet,
+            prompt,
+            interaction.review_page,
+            width,
+            room,
+            styles,
+        );
+        sheet
+    } else {
+        let call = session.transcript.tool_calls().find(|call| {
+            call.key.turn_id() == Some(&interaction.turn_id)
+                && call.key.tool_call_id() == interaction.tool_call_id()
+        });
+        let subject = Subject {
+            tool: call.map_or(interaction.tool_name(), |call| call.name.as_str()),
+            detail: call.map_or("", |call| call.detail.as_str()),
+            input: call.and_then(|call| call.expanded_input()),
+        };
+        approval_sheet(prompt, &subject, &options, interaction.selected, styles).status(heading)
+    };
     if interaction.submitted {
         sheet.footer = vec![FooterItem::prompt(
             "Answer submitted · waiting for Host confirmation",
@@ -33,6 +51,55 @@ pub(super) fn interaction_sheet_for(session: &Session, styles: Styles) -> Option
         )];
     }
     Some(sheet)
+}
+
+/// The approval lists Host's resolved operations, not paths inferred from a diff preview.
+fn patch_review(
+    sheet: &mut Sheet,
+    prompt: &str,
+    requested: usize,
+    width: u16,
+    room: u16,
+    styles: Styles,
+) {
+    use crate::wrap::{char_breaks, sanitize};
+
+    let width = usize::from(width);
+    let prompt = sanitize(prompt);
+    let rows: Vec<_> = prompt
+        .lines()
+        .flat_map(|line| {
+            char_breaks(line, width)
+                .into_iter()
+                .map(move |range| &line[range])
+        })
+        .collect();
+    // Keep the answer rows visible. Wrapping before paging preserves even the
+    // tail of a long path when the approval is open in a split or narrow pane.
+    let per_page = usize::from(room.saturating_sub(sheet.height())).max(1);
+    sheet.page_count = rows.len().div_ceil(per_page);
+    let page = requested.min(sheet.page_count.saturating_sub(1));
+    sheet.body = rows
+        .iter()
+        .skip(page * per_page)
+        .take(per_page)
+        .map(|row| Line::styled((*row).to_owned(), styles.text()))
+        .collect();
+    if sheet.page_count > 1 {
+        let keys = if page == 0 {
+            "→"
+        } else if page + 1 == sheet.page_count {
+            "←"
+        } else {
+            "←/→"
+        };
+        sheet
+            .footer
+            .insert(0, FooterItem::key(keys, "review paths"));
+        if let Some(status) = sheet.status.as_mut() {
+            status.push_str(&format!(" · Page {}/{}", page + 1, sheet.page_count));
+        }
+    }
 }
 
 /// What an interaction is about: the tool, its one-line detail (a path, a
@@ -89,6 +156,10 @@ pub(super) fn approval_sheet(
             ));
         }
     }
+    approval_controls(options, selected).body(body)
+}
+
+fn approval_controls(options: &[String], selected: usize) -> Sheet {
     let rows = options
         .iter()
         .enumerate()
@@ -100,7 +171,6 @@ pub(super) fn approval_sheet(
         .collect();
     Sheet::new("Approval")
         .kind(Kind::Column)
-        .body(body)
         .rows(rows)
         .selected(Some(selected))
         .footer(vec![

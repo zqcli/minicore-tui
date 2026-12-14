@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.5` · **Updated**: `2026-12-14`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -336,7 +336,9 @@ not trigger `c` or `s`.
   (`N⇥ M↳ · /inbox`) opens `Agent`.
 - **Tool approvals**: after the 250 ms guard, plain `Enter` activates the
   selection, `y` allows once and `n` or `Esc` denies. Modified Enter events
-  do not approve. `Ctrl+R` and `Ctrl+B` remain available globally from any
+  do not approve. For an `apply_patch` approval, use `←` / `→` to review
+  any additional pages of the files and operations included in this call.
+  `Ctrl+R` and `Ctrl+B` remain available globally from any
   view, focus, or pending approval.
 
 ## Sessions workspace

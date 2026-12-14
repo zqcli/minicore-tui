@@ -85,6 +85,7 @@ pub struct PendingInteraction {
     pub turn_id: TurnId,
     pub load_id: LoadId,
     pub selected: usize,
+    pub review_page: usize,
     pub submitted: bool,
 }
 
@@ -387,6 +388,7 @@ impl Session {
             turn_id: turn_id.clone(),
             load_id: load_id.clone(),
             selected: 0,
+            review_page: 0,
             submitted: false,
         });
         self.armed_at = tokio::time::Instant::now() + ARM_AFTER;

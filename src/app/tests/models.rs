@@ -85,7 +85,7 @@ async fn model_sheet_selects_the_current_compatible_row_and_accepts_the_displaye
     let mut h = Harness::opened().await;
     install_mixed_catalog(&mut h.app);
     h.ctrl(KeyCode::Char('l'));
-    let sheet = sheets::sheet(&h.app, h.app.view.styles).unwrap();
+    let sheet = sheets::sheet(&h.app, h.app.view.styles, 80, 22).unwrap();
     assert_eq!(sheet.status.as_deref(), Some("4 models"));
     assert_eq!(sheet.selected, Some(1));
     assert_eq!(
@@ -99,11 +99,11 @@ async fn model_sheet_selects_the_current_compatible_row_and_accepts_the_displaye
     );
 
     h.type_text("FST");
-    let sheet = sheets::sheet(&h.app, h.app.view.styles).unwrap();
+    let sheet = sheets::sheet(&h.app, h.app.view.styles, 80, 22).unwrap();
     assert_eq!(sheet.status.as_deref(), Some("3 of 4"));
     assert_eq!(sheet.selected, Some(0));
     h.press(KeyCode::Up);
-    let sheet = sheets::sheet(&h.app, h.app.view.styles).unwrap();
+    let sheet = sheets::sheet(&h.app, h.app.view.styles, 80, 22).unwrap();
     assert_eq!(sheet.selected, Some(2));
     h.press(KeyCode::Down);
     h.screen(100, 24);
@@ -117,7 +117,7 @@ async fn model_sheet_selects_the_current_compatible_row_and_accepts_the_displaye
         modifiers: KeyModifiers::NONE,
     };
     assert!(h.app.on_mouse(click));
-    let sheet = sheets::sheet(&h.app, h.app.view.styles).unwrap();
+    let sheet = sheets::sheet(&h.app, h.app.view.styles, 80, 22).unwrap();
     assert_eq!(sheet.selected, Some(2));
 
     // A catalog refresh may remove a matching row without a filter edit to reset selection.
@@ -125,7 +125,7 @@ async fn model_sheet_selects_the_current_compatible_row_and_accepts_the_displaye
         .catalog
         .models
         .retain(|model| model.model.as_str() != "fixture/fast-mini");
-    let sheet = sheets::sheet(&h.app, h.app.view.styles).unwrap();
+    let sheet = sheets::sheet(&h.app, h.app.view.styles, 80, 22).unwrap();
     assert_eq!(sheet.status.as_deref(), Some("2 of 3"));
     assert_eq!(sheet.selected, Some(1));
     assert_eq!(sheet.rows[1].label, "fixture/fast-max");
@@ -375,7 +375,7 @@ async fn tasks_model_sheet_and_completion_use_the_child_backend() {
         press(&mut app, KeyCode::Char(ch));
     }
     press(&mut app, KeyCode::Enter);
-    let sheet = sheets::sheet(&app, app.view.styles).unwrap();
+    let sheet = sheets::sheet(&app, app.view.styles, 80, 22).unwrap();
     let choices = [("agy/fast", Some(true)), ("agy/fast-alt", Some(false))];
     assert_eq!(sheet.title, "Models");
     assert_eq!(sheet.selected, Some(0));

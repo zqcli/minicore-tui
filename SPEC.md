@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.4` · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.5` · **Updated**: `2026-12-14`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -713,6 +713,9 @@ Inbox removal shows the queued message being removed. Changing selection or
 losing that target cancels confirmation. F8 previews the actual resend text
 and target; cancelling an edited resend returns to the edit. Tool approval
 uses its own guarded prompt: only unmodified Enter activates the selected row.
+An `apply_patch` approval lists every operation and path supplied by Host. Paths
+wrap without clipping. Use `←` / `→` to review additional pages; the Allow once
+and Deny rows stay available.
 
 ## Interaction rules
 
