@@ -344,10 +344,13 @@ not trigger `c` or `s`.
 ## Sessions workspace
 
 Open `/sessions` or press `Ctrl+R` from any view. The left sidebar shows top-level
-sessions with status dots, relative age, Agent, short ID, workspace when different,
-and child task badges (wheel or drag the scrollbar to browse without changing
-selection). Finish inline rename with `Enter` or cancel with `Esc` before
-switching rows. Selecting a session activates it directly in the right column, which
+sessions on two lines: title, status and relative age first; Agent and short ID
+second. Running sessions are first, sorted by Session ID; the rest are sorted by
+the displayed age (newest first), then by Session ID. The order stays steady
+while browsing and updates when reopening the sidebar or switching scope. Wheel
+or drag the scrollbar to browse without changing selection. Finish inline rename
+with `Enter` or cancel with `Esc` before switching rows. Selecting a session
+activates it directly in the right column, which
 reuses the full `Ctrl+E` conversation engine (all `/` commands, `@` file
 browser, inline tool approvals, bottom picker sheets docked in the
 right column, and full-screen sub-views returning to `/sessions` on `Esc`)
@@ -359,7 +362,7 @@ the same keys to switch between list and detail.
 | Global (any view or focus) | `Ctrl+R`, `Ctrl+B` | Toggle `/sessions` sidebar or switch between `/sessions`, `/tasks`, and other views at any time |
 | List | Type or paste, `Backspace`, `Ctrl+U` | Filter by title, prompt preview or ID; remove the last filter character or clear the filter |
 | List | `↑`/`↓`, click a row | Switch active session (saving per-session drafts); double-click closes sidebar into full view |
-| List | `Shift+Tab`, click scope tab | Cycle `All`, `Active` (running, compacting, waiting for input, paused or blocked), and the current workspace when multiple workspaces are present |
+| List | `Shift+Tab`, click scope tab | Cycle `All`, `Active` (running, compacting, waiting for input, paused or blocked), and `Recently` (activity in the past 24 hours) |
 | List | `→`, `Tab` | Focus the selected session’s transcript (`Detail`) |
 | List or detail | `Enter` (also `Tab` in detail) | Focus the composer or review a pending approval. Moving focus does not approve the request. |
 | Detail | `↑`/`↓`, `j`/`k`, wheel | Scroll the transcript |

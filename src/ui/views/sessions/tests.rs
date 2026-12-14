@@ -90,11 +90,12 @@ fn narrow_view_switches_between_list_and_detail() {
 }
 
 #[test]
-fn workspace_scope_appears_only_with_multiple_workspaces_and_records_hits() {
+fn recently_tab_stays_visible_and_clickable_in_a_compact_list() {
     let mut app = fixture();
     let single = screen(&mut app, 112);
-    assert!(single.contains("[All (1)] Active (0)"));
-    assert_eq!(app.sessions_sidebar().unwrap().tab_hits.len(), 2);
+    assert!(single.contains("[All] Active  Recently"), "{single}");
+    let wide = screen(&mut app, 180);
+    assert!(wide.contains("[All (1)] Active (0)  Recently ("), "{wide}");
 
     let mut other = app.catalog.agents[0].sessions[0].clone();
     other.id = "12345600000000000099".parse().unwrap();
@@ -102,12 +103,11 @@ fn workspace_scope_appears_only_with_multiple_workspaces_and_records_hits() {
     app.catalog.agents[0].sessions.push(other);
     open(&mut app);
     let multi = screen(&mut app, 112);
-    assert!(multi.contains("[All (2)]"));
-    assert!(multi.contains("Coder · 123456 · other-ws"), "{multi}");
+    assert!(multi.contains("[All] Active  Recently"), "{multi}");
     let tabs = &app.sessions_sidebar().unwrap().tab_hits;
     let hit = app.sessions_sidebar().unwrap().hit;
     assert_eq!(tabs.len(), 3);
-    assert_eq!(tabs[2].1, SessionScope::Workspace);
+    assert_eq!(tabs[2].1, SessionScope::Recently);
     assert_eq!(tabs[2].0.y, hit.list_area.y + 1);
     assert!(hit.list_item_at(tabs[2].0.x, tabs[2].0.y, 2).is_none());
     assert!(
@@ -123,7 +123,10 @@ fn workspace_scope_appears_only_with_multiple_workspaces_and_records_hits() {
         Some(minicore_host_protocol::TurnOutcome::Failed);
     let failed = screen(&mut app, 112);
     let meta = failed.lines().find(|line| line.contains("123456")).unwrap();
-    assert!(meta.contains("123456 · o… · failed"), "{failed}");
+    assert!(
+        meta.contains("Coder · 123456") && !meta.contains("other-ws") && !meta.contains("failed"),
+        "{failed}"
+    );
 }
 
 #[test]
@@ -147,13 +150,14 @@ fn rename_replaces_the_filter_in_place() {
             .lines()
             .nth(filter_y + 1)
             .unwrap()
-            .starts_with("[All (1)]")
+            .starts_with("[All]")
     );
 }
 
 #[test]
-fn list_badge_and_detail_show_child_count_and_pending_input() {
+fn session_row_identity_stays_fixed_across_workspace_and_status_changes() {
     let mut app = fixture();
+    app.catalog.agents[0].name = "Main Agent".into();
     let mut child = app.catalog.agents[0].sessions[0].clone();
     child.id = format!("{:020}", 99).parse().unwrap();
     child.title = Some("Child result".into());
@@ -171,26 +175,29 @@ fn list_badge_and_detail_show_child_count_and_pending_input() {
         .iter()
         .position(|line| line.starts_with("▎○ Cache the parser"))
         .unwrap();
-    assert!(lines[parent_row + 1].contains("⚠ 1 input"));
+    let identity = "▎  Main Agent · 000000";
+    assert_eq!(
+        lines[parent_row + 1].split('│').next().unwrap().trim_end(),
+        identity
+    );
     let tasks = app.sessions_sidebar().unwrap().tasks_hit.unwrap();
     assert!(tasks.x >= hits.detail_area.x && tasks.right() <= hits.detail_area.right());
     assert!(lines[usize::from(tasks.y)].contains("Tasks 1"));
     assert_eq!(usize::from(tasks.width), "Tasks 1".len());
 
-    // Reading the session clears its unread flag, not its last failure. Child
-    // counts stay available in the detail header while the row shows failure.
+    // Neither a different workspace nor a failure should displace the Agent label.
+    app.nav.workspace = "/work/elsewhere".into();
     snapshots::failed_turn(&mut app, "Request failed");
     for unseen in [true, false] {
         app.resident.current_mut().unwrap().unseen = unseen;
         let frame = screen(&mut app, 112);
         let row = frame.lines().nth(parent_row + 1).unwrap();
-        assert!(
-            row.chars()
-                .take(hits.list_area.width.into())
-                .collect::<String>()
-                .contains(" · failed"),
+        assert_eq!(
+            row.split('│').next().unwrap().trim_end(),
+            identity,
             "{frame}"
         );
+        assert!(frame.contains("▎✗ Cache the parser"), "{frame}");
         assert!(
             frame.contains("idle · failed") && frame.contains("Tasks 1"),
             "{frame}"

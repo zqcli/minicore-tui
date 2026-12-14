@@ -2624,6 +2624,9 @@ async fn sessions_scrollbar_browses_without_leaving_the_composer() {
     for _ in 1..40 {
         let mut summary = h.app.catalog.agents[0].sessions[0].clone();
         summary.id = minicore_host_protocol::SessionId::new().unwrap();
+        // Keep the selection near the top so pressing below the thumb can scroll down.
+        summary.last_activity_at =
+            minicore_host_protocol::Timestamp::from_unix_milliseconds(0).unwrap();
         h.app.catalog.agents[0].sessions.push(summary);
     }
     h.ctrl(KeyCode::Char('r'));
@@ -2813,12 +2816,12 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     .await;
     h.app.composer.set_text("Keep other draft");
 
-    // Open /sessions; child `sub` is hidden from top-level list while `root_addr` shows `1 task`.
+    // The delegated child stays in the detail pane's Tasks count, not the top-level list.
     h.ctrl(KeyCode::Char('r'));
     assert!(h.app.sessions_sidebar_visible());
     let initial_screen = h.render_text(120, 26);
     assert!(
-        initial_screen.contains("All (2)"),
+        initial_screen.contains("Sessions · 2 sessions"),
         "delegated child must stay hidden from top-level /sessions:\n{initial_screen}"
     );
     assert_eq!(
@@ -2837,7 +2840,10 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     })
     .await;
     let screen = h.render_text(120, 26);
-    assert!(screen.contains("1 task"), "expected child badge:\n{screen}");
+    assert!(
+        screen.contains("Tasks 1"),
+        "expected detail count:\n{screen}"
+    );
     assert!(
         screen.contains("Primary work finished"),
         "expected live transcript in right pane:\n{screen}"
@@ -3143,7 +3149,7 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
 }
 
 #[tokio::test]
-async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions() {
+async fn active_scope_exit_keeps_draft_and_failed_open_restores_sessions() {
     use crate::app::{Overlay, overlay::TaskFocus};
     use crossterm::event::KeyCode;
 
@@ -3181,7 +3187,7 @@ async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions()
     })
     .await;
 
-    // Open /sessions -> Running scope -> select A -> Enter Composer -> type draft for A.
+    // Open /sessions -> Active scope -> select A -> Enter Composer -> type draft for A.
     h.ctrl(KeyCode::Char('r'));
     h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
     if h.app.resident.current().map(|s| s.address()) != Some(session_a.clone()) {
@@ -3194,16 +3200,20 @@ async fn running_scope_exit_reconciles_draft_and_failed_open_restores_sessions()
     h.type_text("Draft only for A");
     assert_eq!(h.app.composer.text(), "Draft only for A");
 
-    // Finish A: A immediately exits Running scope; draft must be saved under A,
-    // composer cleared for B, and focus demoted to List.
+    // A leaves Active passively. Its draft and foreground must not move to B.
     call_a.text("A done");
     call_a.finish();
+    h.until(|app| app.selected_session().is_none()).await;
+    assert_eq!(h.app.resident.current().unwrap().address(), session_a);
+    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
+    assert_eq!(h.app.composer.text(), "Draft only for A");
+
+    // Only explicit navigation opens B. Returning to All can restore A's draft.
+    h.press(KeyCode::Down);
     h.until(|app| app.resident.current().map(|s| s.address()) == Some(session_b.clone()))
         .await;
-    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
     assert!(h.app.composer.is_empty(), "B must never inherit A's draft");
-
-    // Returning to All scope and selecting A restores A's exact draft.
+    h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
     h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
     h.type_text(session_a.session_id.as_str());
     h.until(|app| app.resident.current().map(|s| s.address()) == Some(session_a.clone()))

@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::app::App;
-use crate::app::overlay::{SessionScope, SessionScopeCounts, session_target, workspace_name};
+use crate::app::overlay::{SessionScope, SessionScopeCounts, session_target};
 use crate::ui::chrome;
 use crate::ui::sheets::{self, agent_label, session_label, short_session_id};
 use crate::ui::theme::Styles;
@@ -26,6 +26,7 @@ pub(super) struct ListView<'a> {
     pub(super) filter: &'a str,
     pub(super) rename_draft: Option<&'a str>,
     pub(super) counts: SessionScopeCounts,
+    pub(super) now: i64,
     pub(super) scope: SessionScope,
     pub(super) empty: &'static str,
     pub(super) focused: bool,
@@ -65,7 +66,7 @@ pub(super) fn render_list(
     if area.height < 2 {
         return (0, Vec::new());
     }
-    let tabs = draw_tabs(frame, area, styles, app, view);
+    let tabs = draw_tabs(frame, area, styles, view);
     if area.height < LIST_HEADER_ROWS {
         return (0, tabs);
     }
@@ -114,8 +115,6 @@ pub(super) fn render_list(
     };
     // Draw a partially visible final item too, so every hit maps to drawn rows.
     let slots = slots.max(usize::from(list.height).div_ceil(ITEM_HEIGHT));
-    let prefixes = sheets::session_tree_prefixes(view.shown);
-    let now = jiff::Timestamp::now().as_second();
     for (slot, info) in view.shown.iter().skip(first).take(slots).enumerate() {
         let index = first + slot;
         let y = list.y + (slot * ITEM_HEIGHT) as u16;
@@ -129,9 +128,8 @@ pub(super) fn render_list(
         let lines = list_item(
             app,
             info,
-            &prefixes[index],
             usize::from(content_w),
-            now,
+            view.now,
             selected,
             styles,
         );
@@ -159,37 +157,22 @@ fn draw_tabs(
     frame: &mut Frame,
     area: Rect,
     styles: Styles,
-    app: &App,
     view: &ListView<'_>,
 ) -> Vec<(Rect, SessionScope)> {
     let counts = view.counts;
-    let all_label = format!("All ({})", counts.total);
-    let width = usize::from(area.width);
-    let active = if counts.has_multi_workspace && width < 40 {
-        format!("Active {}", counts.running)
+    let all = format!("All ({})", counts.total);
+    let active = format!("Active ({})", counts.active);
+    let recent = format!("Recently ({})", counts.recent);
+    let [all, active, recent] = if chrome::tabs_width(&[&all, &active, &recent]) <= area.width {
+        [all.as_str(), active.as_str(), recent.as_str()]
     } else {
-        format!("Active ({})", counts.running)
+        ["All", "Active", "Recently"]
     };
-    let mut tabs = vec![
-        (SessionScope::All, all_label.as_str()),
-        (SessionScope::Running, active.as_str()),
+    let tabs = [
+        (SessionScope::All, all),
+        (SessionScope::Active, active),
+        (SessionScope::Recently, recent),
     ];
-    let ws_label;
-    if counts.has_multi_workspace {
-        let used = chrome::tabs_width(&[&all_label, &active]);
-        let ws_suffix = format!(" ({})", counts.same_workspace);
-        let ws_room = width.saturating_sub(usize::from(used) + 2 + ws_suffix.len());
-        if ws_room >= 2 {
-            let ws_name = app
-                .nav
-                .workspace
-                .file_name()
-                .map(|n| wrap::sanitize(&n.to_string_lossy()).into_owned())
-                .unwrap_or_else(|| "ws".to_owned());
-            ws_label = format!("{}{ws_suffix}", wrap::truncate(&ws_name, ws_room));
-            tabs.push((SessionScope::Workspace, &ws_label));
-        }
-    }
     let (_, hits) = chrome::render_tabs(
         frame.buffer_mut(),
         area.x,
@@ -205,7 +188,6 @@ fn draw_tabs(
 fn list_item(
     app: &App,
     info: &SessionSummary,
-    prefix: &str,
     width: usize,
     now: i64,
     selected: bool,
@@ -214,8 +196,8 @@ fn list_item(
     let target = session_target(info);
     let live = app.resident.find(&target);
     let state = sheets::session_state_badge(live, info);
-    let recent =
-        app.session_is_running(info) || sheets::is_recent_session(info.last_activity_at, now);
+    let recent = app.session_status(info).is_active()
+        || sheets::is_recent_session(info.last_activity_at, now);
     let age = sheets::relative_age(info.last_activity_at, now);
     let age_width = wrap::width(&age);
     let rail = if selected { "▎" } else { " " };
@@ -223,6 +205,11 @@ fn list_item(
         styles.accent()
     } else {
         Style::default()
+    };
+    let prefix = if info.tree_parent.is_some() {
+        "↳ "
+    } else {
+        ""
     };
     let lead = 1 + wrap::width(prefix) + wrap::width(state.glyph);
     let title = wrap::truncate(
@@ -232,7 +219,7 @@ fn list_item(
     let padding = width.saturating_sub(lead + wrap::width(&title) + age_width);
     let title_line = Line::from(vec![
         Span::styled(rail, rail_style),
-        Span::styled(prefix.to_owned(), styles.faint()),
+        Span::styled(prefix, styles.faint()),
         Span::styled(state.glyph, tone_style(state.glyph_tone, styles)),
         Span::styled(
             title,
@@ -256,76 +243,15 @@ fn list_item(
     ]);
 
     let short_id = short_session_id(info.id.as_str());
-    let workspace = info
-        .workspace
-        .as_ref()
-        .filter(|ws| ws.path != app.nav.workspace.to_string_lossy())
-        .and_then(|_| workspace_name(info));
-    // A warning on the session itself takes priority over child counts.
-    let children = child_badge(app.session_child_counts(&target), styles);
-    let right_badge = match state.label.as_str() {
-        "needs approval" | "needs input" => Some(Span::styled(" · input", styles.warning())),
-        "idle · failed" => Some(Span::styled(" · failed", styles.failure())),
-        "blocked" => Some(Span::styled(" · blocked", styles.failure())),
-        "paused" | "paused (parent)" => Some(Span::styled(" · paused", styles.warning())),
-        _ if children.is_some() => children,
-        label if label.starts_with("running") => Some(Span::styled(
-            format!(" · {}", label.replacen("running", "run", 1)),
-            styles.accent(),
-        )),
-        "compacting" => Some(Span::styled(" · compact", styles.accent())),
-        "closed" => Some(Span::styled(" · closed", styles.faint())),
-        _ => None,
-    };
-    let badge_w = right_badge.as_ref().map_or(0, Span::width);
-    // `▎  <agent> · <short_id>`
-    let reserved = 3 + wrap::width(short_id) + 3 + badge_w;
-    let agent = agent_label(app, &info.agent_id);
-    let agent_room = width.saturating_sub(reserved);
+    // Reserve the rail, two spaces, separator and short ID before clipping the label.
     let agent = wrap::truncate(
-        &wrap::sanitize(&agent),
-        if workspace.is_some() {
-            // Share the space after the separator with the other workspace.
-            agent_room.saturating_sub(3) / 2
-        } else {
-            agent_room
-        },
+        &wrap::sanitize(&agent_label(app, &info.agent_id)),
+        width.saturating_sub(3 + 3 + wrap::width(short_id)),
     );
-    let remaining = agent_room.saturating_sub(wrap::width(&agent));
     let mut meta = vec![Span::styled(rail, rail_style), Span::raw("  ")];
     if !agent.is_empty() {
         meta.push(Span::styled(format!("{agent} · "), styles.dim()));
     }
     meta.push(Span::styled(short_id.to_owned(), styles.dim()));
-    let ws_room = remaining.saturating_sub(3);
-    if let Some(workspace) = workspace
-        && ws_room > 0
-    {
-        meta.push(Span::styled(" · ", styles.dim()));
-        meta.push(Span::styled(
-            wrap::truncate(&wrap::sanitize(&workspace), ws_room),
-            styles.dim(),
-        ));
-    }
-    meta.extend(right_badge);
     [title_line, Line::from(meta)]
-}
-
-fn child_badge(
-    (total, running, needs_input): (usize, usize, usize),
-    styles: Styles,
-) -> Option<Span<'static>> {
-    let (text, style) = if needs_input > 0 {
-        (format!("⚠ {needs_input} input"), styles.warning())
-    } else if running > 0 {
-        (format!("{running} running"), styles.accent())
-    } else if total > 0 {
-        (
-            crate::ui::blocks::plural(total as u64, "task"),
-            styles.dim(),
-        )
-    } else {
-        return None;
-    };
-    Some(Span::styled(format!(" · {text}"), style))
 }

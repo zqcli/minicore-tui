@@ -151,7 +151,10 @@ impl App {
                 self.catalog.loading = false;
                 match result {
                     Ok(ready) => self.install_catalogs(ready),
-                    Err(error) => self.notice(NoticeLevel::Error, error),
+                    Err(error) => {
+                        self.catalog.pending_activity.clear();
+                        self.notice(NoticeLevel::Error, error);
+                    }
                 }
                 if std::mem::take(&mut self.catalog.due) {
                     self.refresh_catalogs();
@@ -465,6 +468,9 @@ impl App {
             self.install_configuration(*config);
         }
         self.catalog.agents = ready.agents;
+        for (target, at) in std::mem::take(&mut self.catalog.pending_activity) {
+            self.catalog.advance_activity(&target, at);
+        }
         if self
             .catalog
             .selected_agent
@@ -477,13 +483,7 @@ impl App {
                 .or_else(|| self.catalog.agents.first().map(|agent| agent.id.clone()));
         }
         self.project_catalog_batch();
-        if self.sessions_sidebar().is_some() {
-            let order = self.session_rows();
-            if let Some(sb) = self.sessions_sidebar_mut() {
-                sb.rows = order;
-            }
-            self.reconcile_sessions_sidebar();
-        }
+        self.sync_sessions_catalog();
         if let Overlay::Agents(list) = &mut self.overlay {
             let visible = overlay::matching_agents(&self.catalog.agents, &list.filter).len();
             list.clamp(visible);

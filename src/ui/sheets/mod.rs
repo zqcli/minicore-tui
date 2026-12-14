@@ -22,9 +22,7 @@ pub use completion::completion_sheet;
 pub use labels::{agent_label, model_details, reasoning_description, reasoning_label};
 
 pub(crate) use crate::app::overlay::{session_label, short_session_id};
-pub(crate) use labels::{
-    is_recent_session, relative_age, session_state_badge, session_tree_prefixes, storage_label,
-};
+pub(crate) use labels::{is_recent_session, relative_age, session_state_badge, storage_label};
 
 /// Rows of the completion list that show at once.
 const COMPLETION_ROWS: usize = 8;

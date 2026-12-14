@@ -648,7 +648,96 @@ fn slash_popup_floats_above_composer_and_double_click_confirms_sheets() {
 }
 
 #[test]
-fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
+fn sessions_sort_running_by_full_id_then_by_visible_age_and_id() {
+    use SessionStatus::{Idle, Paused, Running};
+
+    let mut app = app();
+    let now = Timestamp::now().unix_milliseconds();
+    let row = |id, seconds: i64, status| {
+        let mut row = app.catalog.agents[0].sessions[0].clone();
+        row.id = native_id(id).parse().unwrap();
+        row.last_activity_at = Timestamp::from_unix_milliseconds(now - seconds * 1000).unwrap();
+        row.status = status;
+        row
+    };
+    let mut fork = row(1, 6900, Idle);
+    fork.tree_parent = Some(crate::app::overlay::session_target(&row(5, 0, Idle)));
+    let mut other = agent(2, "Reviewer");
+    let mut same_id = row(2, 3800, Idle);
+    same_id.agent_id = other.id.clone();
+    other.sessions.push(same_id);
+    app.catalog.agents[0].sessions = vec![
+        row(9, 0, Running),
+        row(6, 8 * 86400, Idle),
+        row(2, 3900, Idle),
+        row(5, 13 * 86400, Idle),
+        row(8, 500, Running),
+        row(3, 8000, Idle),
+        row(7, 2 * 86400, Running),
+        fork,
+        row(4, 600, Paused),
+    ];
+    app.catalog.agents.insert(0, other);
+    let order = app.session_rows();
+    let ids: Vec<_> = order
+        .iter()
+        .map(|r| r.session_id.as_str().parse::<u64>().unwrap())
+        .collect();
+    assert_eq!(ids, [7, 8, 9, 4, 1, 2, 2, 3, 5, 6]);
+    assert!(order[5].agent_id < order[6].agent_id);
+}
+
+#[test]
+fn sessions_recent_cutoff_and_passive_refresh_never_retarget_the_draft() {
+    use crate::app::overlay::SessionScope::Recently;
+    use crate::app::{Panel, Ready, TaskFocus};
+
+    let mut fixture = app();
+    let _guard = fixture._runtime.enter();
+    let app = &mut fixture.app;
+    let now = Timestamp::now().unix_milliseconds();
+    let mut other = app.catalog.agents[0].sessions[0].clone();
+    other.id = native_id(2).parse().unwrap();
+    app.catalog.agents[0].sessions.push(other);
+    app.open_panel(Panel::Sessions);
+    app.select_sessions_scope(Recently);
+    let order = app.sessions_sidebar().unwrap().rows.clone();
+    app.sessions_sidebar_mut().unwrap().focus = TaskFocus::Composer;
+    app.composer.set_text("Only for the first Session");
+
+    let mut agents = app.catalog.agents.clone();
+    agents[0].sessions[1].status = SessionStatus::Running;
+    agents[0].sessions[0].last_activity_at =
+        Timestamp::from_unix_milliseconds(now - 86_400_000).unwrap();
+    let rows = agents[0].sessions.iter().collect::<Vec<_>>();
+    for (sample, count) in [(now, 2), (now + 1, 1)] {
+        assert_eq!(app.count_picker_sessions(&rows, sample).recent, count);
+        assert_eq!(
+            app.filter_picker_sessions(&rows, Recently, "", sample)
+                .len(),
+            count
+        );
+    }
+    agents[0].sessions[0].last_activity_at =
+        Timestamp::from_unix_milliseconds(now - 86_400_001).unwrap();
+    agents[0].sessions.reverse();
+    app.on_msg(Msg::Catalogs(Ok(Ready {
+        agents,
+        config: None,
+        selected_agent: None,
+    })));
+    assert_eq!(app.sessions_sidebar().unwrap().rows, order);
+    assert!(app.selected_session().is_none());
+    assert_eq!(app.resident.current().unwrap().address(), order[0]);
+    assert_eq!(app.composer.text(), "Only for the first Session");
+    app.select_sessions_scope(crate::app::overlay::SessionScope::All);
+    let sb = app.sessions_sidebar().unwrap();
+    assert_eq!(sb.rows[0], order[1]);
+    assert_eq!(sb.selected_target.as_ref(), Some(&order[0]));
+}
+
+#[test]
+fn sessions_picker_filters_active_and_recent_sessions_and_cycles_tabs() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use minicore_host_protocol::TurnId;
 
@@ -670,12 +759,15 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
     paused.id = "33333333333333333333".parse().unwrap();
     paused.title = Some("Paused review".into());
     paused.status = SessionStatus::Paused;
+    paused.last_activity_at = Timestamp::from_unix_milliseconds(0).unwrap();
     app.catalog.agents[0].sessions = vec![running, paused, idle];
     app.open_panel(crate::app::Panel::Sessions);
 
     let all_view = render(app, 96, 20);
-    assert!(all_view.contains("All (3)"), "{all_view}");
-    assert!(all_view.contains("Active (2)"), "{all_view}");
+    assert!(
+        all_view.contains("[All (3)] Active (2)  Recently (2)"),
+        "{all_view}"
+    );
     assert!(
         all_view.lines().next().unwrap().contains("2 active"),
         "{all_view}"
@@ -693,7 +785,15 @@ fn sessions_picker_running_scope_filters_active_sessions_and_tabs_cycle() {
         "idle session must be excluded under Active tab:\n{running_view}"
     );
 
-    // Next Shift+Tab cycles back to All when only one workspace exists.
+    // Recently is independent of Active and always available, even in one workspace.
+    app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    let recent = render(app, 180, 20);
+    assert!(
+        recent.contains("All (3)  Active (2) [Recently (2)]"),
+        "{recent}"
+    );
+    assert!(recent.contains("Active build task") && recent.contains("Finished archive"));
+    assert!(!recent.contains("Paused review"));
     app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
     let back_all = render(app, 96, 20);
     assert!(back_all.contains("Finished archive"), "{back_all}");

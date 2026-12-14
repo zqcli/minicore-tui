@@ -10,17 +10,16 @@ use crate::app::{App, Scroll};
 pub enum SessionScope {
     #[default]
     All,
-    Running,
-    Workspace,
+    Active,
+    Recently,
 }
 
 /// Counts driving the `/sessions` scope tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionScopeCounts {
     pub total: usize,
-    pub running: usize,
-    pub same_workspace: usize,
-    pub has_multi_workspace: bool,
+    pub active: usize,
+    pub recent: usize,
 }
 
 /// Active keyboard focus inside a two-pane conversation workspace (`/sessions`, `/tasks`).
@@ -37,9 +36,9 @@ pub enum TaskFocus {
 pub struct SessionsSidebar {
     pub list: FilterList,
     pub selected_target: Option<SessionRef>,
-    /// Display order, refreshed on open and catalog updates.
+    /// Display order, refreshed on open and scope changes.
     pub rows: Vec<SessionRef>,
-    /// Scope filter tab (`All` / `Active` / `Workspace`).
+    /// Scope filter tab (`All` / `Active` / `Recently`).
     pub scope: SessionScope,
     pub focus: TaskFocus,
     pub detail_open: bool,

@@ -1,4 +1,4 @@
-//! Session summaries, tree ordering, scope filtering, and sidebar rename/copy helpers.
+//! Session summaries, ordering, scope filtering, and sidebar rename/copy helpers.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use minicore_host_core::SessionSummary;
-use minicore_host_protocol::{AgentId, SessionId, SessionRef};
+use minicore_host_protocol::{SessionRef, SessionStatus, Timestamp};
 
 use super::{SessionScope, SessionScopeCounts};
 use crate::app::picker::fuzzy_match;
@@ -30,7 +30,7 @@ pub fn session_label(info: &SessionSummary) -> &str {
 }
 
 /// The folder a session's workspace ends in.
-pub fn workspace_name(info: &SessionSummary) -> Option<Cow<'_, str>> {
+fn workspace_name(info: &SessionSummary) -> Option<Cow<'_, str>> {
     Path::new(&info.workspace.as_ref()?.path)
         .file_name()
         .map(|name| name.to_string_lossy())
@@ -69,151 +69,24 @@ pub fn matching_sessions<'a>(
         .collect()
 }
 
-/// Orders top-level and forked sessions as a DFS forest grouped by `tree_parent`.
-/// Each root family and sibling group is sorted by the most recent activity in
-/// its subtree so working inside a forked child keeps its family at the top.
-/// Missing parents and defensive cycles promote cleanly to top-level roots.
-#[cfg(test)]
-pub(crate) fn order_session_tree<'a>(sessions: &[&'a SessionSummary]) -> Vec<&'a SessionSummary> {
-    order_session_tree_by(sessions, |info| (usize::MAX, false, info.last_activity_at))
+/// Compare the displayed age, not a more precise instant hidden behind the label.
+/// The unit (seconds per step) sorts before the count: 59m, 1h, ..., 4w, 1mo.
+pub(crate) fn session_age(updated_at: Timestamp, now: i64) -> (i64, i64, &'static str) {
+    let seconds = now - updated_at.unix_milliseconds().div_euclid(1000);
+    let (unit, suffix) = match seconds {
+        ..=59 => return (0, 0, "now"),
+        60..=3599 => (60, "m"),
+        3600..=86_399 => (3600, "h"),
+        86_400..=604_799 => (86_400, "d"),
+        604_800..=2_591_999 => (604_800, "w"),
+        2_592_000..=31_535_999 => (2_592_000, "mo"),
+        _ => (31_536_000, "y"),
+    };
+    (unit, seconds / unit, suffix)
 }
 
-/// Orders `sessions` in DFS parent→child tree order while ranking every root
-/// and sibling subtree by its best `(live_rank, same_workspace, last_activity_at)`.
-/// Because sorting happens at the subtree level before DFS emission, forked
-/// children always remain grouped directly under their parent.
-pub(crate) fn order_session_tree_by<'a, F>(
-    sessions: &[&'a SessionSummary],
-    mut priority: F,
-) -> Vec<&'a SessionSummary>
-where
-    F: FnMut(&SessionSummary) -> (usize, bool, minicore_host_protocol::Timestamp),
-{
-    let n = sessions.len();
-    if n <= 1 {
-        return sessions.to_vec();
-    }
-    let index_by_ref: HashMap<(&AgentId, &SessionId), usize> = sessions
-        .iter()
-        .enumerate()
-        .map(|(i, s)| ((&s.agent_id, &s.id), i))
-        .collect();
-
-    let mut parent_of: Vec<Option<usize>> = vec![None; n];
-    for (i, s) in sessions.iter().enumerate() {
-        let Some(parent_ref) = &s.tree_parent else {
-            continue;
-        };
-        let Some(&p) = index_by_ref.get(&(&parent_ref.agent_id, &parent_ref.session_id)) else {
-            continue;
-        };
-        if p == i {
-            continue;
-        }
-        parent_of[i] = Some(p);
-    }
-
-    // Break any defensive cycle by detaching the back-edge into a root.
-    let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
-    for start in 0..n {
-        if state[start] != 0 {
-            continue;
-        }
-        let mut cur = start;
-        let mut chain = Vec::new();
-        while state[cur] == 0 {
-            state[cur] = 1;
-            chain.push(cur);
-            if let Some(p) = parent_of[cur] {
-                if state[p] == 1 {
-                    parent_of[cur] = None;
-                    break;
-                }
-                cur = p;
-            } else {
-                break;
-            }
-        }
-        for node in chain {
-            state[node] = 2;
-        }
-    }
-
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut roots = Vec::new();
-    for (i, parent) in parent_of.iter().enumerate() {
-        match parent {
-            Some(p) => children[*p].push(i),
-            None => roots.push(i),
-        }
-    }
-
-    type Rank = (usize, bool, minicore_host_protocol::Timestamp);
-    let node_rank: Vec<Rank> = sessions.iter().map(|s| priority(s)).collect();
-    let mut subtree_rank: Vec<Option<Rank>> = vec![None; n];
-
-    fn better(a: Rank, b: Rank) -> bool {
-        // Smaller live_rank wins; then same_workspace=true wins; then newer timestamp wins.
-        (a.0, std::cmp::Reverse((a.1, a.2))) < (b.0, std::cmp::Reverse((b.1, b.2)))
-    }
-
-    fn compute_rank(
-        i: usize,
-        node_rank: &[Rank],
-        children: &[Vec<usize>],
-        memo: &mut [Option<Rank>],
-    ) -> Rank {
-        if let Some(rank) = memo[i] {
-            return rank;
-        }
-        let mut best = node_rank[i];
-        for &c in &children[i] {
-            let child_rank = compute_rank(c, node_rank, children, memo);
-            if better(child_rank, best) {
-                best = child_rank;
-            }
-        }
-        memo[i] = Some(best);
-        best
-    }
-    for i in 0..n {
-        compute_rank(i, &node_rank, &children, &mut subtree_rank);
-    }
-
-    let cmp = |&a: &usize, &b: &usize| {
-        let ra = subtree_rank[a].unwrap();
-        let rb = subtree_rank[b].unwrap();
-        (ra.0, std::cmp::Reverse((ra.1, ra.2)))
-            .cmp(&(rb.0, std::cmp::Reverse((rb.1, rb.2))))
-            .then_with(|| {
-                sessions[b]
-                    .last_activity_at
-                    .cmp(&sessions[a].last_activity_at)
-            })
-            .then_with(|| sessions[a].agent_id.cmp(&sessions[b].agent_id))
-            .then_with(|| sessions[a].id.cmp(&sessions[b].id))
-    };
-    roots.sort_by(cmp);
-    for list in &mut children {
-        list.sort_by(cmp);
-    }
-
-    let mut out = Vec::with_capacity(n);
-    fn emit<'a>(
-        i: usize,
-        sessions: &[&'a SessionSummary],
-        children: &[Vec<usize>],
-        out: &mut Vec<&'a SessionSummary>,
-    ) {
-        out.push(sessions[i]);
-        for &c in &children[i] {
-            emit(c, sessions, children, out);
-        }
-    }
-    for r in roots {
-        emit(r, sessions, &children, &mut out);
-    }
-    out
+fn within_last_day(info: &SessionSummary, now_ms: i64) -> bool {
+    info.last_activity_at.unix_milliseconds() >= now_ms - 86_400_000
 }
 
 impl App {
@@ -226,14 +99,10 @@ impl App {
         self.catalog.session_summary(target)
     }
 
-    /// Whether a top-level Session is currently running or actively awaiting
-    /// user attention (`running`, `waiting_input`, `paused`, `compacting`, `blocked`).
-    pub(crate) fn session_is_running(&self, info: &SessionSummary) -> bool {
-        let target = session_target(info);
-        if let Some(live) = self.resident.find(&target) {
-            return live.status().is_active();
-        }
-        info.status.is_active()
+    pub(crate) fn session_status(&self, info: &SessionSummary) -> SessionStatus {
+        self.resident
+            .find(&session_target(info))
+            .map_or(info.status, crate::app::Session::status)
     }
 
     pub(crate) fn picker_session_rows(&self, rows: &[SessionRef]) -> Vec<&SessionSummary> {
@@ -256,7 +125,12 @@ impl App {
         scope: SessionScope,
         filter: &str,
     ) -> Vec<&SessionSummary> {
-        self.filter_picker_sessions(&self.picker_session_rows(rows), scope, filter)
+        self.filter_picker_sessions(
+            &self.picker_session_rows(rows),
+            scope,
+            filter,
+            Timestamp::now().unix_milliseconds(),
+        )
     }
 
     pub(crate) fn filter_picker_sessions<'a>(
@@ -264,52 +138,30 @@ impl App {
         rows: &[&'a SessionSummary],
         scope: SessionScope,
         filter: &str,
+        now_ms: i64,
     ) -> Vec<&'a SessionSummary> {
-        let workspace = self.nav.workspace.to_string_lossy();
         matching_sessions(
             rows.iter().copied().filter(|info| match scope {
                 SessionScope::All => true,
-                SessionScope::Running => self.session_is_running(info),
-                SessionScope::Workspace => info
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|value| value.path == workspace),
+                SessionScope::Active => self.session_status(info).is_active(),
+                SessionScope::Recently => within_last_day(info, now_ms),
             }),
             filter,
         )
     }
 
-    pub(crate) fn sessions_scope_counts(&self, rows: &[SessionRef]) -> SessionScopeCounts {
-        self.count_picker_sessions(&self.picker_session_rows(rows))
-    }
-
-    /// Count and filter one resolved catalog, rather than rebuilding the lookup
-    /// separately for the scope tabs and rows on every frame.
-    pub(crate) fn count_picker_sessions(&self, rows: &[&SessionSummary]) -> SessionScopeCounts {
-        let workspace = self.nav.workspace.to_string_lossy();
-        let mut running = 0usize;
-        let mut same_workspace = 0usize;
-        let mut other_ws = false;
+    pub(crate) fn count_picker_sessions(
+        &self,
+        rows: &[&SessionSummary],
+        now_ms: i64,
+    ) -> SessionScopeCounts {
+        let mut counts = SessionScopeCounts::default();
         for info in rows {
-            if self.session_is_running(info) {
-                running += 1;
-            }
-            if info
-                .workspace
-                .as_ref()
-                .is_some_and(|value| value.path == workspace)
-            {
-                same_workspace += 1;
-            } else if info.workspace.is_some() {
-                other_ws = true;
-            }
+            counts.total += 1;
+            counts.active += usize::from(self.session_status(info).is_active());
+            counts.recent += usize::from(within_last_day(info, now_ms));
         }
-        SessionScopeCounts {
-            total: rows.len(),
-            running,
-            same_workspace,
-            has_multi_workspace: other_ws && same_workspace > 0,
-        }
+        counts
     }
 
     /// The row the open `/sessions` sidebar currently has selected.
@@ -371,38 +223,25 @@ impl App {
         None
     }
 
-    /// The known sessions ordered as intact parent→child trees: the live
-    /// session's tree first (on screen, then most recently left), then trees in
-    /// the current workspace, then newest subtree activity first.
+    /// Snapshot the order only on open or a scope change. Live
+    /// statuses can repaint without moving the row under the user's cursor.
     pub(crate) fn session_rows(&self) -> Vec<SessionRef> {
-        let workspace = self.nav.workspace.to_string_lossy();
-        let live = |info: &SessionSummary| match self.resident.current() {
-            Some(session)
-                if session.info.id == info.id && session.info.agent_id == info.agent_id =>
-            {
-                0
-            }
-            _ => self
-                .resident
-                .others()
-                .position(|session| {
-                    session.info.id == info.id && session.info.agent_id == info.agent_id
-                })
-                .map_or(usize::MAX, |at| at + 1),
-        };
-        let sessions = self
+        let now = Timestamp::now().unix_milliseconds().div_euclid(1000);
+        let mut rows = self
             .sessions()
             .filter(|info| info.delegated_by.is_none())
+            .map(|info| {
+                let age = (self.session_status(info) != SessionStatus::Running)
+                    .then(|| session_age(info.last_activity_at, now));
+                (age, &info.id, &info.agent_id)
+            })
             .collect::<Vec<_>>();
-        order_session_tree_by(&sessions, |info| {
-            let same_ws = info
-                .workspace
-                .as_ref()
-                .is_some_and(|value| value.path == workspace);
-            (live(info), same_ws, info.last_activity_at)
-        })
-        .into_iter()
-        .map(session_target)
-        .collect()
+        rows.sort_unstable();
+        rows.into_iter()
+            .map(|(_, id, agent)| SessionRef {
+                session_id: id.clone(),
+                agent_id: agent.clone(),
+            })
+            .collect()
     }
 }

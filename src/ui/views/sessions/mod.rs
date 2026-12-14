@@ -58,7 +58,7 @@ pub fn render_with_reserve(
             sb.list.filter.clone(),
             sb.list.selected,
             sb.selected_target.clone(),
-            sb.rows.clone(),
+            sb.rows.as_slice(),
             sb.scope,
             sb.focus,
             sb.detail_open,
@@ -69,15 +69,18 @@ pub fn render_with_reserve(
     };
     let detail_focused = focus != TaskFocus::List;
 
-    let catalog = app.picker_session_rows(&rows);
-    let counts = app.count_picker_sessions(&catalog);
-    let shown = app.filter_picker_sessions(&catalog, scope, &filter);
+    let catalog = app.picker_session_rows(rows);
+    let now_ms = minicore_host_protocol::Timestamp::now().unix_milliseconds();
+    let counts = app.count_picker_sessions(&catalog, now_ms);
+    let shown = app.filter_picker_sessions(&catalog, scope, &filter, now_ms);
     let selected = app.session_sidebar_index(&shown, selected_raw, selected_target.as_ref());
     let list_len = shown.len();
     let empty = if !filter.trim().is_empty() {
         "No matching sessions · ctrl+u clears filter"
-    } else if scope == SessionScope::Running {
+    } else if scope == SessionScope::Active {
         "No active sessions"
+    } else if scope == SessionScope::Recently {
+        "No sessions in the last 24h"
     } else {
         "No sessions found"
     };
@@ -85,8 +88,8 @@ pub fn render_with_reserve(
         "Sessions · {}",
         crate::ui::blocks::plural(counts.total as u64, "session")
     );
-    if counts.running > 0 {
-        title.push_str(&format!(" · {} active", counts.running));
+    if counts.active > 0 {
+        title.push_str(&format!(" · {} active", counts.active));
     }
     if !filter.trim().is_empty() {
         title.push_str(&format!(" · showing {}/{}", shown.len(), counts.total));
@@ -119,6 +122,7 @@ pub fn render_with_reserve(
             filter: &filter,
             rename_draft: rename_draft.as_deref(),
             counts,
+            now: now_ms.div_euclid(1000),
             scope,
             empty,
             focused: focus == TaskFocus::List,
@@ -149,7 +153,14 @@ pub fn render_with_reserve(
             frame.buffer_mut().set_line(
                 detail_area.x,
                 detail_area.y,
-                &chrome::styled(empty, styles.dim()),
+                &chrome::styled(
+                    if list_len == 0 {
+                        empty
+                    } else {
+                        "Select a session"
+                    },
+                    styles.dim(),
+                ),
                 detail_area.width,
             );
         }

@@ -14,7 +14,8 @@ use minicore_host_core::{
 };
 use minicore_host_protocol::{
     AgentId, InputList, MessageMode, ModelRef, NullablePatch, ReasoningPreference,
-    SessionConfigPatch, SessionOverrides, SessionRef, WebSearchMode, WorkspaceRef,
+    SessionConfigPatch, SessionIdentity, SessionOverrides, SessionRef, Timestamp, WebSearchMode,
+    WorkspaceRef,
 };
 use ratatui::layout::Rect;
 
@@ -148,6 +149,8 @@ pub struct CatalogState {
     pub agents: Vec<AgentSummary>,
     pub selected_agent: Option<AgentId>,
     pub(super) loading: bool,
+    // Only events racing an in-flight catalog read need replay against its reply.
+    pub(super) pending_activity: HashMap<SessionRef, Timestamp>,
     pub(super) due: bool,
     pub(super) config_due: bool,
     /// Order configuration snapshots and their reducer messages with network selections.
@@ -171,6 +174,35 @@ impl CatalogState {
             .iter()
             .find(|session| session.id == target.session_id)
     }
+
+    pub(super) fn note_activity(&mut self, source: SessionIdentity, at: Timestamp) {
+        let target = SessionRef {
+            agent_id: source.agent_id,
+            session_id: source.session_id,
+        };
+        self.advance_activity(&target, at);
+        if self.loading {
+            let latest = self.pending_activity.entry(target).or_insert(at);
+            *latest = (*latest).max(at);
+        }
+    }
+
+    pub(super) fn advance_activity(&mut self, target: &SessionRef, at: Timestamp) {
+        if let Some(row) = self
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == target.agent_id)
+            .and_then(|agent| {
+                agent
+                    .sessions
+                    .iter_mut()
+                    .find(|row| row.id == target.session_id)
+            })
+        {
+            row.last_activity_at = row.last_activity_at.max(at);
+        }
+    }
+
     pub fn context_window(&self, model: &ModelRef) -> Option<u64> {
         self.models
             .iter()

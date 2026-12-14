@@ -47,7 +47,7 @@ impl App {
                     match sb.focus {
                         TaskFocus::List => {
                             if sb.list.paste_single_line(text) {
-                                self.reconcile_sessions_sidebar();
+                                self.reconcile_sessions_selection(true);
                             }
                             return true;
                         }

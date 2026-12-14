@@ -114,7 +114,7 @@ async fn inline_rename_keeps_the_visible_target_until_save_or_cancel() {
     let tab = sb
         .tab_hits
         .iter()
-        .find(|(_, scope)| *scope == SessionScope::Running)
+        .find(|(_, scope)| *scope == SessionScope::Active)
         .unwrap()
         .0;
     let composer = h.app.hits.composer_area;

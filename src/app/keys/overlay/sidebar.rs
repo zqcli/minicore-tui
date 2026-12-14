@@ -227,7 +227,7 @@ impl App {
                         tb.fallback.reset();
                         self.activate_tasks_selection();
                     } else {
-                        self.reconcile_sessions_sidebar();
+                        self.reconcile_sessions_selection(true);
                     }
                 }
             }
@@ -244,10 +244,9 @@ impl App {
         if shown.is_empty() {
             return;
         }
-        let current = self
+        let next = self
             .session_sidebar_index(&shown, sb.list.selected, sb.selected_target.as_ref())
-            .unwrap_or(0);
-        let next = picker::step(current, delta, shown.len());
+            .map_or(0, |current| picker::step(current, delta, shown.len()));
         let target = session_target(shown[next]);
         if let Some(sb) = self.sessions_sidebar_mut() {
             sb.list.select(next);
@@ -294,22 +293,24 @@ impl App {
             return;
         };
         let next = match sb.scope {
-            SessionScope::All => SessionScope::Running,
-            SessionScope::Running if self.sessions_scope_counts(&sb.rows).has_multi_workspace => {
-                SessionScope::Workspace
-            }
-            SessionScope::Running | SessionScope::Workspace => SessionScope::All,
+            SessionScope::All => SessionScope::Active,
+            SessionScope::Active => SessionScope::Recently,
+            SessionScope::Recently => SessionScope::All,
         };
         self.select_sessions_scope(next);
     }
 
     pub(crate) fn select_sessions_scope(&mut self, next: SessionScope) {
+        if self.sessions_sidebar().is_none_or(|sb| sb.scope == next) {
+            return;
+        }
+        let rows = self.session_rows();
         if let Some(sb) = self.sessions_sidebar_mut() {
+            sb.rows = rows;
             sb.scope = next;
             sb.list.reset_selection();
-            sb.selected_target = None;
         }
-        self.reconcile_sessions_sidebar();
+        self.reconcile_sessions_selection(true);
     }
 
     pub(crate) fn open_inbox_for_selected_task(&mut self) {

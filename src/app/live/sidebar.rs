@@ -1,6 +1,8 @@
 //! Persistent `/sessions` and `/tasks` sidebar lifecycle, selection activation,
 //! reconciliation, and delegated child counts.
 
+use std::collections::HashSet;
+
 use minicore_host_protocol::*;
 
 use super::ReturnOverlay;
@@ -45,7 +47,7 @@ impl App {
         }
         if let Some(sb) = self.sessions_sidebar_mut() {
             if !sb.rows.contains(&cur) {
-                sb.rows.insert(0, cur.clone());
+                sb.rows.push(cur.clone());
             }
             sb.renaming.take_if(|(target, _)| *target != cur);
             sb.selected_target = Some(cur.clone());
@@ -416,32 +418,52 @@ impl App {
         selected: usize,
         target: Option<&SessionRef>,
     ) -> Option<usize> {
-        target
-            .and_then(|target| {
-                shown.iter().position(|info| {
-                    info.agent_id == target.agent_id && info.id == target.session_id
-                })
-            })
-            .or_else(|| (!shown.is_empty()).then(|| selected.min(shown.len() - 1)))
+        if let Some(target) = target {
+            return shown
+                .iter()
+                .position(|info| info.agent_id == target.agent_id && info.id == target.session_id);
+        }
+        (!shown.is_empty()).then(|| selected.min(shown.len() - 1))
+    }
+
+    /// A passive catalog refresh can add or remove rows but must not rerank
+    /// existing ones, including when coming back from a nested view.
+    pub(in crate::app) fn sync_sessions_catalog(&mut self) {
+        let Some(overlay::Sidebar::Sessions(sb)) = &mut self.sidebar else {
+            return;
+        };
+        let mut added: HashSet<_> = self
+            .catalog
+            .sessions()
+            .filter(|info| info.delegated_by.is_none())
+            .map(overlay::session_target)
+            .collect();
+        sb.rows.retain(|row| added.remove(row));
+        if !added.is_empty() {
+            sb.rows.extend(
+                self.catalog
+                    .sessions()
+                    .map(overlay::session_target)
+                    .filter(|row| added.contains(row)),
+            );
+        }
+        self.reconcile_sessions_sidebar();
     }
 
     pub(crate) fn reconcile_sessions_sidebar(&mut self) {
-        let Some(sb) = self.sessions_sidebar() else {
-            return;
-        };
-        if sb.scope == overlay::SessionScope::Workspace
-            && !self.sessions_scope_counts(&sb.rows).has_multi_workspace
-            && let Some(sb) = self.sessions_sidebar_mut()
-        {
-            sb.scope = overlay::SessionScope::All;
-        }
+        self.reconcile_sessions_selection(false);
+    }
+
+    pub(in crate::app) fn reconcile_sessions_selection(&mut self, filter_changed: bool) {
         let Some(sb) = self.sessions_sidebar() else {
             return;
         };
         let prev_target = sb.selected_target.clone();
         let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter);
-        let next_index =
-            self.session_sidebar_index(&shown, sb.list.selected, sb.selected_target.as_ref());
+        // Only an explicit filter change may replace an excluded selection.
+        let next_index = self
+            .session_sidebar_index(&shown, sb.list.selected, prev_target.as_ref())
+            .or_else(|| (filter_changed && !shown.is_empty()).then_some(0));
         let next_target = next_index.map(|idx| overlay::session_target(shown[idx]));
         if let Some(sb) = self.sessions_sidebar_mut() {
             sb.renaming
@@ -450,10 +472,7 @@ impl App {
             if next_target.is_some() {
                 sb.selected_target.clone_from(&next_target);
             }
-            if next_target.is_some()
-                && next_target != prev_target
-                && sb.focus == overlay::TaskFocus::Composer
-            {
+            if next_target != prev_target && sb.focus != overlay::TaskFocus::List {
                 sb.focus = overlay::TaskFocus::List;
                 sb.detail_open = false;
             }

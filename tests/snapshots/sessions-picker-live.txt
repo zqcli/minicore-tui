@@ -1,14 +1,14 @@
  ← Sessions · 5 sessions · 2 active                        →/tab read  enter message  ctrl+b tasks  esc close
  ────────────────────────────────────────────────────────────────────────────────────────────────────────────
  / filter by title, preview,… │ Cache the parser · ○ idle · #000000
- [All (5)] Active (2)         │ Coder · gpt-6-luna (max) · /work/minicore-tui · mem
+ [All] Active  Recently       │ Coder · gpt-6-luna (max) · /work/minicore-tui · mem
  ──────────────────────────── │ Tasks 0 · Loading…
- ▎○ Cache the parser      now │ ─────────────────────────────────────────────────────────────────────────────
- ▎  Coder · 000000            │ No messages yet
-  ● Port the lexer        now │
-    Coder · 000000 · run 0m   │
+  ● Port the lexer        now │ ─────────────────────────────────────────────────────────────────────────────
+    Coder · 000000            │ No messages yet
+ ▎○ Cache the parser      now │
+ ▎  Coder · 000000            │
   ● Clean the build       now │
-    Coder · 000000 · input    │
+    Coder · 000000            │
   ● Write the docs        now │
     Coder · 000000            │
   ○ Review the parser     now │

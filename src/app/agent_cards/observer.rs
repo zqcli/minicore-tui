@@ -16,10 +16,26 @@ use crate::transcript::{RequestKey, WebSearchKey};
 
 impl App {
     pub(in crate::app) fn host_observed(&mut self, event: ObservationEvent) {
+        let initial = self.host.client.initial_info();
+        if let Some(source) = crate::app::control::event_session(&event)
+            && (source.host_id != initial.host_id
+                || source.host_incarnation != initial.host_incarnation)
+        {
+            return;
+        }
         self.observe_usage_event(&event);
         self.observe_agent_event(&event);
-        if let ObservationEvent::State(state) = event {
-            self.on_host_state(state);
+        match event {
+            ObservationEvent::State(state) => self.on_host_state(state),
+            ObservationEvent::Activity(ActivityEvent::MessageAccepted { source, data, .. }) => {
+                self.catalog.note_activity(source, data.received_at);
+            }
+            ObservationEvent::Activity(ActivityEvent::TurnFinished { source, data }) => {
+                if let Some(at) = data.recorded_at {
+                    self.catalog.note_activity(source.session, at);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -62,13 +78,6 @@ impl App {
     }
 
     fn observe_agent_event(&mut self, event: &ObservationEvent) {
-        let initial = self.host.client.initial_info();
-        if let Some(source) = crate::app::control::event_session(event)
-            && (source.host_id != initial.host_id
-                || source.host_incarnation != initial.host_incarnation)
-        {
-            return;
-        }
         if let ObservationEvent::State(StateEvent::Session { source, data }) = event {
             if let Some(association) = &data.delegation {
                 self.register_delegation(association);

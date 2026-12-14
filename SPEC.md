@@ -234,24 +234,36 @@ include it in transcript search or copied text.
 `/sessions` (`Ctrl+R`) places the searchable session catalog beside the
 selected session’s live transcript. The left sidebar uses an adaptive compact
 width (`28..=36` columns, ~24% of viewport) spanning full height to the footer
-with a filter or inline rename field, unified clickable `[All (N)]` /
-`Active (M)` tabs (plus the current workspace when multiple workspaces are
-present; `Shift+Tab` cycles scopes), a focus-aware divider rule, stateful
-smooth scrolling, and a right-edge scrollbar when overflowing. `Active` includes
-running, compacting, waiting for input, paused and blocked sessions. Each two-line
-entry (`ITEM_HEIGHT = 2`) carries a `▎` selection rail on Row 1 alongside the
-tree prefix, status dot, display title and relative age. Keep the selection
-background. Session titles and Workspace rows have no diamond or `current`
-label. Row 2 shows Agent, `#short_id`, other workspace, and
-child task counts or non-idle status. Prioritize the session's own waiting,
-blocked, paused or failed state over child counts. Reading a failure clears only
-the unread marker. Entries active within the last 8 hours or
-currently running use `accent` for title and relative age. Forks remain under
-their `tree_parent` in subtree-ranked DFS order. The display title falls back
-from explicit nonblank title to Host’s first user prompt preview to the short
-ID. The catalog provides the preview without reading every session’s history;
-rename edits the real title and can clear it. Filters match the title, preview
-and Session ID.
+with a filter or inline rename field, clickable `All` / `Active` / `Recently`
+tabs (`Shift+Tab` cycles scopes), a focus-aware divider rule, smooth scrolling
+and a right-edge scrollbar when overflowing. Show all three tab counts when
+they fit; otherwise keep all three labels. `Active` includes running,
+compacting, waiting for input, paused and blocked sessions. `Recently` uses
+Host catalog activity within the last 24 hours, including the cutoff.
+The tabs share the same ordering:
+- Only `Running` goes first, by full Session ID ascending.
+- Other sessions sort from newer to older **displayed** age (e.g. `10m`, `1h`,
+  `2h`, `1w`). The same label ties on full Session ID, then Agent ID for
+  identical Session IDs. Current session, residency, workspace and fork
+  relationships never change the rank.
+- Order snapshots on open and tab change. Text search filters that snapshot;
+  live changes and returning from a sub-view do not reorder existing rows.
+  Keep selection by full Session reference. If a row leaves a filter
+  passively, never switch its draft or foreground to a neighbour.
+
+Each two-line entry (`ITEM_HEIGHT = 2`) carries a `▎` selection rail, status
+dot, display title and relative age on Row 1. A fork has a small `↳` marker,
+not a connector to an unrelated neighbour; use `/tree` for branch navigation.
+Keep the selection background. Row 2 shows only `Agent · short_id`. Workspace,
+status details and child counts remain in the detail pane. Reading a failure
+clears only the unread marker. Entries active within the last 8 hours or in
+the Active scope use `accent` for title and relative age. The display title
+falls back from explicit nonblank title to Host’s first user prompt preview
+to the short ID. The catalog provides both preview and `last_activity_at`
+without reading session histories. Host message acceptance and recorded Turn
+completion advance the cached activity time even if a catalog read is in flight.
+Rename edits the real title and can clear it. Filters match title, preview,
+Session ID, Agent ID and workspace name.
 
 The right detail pane runs the full `Ctrl+E` foreground conversation engine
 (preserving standard `MIN_ROWS = 4..=12` composer geometry regardless of focus,
@@ -618,7 +630,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 - Unified single-row toolbar directly under the top rule combines the left
   `/ filter` prompt (active input or quiet shortcut hint, never causing layout
   shifts) with optional right-aligned clickable `chrome::render_tabs` tabs
-  (`Inbox` scope tabs, `Sessions` multi-workspace tabs, `/tree` view tabs).
+  (`Inbox` scope tabs, `Sessions` scope tabs, `/tree` view tabs).
 - Header key-hint row sits directly below the toolbar (or directly below the top
   rule when there is no toolbar) using structured `FooterItem` entries: semantic
   prompts (e.g. destructive confirmation warnings) stay intact without bolding

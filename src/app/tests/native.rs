@@ -502,6 +502,46 @@ async fn approval_only_plain_enter_activates_the_armed_selection() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn resumed_session_activity_survives_a_stale_catalog_read() {
+    use minicore_host_protocol::Timestamp;
+
+    let mut h = Harness::opened().await;
+    let target = h.native.target.clone();
+    h.until(|app| !app.catalog.loading).await;
+    let old = Timestamp::from_unix_milliseconds(0).unwrap();
+    let row = &mut h.app.catalog.agents[0].sessions[0];
+    row.first_user_preview = Some("Previous work".into());
+    row.last_activity_at = old;
+    h.app.catalog.loading = true;
+    let stale = crate::app::Ready {
+        agents: h.app.catalog.agents.clone(),
+        config: None,
+        selected_agent: None,
+    };
+    let activity = |app: &App| app.session_summary(&target).unwrap().last_activity_at;
+    submit(&mut h, "Resume yesterday's work", false);
+    let call = h.next_call().await;
+    h.until(|app| activity(app) > old).await;
+    let accepted = activity(&h.app);
+    h.app.on_msg(Msg::Catalogs(Ok(stale)));
+    assert_eq!(activity(&h.app), accepted);
+    assert!(h.app.catalog.pending_activity.is_empty());
+
+    call.text("Done");
+    call.finish();
+    h.until(|app| terminal_count(app, &target) == 1).await;
+    let info = h
+        .native
+        .client
+        .session(target.clone())
+        .info(Default::default())
+        .await
+        .unwrap();
+    h.until(|app| activity(app) == info.last_activity_at).await;
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_picker_names_stay_stable_after_opening_history() {
     const PROMPT: &str = "First prompt in the saved conversation";
     const TITLE: &str = "Project Mercury";

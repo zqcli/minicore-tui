@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use minicore_host_core::{ModelDescription, SessionSummary};
 use minicore_host_protocol::{
     AgentId, PauseReason, ReasoningPreference, Residency, SessionStatus, StorageMode, Timestamp,
@@ -193,77 +191,14 @@ pub(crate) fn session_state_badge(live: Option<&Session>, info: &SessionSummary)
 const RECENT_SESSION_SECS: i64 = 8 * 3600;
 
 pub(crate) fn is_recent_session(updated_at: Timestamp, now_seconds: i64) -> bool {
-    now_seconds.saturating_sub(crate::ui::blocks::timestamp(updated_at).as_second())
+    now_seconds.saturating_sub(updated_at.unix_milliseconds().div_euclid(1000))
         <= RECENT_SESSION_SECS
-}
-
-/// Builds `├─ ` / `└─ ` / `│  ` tree prefixes for visible forked child sessions
-/// whose `tree_parent` is also present in `shown`. Deep nesting beyond 4 levels
-/// collapses leading ancestor stems into `… ` so session titles stay legible.
-pub(crate) fn session_tree_prefixes(shown: &[&SessionSummary]) -> Vec<String> {
-    const MAX_STEMS: usize = 4;
-    let n = shown.len();
-    let index_by_ref: HashMap<_, usize> = shown
-        .iter()
-        .enumerate()
-        .map(|(i, s)| ((&s.agent_id, &s.id), i))
-        .collect();
-
-    // Only connect a child to a parent that precedes it in `shown` (guarantees
-    // DFS consistency and zero dangling lines under fuzzy search filters).
-    let mut parent_of: Vec<Option<usize>> = vec![None; n];
-    let mut last_child_of: Vec<Option<usize>> = vec![None; n];
-    for (i, s) in shown.iter().enumerate() {
-        if let Some(parent_ref) = &s.tree_parent
-            && let Some(&p) = index_by_ref.get(&(&parent_ref.agent_id, &parent_ref.session_id))
-            && p < i
-        {
-            parent_of[i] = Some(p);
-            last_child_of[p] = Some(i);
-        }
-    }
-
-    let mut prefixes = Vec::with_capacity(n);
-    for i in 0..n {
-        let Some(parent) = parent_of[i] else {
-            prefixes.push(String::new());
-            continue;
-        };
-        // Collect enclosing ancestor continuation bars from parent upward.
-        let mut stems = Vec::new();
-        let mut anc = parent;
-        while stems.len() < MAX_STEMS {
-            let Some(gp) = parent_of[anc] else { break };
-            let has_more_siblings = last_child_of[gp].is_some_and(|last| last > anc);
-            stems.push(has_more_siblings);
-            anc = gp;
-        }
-        stems.reverse();
-
-        let mut out = String::new();
-        if parent_of[anc].is_some() {
-            out.push_str("… ");
-        }
-        for &bar in &stems {
-            out.push_str(if bar { "│  " } else { "   " });
-        }
-        let is_last = last_child_of[parent] == Some(i);
-        out.push_str(if is_last { "└─ " } else { "├─ " });
-        prefixes.push(out);
-    }
-    prefixes
 }
 
 /// `now`, `5m`, `3h`, `2d`, `1w`, `4mo` or `2y` from the Host timestamp.
 pub(crate) fn relative_age(updated_at: Timestamp, now: i64) -> String {
-    let seconds = now.saturating_sub(crate::ui::blocks::timestamp(updated_at).as_second());
-    match seconds {
-        ..=59 => "now".into(),
-        60..=3599 => format!("{}m", seconds / 60),
-        3600..=86_399 => format!("{}h", seconds / 3600),
-        86_400..=604_799 => format!("{}d", seconds / 86_400),
-        604_800..=2_591_999 => format!("{}w", seconds / 604_800),
-        2_592_000..=31_535_999 => format!("{}mo", seconds / 2_592_000),
-        _ => format!("{}y", seconds / 31_536_000),
+    match crate::app::overlay::session_age(updated_at, now) {
+        (0, _, _) => "now".into(),
+        (_, count, suffix) => format!("{count}{suffix}"),
     }
 }

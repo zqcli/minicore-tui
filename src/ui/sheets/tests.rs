@@ -6,10 +6,7 @@ use serde_json::json;
 use super::approval::{Subject, approval_sheet, find_sheet};
 use super::inbox::inbox_sheet;
 use super::pickers::{agents_sheet, models_sheet, provider};
-use super::{
-    COMPLETION_ROWS, completion_sheet, model_details, relative_age, session_label,
-    session_tree_prefixes,
-};
+use super::{COMPLETION_ROWS, completion_sheet, model_details, relative_age, session_label};
 use crate::app::{Overlay, overlay};
 use crate::ui::blocks::plural;
 use crate::ui::panel::{FooterItem, Sheet, Tone};
@@ -208,110 +205,6 @@ fn plural_handles_consonant_y_nouns() {
     assert_eq!(plural(6, "directory"), "6 directories");
     assert_eq!(plural(0, "entry"), "0 entries");
     assert_eq!(plural(2, "key"), "2 keys");
-}
-
-#[test]
-fn forked_sessions_group_under_parents_with_tree_prefixes() {
-    let mut root = info();
-    root.id = format!("{:020}", 1).parse().unwrap();
-    root.title = Some("Root".into());
-    root.last_activity_at = stamp("2026-01-01T00:00:00Z");
-
-    let mut other = info();
-    other.id = format!("{:020}", 2).parse().unwrap();
-    other.title = Some("Other".into());
-    other.last_activity_at = stamp("2026-01-01T01:00:00Z");
-
-    let mut child_a = info();
-    child_a.id = format!("{:020}", 3).parse().unwrap();
-    child_a.title = Some("Child A".into());
-    child_a.tree_parent = Some(overlay::session_target(&root));
-    child_a.last_activity_at = stamp("2026-01-01T02:00:00Z");
-
-    let mut grandchild = info();
-    grandchild.id = format!("{:020}", 4).parse().unwrap();
-    grandchild.title = Some("Grandchild".into());
-    grandchild.tree_parent = Some(overlay::session_target(&child_a));
-    grandchild.last_activity_at = stamp("2026-01-01T04:00:00Z");
-
-    let mut child_b = info();
-    child_b.id = format!("{:020}", 5).parse().unwrap();
-    child_b.title = Some("Child B".into());
-    child_b.tree_parent = Some(overlay::session_target(&root));
-    child_b.last_activity_at = stamp("2026-01-01T03:00:00Z");
-
-    let mut orphan = info();
-    orphan.id = format!("{:020}", 6).parse().unwrap();
-    orphan.title = Some("Orphan".into());
-    orphan.tree_parent = Some(minicore_host_protocol::SessionRef {
-        agent_id: root.agent_id.clone(),
-        session_id: format!("{:020}", 999).parse().unwrap(),
-    });
-    orphan.last_activity_at = stamp("2026-01-01T00:30:00Z");
-
-    let ordered =
-        overlay::order_session_tree(&[&root, &other, &child_a, &grandchild, &child_b, &orphan]);
-    let titles: Vec<&str> = ordered.iter().map(|s| overlay::session_label(s)).collect();
-    assert_eq!(
-        titles,
-        [
-            "Root",
-            "Child A",
-            "Grandchild",
-            "Child B",
-            "Other",
-            "Orphan"
-        ]
-    );
-    let prefixes = session_tree_prefixes(&ordered);
-    assert_eq!(prefixes, ["", "├─ ", "│  └─ ", "└─ ", "", ""]);
-
-    // Subtree-ranked ordering keeps children directly under the live parent!
-    let live_ordered = overlay::order_session_tree_by(
-        &[&root, &other, &child_a, &grandchild, &child_b, &orphan],
-        |s| {
-            let live = if s.id == root.id { 0 } else { usize::MAX };
-            (live, true, s.last_activity_at)
-        },
-    );
-    let live_titles: Vec<&str> = live_ordered
-        .iter()
-        .map(|s| overlay::session_label(s))
-        .collect();
-    assert_eq!(live_titles[0], "Root");
-    assert_eq!(live_titles[1], "Child A");
-    assert_eq!(live_titles[2], "Grandchild");
-    assert_eq!(live_titles[3], "Child B");
-
-    // Filtering out Root leaves Child A without a dangling connector.
-    let filtered = vec![&child_a, &grandchild];
-    assert_eq!(session_tree_prefixes(&filtered), ["", "└─ "]);
-}
-
-#[test]
-fn session_tree_prefix_depth_is_bounded_without_losing_nearest_stems() {
-    let chain: Vec<_> = (0..1000)
-        .map(|index| {
-            let mut node = info();
-            node.id = format!("{index:020}").parse().unwrap();
-            if index > 0 {
-                node.tree_parent = Some(minicore_host_protocol::SessionRef {
-                    agent_id: node.agent_id.clone(),
-                    session_id: format!("{:020}", index - 1).parse().unwrap(),
-                });
-            }
-            node
-        })
-        .collect();
-    let prefixes = session_tree_prefixes(&chain.iter().collect::<Vec<_>>());
-    assert_eq!(prefixes[0], "");
-    assert_eq!(prefixes[1], "└─ ");
-    assert_eq!(prefixes[5], "            └─ ");
-    assert!(
-        prefixes[6..]
-            .iter()
-            .all(|prefix| prefix == "…             └─ ")
-    );
 }
 
 #[test]

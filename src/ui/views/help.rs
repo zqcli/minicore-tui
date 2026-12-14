@@ -225,7 +225,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "sessions: type · ↑↓ · ⇧tab",
-        action: "filter by title, preview or ID (ctrl+u clears) · switch active session · cycle scope; →/tab focuses transcript",
+        action: "filter by title, preview or ID (ctrl+u clears) · switch active session · cycle All/Active/Recently; →/tab focuses transcript",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",

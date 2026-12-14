@@ -240,9 +240,7 @@ impl App {
                 self.overlay = Overlay::None;
                 self.sidebar = sidebar.map(|sidebar| *sidebar);
                 if self.sessions_sidebar().is_some() {
-                    let rows = self.session_rows();
-                    self.sessions_sidebar_mut().expect("restored sessions").rows = rows;
-                    self.reconcile_sessions_sidebar();
+                    self.sync_sessions_catalog();
                 } else if self.tasks_sidebar().is_some() {
                     self.activate_tasks_selection();
                 }

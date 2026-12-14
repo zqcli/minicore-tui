@@ -439,14 +439,14 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     h.press(KeyCode::Char('n'));
     assert!(matches!(
         h.app.sessions_sidebar(),
-        Some(sb) if sb.list.selected == 1
+        Some(sb) if sb.rows.get(sb.list.selected) == Some(&target)
     ));
     h.app.on_paste("\u{1b}[2J\u{feff}");
     assert_eq!(query_state(&h.app).0, "");
 
     let id = target.session_id.as_str();
     h.app.on_paste(&id[..6]);
-    assert_eq!(query_state(&h.app), (&id[..6], 0));
+    assert_eq!(query_state(&h.app).0, &id[..6]);
     h.app.on_paste(&id[6..]);
     assert_eq!(query_state(&h.app), (id, 0));
     assert_eq!(

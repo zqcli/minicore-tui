@@ -151,7 +151,7 @@ async fn catalog_batch_preserves_running_selection_and_draft_with_stale_list_fac
 
     h.app.open_sessions_sidebar();
     let sidebar = h.app.sessions_sidebar_mut().unwrap();
-    sidebar.scope = crate::app::overlay::SessionScope::Running;
+    sidebar.scope = crate::app::overlay::SessionScope::Active;
     sidebar.selected_target = Some(target.clone());
     sidebar.focus = crate::app::TaskFocus::Composer;
     h.app.composer.set_text("keep the pending draft");

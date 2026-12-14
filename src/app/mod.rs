@@ -275,12 +275,8 @@ impl App {
 
     pub(super) fn restore_parent_overlay(&mut self, parent: Option<Box<Overlay>>) {
         self.overlay = parent.map_or(Overlay::None, |parent| *parent);
-        if self.overlay.is_none() && self.sessions_sidebar().is_some() {
-            let order = self.session_rows();
-            if let Some(sb) = self.sessions_sidebar_mut() {
-                sb.rows = order;
-            }
-            self.reconcile_sessions_sidebar();
+        if self.overlay.is_none() {
+            self.sync_sessions_catalog();
         }
     }
 
