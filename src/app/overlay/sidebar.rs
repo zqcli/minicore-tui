@@ -1,11 +1,11 @@
 //! Persistent left sidebar shells (`/sessions` and `/tasks`) and sidebar predicates.
 
-use minicore_host_protocol::SessionRef;
+use minicore_host_protocol::{SessionRef, Timestamp};
 
 use crate::app::filter_list::FilterList;
 use crate::app::{App, Scroll};
 
-/// Scope filter tab inside the `/sessions` (`Ctrl+R`) bottom sheet.
+/// Shared Sessions and Tasks list scope.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SessionScope {
     #[default]
@@ -14,12 +14,39 @@ pub enum SessionScope {
     Recently,
 }
 
-/// Counts driving the `/sessions` scope tabs.
+impl SessionScope {
+    pub(super) fn includes(
+        self,
+        active: impl FnOnce() -> bool,
+        activity: impl FnOnce() -> Option<Timestamp>,
+        now_ms: i64,
+    ) -> bool {
+        match self {
+            Self::All => true,
+            Self::Active => active(),
+            Self::Recently => within_last_day(activity(), now_ms),
+        }
+    }
+}
+
+fn within_last_day(activity: Option<Timestamp>, now_ms: i64) -> bool {
+    activity.is_some_and(|at| at.unix_milliseconds() >= now_ms - 86_400_000)
+}
+
+/// Counts before text filtering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionScopeCounts {
     pub total: usize,
     pub active: usize,
     pub recent: usize,
+}
+
+impl SessionScopeCounts {
+    pub(super) fn add(&mut self, active: bool, at: Option<Timestamp>, now_ms: i64) {
+        self.total += 1;
+        self.active += usize::from(active);
+        self.recent += usize::from(within_last_day(at, now_ms));
+    }
 }
 
 /// Active keyboard focus inside a two-pane conversation workspace (`/sessions`, `/tasks`).
@@ -180,6 +207,10 @@ impl EvictedPreviewState {
 #[derive(Debug)]
 pub struct TasksSidebar {
     pub root: SessionRef,
+    pub scope: SessionScope,
+    /// Rank by the same child ID used to merge cards and standalone results.
+    pub(in crate::app) ranks: std::collections::HashMap<String, usize>,
+    pub(in crate::app) selected_history: Option<String>,
     pub list: FilterList,
     pub selected_target: Option<SessionRef>,
     pub focus: TaskFocus,
@@ -187,7 +218,7 @@ pub struct TasksSidebar {
     pub hit: crate::ui::views::split::SplitHitAreas,
     pub inbox_hit: Option<ratatui::layout::Rect>,
     pub tasks_hit: Option<ratatui::layout::Rect>,
-    pub tab_hits: Vec<(ratatui::layout::Rect, usize)>,
+    pub tab_hits: Vec<(ratatui::layout::Rect, SessionScope)>,
     pub fallback: Box<EvictedPreviewState>,
 }
 
@@ -195,6 +226,9 @@ impl TasksSidebar {
     pub fn new(root: SessionRef) -> Self {
         Self {
             root,
+            scope: SessionScope::All,
+            ranks: Default::default(),
+            selected_history: None,
             list: FilterList::new(),
             selected_target: None,
             focus: TaskFocus::List,
@@ -218,6 +252,20 @@ pub enum Sidebar {
 }
 
 impl Sidebar {
+    pub(crate) fn scope(&self) -> SessionScope {
+        match self {
+            Self::Sessions(sb) => sb.scope,
+            Self::Tasks(tb) => tb.scope,
+        }
+    }
+
+    pub(crate) fn tab_hits(&self) -> &[(ratatui::layout::Rect, SessionScope)] {
+        match self {
+            Self::Sessions(sb) => &sb.tab_hits,
+            Self::Tasks(tb) => &tb.tab_hits,
+        }
+    }
+
     pub fn focus(&self) -> TaskFocus {
         match self {
             Self::Sessions(sb) => sb.focus,

@@ -103,11 +103,14 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
             text, reasoning, ..
         } if text.trim().is_empty() => {
             // Thinking that has not written a heading yet still says so.
-            let heading = reasoning
-                .lines()
-                .rev()
-                .find_map(readable)
-                .unwrap_or_else(|| "thinking…".to_owned());
+            let mut headings = reasoning.lines().map(str::trim).filter(|s| !s.is_empty());
+            let heading = if block.is_thinking() {
+                headings.next_back()
+            } else {
+                headings.next()
+            }
+            .unwrap_or("thinking…");
+            let heading = readable(heading).unwrap_or_else(|| heading.to_owned());
             Some((StepKind::Thinking, heading))
         }
         Block::Compaction { .. } => Some((StepKind::Note, "Context compacted".into())),
@@ -142,7 +145,6 @@ impl Transcript {
         let Some(
             block @ Block::Assistant {
                 key: current,
-                text,
                 streaming: true,
                 ..
             },
@@ -163,7 +165,7 @@ impl Transcript {
             return false;
         };
         let newest = latest(block);
-        let thinking = text.trim().is_empty();
+        let thinking = block.is_thinking();
         let Grouping::Head { summary, .. } = &mut self.metadata[head].grouping else {
             unreachable!("matched live group head");
         };
@@ -365,7 +367,7 @@ impl Transcript {
                 let newest = steps.last().filter(|_| live).map(|&i| &self.blocks[i]);
                 Box::new(GroupSummary {
                     live,
-                    thinking: matches!(newest, Some(Block::Assistant { text, streaming: true, .. }) if text.trim().is_empty()),
+                    thinking: newest.is_some_and(Block::is_thinking),
                     duration,
                     tools,
                     searches,

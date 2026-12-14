@@ -85,10 +85,6 @@ pub(crate) fn session_age(updated_at: Timestamp, now: i64) -> (i64, i64, &'stati
     (unit, seconds / unit, suffix)
 }
 
-fn within_last_day(info: &SessionSummary, now_ms: i64) -> bool {
-    info.last_activity_at.unix_milliseconds() >= now_ms - 86_400_000
-}
-
 impl App {
     /// Native Agent catalogs are the sole owner of Session summaries.
     pub fn sessions(&self) -> impl Iterator<Item = &SessionSummary> {
@@ -141,10 +137,12 @@ impl App {
         now_ms: i64,
     ) -> Vec<&'a SessionSummary> {
         matching_sessions(
-            rows.iter().copied().filter(|info| match scope {
-                SessionScope::All => true,
-                SessionScope::Active => self.session_status(info).is_active(),
-                SessionScope::Recently => within_last_day(info, now_ms),
+            rows.iter().copied().filter(|info| {
+                scope.includes(
+                    || self.session_status(info).is_active(),
+                    || Some(info.last_activity_at),
+                    now_ms,
+                )
             }),
             filter,
         )
@@ -157,9 +155,11 @@ impl App {
     ) -> SessionScopeCounts {
         let mut counts = SessionScopeCounts::default();
         for info in rows {
-            counts.total += 1;
-            counts.active += usize::from(self.session_status(info).is_active());
-            counts.recent += usize::from(within_last_day(info, now_ms));
+            counts.add(
+                self.session_status(info).is_active(),
+                Some(info.last_activity_at),
+                now_ms,
+            );
         }
         counts
     }

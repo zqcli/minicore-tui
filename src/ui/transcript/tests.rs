@@ -411,6 +411,41 @@ fn folding_keeps_streamed_markdown_and_matches_a_full_render() {
 }
 
 #[test]
+fn folded_thinking_returns_to_the_start_on_reply_and_history_reload() {
+    let fold = Fold {
+        groups_expanded: true,
+        show_reasoning: true,
+        expanded: false,
+    };
+    let preview = |rows: &[Line<'static>]| {
+        rows.iter()
+            .map(Line::to_string)
+            .find(|line| line.contains('∴'))
+            .expect("folded thinking")
+    };
+    let mut transcript = Transcript::default();
+    let block = assistant(0, "", "First step\nLast step", true);
+    let turn = block.turn_id().unwrap().clone();
+    transcript.push(block);
+    transcript.regroup(&turn);
+    let mut layout = Layout::default();
+    let thinking = prepare_layout(&mut layout, &transcript, 60, fold);
+    assert_eq!(preview(&thinking).trim(), "∴ Last step  +1");
+
+    if let Some(Block::Assistant { text, .. }) = transcript.block_mut(0) {
+        text.push_str("Answer");
+    }
+    transcript.regroup(&turn);
+    let replying = prepare_layout(&mut layout, &transcript, 60, fold);
+    assert_eq!(preview(&replying).trim(), "∴ First step  +1");
+    assert!(replying.last().unwrap().to_string().contains("Answer"));
+
+    let history = Transcript::from_history(&tool_history());
+    let restored = prepare_layout(&mut Layout::default(), &history, 60, fold);
+    assert_eq!(preview(&restored).trim(), "∴ First step  +3");
+}
+
+#[test]
 fn ctrl_t_hides_and_restores_the_live_thinking_preview_even_under_a_tool_head() {
     let mut transcript = Transcript::default();
     transcript.push(Transcript::from_history(&tool_history()).blocks()[1].clone());

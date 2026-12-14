@@ -1,7 +1,6 @@
 //! The `/sessions` catalog beside the selected session's live conversation.
 
 mod header;
-mod list;
 #[cfg(test)]
 mod tests;
 
@@ -16,9 +15,7 @@ use crate::ui::chrome;
 use crate::ui::panel::Tone;
 use crate::ui::theme::Styles;
 
-use super::{split, tasks};
-
-pub const ITEM_HEIGHT: usize = 2;
+use super::{sidebar_list as list, split, tasks};
 
 pub fn render(frame: &mut Frame, area: Rect, styles: Styles, app: &mut App) {
     render_with_reserve(frame, area, styles, app, 0);
@@ -33,7 +30,7 @@ pub fn render_with_reserve(
 ) {
     if let Some(sb) = app.sessions_sidebar_mut() {
         sb.hit
-            .reset_with_header(ITEM_HEIGHT, list::LIST_HEADER_ROWS);
+            .reset_with_header(list::ITEM_HEIGHT, list::LIST_HEADER_ROWS);
         sb.inbox_hit = None;
         sb.tasks_hit = None;
         sb.tab_hits.clear();
@@ -41,39 +38,17 @@ pub fn render_with_reserve(
         return;
     }
 
-    let (
-        filter,
-        selected_raw,
-        selected_target,
-        rows,
-        scope,
-        focus,
-        detail_open,
-        rename_draft,
-        current_scroll,
-        free_scroll,
-    ) = {
-        let sb = app.sessions_sidebar().unwrap();
-        (
-            sb.list.filter.clone(),
-            sb.list.selected,
-            sb.selected_target.clone(),
-            sb.rows.as_slice(),
-            sb.scope,
-            sb.focus,
-            sb.detail_open,
-            sb.renaming.as_ref().map(|(_, draft)| draft.clone()),
-            sb.list.scroll,
-            sb.list.free_scroll,
-        )
-    };
+    let sb = app.sessions_sidebar().unwrap();
+    let filter = sb.list.filter.as_str();
+    let scope = sb.scope;
+    let focus = sb.focus;
     let detail_focused = focus != TaskFocus::List;
 
-    let catalog = app.picker_session_rows(rows);
+    let catalog = app.picker_session_rows(&sb.rows);
     let now_ms = minicore_host_protocol::Timestamp::now().unix_milliseconds();
     let counts = app.count_picker_sessions(&catalog, now_ms);
-    let shown = app.filter_picker_sessions(&catalog, scope, &filter, now_ms);
-    let selected = app.session_sidebar_index(&shown, selected_raw, selected_target.as_ref());
+    let shown = app.filter_picker_sessions(&catalog, scope, filter, now_ms);
+    let selected = app.session_sidebar_index(&shown, sb.list.selected, sb.selected_target.as_ref());
     let list_len = shown.len();
     let empty = if !filter.trim().is_empty() {
         "No matching sessions · ctrl+u clears filter"
@@ -107,7 +82,7 @@ pub fn render_with_reserve(
             ..area
         },
         tasks::list_column_width(area.width),
-        rename_draft.is_none() && (detail_open || detail_focused),
+        sb.renaming.is_none() && (sb.detail_open || detail_focused),
         detail_focused,
         detail_bottom_reserve,
         styles,
@@ -115,17 +90,11 @@ pub fn render_with_reserve(
 
     let list = panes.list.map(|list_area| {
         let view = list::ListView {
-            shown: &shown,
+            shown: list::Rows::Sessions(&shown),
             selected,
-            current_scroll,
-            free_scroll,
-            filter: &filter,
-            rename_draft: rename_draft.as_deref(),
             counts,
             now: now_ms.div_euclid(1000),
-            scope,
             empty,
-            focused: focus == TaskFocus::List,
         };
         let (first, tabs) = list::render_list(frame, list_area, styles, app, &view);
         (list_area, first, tabs)
@@ -167,7 +136,7 @@ pub fn render_with_reserve(
     }
 }
 
-fn tone_style(tone: Tone, styles: Styles) -> Style {
+pub(super) fn tone_style(tone: Tone, styles: Styles) -> Style {
     match tone {
         Tone::Plain => styles.text(),
         Tone::Dim => styles.dim(),

@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.6` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -223,7 +223,7 @@ dark/light theme from any view.
 | `Ctrl+Home` / empty-draft `Home` | Jump to top and request an older history page |
 | `Ctrl+↑`, `Ctrl+↓` | Jump between user messages |
 | `Ctrl+O` | Global expand/fold for tools, thinking, summaries and failure details |
-| `Ctrl+T` | Hide or show thinking |
+| `Ctrl+T` | Hide or show thinking. Folded thinking follows the newest line while streaming and returns to the first line when the reply starts or the stream ends. |
 | `Ctrl+F` | Search loaded history and reveal matches in folded messages (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` previous). Open a child Session to search its own history. |
 | `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions workspace, model picker, cycle model, cycle reasoning |
 | `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
@@ -281,12 +281,11 @@ not trigger `c` or `s`.
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
 - **Interactive `Ctrl+B` / `/tasks` workspace**: shares the unified `Sidebar`
   two-pane split engine with `/sessions` (`≥96×12`; adaptive `28..=36` left pane
-  with compact 2-line cards aggregated per unique Child Session showing task
-  name + elapsed time, Agent/Role, live authoritative status — `working`,
-  `paused (parent)`, `compacting`, `idle`, `idle · failed`, `closed`,
-  `released` — tool rounds, and inbox badges; toggleable list ↔ conversation on
-  smaller terminals), ordered by urgency (`needs input` → `running` → `paused` →
-  `idle (failed)` → `idle` → `closed`), with multi-word AND and
+  with one two-line row per child: status, task name and last activity if known,
+  then Agent and short Session ID; toggle list ↔ conversation on smaller terminals).
+  Click or press `Shift+Tab` in the list to switch `All`, `Active` and `Recently`
+  (past 24 hours). Urgency determines order on open and scope change; status
+  updates leave existing rows in place. Search supports multi-word AND and
   `agent:`/`a:`, `role:`/`r:`, `status:`/`s:` prefix filters (`idle`, `running`,
   `paused`, `waiting_input`, `closed`, `failed`). Selecting a live or retained
   child activates it directly in the full foreground `Ctrl+E` conversation
@@ -319,6 +318,8 @@ not trigger `c` or `s`.
   are not displayed. Committed usage refreshes the open view automatically.
   In Overall, press `k` to cycle to Top Sessions. Use `↑`/`↓` to select a row;
   `Enter` opens it, or locates it first if you scrolled it out of view.
+  External harness quota shows remaining capacity per model group and window,
+  with local reset times when available. Press `r` to refresh.
   A failed background refresh marks only the affected statistic. A query you
   request also shows a footer error and a retry hint (`r`). Both retain full
   details in `/error`.

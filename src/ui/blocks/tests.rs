@@ -184,16 +184,22 @@ fn assistant_prose_is_markdown_at_the_thinking_column() {
 }
 
 #[test]
-fn folded_thinking_keeps_its_newest_rows_whether_streaming_or_done() {
+fn folded_thinking_follows_only_until_reply_or_stream_end() {
     let reasoning = "one\ntwo\nthree\nfour\nfive";
-    for (reply, streaming) in [("", true), ("the answer", true), ("the answer", false)] {
+    for (reply, streaming, preview) in [
+        ("", true, "five"),
+        (" \n", true, "five"),
+        ("the answer", true, "one"),
+        ("", false, "one"),
+        ("the answer", false, "one"),
+    ] {
         let folded = text(&render(
             &assistant(reply, reasoning, streaming),
             styles(),
             60,
             fold(),
         ));
-        assert_eq!(folded[0], "∴ five  +4", "the newest line and a count");
+        assert_eq!(folded[0], format!("∴ {preview}  +4"));
     }
     let open = text(&render(
         &assistant("the answer", reasoning, false),
@@ -1117,7 +1123,11 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
         "{worked_rows:?}"
     );
 
-    let final_reply = assistant("Final answer text.", "Compiling weather citations", false);
+    let final_reply = assistant(
+        "Final answer text.",
+        "Compiling weather citations\nDone",
+        false,
+    );
     let closed_tail = text(&render_with(
         &final_reply,
         &Grouping::Tail {
@@ -1148,7 +1158,7 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
         fold(),
     ));
     assert!(
-        open_tail[0].contains("∴ Compiling weather citations"),
+        open_tail[0].contains("∴ Compiling weather citations  +1"),
         "{open_tail:?}"
     );
     assert!(

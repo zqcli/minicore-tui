@@ -13,7 +13,7 @@ use crate::app::{App, Overlay, Session};
 use crate::ui::theme::Styles;
 use crate::ui::views::usage::{
     OverallRender, UsageChrome, UsageLayoutKey, body_metrics, build_overall_layout,
-    build_session_lines_scoped, heatmap_weeks_for_area, render_lines,
+    build_session_lines_scoped, heatmap_weeks_for_width, render_lines,
 };
 use crate::usage::{
     ContextUsage, OverallStats, SessionFeatures, SessionStats, UsageMetric, UsageTab,
@@ -97,7 +97,9 @@ impl App {
             can_copy: false,
         };
 
-        let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar) else {
+        let has_quota = tab == UsageTab::Overall && self.usage_cache.quota.is_some();
+        let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar, has_quota)
+        else {
             let (hit, clamped, surface) = render_lines(frame, area, styles, &chrome, &[], None);
             self.hits.usage_hit = hit;
             self.view.view_surface = Some(surface);
@@ -185,8 +187,8 @@ impl App {
                         Some(UsageQuotaState::Failed(err)) => (None, false, Some(err.as_str())),
                         None => (None, false, None),
                     };
-                    if let Some(stats) =
-                        self.compute_current_overall_stats(metric, heatmap_weeks_for_area(area))
+                    if let Some(stats) = self
+                        .compute_current_overall_stats(metric, heatmap_weeks_for_width(content_w))
                     {
                         let clamped_selected =
                             selected_session.min(stats.top_sessions.len().saturating_sub(1));

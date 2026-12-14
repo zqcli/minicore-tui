@@ -380,6 +380,97 @@ fn complete_overall_fixture(app: &mut App) {
 }
 
 #[test]
+fn quota_table_aligns_windows_percentages_and_local_resets() {
+    let quota = serde_json::from_value(json!({"profiles": [{
+        "source": minicore_host_protocol::AgentSource::Agy,
+        "profile": "default", "agents": ["agy"], "status": "ok",
+        "groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"id": "a", "name": "Weekly Limit Remaining", "window": "weekly",
+                 "remaining_pct": 20, "resets_at": "2026-12-15T01:49:57+08:00"},
+                {"id": "b", "name": "Five Hour Limit Remaining", "window": "5h",
+                 "remaining_pct": 96}
+            ]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"id": "c", "name": "", "window": "weekly", "remaining_pct": 100}
+            ]},
+            {"name": "模型组", "buckets": [
+                {"id": "d", "name": "", "window": "24h", "remaining_pct": 0},
+                {"id": "e", "name": "每日", "remaining_pct": 50},
+                {"id": "7d", "name": "", "remaining_pct": 10},
+                {"id": "f", "name": "", "window": "5h", "remaining_pct": 0.1},
+                {"id": "g", "name": "", "window": "weekly", "remaining_pct": 99.9}
+            ]}
+        ]
+    }]}))
+    .unwrap();
+    for (width, bar, pct_col) in [(118, 48, 84), (62, 9, 45), (60, 7, 43), (36, 0, 34)] {
+        let mut lines = Vec::new();
+        crate::ui::views::usage::append_quota_section(
+            &mut lines,
+            Some(&quota),
+            false,
+            None,
+            width,
+            false,
+            Styles::of(Palette::plain()),
+        );
+        let rows: Vec<_> = lines.iter().map(ToString::to_string).collect();
+        assert!(rows.iter().all(|row| crate::wrap::width(row) <= width));
+        assert!(rows[0].ends_with("[r] refresh"));
+        assert!(rows[1].starts_with("agy · default (agy)"));
+        assert!(rows[1].ends_with("ok"));
+        assert!(rows[3].starts_with("Gemini Models          Weekly"));
+        assert!(rows[4].starts_with("                       5h"));
+        assert!(rows[5].starts_with("Claude and GPT models  Weekly"));
+        assert!(rows[6].contains("24h"));
+        assert!(rows[7].contains("每日"));
+        assert!(rows[8].contains("7d"));
+        assert!(rows[9].contains("<1%"));
+        assert!(rows[10].contains(">99%"));
+        for row in &rows[3..] {
+            let (before, _) = row.split_once('%').unwrap();
+            assert_eq!(crate::wrap::width(before), pct_col);
+        }
+        if bar > 0 {
+            assert!(rows[2].contains("Window  Remaining"));
+            assert!(rows[2].ends_with("Resets (local)"));
+            // local_zone() is UTC in tests.
+            assert!(rows[3].ends_with("20%  12-14 17:49"));
+            assert!(rows[4].ends_with("░   96%  —"));
+            assert_eq!(rows[5].matches('█').count(), bar);
+            assert_eq!(rows[6].matches('░').count(), bar);
+            assert_eq!(rows[9].matches('█').count(), 1);
+            assert_eq!(rows[10].matches('░').count(), 1);
+        } else {
+            assert!(rows[4].ends_with("96%"));
+        }
+    }
+
+    // The extra rows trigger a scrollbar even at standard desktop heights.
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(crate::usage::UsageTab::Overall);
+    complete_overall_fixture(&mut app);
+    app.on_msg(Msg::UsageQuotaLoaded {
+        generation: app.usage_cache.generation,
+        result: Ok(Box::new(quota)),
+    });
+    let Overlay::Usage(view) = &mut app.overlay else {
+        unreachable!()
+    };
+    view.scroll = 1000;
+    let screen = render(&mut app, 120, 34);
+    assert!(screen.contains("[r] refresh"), "{screen}");
+    assert!(
+        screen.lines().any(|row| {
+            row.contains("agy · default (agy)") && row.contains("ok") && row.contains('┃')
+        }),
+        "{screen}"
+    );
+}
+
+#[test]
 fn usage_session_view_120x34() {
     let mut app = usage_fixture();
     let _rt = app._runtime.enter();

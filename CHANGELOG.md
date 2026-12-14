@@ -1,10 +1,16 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.6` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.7 — 2026-12-14
+
+- Tasks shares the Sessions list, scope tabs and activity ages. Status updates no longer reorder tasks while browsing. The editor keeps task counts without the `ctrl+b` suffix.
+- Usage aligns external quota windows, remaining percentages and local reset times by model group.
+- Folded thinking follows the newest line while reasoning and returns to the first line when the reply starts or streaming ends.
 
 ## 0.17.6 — 2026-12-14
 

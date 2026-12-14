@@ -260,7 +260,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "ctrl+b, /tasks",
-        action: "toggle async tasks workspace from any view: type to filter, →/tab scroll conversation, enter message or approve, run /commands (@files, /usage, /context, /diff), ctrl+i inbox, ctrl+e full view (esc returns), ctrl+g goto, ctrl+y copy",
+        action: "toggle async tasks workspace from any view: type to filter, ⇧tab cycles All/Active/Recently, →/tab scroll conversation, enter message or approve, run /commands (@files, /usage, /context, /diff), ctrl+i inbox, ctrl+e full view (esc returns), ctrl+g goto, ctrl+y copy",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",

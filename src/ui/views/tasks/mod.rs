@@ -4,24 +4,20 @@
 //! the shared [`super::split`] two-pane engine.
 
 mod header;
-mod list;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use crate::app::overlay::{AsyncTaskItem, TaskFocus, async_tasks_for, matching_async_tasks};
+use crate::app::overlay::{AsyncTaskItem, SessionScope, TaskFocus};
 use crate::app::{App, Sidebar};
 use crate::transcript::{TokenTotals, layout::Fold};
 use crate::ui::chrome;
 use crate::ui::theme::Styles;
 
-use super::split;
+use super::{sidebar_list as list, split};
 
 pub use super::split::MIN_SPLIT_WIDTH;
 pub(super) use header::inline_inbox_spans;
-
-/// Compact 2-row items in the left task list.
-pub const ITEM_HEIGHT: usize = 2;
 
 /// Width in cells of the left list column in wide split views (`/sessions`, `/tasks`).
 pub(crate) fn list_column_width(viewport_width: u16) -> u16 {
@@ -48,7 +44,8 @@ pub fn render_with_reserve(
         ..area
     };
     if let Some(tb) = app.tasks_sidebar_mut() {
-        tb.hit.reset_with_header(ITEM_HEIGHT, 2);
+        tb.hit
+            .reset_with_header(list::ITEM_HEIGHT, list::LIST_HEADER_ROWS);
         tb.inbox_hit = None;
         tb.tasks_hit = None;
         tb.tab_hits.clear();
@@ -57,30 +54,11 @@ pub fn render_with_reserve(
         return;
     }
 
-    let (
-        root,
-        filter,
-        selected_raw,
-        selected_target,
-        focus,
-        detail_open,
-        current_scroll,
-        list_free_scroll,
-        unavailable_target,
-    ) = {
-        let tb = app.tasks_sidebar().unwrap();
-        (
-            tb.root.clone(),
-            tb.list.filter.clone(),
-            tb.list.selected,
-            tb.selected_target.clone(),
-            tb.focus,
-            tb.detail_open,
-            tb.list.scroll,
-            tb.list.free_scroll,
-            tb.fallback.unavailable_target.clone(),
-        )
-    };
+    let tb = app.tasks_sidebar().unwrap();
+    let root = tb.root.clone();
+    let focus = tb.focus;
+    let filter = tb.list.filter.as_str();
+    let unavailable_target = tb.fallback.unavailable_target.clone();
 
     let list_col = list_column_width(area.width);
     let detail_focused = focus != TaskFocus::List;
@@ -88,7 +66,7 @@ pub fn render_with_reserve(
         frame,
         body,
         list_col,
-        detail_open || detail_focused,
+        tb.detail_open || detail_focused,
         detail_focused,
         detail_bottom_reserve,
         styles,
@@ -96,12 +74,8 @@ pub fn render_with_reserve(
     let detail_area = panes.detail.filter(|area| !area.is_empty());
 
     let (
-        list_rows,
-        list_first,
-        matched_len,
-        selected,
-        total,
-        needs_more,
+        list,
+        empty,
         header_line,
         dispatched_by,
         target_ref,
@@ -113,8 +87,9 @@ pub fn render_with_reserve(
         selected_inbox,
         fallback_lines,
     ) = {
-        let all = async_tasks_for(app, &root);
-        let matched = matching_async_tasks(app, &all, &filter);
+        let now_ms = minicore_host_protocol::Timestamp::now().unix_milliseconds();
+        let all = app.task_sidebar_rows();
+        let matched = app.filter_picker_tasks(&all, tb.scope, filter, now_ms);
         let crate::app::overlay::TaskCounts {
             needs_input,
             running,
@@ -126,9 +101,6 @@ pub fn render_with_reserve(
         } = crate::app::overlay::task_counts(app, &all);
 
         let mut summary = Vec::new();
-        if !filter.trim().is_empty() {
-            summary.push(format!("showing {}/{}", matched.len(), all.len()));
-        }
         if needs_input > 0 {
             summary.push(format!("{needs_input} needs input"));
         }
@@ -153,35 +125,47 @@ pub fn render_with_reserve(
         if summary.is_empty() {
             summary.push("0 tasks".to_owned());
         }
+        if !filter.trim().is_empty() {
+            summary.push(format!("showing {}/{}", matched.len(), all.len()));
+        }
         let title = format!("Async Tasks · {}", summary.join(" · "));
 
-        let selected = app.tasks_sidebar_index(&matched, selected_raw, selected_target.as_ref());
+        let selected =
+            app.tasks_sidebar_index(&matched, tb.list.selected, tb.selected_target.as_ref());
         let item = selected.map(|index| matched[index]);
         let target = item.and_then(|item| item.live_target(unavailable_target.as_ref()));
         let hints = crate::ui::status::sidebar_hints(app, item.is_some(), target);
         split::sidebar_chrome(frame, area, styles, &title, &hints);
         let current = detail_area.and(item);
 
-        let list_body_h = usize::from(body.height.saturating_sub(2));
-        let (list_first, visible_slots) = if panes.list.is_some() {
-            let (first, slots) = split::list_window(
-                selected.filter(|_| !list_free_scroll),
-                matched.len(),
-                list_body_h,
-                ITEM_HEIGHT,
-                current_scroll,
-            );
-            (first, slots.max(list_body_h.div_ceil(ITEM_HEIGHT)))
+        let empty = if !matched.is_empty() {
+            "Selected child is unavailable; draft kept. Select another task to continue."
+        } else if !filter.trim().is_empty() {
+            "No matching tasks · ctrl+u clears filter"
+        } else if tb.scope == SessionScope::Active {
+            "No active tasks"
+        } else if tb.scope == SessionScope::Recently {
+            "No tasks in the last 24h"
+        } else if app
+            .resident
+            .find(&root)
+            .and_then(|session| session.history.as_ref())
+            .is_some_and(crate::history::HistoryWindow::has_more)
+        {
+            "No async tasks loaded · Home loads earlier history"
         } else {
-            (0, 0)
+            "No async tasks in this conversation"
         };
-        let rows = list::build_rows(app, &matched, list_first, visible_slots, styles);
-
-        let has_more = app.resident.find(&root).is_some_and(|session| {
-            session
-                .history
-                .as_ref()
-                .is_some_and(crate::history::HistoryWindow::has_more)
+        let list = panes.list.map(|area| {
+            let view = list::ListView {
+                shown: list::Rows::Tasks(&matched),
+                selected,
+                counts: app.count_picker_tasks(&all, now_ms),
+                now: now_ms.div_euclid(1000),
+                empty,
+            };
+            let (first, tabs) = list::render_list(frame, area, styles, app, &view);
+            (area, first, matched.len(), tabs)
         });
 
         let header_line = current.map(|item| header::detail_header(app, item, focus, styles));
@@ -217,12 +201,8 @@ pub fn render_with_reserve(
         });
 
         (
-            rows,
-            list_first,
-            matched.len(),
-            selected,
-            all.len(),
-            has_more,
+            list,
+            empty,
             header_line,
             dispatched_by,
             target_ref,
@@ -236,28 +216,14 @@ pub fn render_with_reserve(
         )
     };
 
-    if let Some(list_area) = panes.list {
-        let rendered_first = list::render_list(
-            frame,
-            list_area,
-            styles,
-            &list::ListView {
-                items: &list_rows,
-                first: list_first,
-                matched_len,
-                filter: &filter,
-                selected,
-                total,
-                has_more: needs_more,
-                focused: focus == TaskFocus::List,
-            },
-        );
-        if let Some(tb) = app.tasks_sidebar_mut() {
-            tb.list.scroll = list_first;
-            tb.hit.list_area = list_area;
-            tb.hit.list_len = matched_len;
-            tb.hit.list_first = rendered_first;
-        }
+    if let Some((area, first, len, tabs)) = list
+        && let Some(tb) = app.tasks_sidebar_mut()
+    {
+        tb.list.scroll = first;
+        tb.hit.list_area = area;
+        tb.hit.list_len = len;
+        tb.hit.list_first = first;
+        tb.tab_hits = tabs;
     }
 
     let Some(detail_area) = panes.detail else {
@@ -271,19 +237,10 @@ pub fn render_with_reserve(
     }
 
     let Some(header) = header_line else {
-        let message = if selected_target.is_some() {
-            "Selected child is unavailable; draft kept. Select another task to continue."
-        } else if !filter.trim().is_empty() {
-            "No matching task selected."
-        } else if needs_more {
-            "No async task loaded yet. Press Esc and Home to load earlier history."
-        } else {
-            "No async task to inspect."
-        };
         frame.buffer_mut().set_line(
             detail_area.x,
             detail_area.y,
-            &chrome::styled(message, styles.dim()),
+            &chrome::styled(empty, styles.dim()),
             detail_area.width,
         );
         return;

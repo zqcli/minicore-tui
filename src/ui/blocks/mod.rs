@@ -154,14 +154,20 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             ..
         } => {
             let reply = markdown::render_reply(text, text_width(width), &styles, styles.text());
-            let mut rows = assistant_rows(
+            let mut rows = assistant::render_thinking(
                 reasoning,
-                &reply,
-                expanded.unwrap_or(fold.expanded),
-                fold.show_reasoning,
+                *expanded,
+                fold,
+                block.is_thinking(),
                 styles,
                 width,
             );
+            if !reply.is_empty() {
+                if !rows.is_empty() {
+                    rows.push(Line::default());
+                }
+                rows.extend(reply.into_iter().map(|line| indent(line, INSET)));
+            }
             if *partial {
                 rows.push(chrome(indent(
                     Line::styled(
@@ -299,7 +305,7 @@ mod turn_end;
 mod user;
 
 pub use assistant::{
-    assistant_rows, hidden_thinking, reasoning_source, thinking_line, thinking_rows, thinking_style,
+    folded_thinking, hidden_thinking, reasoning_source, thinking_line, thinking_style,
 };
 pub use turn_end::{compaction_label, turn_end_line};
 pub use user::agent_sender_label;

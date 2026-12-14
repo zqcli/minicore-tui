@@ -110,6 +110,10 @@ impl RequestKey {
 }
 
 impl Block {
+    pub(crate) fn is_thinking(&self) -> bool {
+        matches!(self, Self::Assistant { streaming: true, text, .. } if text.trim().is_empty())
+    }
+
     pub fn turn_id(&self) -> Option<&TurnId> {
         match self {
             Self::Assistant { key, .. } => key.turn_id(),

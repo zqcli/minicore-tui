@@ -27,7 +27,7 @@ pub use sidebar::{
 pub use task_item::AsyncTaskItem;
 pub(super) use tasks::has_running_tasks;
 pub(crate) use tasks::{TaskCounts, task_card_for, task_counts, task_items};
-pub use tasks::{async_tasks, async_tasks_for, matching_async_tasks};
+pub use tasks::{async_tasks, async_tasks_for};
 
 #[derive(Debug)]
 pub enum Overlay {

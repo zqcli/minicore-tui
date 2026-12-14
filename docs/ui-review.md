@@ -1,7 +1,7 @@
 # TUI design review — decisions across both rounds
 
 > - **Purpose**: Separate the two review rounds and prior acceptance evidence from the approved follow-up changes.
-> - **Baseline**: `0.17.2` + Unreleased · **Updated**: `2026-12-13`
+> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
 > - **Update when**: Revisiting these findings or recording the outcome of a design trial. Adopted interaction contracts belong in [SPEC.md](../SPEC.md).
 
 [Round one: UX-01–11 and UX-A–D](requirements.md#interaction-review--completed) retains the original reproductions. Apply the [engineering rules](rules.md#2-frontend-ui-and-runtime-rules) and [design language](../SPEC.md#design-language) to both rounds.
@@ -49,7 +49,7 @@ Visual QA checked 92 true-colour frames. At 60, 64, 80, 120 and 180 columns in b
 | Selected model name (control) | 6.21:1 | 7.09:1 | 6.21 / 7.09 |
 | Composer placeholder | 2.28:1 | 2.63:1 | `dim` → 5.65 / 6.57 |
 
-The [Sessions list](../src/ui/views/sessions/list.rs#L141) now applies the selection style after painting row content. Check the [composer](../src/ui/composer.rs#L316) separately from draft text. Keep `▎`, the selection background, status dots and the input cursor. Remove diamonds from Session titles and Workspace rows without adding a `current` label. Use `▸` for the footer workspace.
+The [Sessions list](../src/ui/views/sidebar_list.rs) now applies the selection style after painting row content. Check the [composer](../src/ui/composer.rs#L316) separately from draft text. Keep `▎`, the selection background, status dots and the input cursor. Remove diamonds from Session titles and Workspace rows without adding a `current` label. Use `▸` for the footer workspace.
 
 ### UX-14 · P2 — Preserve location and scope before optional metrics
 

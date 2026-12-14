@@ -496,16 +496,12 @@ fn busy_child_session_shows_cancel_hint_alongside_esc_back() {
     let child_target = child.address();
     app.resident.insert(child);
     app.resident.select(Some(2));
+    let mut tasks = crate::app::overlay::TasksSidebar::new(parent.clone());
+    tasks.selected_target = Some(child_target.clone());
     app.nav.return_stack.push(crate::app::ReturnEntry {
-        active: child_target.clone(),
-        host_session: parent.clone(),
-        restore: crate::app::ReturnOverlay::Tasks {
-            root: parent,
-            filter: String::new(),
-            selected_child: Some(child_target),
-            detail_open: false,
-            restore_sidebar: None,
-        },
+        active: child_target,
+        host_session: parent,
+        restore: crate::app::ReturnOverlay::Tasks(Box::new(tasks)),
     });
     running_bash(&mut app);
     let rendered = render(&mut app, 110, 14);

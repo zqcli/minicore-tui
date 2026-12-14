@@ -305,6 +305,12 @@ impl App {
             task_message_id: association.task_message_id.clone(),
         };
         if !self.agent_cards.observers.contains_key(&key) {
+            if let Some(tb) = self.tasks_sidebar_mut().filter(|tb| &tb.root == root) {
+                let rank = tb.ranks.len();
+                tb.ranks
+                    .entry(key.child.session_id.to_string())
+                    .or_insert(rank);
+            }
             let mut card = AgentCard::new(key.incarnation.clone(), association.clone());
             if let Some(snapshot) = self.nav.pending_states.get(&key.child)
                 && let Some(current) = &snapshot.data.delegation

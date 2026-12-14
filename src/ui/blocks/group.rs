@@ -50,8 +50,9 @@ pub(super) fn render_tail(
         let step_width = width.saturating_sub(GROUP_INDENT);
         let thinking = render_thinking(
             reasoning,
-            expanded.unwrap_or(fold.expanded),
-            fold.show_reasoning,
+            *expanded,
+            fold,
+            block.is_thinking(),
             styles,
             step_width,
         );

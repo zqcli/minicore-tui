@@ -3,9 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::keys::{ascii_key, is_alt, is_ctrl, is_plain};
-use crate::app::overlay::{
-    SessionScope, Sidebar, TaskFocus, async_tasks_for, matching_async_tasks, session_target,
-};
+use crate::app::overlay::{SessionScope, Sidebar, TaskFocus, session_target};
 use crate::app::picker;
 use crate::app::{Action, App, Overlay, ReturnEntry, ReturnOverlay};
 
@@ -161,8 +159,13 @@ impl App {
                     sb.set_detail_open(true);
                 }
             }
-            KeyCode::BackTab if !is_tasks && focus == TaskFocus::List && !ctrl => {
-                self.cycle_sessions_scope();
+            KeyCode::BackTab if focus == TaskFocus::List && !ctrl => {
+                let next = match self.sidebar.as_ref()?.scope() {
+                    SessionScope::All => SessionScope::Active,
+                    SessionScope::Active => SessionScope::Recently,
+                    SessionScope::Recently => SessionScope::All,
+                };
+                self.select_sidebar_scope(next);
             }
             KeyCode::Char('e') if ctrl => {
                 if is_tasks {
@@ -221,11 +224,8 @@ impl App {
                     .as_mut()
                     .is_some_and(|sidebar| sidebar.list_mut().apply_filter_key(key).1);
                 if changed {
-                    if let Some(tb) = self.tasks_sidebar_mut() {
-                        tb.detail_open = false;
-                        tb.selected_target = None;
-                        tb.fallback.reset();
-                        self.activate_tasks_selection();
+                    if is_tasks {
+                        self.activate_tasks_selection(true);
                     } else {
                         self.reconcile_sessions_selection(true);
                     }
@@ -256,54 +256,44 @@ impl App {
     }
 
     pub(crate) fn tasks_sidebar_move(&mut self, delta: isize) {
-        let Some((root, filter, selected, selected_target)) = self.tasks_sidebar().map(|tb| {
-            (
-                tb.root.clone(),
-                tb.list.filter.clone(),
-                tb.list.selected,
-                tb.selected_target.clone(),
-            )
-        }) else {
+        let Some(tb) = self.tasks_sidebar() else {
             return;
         };
-        let picked = {
-            let all = async_tasks_for(self, &root);
-            let matched = matching_async_tasks(self, &all, &filter);
-            if matched.is_empty() {
-                return;
-            }
-            let current = self
-                .tasks_sidebar_index(&matched, selected, selected_target.as_ref())
-                .unwrap_or(0);
-            let next = picker::step(current, delta, matched.len());
-            let target = matched[next].open_target().map(|(t, _)| t);
-            (next, target)
-        };
+        let all = self.task_sidebar_rows();
+        let matched = self.shown_tasks(&all);
+        if matched.is_empty() {
+            return;
+        }
+        let next = self
+            .tasks_sidebar_index(&matched, tb.list.selected, tb.selected_target.as_ref())
+            .map_or(0, |current| picker::step(current, delta, matched.len()));
+        let target = matched[next].open_target().map(|(t, _)| t);
         if let Some(tb) = self.tasks_sidebar_mut() {
-            tb.list.select(picked.0);
+            tb.list.select(next);
             tb.detail_open = false;
-            tb.selected_target = picked.1;
+            tb.selected_target = target;
+            tb.selected_history = None;
             tb.fallback.reset();
         }
-        self.activate_tasks_selection();
+        self.activate_tasks_selection(false);
     }
 
-    fn cycle_sessions_scope(&mut self) {
-        let Some(sb) = self.sessions_sidebar() else {
+    pub(crate) fn select_sidebar_scope(&mut self, next: SessionScope) {
+        if self.sidebar.as_ref().is_none_or(|sb| sb.scope() == next) {
             return;
-        };
-        let next = match sb.scope {
-            SessionScope::All => SessionScope::Active,
-            SessionScope::Active => SessionScope::Recently,
-            SessionScope::Recently => SessionScope::All,
-        };
-        self.select_sessions_scope(next);
+        }
+        if let Some(tb) = self.tasks_sidebar_mut() {
+            tb.scope = next;
+            tb.focus = TaskFocus::List;
+            tb.list.reset_selection();
+            self.snapshot_task_order();
+            self.activate_tasks_selection(true);
+        } else {
+            self.select_sessions_scope(next);
+        }
     }
 
     pub(crate) fn select_sessions_scope(&mut self, next: SessionScope) {
-        if self.sessions_sidebar().is_none_or(|sb| sb.scope == next) {
-            return;
-        }
         let rows = self.session_rows();
         if let Some(sb) = self.sessions_sidebar_mut() {
             sb.rows = rows;
@@ -349,19 +339,14 @@ impl App {
             .and_then(|item| item.open_target());
         match picked {
             Some((child, false)) if tb.fallback.unavailable_target.as_ref() != Some(&child) => {
-                let Some(Sidebar::Tasks(tb)) = self.sidebar.take() else {
+                let Some(Sidebar::Tasks(mut tb)) = self.sidebar.take() else {
                     return;
                 };
+                tb.focus = TaskFocus::List;
                 self.nav.return_stack.push(ReturnEntry {
                     active: child.clone(),
                     host_session: tb.root.clone(),
-                    restore: ReturnOverlay::Tasks {
-                        root: tb.root,
-                        filter: tb.list.filter,
-                        selected_child: Some(child.clone()),
-                        detail_open: tb.detail_open,
-                        restore_sidebar: None,
-                    },
+                    restore: ReturnOverlay::Tasks(Box::new(tb)),
                 });
                 self.open_session_keeping_stack(child);
             }

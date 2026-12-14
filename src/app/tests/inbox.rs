@@ -886,17 +886,15 @@ async fn tasks_shows_agent_and_role_and_supports_structured_and_multiword_filter
     ] {
         h.type_text(&query);
         let screen = h.render_text(120, 24);
-        if expect_match {
-            assert!(
-                screen.contains("showing 1/1"),
-                "query {query:?} should match:\n{screen}"
-            );
-        } else {
-            assert!(
-                screen.contains("showing 0/1"),
-                "query {query:?} should not match:\n{screen}"
-            );
-        }
+        let showing = format!("showing {}/1", usize::from(expect_match));
+        assert!(screen.contains(&showing), "query {query:?}:\n{screen}");
+        assert_eq!(h.app.task_sidebar_rows().len(), 1);
+        assert_eq!(
+            h.app.tasks_sidebar().unwrap().hit.list_len,
+            usize::from(expect_match),
+            "query {query:?}:\n{screen}"
+        );
+        assert_eq!(h.app.tasks_selected_live_target().is_some(), expect_match);
         h.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
     }
 
@@ -1112,7 +1110,12 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
         screen.contains("2⇥ 1↳ · /inbox"),
         "expected Agent inbox badge on status bar:\n{screen}"
     );
-    assert!(screen.contains("1 running · ctrl+b"), "{screen}");
+    let summary = screen
+        .lines()
+        .find(|line| line.contains("Tasks: "))
+        .unwrap();
+    assert!(summary.contains("1 running"), "{screen}");
+    assert!(!summary.contains("ctrl+b"), "{screen}");
 
     // Clicking the editor top 1-line bar opens Inbox on `User` tab.
     h.app.on_mouse(MouseEvent {

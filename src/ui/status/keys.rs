@@ -82,7 +82,7 @@ pub(in crate::ui) fn sidebar_hints(
 
 /// The facts and keys that matter now, right of the activity: what Esc or
 /// Enter would do, the agent inbox badge, a pause, the way back from a child,
-/// and the single-line async task status summary (`ctrl+b`).
+/// and the single-line async task status summary.
 pub(super) fn right_keys(
     app: &App,
     target: Option<&Session>,
@@ -212,9 +212,6 @@ pub(super) fn right_keys(
                     format!("{closed} closed").into(),
                     styles.faint(),
                 );
-            }
-            if !app.is_sidebar_visible() {
-                push_part(&mut group, "ctrl+b".into(), faint);
             }
             keys.push((RightKeyKind::Plain, group));
         }

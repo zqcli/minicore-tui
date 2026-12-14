@@ -147,7 +147,12 @@ impl UsageLayout {
 
 /// Returns `(content_w, compact_v)` for the scrollable body of `/usage`, or
 /// `None` when the viewport is too small to show any body rows.
-pub fn body_metrics(area: Rect, tab: UsageTab, has_target_bar: bool) -> Option<(usize, bool)> {
+pub fn body_metrics(
+    area: Rect,
+    tab: UsageTab,
+    has_target_bar: bool,
+    has_quota: bool,
+) -> Option<(usize, bool)> {
     if area.width < 12 || area.height < 4 {
         return None;
     }
@@ -160,29 +165,23 @@ pub fn body_metrics(area: Rect, tab: UsageTab, has_target_bar: bool) -> Option<(
     if body_h == 0 {
         return None;
     }
-    Some((content_width_for_area(area, tab), body_h <= 26))
-}
-
-/// Returns the full content width for `/usage`, matching `/tasks`, `/diff` and
-/// `/context` by expanding across the entire terminal viewport without a narrow cap.
-/// Reserves 2 columns on the right only when the body may need a scrollbar.
-pub fn content_width_for_area(area: Rect, tab: UsageTab) -> usize {
-    let body_h = area.height.saturating_sub(3);
+    // External profiles add an unbounded number of rows. Reserve the same two
+    // columns as the scrollable surface, including while the query is pending.
     let min_no_scroll_h = match tab {
         UsageTab::Session => 24,
         UsageTab::Overall => 25,
     };
-    let reserve = if area.width < 68 || body_h < min_no_scroll_h {
+    let reserve = if area.width < 68 || body_h < min_no_scroll_h || has_quota {
         2
     } else {
         0
     };
-    usize::from(area.width.saturating_sub(reserve)).max(20)
+    let width = usize::from(area.width.saturating_sub(reserve)).max(20);
+    Some((width, body_h <= 26))
 }
 
-/// Computes the heatmap week count filling the full viewport width cleanly.
-pub fn heatmap_weeks_for_area(area: Rect) -> usize {
-    let content_w = content_width_for_area(area, UsageTab::Overall);
+/// Use the same measured width as the rest of the Overall body.
+pub fn heatmap_weeks_for_width(content_w: usize) -> usize {
     if content_w >= 58 {
         // 3 cells per week (`██ `): true 1:1 square tiles spanning the full width.
         (content_w.saturating_sub(4) / 3).clamp(16, 78)

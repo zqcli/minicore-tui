@@ -1,8 +1,8 @@
 //! Async task aggregation, counting, sorting, filtering, and Tasks sidebar selection.
 
-use minicore_host_protocol::SessionRef;
+use minicore_host_protocol::{SessionRef, SessionStatus, Timestamp};
 
-use super::{AsyncTaskItem, task_item::agent_session_status};
+use super::{AsyncTaskItem, SessionScope, SessionScopeCounts, task_item::agent_session_status};
 use crate::app::{App, Session, agent_cards, resident};
 
 /// The root conversation whose delegated tasks are currently in scope:
@@ -174,18 +174,90 @@ pub fn async_tasks(app: &App) -> Vec<AsyncTaskItem<'_>> {
     items
 }
 
-pub fn matching_async_tasks<'a>(
-    app: &App,
-    items: &'a [AsyncTaskItem<'a>],
-    filter: &str,
-) -> Vec<&'a AsyncTaskItem<'a>> {
-    items
-        .iter()
-        .filter(|item| item.matches_filter(filter, app))
-        .collect()
+impl AsyncTaskItem<'_> {
+    pub(crate) fn is_active(&self, app: &App) -> bool {
+        self.effective_status(app)
+            .is_some_and(SessionStatus::is_active)
+    }
+
+    fn matches(&self, app: &App, scope: SessionScope, filter: &str, now_ms: i64) -> bool {
+        scope.includes(
+            || self.is_active(app),
+            || self.last_activity_at(app),
+            now_ms,
+        ) && self.matches_filter(filter, app)
+    }
 }
 
 impl App {
+    /// Freeze priority, never the cards or their current status.
+    pub(in crate::app) fn snapshot_task_order(&mut self) {
+        let Some(tb) = self.tasks_sidebar() else {
+            return;
+        };
+        let ranks = async_tasks_for(self, &tb.root)
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| (item.session_id().to_owned(), index))
+            .collect();
+        if let Some(tb) = self.tasks_sidebar_mut() {
+            tb.ranks = ranks;
+        }
+    }
+
+    pub(crate) fn task_sidebar_rows(&self) -> Vec<AsyncTaskItem<'_>> {
+        let Some(tb) = self.tasks_sidebar() else {
+            return Vec::new();
+        };
+        let mut rows = task_items_for(self, &tb.root);
+        rows.sort_by_cached_key(|item| {
+            tb.ranks
+                .get(item.session_id())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        rows
+    }
+
+    pub(crate) fn count_picker_tasks(
+        &self,
+        rows: &[AsyncTaskItem<'_>],
+        now_ms: i64,
+    ) -> SessionScopeCounts {
+        let mut counts = SessionScopeCounts::default();
+        for item in rows {
+            counts.add(item.is_active(self), item.last_activity_at(self), now_ms);
+        }
+        counts
+    }
+
+    pub(crate) fn filter_picker_tasks<'a>(
+        &self,
+        rows: &'a [AsyncTaskItem<'a>],
+        scope: SessionScope,
+        filter: &str,
+        now_ms: i64,
+    ) -> Vec<&'a AsyncTaskItem<'a>> {
+        rows.iter()
+            .filter(|item| item.matches(self, scope, filter, now_ms))
+            .collect()
+    }
+
+    pub(in crate::app) fn shown_tasks<'a>(
+        &self,
+        rows: &'a [AsyncTaskItem<'a>],
+    ) -> Vec<&'a AsyncTaskItem<'a>> {
+        let Some(tb) = self.tasks_sidebar() else {
+            return Vec::new();
+        };
+        self.filter_picker_tasks(
+            rows,
+            tb.scope,
+            &tb.list.filter,
+            Timestamp::now().unix_milliseconds(),
+        )
+    }
+
     /// Locate a selected task by identity when anchored, without jumping to another row.
     pub(crate) fn tasks_sidebar_index(
         &self,
@@ -198,13 +270,20 @@ impl App {
                 matches!(item, AsyncTaskItem::Agent(card) if &card.association.child == target)
             });
         }
+        if let Some(id) = self.tasks_sidebar()?.selected_history.as_deref() {
+            return matched.iter().position(|item| {
+                matches!(item, AsyncTaskItem::StandaloneDelegated { .. }) && item.session_id() == id
+            });
+        }
         (!matched.is_empty()).then(|| selected.min(matched.len() - 1))
     }
 
-    /// Resolve an anchored child by identity. Only a selection without a
-    /// target (including standalone history results) uses the filtered row index.
+    /// Resolve an anchored child directly without building the list on each keystroke.
     pub(crate) fn tasks_selected_item(&self) -> Option<AsyncTaskItem<'_>> {
         let tb = self.tasks_sidebar()?;
+        let now_ms = Timestamp::now().unix_milliseconds();
+        let matches =
+            |item: &AsyncTaskItem<'_>| item.matches(self, tb.scope, &tb.list.filter, now_ms);
         if let Some(target) = &tb.selected_target {
             let item = AsyncTaskItem::Agent(task_card_for(
                 &self.resident,
@@ -212,11 +291,18 @@ impl App {
                 &tb.root,
                 target,
             )?);
-            return item.matches_filter(&tb.list.filter, self).then_some(item);
+            return matches(&item).then_some(item);
         }
-        async_tasks_for(self, &tb.root)
+        if let Some(id) = tb.selected_history.as_deref() {
+            return task_items_for(self, &tb.root).into_iter().find(|item| {
+                matches!(item, AsyncTaskItem::StandaloneDelegated { .. })
+                    && item.session_id() == id
+                    && matches(item)
+            });
+        }
+        self.task_sidebar_rows()
             .into_iter()
-            .filter(|item| item.matches_filter(&tb.list.filter, self))
+            .filter(matches)
             .take(tb.list.selected.saturating_add(1))
             .last()
     }

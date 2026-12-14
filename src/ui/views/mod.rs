@@ -10,6 +10,7 @@ mod mermaid;
 pub mod page;
 pub mod remote;
 pub mod sessions;
+mod sidebar_list;
 pub mod split;
 pub mod tasks;
 pub mod tree;

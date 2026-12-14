@@ -1158,7 +1158,7 @@ fn open_working_group_only_spins_actually_streaming_thinking_blocks() {
         session.transcript.push(Block::Tool(Box::new(tool)));
         session.transcript.push(Block::Assistant {
             key: RequestKey::response(turn.clone(), 1),
-            reasoning: "Verifying sources".into(),
+            reasoning: "Checking forecasts\nVerifying sources".into(),
             text: String::new(),
             streaming: true,
             partial: false,
@@ -1215,10 +1215,10 @@ fn open_working_group_only_spins_actually_streaming_thinking_blocks() {
     let settled = render(&mut app, 80, 18);
     let settled_line = settled
         .lines()
-        .find(|line| line.contains("Verifying sources"))
-        .expect("settled latest thinking row");
+        .find(|line| line.contains("Checking forecasts"))
+        .expect("settled first thinking row");
     assert!(
-        settled_line.contains("∴ Verifying sources"),
+        settled_line.contains("∴ Checking forecasts"),
         "settled thinking must not spin while closed: {settled_line:?}"
     );
 }

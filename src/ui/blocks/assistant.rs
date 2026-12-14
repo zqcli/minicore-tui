@@ -3,9 +3,9 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{INSET, padded, text_width};
+use super::{Fold, padded, text_width};
 use crate::ui::markdown;
-use crate::ui::rails::{chrome, chrome_span, indent, rail_row};
+use crate::ui::rails::{chrome, chrome_span, rail_row};
 use crate::ui::theme::Styles;
 use crate::wrap;
 
@@ -14,35 +14,15 @@ pub fn thinking_style(styles: Styles) -> Style {
     styles.dim().add_modifier(Modifier::ITALIC)
 }
 
-/// An assistant message from its thinking source and rendered reply: thinking on
-/// the purple rail, folded to its newest line unless `expanded`, then the reply
-/// at the same text column without a rail.
-pub fn assistant_rows(
-    reasoning: &str,
-    reply: &[Line<'static>],
-    expanded: bool,
-    show_reasoning: bool,
-    styles: Styles,
-    width: usize,
-) -> Vec<Line<'static>> {
-    let mut lines = render_thinking(reasoning, expanded, show_reasoning, styles, width);
-    if !reply.is_empty() {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        lines.extend(reply.iter().map(|line| indent(line.clone(), INSET)));
-    }
-    lines
-}
-
 pub(super) fn render_thinking(
     reasoning: &str,
-    expanded: bool,
-    show: bool,
+    expanded: Option<bool>,
+    fold: Fold,
+    follow: bool,
     styles: Styles,
     width: usize,
 ) -> Vec<Line<'static>> {
-    if !show {
+    if !fold.show_reasoning {
         return hidden_thinking(reasoning, styles, width);
     }
     let thinking = markdown::render(
@@ -51,7 +31,13 @@ pub(super) fn render_thinking(
         &styles,
         thinking_style(styles),
     );
-    thinking_rows(thinking.iter(), thinking.len(), expanded, styles, width)
+    if expanded.unwrap_or(fold.expanded) {
+        return thinking
+            .iter()
+            .map(|line| thinking_line(line, styles, width))
+            .collect();
+    }
+    folded_thinking(thinking.iter(), thinking.len(), follow, styles, width)
 }
 
 /// Hidden reasoning keeps its status row without parsing its Markdown body.
@@ -71,33 +57,32 @@ pub fn thinking_line(line: &Line<'static>, styles: Styles, width: usize) -> Line
     rail_row(styles.reasoning_rail(), padded(line.spans.clone()), width)
 }
 
-/// A fold keeps the newest rendered heading and its true visual row count.
-pub fn thinking_rows<'a>(
+/// Follow the last nonblank visual row only while reasoning is streaming.
+pub fn folded_thinking<'a>(
     thinking: impl DoubleEndedIterator<Item = &'a Line<'static>>,
     count: usize,
-    expanded: bool,
+    follow: bool,
     styles: Styles,
     width: usize,
 ) -> Vec<Line<'static>> {
     if count == 0 {
         return Vec::new();
     }
-    if expanded {
-        return thinking
-            .map(|line| thinking_line(line, styles, width))
-            .collect();
-    }
-    let latest = thinking
-        .rev()
+    let mut lines = thinking
         .map(Line::to_string)
-        .find(|text| !text.trim().is_empty())
-        .unwrap_or_default();
+        .filter(|text| !text.trim().is_empty());
+    let preview = if follow {
+        lines.next_back()
+    } else {
+        lines.next()
+    }
+    .unwrap_or_default();
     let more = count.saturating_sub(1);
     let count = (more > 0).then(|| format!("  +{more}"));
     let room = width.saturating_sub(2 + count.as_deref().map_or(0, wrap::width) + 1);
     let mut spans = vec![
         chrome_span(Span::styled("∴ ", styles.meta())),
-        Span::styled(wrap::truncate(latest.trim(), room), thinking_style(styles)),
+        Span::styled(wrap::truncate(preview.trim(), room), thinking_style(styles)),
     ];
     if let Some(count) = count {
         spans.push(chrome_span(Span::styled(count, styles.faint())));

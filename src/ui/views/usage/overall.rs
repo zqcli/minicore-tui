@@ -1,5 +1,6 @@
 //! `Overall` tab body renderer and activity heatmap for `/usage`.
 
+use minicore_host_core::{QuotaBucketRow, QuotaGroupRow};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -11,7 +12,7 @@ use crate::usage::{
 };
 
 use super::panes::{LeftPane, RightPane, push_bottom_columns};
-use super::{OverallRender, push_kpi_card, two_sided_header};
+use super::{OverallRender, pad_right_trunc, push_kpi_card, two_sided_header};
 
 pub fn build_overall_lines(
     view: &OverallRender<'_>,
@@ -236,39 +237,124 @@ fn push_quota_section(
                 lines.push(Line::styled(row, status_style));
             }
         }
-        for group in &profile.groups {
-            lines.push(Line::styled(format!("  {}", group.name), styles.dim()));
-            for bucket in &group.buckets {
-                let pct = bucket.remaining_pct.clamp(0.0, 100.0);
-                let bar_w = 12usize;
-                let filled = ((pct / 100.0) * bar_w as f64).round() as usize;
-                let filled = filled.min(bar_w);
-                let bar = format!(
-                    "{}{}",
+        push_quota_table(lines, &profile.groups, width, styles);
+    }
+}
+
+fn quota_window(bucket: &QuotaBucketRow) -> &str {
+    let label = [
+        bucket.window.as_deref().unwrap_or_default(),
+        &bucket.name,
+        &bucket.id,
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|label| !label.is_empty())
+    .unwrap_or("—");
+    match label {
+        "weekly" => "Weekly",
+        _ => label,
+    }
+}
+
+fn push_quota_table(
+    lines: &mut Vec<Line<'static>>,
+    groups: &[QuotaGroupRow],
+    width: usize,
+    styles: Styles,
+) {
+    if groups.is_empty() {
+        return;
+    }
+    let mut group_w = "Model group".len();
+    let mut window_w = "Window".len();
+    for group in groups {
+        group_w = group_w.max(crate::wrap::width(&group.name));
+        for bucket in &group.buckets {
+            window_w = window_w.max(crate::wrap::width(quota_window(bucket)));
+        }
+    }
+
+    // Reserve two gaps and the percentage before spending space on resets and bars.
+    let labels = width.saturating_sub(2 + 2 + 4);
+    let spare = labels.saturating_sub(group_w + window_w);
+    let reset_w = 2 + "Resets (local)".len();
+    let show_reset = spare >= reset_w;
+    let bar_w = spare.saturating_sub(reset_w + 2).min(48);
+    let show_bar = bar_w >= 3;
+    window_w = window_w.min((labels / 2).max(labels.saturating_sub(group_w)));
+    group_w = group_w.min(labels - window_w);
+
+    let mut header = format!(
+        "{}  {}  ",
+        pad_right_trunc("Model group", group_w),
+        pad_right_trunc("Window", window_w),
+    );
+    if show_bar {
+        header.push_str(&pad_right_trunc("Remaining", bar_w + 2 + 4));
+    } else {
+        header.push_str("   %");
+    }
+    if show_reset {
+        header.push_str("  Resets (local)");
+    }
+    lines.push(Line::styled(header, styles.dim()));
+    for group in groups {
+        let mut name = group.name.as_str();
+        if group.buckets.is_empty() {
+            lines.push(Line::styled(pad_right_trunc(name, group_w), styles.text()));
+        }
+        for bucket in &group.buckets {
+            let mut spans = vec![
+                Span::styled(pad_right_trunc(name, group_w), styles.text()),
+                Span::raw("  "),
+                Span::styled(
+                    pad_right_trunc(quota_window(bucket), window_w),
+                    styles.dim(),
+                ),
+            ];
+            name = "";
+            let pct = bucket.remaining_pct.clamp(0.0, 100.0);
+            let low = pct <= 15.0;
+            if show_bar {
+                let filled = ((pct * bar_w as f64 / 100.0).round() as usize)
+                    .clamp(usize::from(pct > 0.0), bar_w - usize::from(pct < 100.0));
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(
                     "█".repeat(filled),
-                    "░".repeat(bar_w.saturating_sub(filled))
-                );
+                    if low {
+                        styles.failure()
+                    } else {
+                        styles.accent()
+                    },
+                ));
+                spans.push(Span::styled("░".repeat(bar_w - filled), styles.faint()));
+            }
+            let percent = if pct > 0.0 && pct < 1.0 {
+                "<1%".to_owned()
+            } else if pct > 99.0 && pct < 100.0 {
+                ">99%".to_owned()
+            } else {
+                format!("{pct:.0}%")
+            };
+            spans.push(Span::styled(
+                format!("  {percent:>4}"),
+                if low { styles.failure() } else { styles.text() },
+            ));
+            if show_reset {
                 let reset = bucket
                     .resets_at
                     .as_deref()
-                    .map(|ts| format!(" · resets {ts}"))
-                    .unwrap_or_default();
-                let label = if bucket.name.is_empty() {
-                    bucket.id.as_str()
-                } else {
-                    bucket.name.as_str()
-                };
-                let bar_style = if pct <= 15.0 {
-                    styles.failure()
-                } else {
-                    styles.text()
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(format!("    {:<16} ", label), styles.dim()),
-                    Span::styled(bar, bar_style),
-                    Span::styled(format!(" {:>3.0}%{reset}", pct), styles.text()),
-                ]));
+                    .and_then(|ts| ts.parse::<jiff::Timestamp>().ok())
+                    .map(|ts| {
+                        ts.to_zoned(crate::ui::blocks::local_zone().clone())
+                            .strftime("%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| "—".to_owned());
+                spans.push(Span::styled(format!("  {reset}"), styles.dim()));
             }
+            lines.push(Line::from(spans));
         }
     }
 }

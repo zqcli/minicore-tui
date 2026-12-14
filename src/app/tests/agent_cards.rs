@@ -261,6 +261,8 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     }
     let filtered_screen = h.render_text(120, 24);
     assert!(filtered_screen.contains("showing 1/2"), "{filtered_screen}");
+    assert_eq!(h.app.task_sidebar_rows().len(), 2);
+    assert_eq!(h.app.tasks_sidebar().unwrap().hit.list_len, 1);
     assert!(filtered_screen.contains("task-beta"), "{filtered_screen}");
     assert!(!filtered_screen.contains("task-alpha"), "{filtered_screen}");
     h.app.on_key(crossterm::event::KeyEvent::new(
@@ -751,9 +753,9 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
 
 #[tokio::test]
 async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
-    use crate::app::overlay::TaskFocus;
+    use crate::app::overlay::{SessionScope, TaskFocus};
     use crossterm::event::KeyCode;
-    use minicore_host_protocol::MessageMode;
+    use minicore_host_protocol::{MessageMode, SessionStatus};
 
     for follow in [false, true] {
         let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
@@ -780,15 +782,36 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
             Some(&a)
         );
 
-        // A finishes while the draft is open: running B now sorts above completed A.
+        // A finishes while the draft is open. Fresh priority changes, browsing order does not.
+        let order = |app: &App| {
+            app.task_sidebar_rows()
+                .iter()
+                .map(|item| item.session_id().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let before = order(&h.app);
         working_a.text("Alpha completed");
         working_a.finish();
         h.until(|app| {
             card(app, "draft-a").and_then(AgentCard::outcome) == Some(TurnOutcome::Completed)
+                && app
+                    .resident
+                    .find(&a)
+                    .is_some_and(|s| s.status() == SessionStatus::Idle)
                 && crate::app::overlay::async_tasks(app)[0].session_id() == b.session_id.as_str()
         })
         .await;
         assert_eq!(h.app.tasks_selected_live_target(), Some(a.clone()));
+        assert_eq!(order(&h.app), before);
+        let rows = h.app.task_sidebar_rows();
+        let now = minicore_host_protocol::Timestamp::now().unix_milliseconds();
+        let counts = h.app.count_picker_tasks(&rows, now);
+        assert_eq!((counts.total, counts.active), (2, 1));
+        let active = h
+            .app
+            .filter_picker_tasks(&rows, SessionScope::Active, "", now);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].session_id(), b.session_id.as_str());
         assert_eq!(h.app.resident.current().unwrap().address(), a);
         let screen = h.render_text(110, 24);
         assert!(
@@ -1395,6 +1418,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     assert!(tb.selected_target.is_none());
     tb.list.selected = 5;
     let item = h.app.tasks_selected_item().unwrap();
+    assert_eq!(item.last_activity_at(&h.app), None);
     assert!(matches!(
         &item,
         crate::app::overlay::AsyncTaskItem::StandaloneDelegated { .. }
@@ -2594,7 +2618,7 @@ async fn tasks_window_keeps_global_selection_and_mouse_identity() {
     let hit = h.app.tasks_sidebar().unwrap().hit;
     assert!(hit.list_first > 0);
     assert_eq!(
-        hit.list_item_at(hit.list_area.x, hit.list_area.y + 2, 80),
+        hit.list_item_at(hit.list_area.x, hit.list_area.y + hit.list_header_rows, 80),
         Some(hit.list_first)
     );
     browse_sidebar_scrollbar(&mut h);
@@ -2643,6 +2667,7 @@ async fn sessions_scrollbar_browses_without_leaving_the_composer() {
 #[tokio::test]
 async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() {
     use crate::app::Panel;
+    use crate::app::overlay::SessionScope;
     use crossterm::event::KeyCode;
 
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
@@ -2673,6 +2698,37 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     h.until(|app| app.resident.current().is_some_and(|s| s.address() == beta))
         .await;
 
+    let rows = h.app.task_sidebar_rows();
+    let picked = h.app.tasks_selected_item().unwrap();
+    let cutoff = picked.last_activity_at(&h.app).unwrap().unix_milliseconds() + 86_400_000;
+    let recent = |now| {
+        h.app
+            .filter_picker_tasks(&rows, SessionScope::Recently, "billing", now)
+            .len()
+    };
+    assert_eq!(recent(cutoff), 1);
+    assert_eq!(recent(cutoff + 1), 0);
+    h.key(KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(h.app.tasks_sidebar().unwrap().scope, SessionScope::Active);
+    assert!(h.app.tasks_fallback_active());
+    h.screen(120, 24);
+    let tb = h.app.tasks_sidebar().unwrap();
+    assert_eq!(tb.hit.list_len, 0);
+    let (hit, _) = tb
+        .tab_hits
+        .iter()
+        .find(|(_, scope)| *scope == SessionScope::Recently)
+        .copied()
+        .unwrap();
+    assert!(h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.x,
+        row: hit.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(h.app.tasks_sidebar().unwrap().scope, SessionScope::Recently);
+    assert_eq!(h.app.tasks_selected_live_target(), Some(beta.clone()));
+
     h.ctrl(KeyCode::Char('e'));
     h.until(|app| {
         app.overlay.is_none()
@@ -2685,9 +2741,11 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     // First Esc returns to /tasks with filter and beta selection intact.
     h.press(KeyCode::Esc);
     h.until(|app| {
-        app.tasks_sidebar()
-            .is_some_and(|tb| tb.root == root_addr && tb.list.filter == "billing")
-            && app.resident.current().is_some_and(|s| s.address() == beta)
+        app.tasks_sidebar().is_some_and(|tb| {
+            tb.root == root_addr
+                && tb.list.filter == "billing"
+                && tb.scope == SessionScope::Recently
+        }) && app.resident.current().is_some_and(|s| s.address() == beta)
     })
     .await;
 
@@ -2715,8 +2773,8 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     h.app.open_delegation_for(alpha.session_id.as_str());
     assert!(matches!(
         &h.app.nav.pending_restore,
-        Some((pending, crate::app::ReturnOverlay::Tasks { selected_child: Some(child), .. }))
-            if pending == &root_addr && child == &alpha
+        Some((pending, crate::app::ReturnOverlay::Tasks(tb)))
+            if pending == &root_addr && tb.selected_target.as_ref() == Some(&alpha)
     ));
     h.until(|app| {
         app.tasks_sidebar()

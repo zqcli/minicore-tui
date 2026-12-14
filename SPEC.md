@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.6` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -205,6 +205,9 @@ in-flight requests without polling. Background query failures mark only the
 affected statistic and retain details in `/error`, without a footer notice.
 User-initiated failures also show a footer error and offer `r` to retry.
 In Overall, the tab identifies the view; the title retains range and scope.
+External harness quota groups each profile's windows by model group. Align the
+window, remaining bar and percentage, and local reset time (`MM-DD HH:MM`, `—`
+if unavailable). Keep the percentage when the bar or reset column cannot fit.
 Entering Top Sessions or moving its selection reveals the row. Scroll freely
 to read other sections. Enter locates an offscreen selection before opening it.
 
@@ -220,7 +223,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.17.6
+██▄  ▄██  MiniCore  v0.17.7
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -300,7 +303,7 @@ One row when populated. Keep the [editor gap](#vertical-rhythm) in every convers
   when applicable; `ctrl+esc interrupt` while working or compacting; clickable
   Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
   messages wait across the collaboration scope, clicking opens `/inbox` on `Agent`);
-  async task status (`⚠ N needs input · M running · ctrl+b` or `N running · ctrl+b`).
+  async task status (`⚠ N needs input · M running` or `N running`).
   Both this summary and the Tasks title count idle tasks whose last turn
   failed under `failed` only.
 - **Narrow terminals:** the left keeps at least 28 columns (or its own width).
@@ -364,7 +367,7 @@ spinner; there is no per-second timer and no timer when idle.
 | User message | Accent rail on the composer surface: pad row, the text with its own line breaks, a meta row with the time and `↗ steering`, pad row. More than 12 lines fold to `… N more lines` |
 | Agent message | Bidirectional communication row: a child Session's initial `[task]` prompt stays on the main timeline as its Turn opener, while mid-Turn incoming ordinary messages (`│ ← From <sender> [steer\|follow-up] · <preview>` in warm amber), outgoing `agent send` (`●`/`✓`/`✗`/`⊘ → To <target> [steer\|follow-up] · <preview>` in cool `hunk`), and settled child results (`✓`/`✗`/`⊘ ← From <member> [final] · <preview>` in semantic `success`/`failure`/`meta`) fold inside the Turn's unified `Working`/`Worked` group (keeping their own row only when a finished Turn has that single step alone with no tools, searches, or thinking). Expanded inside `▾ Working`/`▾ Worked`, all three unfold into symmetric indented cards (`  ▎`); child cards include a clickable `Inspect full child session · click or ctrl+b` link |
 | Assistant answer | Markdown in the content column, no rail |
-| Thinking (folded) | `∴ newest heading  +N` in dim italic; click or Ctrl+O opens it |
+| Thinking (folded) | `∴ preview  +N` in dim italic. Follow the newest nonblank row while thinking, then show the first as soon as reply text starts or streaming ends. Click or Ctrl+O opens it. |
 | Thinking (open) | Neutral rail, dim italic, bold headings, original line breaks; click folds it |
 | Tool (folded) | One step row; see below |
 | Tool (expanded) | Keeps the folded step row intact on line 0, then unfolds the detail card indented one level (`  ▎`, aligned under the tool name and running output rail): neutral rail on the card surface (failure rail and surface when failed), wrapped command or clipped subject, body with failure reason, and footer facts |
@@ -482,23 +485,24 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     parent answers.
 - **Single-line Dock status:** in ordinary chat with async tasks, the right
   side of the activity line shows color-coded aggregate counts
-  without adding extra rows: `⚠ N needs input · M running · K failed · C completed · ctrl+b`.
+  without adding extra rows: `⚠ N needs input · M running · K failed · C idle`.
 - **`Ctrl+B` / `/tasks` Async Tasks workspace (unified `Sidebar`):** shares the
   same two-pane sidebar engine as `/sessions` (`Sidebar::Sessions` /
   `Sidebar::Tasks`; `≥96×12` side-by-side split, single-pane list ↔ conversation
   on smaller terminals; `Ctrl+R ↔ Ctrl+B` switch seamlessly from any view or
-  focus state), ordered by urgency (`needs input` → `running` → `failed` →
-  completed):
+  focus state). Order by urgency on open and scope change; preserve order
+  while browsing, updating status in place and appending new children:
   - **Left pane (List focus):** anchors the originating `root: SessionRef` (so
     root scope stays visible and protected from resident eviction while browsing
     children), using the shared adaptive compact width (`28..=36` cols, ~24% of
     viewport) spanning full height to the footer in wide split mode, with
     stateful smooth scrolling, a right-edge scrollbar when overflowing, and
-    2-line cards (`ITEM_HEIGHT = 2`): Row 1 carries the `▎` selection rail,
-    status glyph, member/task name, and right-aligned elapsed time; Row 2
-    carries Agent/Role alongside semantic live status (`paused (parent)` when
-    cascaded from parent, `compacting` while compacting), tool rounds, and
-    inbox badges. Type or paste to filter across task text, kind, Agent name,
+    the same `All` / `Active` / `Recently` tabs and two-line rows as Sessions.
+    Click or `Shift+Tab` changes scope. Row 1 carries the `▎` selection rail,
+    status glyph, member/task name, and right-aligned activity age. A missing
+    child activity timestamp leaves the age blank and excludes the task from
+    the last 24 hours. Row 2 carries the Agent and short Session ID.
+    Type or paste to filter across task text, kind, Agent name,
     Session ID and status (`Ctrl+U` clears); `↑↓` selects a task; `→`/`Tab`
     focuses the right conversation pane; `Enter` focuses the right-column
     composer for that child; `Ctrl+E` closes the sidebar on the selected child

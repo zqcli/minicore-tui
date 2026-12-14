@@ -1,8 +1,6 @@
 //! Mouse scrolling, chrome clicks, and fallback scrollbar handling for sidebars.
 
-use crate::app::overlay::{
-    Sidebar, TaskFocus, async_tasks_for, matching_async_tasks, session_target,
-};
+use crate::app::overlay::{Sidebar, TaskFocus, session_target};
 use crate::app::{App, DOUBLE_CLICK, scrollbar};
 
 impl App {
@@ -127,18 +125,18 @@ impl App {
     /// and folding handle them directly.
     pub(super) fn click_sidebar_chrome(&mut self, (column, row): (u16, u16)) -> bool {
         let pos = ratatui::layout::Position::new(column, row);
+        if let Some((_, scope)) = self.sidebar.as_ref().and_then(|sb| {
+            sb.tab_hits()
+                .iter()
+                .find(|(hit, _)| hit.contains(pos))
+                .copied()
+        }) {
+            self.hits.sheet_click = None;
+            self.select_sidebar_scope(scope);
+            return true;
+        }
         match &self.sidebar {
             Some(Sidebar::Sessions(sb)) => {
-                if let Some((_, scope)) = sb
-                    .tab_hits
-                    .iter()
-                    .find(|(hit, _)| hit.contains(pos))
-                    .copied()
-                {
-                    self.hits.sheet_click = None;
-                    self.select_sessions_scope(scope);
-                    return true;
-                }
                 if sb.tasks_hit.is_some_and(|hit| hit.contains(pos)) {
                     self.hits.sheet_click = None;
                     self.open_tasks_for_selected_session();
@@ -197,8 +195,8 @@ impl App {
                     return false;
                 }
                 let (picked, prev_target) = {
-                    let all = async_tasks_for(self, &tb.root);
-                    let shown = matching_async_tasks(self, &all, &tb.list.filter);
+                    let all = self.task_sidebar_rows();
+                    let shown = self.shown_tasks(&all);
                     let picked = tb
                         .hit
                         .list_item_at(column, row, shown.len())
@@ -222,9 +220,13 @@ impl App {
                 self.hits.sheet_click = (!confirmed).then_some((idx, now));
                 if let Some(tb) = self.tasks_sidebar_mut() {
                     tb.list.select(idx);
+                    if target != prev_target || target.is_none() {
+                        tb.fallback.reset();
+                    }
                     tb.selected_target = target;
+                    tb.selected_history = None;
                 }
-                self.activate_tasks_selection();
+                self.activate_tasks_selection(false);
                 if confirmed {
                     self.open_selected_delegation();
                 }

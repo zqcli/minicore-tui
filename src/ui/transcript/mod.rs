@@ -153,10 +153,10 @@ impl RenderState {
                     rows.push(chunk.clone());
                 }
             } else {
-                let head = blocks::thinking_rows(
+                let head = blocks::folded_thinking(
                     thinking.iter().flat_map(|chunk| chunk.iter()),
                     thinking.iter().map(|chunk| chunk.len()).sum(),
-                    false,
+                    block.is_thinking(),
                     styles,
                     inner as usize,
                 );
@@ -214,15 +214,7 @@ fn animate_live_steps(
                         && summary.thinking
                         && matches!(summary.latest, Some((StepKind::Thinking, _)))
                 }
-                (
-                    _,
-                    Some(Block::Assistant {
-                        text,
-                        streaming: true,
-                        ..
-                    }),
-                ) => text.trim().is_empty(),
-                _ => false,
+                (_, block) => block.is_some_and(Block::is_thinking),
             };
             if thinking {
                 let span = &mut row.to_mut().spans[at];

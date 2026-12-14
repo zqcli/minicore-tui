@@ -6,20 +6,14 @@ use std::collections::HashSet;
 
 use minicore_host_protocol::*;
 
-use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session, TaskFocus, overlay};
+use super::{App, LiveStatus, NoticeLevel, Overlay, Scroll, Session, overlay};
 
 #[derive(Debug)]
 pub enum ReturnOverlay {
     Conversation {
         sidebar: Option<Box<overlay::Sidebar>>,
     },
-    Tasks {
-        root: SessionRef,
-        filter: String,
-        selected_child: Option<SessionRef>,
-        detail_open: bool,
-        restore_sidebar: Option<Box<overlay::Sidebar>>,
-    },
+    Tasks(Box<overlay::TasksSidebar>),
 }
 
 #[derive(Debug)]
@@ -216,13 +210,13 @@ impl App {
     pub fn return_hint_label(&self) -> Option<&'static str> {
         Some(match self.active_return_entry()?.restore {
             ReturnOverlay::Conversation { .. } => "↰ esc back",
-            ReturnOverlay::Tasks { .. } => "↰ esc tasks",
+            ReturnOverlay::Tasks(_) => "↰ esc tasks",
         })
     }
 
     pub(super) fn restore_overlay_at(&mut self, host: SessionRef, restore: ReturnOverlay) {
         let resident = self.resident.find(&host).is_some();
-        if matches!(restore, ReturnOverlay::Tasks { .. }) && resident {
+        if matches!(restore, ReturnOverlay::Tasks(_)) && resident {
             self.apply_return_overlay(restore);
             return;
         }
@@ -235,38 +229,18 @@ impl App {
     }
 
     pub(crate) fn apply_return_overlay(&mut self, restore: ReturnOverlay) {
-        match restore {
-            ReturnOverlay::Conversation { sidebar } => {
-                self.overlay = Overlay::None;
-                self.sidebar = sidebar.map(|sidebar| *sidebar);
-                if self.sessions_sidebar().is_some() {
-                    self.sync_sessions_catalog();
-                } else if self.tasks_sidebar().is_some() {
-                    self.activate_tasks_selection();
-                }
+        self.overlay = Overlay::None;
+        self.sidebar = match restore {
+            ReturnOverlay::Conversation { sidebar } => sidebar.map(|sb| *sb),
+            ReturnOverlay::Tasks(tb) => Some(overlay::Sidebar::Tasks(*tb)),
+        };
+        if self.sessions_sidebar().is_some() {
+            self.sync_sessions_catalog();
+        } else if let Some(tb) = self.tasks_sidebar() {
+            if tb.ranks.is_empty() {
+                self.snapshot_task_order();
             }
-            ReturnOverlay::Tasks {
-                root,
-                filter,
-                selected_child,
-                detail_open,
-                restore_sidebar,
-            } => {
-                self.overlay = Overlay::None;
-                if let Some(sb) = restore_sidebar {
-                    self.sidebar = Some(*sb);
-                } else {
-                    let mut tb = overlay::TasksSidebar::new(root);
-                    tb.list.filter = filter;
-                    tb.selected_target = selected_child;
-                    tb.focus = TaskFocus::List;
-                    tb.detail_open = detail_open;
-                    self.sidebar = Some(overlay::Sidebar::Tasks(tb));
-                }
-                if self.tasks_sidebar().is_some() {
-                    self.activate_tasks_selection();
-                }
-            }
+            self.activate_tasks_selection(false);
         }
     }
 }
