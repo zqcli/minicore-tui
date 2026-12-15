@@ -271,6 +271,16 @@ async fn late_turn_completion_does_not_replace_the_successor() {
 async fn repeated_bound_messages_are_identified_by_record_position() {
     let mut app = app().await;
     let source = source(&app).turn;
+    let session = app.session_mut(1);
+    session.state.data.active_turn_id = Some(source.turn_id.clone());
+    session.state.data.status = SessionStatus::Running;
+    let running = serde_json::from_value(serde_json::json!({
+        "state":"running", "runner_revision":1, "config_revision":0,
+        "requests":1, "tool_rounds":0, "model_attempts":[1]
+    }))
+    .unwrap();
+    app.apply_turn_state(1, source.clone(), running);
+    let start = Timestamp::from_unix_milliseconds(10_000).unwrap();
     let event = |position| {
         ObservationEvent::Activity(ActivityEvent::MessageBound {
             source: source.clone(),
@@ -279,7 +289,7 @@ async fn repeated_bound_messages_are_identified_by_record_position() {
                 delegations: Vec::new(),
                 received_at: stamp(),
                 history_position: Some(position),
-                recorded_at: Some(stamp()),
+                recorded_at: Some(if position == 0 { start } else { stamp() }),
                 text: "identical".into(),
                 mode: MessageMode::Steer,
                 source: MessageSource::User,
@@ -290,10 +300,14 @@ async fn repeated_bound_messages_are_identified_by_record_position() {
             },
         })
     };
+    app.on_session_event(1, event(1));
+    assert_eq!(app.session_mut(1).live.as_ref().unwrap().bound_at, None);
     app.on_session_event(1, event(0));
     app.on_session_event(1, event(1));
     app.on_session_event(1, event(0));
-    assert_eq!(app.session_mut(1).transcript.len(), 2);
+    let session = app.session_mut(1);
+    assert_eq!(session.transcript.len(), 2);
+    assert_eq!(session.live.as_ref().unwrap().bound_at, Some(start));
 }
 
 #[tokio::test(start_paused = true)]

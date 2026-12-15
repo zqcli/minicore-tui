@@ -58,6 +58,7 @@ pub enum Block {
     TurnEnd {
         turn_id: TurnId,
         outcome: TurnOutcome,
+        finished_at: Option<Timestamp>,
         reason: Option<String>,
         fault_code: Option<u16>,
         duration: Option<Duration>,

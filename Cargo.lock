@@ -1331,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "minicore-tui"
-version = "0.17.8"
+version = "0.17.9"
 dependencies = [
  "arboard",
  "base64 0.22.1",

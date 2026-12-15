@@ -642,6 +642,7 @@ fn a_turn_end_line_is_quiet_and_names_the_write_count() {
         outcome: TurnOutcome::Completed,
         reason: None,
         fault_code: None,
+        finished_at: sent("2026-10-20T21:41:07Z"),
         duration: Some(Duration::from_secs(187)),
         requests: 12,
         tool_rounds: 11,
@@ -650,10 +651,15 @@ fn a_turn_end_line_is_quiet_and_names_the_write_count() {
     let lines = render(&block, styles(), 100, fold());
     assert_eq!(
         lines[0].to_string(),
-        "  completed in 3m07s · 12 requests · 11 tool rounds · 3 file writes · /diff"
+        "  completed · 21:41:07 · 3m07s · 12 requests · 11 tool rounds · 3 file writes · /diff"
     );
     assert_eq!(lines[0].spans[1].style.fg, Some(Palette::dark().meta));
     assert_eq!(lines[0].spans[2].style.fg, Some(Palette::dark().dim));
+    let narrow = render(&block, styles(), 54, fold());
+    assert_eq!(
+        narrow[0].to_string(),
+        "  completed · 21:41:07 · 3m07s · 3 file writes · /diff"
+    );
 }
 
 fn ended(outcome: TurnOutcome, writes: usize) -> Block {
@@ -662,6 +668,7 @@ fn ended(outcome: TurnOutcome, writes: usize) -> Block {
         outcome,
         reason: None,
         fault_code: None,
+        finished_at: None,
         duration: Some(Duration::from_secs(31)),
         requests: 3,
         tool_rounds: 6,
@@ -1075,6 +1082,7 @@ fn cancelled_and_denied_tools_use_neutral_card_surface() {
 fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest() {
     let mut summary = GroupSummary {
         live: true,
+        started_at: sent("2026-10-20T21:38:05Z"),
         tools: 2,
         latest: Some((StepKind::Running, "bash sleep 1".into())),
         ..GroupSummary::default()
@@ -1094,7 +1102,7 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
     ));
     assert_eq!(working_rows.len(), 2, "{working_rows:?}");
     assert!(
-        working_rows[0].contains("Working · 2 tools"),
+        working_rows[0].contains("Working · 21:38:05 · 2 tools"),
         "{working_rows:?}"
     );
     assert!(working_rows[1].contains("bash sleep 1"), "{working_rows:?}");
@@ -1119,7 +1127,7 @@ fn worked_hides_latest_step_and_folds_final_thinking_while_working_shows_latest(
         "closed Worked shows only its summary: {worked_rows:?}"
     );
     assert!(
-        worked_rows[0].contains("Worked · 2 tools"),
+        worked_rows[0].contains("Worked · 21:38:05 · 2 tools"),
         "{worked_rows:?}"
     );
 

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use minicore_host_protocol::TurnId;
+use minicore_host_protocol::{Timestamp, TurnId};
 use minicore_host_runtime::model::WebSearchPhase;
 
 use super::{
@@ -128,6 +128,29 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
 }
 
 impl Transcript {
+    /// The first bound input, not the first visible steer on a partial history page.
+    pub(crate) fn turn_started_at(&self, turn: &TurnId) -> Option<Timestamp> {
+        let first = (0..self.len())
+            .rev()
+            .take_while(|&at| !matches!(self.blocks[at], Block::TurnEnd { .. }))
+            .filter(|&at| self.turn_of(at) == Some(turn))
+            .last()?;
+        self.metadata[first].user.as_ref()?;
+        let input = self.history_source(first)?;
+        let mut position = input.position;
+        for at in (0..first).rev() {
+            let previous = self.history_sources(at).last()?;
+            if previous.position.checked_add(1) != Some(position) {
+                return None;
+            }
+            if !matches!(self.blocks[at], Block::Compaction { .. }) {
+                return Some(input.recorded_at);
+            }
+            position = previous.position;
+        }
+        (position == 0).then_some(input.recorded_at)
+    }
+
     /// Folds each run of a Turn's work under one summary row, live or done. A
     /// run without a tool, or with a single step, keeps its rows: a summary
     /// would not be shorter.
@@ -235,22 +258,29 @@ impl Transcript {
                 } if turn_id == turn => Some((*duration, *changes)),
                 _ => None,
             });
-        let mut segments: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut segments = Vec::new();
+        let mut opened = None;
+        let mut blocks = Vec::new();
         for index in first..=last {
-            if self.starts_run(index) {
+            let starts_run = self.starts_run(index);
+            if starts_run {
                 if self.metadata[index].grouping != Grouping::None {
                     self.metadata[index].grouping = Grouping::None;
                     self.bump(index);
                 }
-                if !segments.last().is_some_and(Vec::is_empty) {
-                    segments.push(Vec::new());
+                if !blocks.is_empty() {
+                    segments.push((opened, std::mem::take(&mut blocks)));
                 }
             } else if self.turn_of(index) == Some(turn) && !self.metadata[index].absorbed {
-                segments.last_mut().expect("one segment").push(index);
+                blocks.push(index);
+            }
+            if starts_run || (index == first && self.metadata[index].user.is_some()) {
+                opened = self.history_source(index).map(|source| source.recorded_at);
             }
         }
+        segments.push((opened, blocks));
         let count = segments.len();
-        for (segment, blocks) in segments.into_iter().enumerate() {
+        for (segment, (started_at, blocks)) in segments.into_iter().enumerate() {
             let final_run = segment + 1 == count;
             let live = end.is_none() && final_run;
             // While a run goes on everything in it folds, Agent dispatch cards
@@ -349,18 +379,17 @@ impl Transcript {
             // One run is the whole Turn; a run a steer cut is timed from the
             // message that opened it to the message or end that closed it.
             let mut summary = grouped.then(|| {
-                let duration = match (blocks.first(), blocks.last()) {
+                let duration = match blocks.last() {
                     _ if live => None,
                     _ if count == 1 => end.and_then(|(duration, _)| duration),
-                    (Some(&from), Some(&to)) => {
-                        let opened = (first..from).rev().find(|&at| self.starts_run(at));
+                    Some(&to) => {
                         // The run's own blocks include the Turn's end.
                         let closed = (to..=last).find(|&at| {
                             self.starts_run(at) || matches!(self.blocks[at], Block::TurnEnd { .. })
                         });
-                        opened
-                            .zip(closed)
-                            .and_then(|(opened, closed)| self.elapsed(opened, closed))
+                        started_at
+                            .zip(closed.and_then(|at| self.history_source(at)))
+                            .and_then(|(start, end)| super::elapsed(start, end.recorded_at))
                     }
                     _ => None,
                 };
@@ -368,6 +397,7 @@ impl Transcript {
                 Box::new(GroupSummary {
                     live,
                     thinking: newest.is_some_and(Block::is_thinking),
+                    started_at,
                     duration,
                     tools,
                     searches,
@@ -410,18 +440,6 @@ impl Transcript {
                 }
             }
         }
-    }
-
-    /// Recorded time from block `from` to block `to`, when both are saved.
-    fn elapsed(&self, from: usize, to: usize) -> Option<std::time::Duration> {
-        let at = |index: usize| {
-            self.metadata[index]
-                .history
-                .first()
-                .map(|source| crate::ui::blocks::timestamp(source.recorded_at))
-        };
-        let span = at(to)?.duration_since(at(from)?);
-        std::time::Duration::try_from(span).ok()
     }
 
     /// Clears manual inversions when the global view changes.

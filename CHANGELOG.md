@@ -1,10 +1,14 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.8` · **Updated**: `2026-12-15`
+> - **Baseline**: `0.17.9` · **Updated**: `2026-12-15`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.9 — 2026-12-15
+
+- `Working` and `Worked` show fixed start times (`HH:MM:SS`), and Turn ends show finish times. Elapsed time and counters are unchanged. Unknown timestamps are omitted.
 
 ## 0.17.8 — 2026-12-15
 

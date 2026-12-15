@@ -1,14 +1,14 @@
  ▎ Summarise the changes
  ▎
 
-   failed · 47s · 2 tool rounds
+   failed · 21:38:47 · 47s · 2 tool rounds
    │ Model request timed out
 
  ▎
  ▎ Summarise the changes
  ▎
 
-   failed · 47s · 2 tool rounds
+   failed · 21:38:47 · 47s · 2 tool rounds
    │ Output limit reached
 
  ▎

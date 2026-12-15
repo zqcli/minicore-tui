@@ -231,6 +231,7 @@ impl App {
                         load_id: source.load_id.clone(),
                         state: data.clone(),
                         started: tokio::time::Instant::now(),
+                        bound_at: session.transcript.turn_started_at(&source.turn_id),
                         running_tool: session
                             .state
                             .data

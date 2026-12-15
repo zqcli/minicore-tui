@@ -4,7 +4,9 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::assistant::{render_thinking, thinking_style};
-use super::{INSET, MIN_WIDTH, format_duration, plural, render_block, text_width};
+use super::{
+    INSET, MIN_WIDTH, clock_label, format_duration, local_zone, plural, render_block, text_width,
+};
 use crate::transcript::layout::Fold;
 use crate::transcript::{Block, GroupSummary, StepKind};
 use crate::ui::markdown;
@@ -91,23 +93,28 @@ pub(super) fn member(block: &Block, styles: Styles, width: u16, fold: Fold) -> V
         .collect()
 }
 
-/// `▸ Worked 2m 14s · 18 tools · ↑26.9k ↓960 · cache 88.1% · 3 file writes`,
-/// or `▸ Working · 6 tools · ↑26.8k ↓520 · cache 87.9%` while the run goes on.
+/// A run keeps its opening clock as it changes from Working to Worked.
 pub(in crate::ui) fn group_row(
     summary: &GroupSummary,
     open: bool,
     styles: Styles,
     width: usize,
 ) -> Line<'static> {
-    let mut parts: Vec<(String, Style)> = vec![(
-        match summary.duration {
-            _ if summary.live && summary.waiting_on_tasks => "Waiting on tasks".to_owned(),
-            _ if summary.live => "Working".to_owned(),
-            Some(duration) => format!("Worked {}", format_duration(duration)),
-            None => "Worked".to_owned(),
-        },
-        styles.meta(),
-    )];
+    let label = match summary.duration {
+        _ if summary.live && summary.waiting_on_tasks => "Waiting on tasks".to_owned(),
+        _ if summary.live => "Working".to_owned(),
+        Some(duration) if summary.started_at.is_none() => {
+            format!("Worked {}", format_duration(duration))
+        }
+        _ => "Worked".to_owned(),
+    };
+    let mut parts: Vec<(String, Style)> = vec![(label, styles.meta())];
+    if let Some(at) = summary.started_at {
+        parts.push((clock_label(at, local_zone()), styles.meta()));
+        if let Some(duration) = summary.duration {
+            parts.push((format_duration(duration), styles.meta()));
+        }
+    }
     if summary.searches > 0 {
         parts.push((
             if summary.searches == 1 {

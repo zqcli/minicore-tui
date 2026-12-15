@@ -591,14 +591,18 @@ fn compaction_grouping_reconciles_paged_history_without_crossing_turn_boundaries
         row
     };
     let records = [
-        record(0, json!({"kind":"user","text":"initial request"})),
+        record(
+            0,
+            json!({"kind":"user","text":"initial request","received_at":"2026-11-13T09:51:00Z"}),
+        ),
         assistant(1),
         result(2),
         marker(3, "first automatic summary"),
         marker(4, "second automatic summary"),
         record(
             5,
-            json!({"kind":"user","text":"new direction","mode":"steer"}),
+            json!({"kind":"user","text":"new direction","mode":"steer",
+                "recorded_at":"2026-11-13T10:00:03Z"}),
         ),
         record(
             6,
@@ -627,12 +631,29 @@ fn compaction_grouping_reconciles_paged_history_without_crossing_turn_boundaries
             Grouping::Member { turn: owner, segment: 0, .. } if owner == turn)
     };
 
+    // The visible steer starts its own run, but does not date the entire Turn.
+    let mut live = Transcript::from_history(&records[5..7]);
+    assert_eq!(live.turn_started_at(turn), None);
+    assert!(
+        matches!(live.grouping(at(&live, 6)), Grouping::Head { summary, .. }
+        if summary.live && summary.started_at == Some(records[5].recorded_at))
+    );
+    live.install_history_records(&records[..5]);
+    assert_eq!(live.turn_started_at(turn), Some(records[0].recorded_at));
+
     // Older pages can reveal the missing left boundary after the live Turn
     // finished. Do not mislabel the still-unproven marker on the first page.
     let mut reopened = Transcript::from_history(&records[3..]);
     assert!(!grouped(&reopened, 3));
     reopened.install_history_records(&records[..3]);
     for transcript in [&reopened, &Transcript::from_history(&records)] {
+        assert!(
+            matches!(transcript.grouping(at(transcript, 1)), Grouping::Head { summary, .. }
+            if !summary.live && summary.started_at == Some(records[0].recorded_at))
+        );
+        assert!(matches!(transcript.blocks()[at(transcript, 7)],
+            Block::TurnEnd { finished_at: Some(at), .. }
+            if at.unix_milliseconds() == records[0].recorded_at.unix_milliseconds() + 5_000));
         assert!(grouped(transcript, 3));
         assert!(grouped(transcript, 4));
         for position in [5, 6, 7, 8] {

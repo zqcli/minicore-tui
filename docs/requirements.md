@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.9` · **Updated**: `2026-12-15`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -54,6 +54,9 @@ Each item states the observed behavior and the required outcome. See the [combin
 
 - [x] **`T23` [P2] Remove the `ctrl+b` suffix from the editor's task summary**
   - **Resolution**: `src/ui/status/keys.rs` no longer appends a shortcut or checks sidebar visibility for that suffix. Task counts, `Ctrl+B` and the sidebar title hint remain available.
+
+- [ ] **`T24` [P2] Align `Working`/`Worked` and Turn-end statistics**
+  - **Plan**: Share one summary model and renderer for per-run and whole-Turn statistics, including historical Turns. Aggregate tool calls, searches, token usage, cache hits and file writes across steering messages for the Turn end. Replace its `requests` and `tool rounds` counters with those totals. Preserve status, errors and `/diff`.
 
 - [ ] **`T20` [P2] Secondary TUI error presentation & diagnostic hygiene (`F8`, `/diff`, `/context`, `/session`, `Ctrl+B`, clipboard, startup/panic)**
   - **Location**: `src/app/{unconfirmed,commands,templates,local_files}.rs`, `src/app/{workspace,tasks,live,tree}/`, `src/ui/{agent_cards,delegated}.rs`, `src/ui/sheets/`, `src/ui/views/{diff,context,tree,mod}.rs`, `src/ui/views/tasks/`, `src/host/{diagnostics,remote}.rs`, `src/{host,main,clipboard,editor}.rs`, `src/transcript/history/`

@@ -90,15 +90,18 @@ impl App {
         };
         if let Some(Block::TurnEnd {
             fault_code: known_code,
+            finished_at,
             duration: known_duration,
             changes: known_changes,
             ..
         }) = at.and_then(|at| transcript.block_mut(at))
         {
             let regroup = (known_duration.is_none() && duration.is_some())
+                || (finished_at.is_none() && data.finished_at.is_some())
                 || (known_changes.is_none() && changes.is_some())
                 || (known_code.is_none() && fault_code.is_some());
             *known_code = known_code.or(fault_code);
+            *finished_at = finished_at.or(data.finished_at);
             *known_duration = known_duration.or(duration);
             *known_changes = known_changes.or(changes);
             regroup
@@ -106,6 +109,7 @@ impl App {
             transcript.push(Block::TurnEnd {
                 turn_id: turn_id.clone(),
                 outcome,
+                finished_at: data.finished_at,
                 reason: data.fault.as_ref().map(|fault| fault.message().to_owned()),
                 fault_code,
                 duration,
@@ -156,6 +160,12 @@ impl App {
         let changed = session
             .transcript
             .install_observed_history(records, session.state.data.active_turn_id.as_ref());
+        if let Some(live) = &mut session.live
+            && live.bound_at.is_none()
+            && changed.contains(&live.turn_id)
+        {
+            live.bound_at = session.transcript.turn_started_at(&live.turn_id);
+        }
         for record in records {
             if matches!(record.item, HistoryItemData::TurnFinished { .. })
                 && let Some(turn) = &record.turn_id

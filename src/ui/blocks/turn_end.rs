@@ -6,7 +6,7 @@ use std::time::Duration;
 use minicore_host_protocol::{CompactionContextTokens, TurnOutcome};
 use ratatui::text::{Line, Span};
 
-use super::{INSET, format_duration, padded, plural, text_width};
+use super::{INSET, clock_label, format_duration, local_zone, padded, plural, text_width};
 use crate::transcript::block::CompactionScope;
 use crate::transcript::{Block, ChangeSummary};
 use crate::ui::markdown;
@@ -22,6 +22,7 @@ pub(super) fn render_turn_end(
 ) -> Vec<Line<'static>> {
     let Block::TurnEnd {
         outcome,
+        finished_at,
         reason,
         fault_code,
         duration,
@@ -37,15 +38,17 @@ pub(super) fn render_turn_end(
     // Offer the actual diff after successful file writes.
     let next = " · /diff";
     let has_changes = changes.is_some();
+    let clock = finished_at.map(|at| clock_label(at, local_zone()));
     let format_line = |reqs, rounds| {
-        let mut base = turn_end_line(outcome, *duration, reqs, rounds, *changes);
-        if *outcome == TurnOutcome::Failed
-            && let Some(code) = fault_code
-            && let Some(rest) = base.strip_prefix("failed")
-        {
-            base = format!("failed [{code}]{rest}");
-        }
-        base
+        turn_end_text(
+            outcome,
+            *fault_code,
+            clock.as_deref(),
+            *duration,
+            reqs,
+            rounds,
+            *changes,
+        )
     };
     let mut text = format_line(*requests, *tool_rounds);
     let target_room = if has_changes {
@@ -123,24 +126,41 @@ pub fn turn_end_line(
     tool_rounds: u64,
     changes: Option<ChangeSummary>,
 ) -> String {
-    let completed = *outcome == TurnOutcome::Completed;
-    let mut parts: Vec<String> = Vec::new();
-    match (completed, duration) {
-        (true, Some(duration)) => parts.push(format!("completed in {}", format_duration(duration))),
-        (true, None) => parts.push("completed".into()),
-        (false, duration) => {
-            parts.push(
-                match outcome {
-                    TurnOutcome::Completed => "completed",
-                    TurnOutcome::Failed => "failed",
-                    TurnOutcome::Cancelled => "cancelled",
-                }
-                .to_owned(),
-            );
-            parts.extend(duration.map(format_duration));
+    turn_end_text(
+        outcome,
+        None,
+        None,
+        duration,
+        requests,
+        tool_rounds,
+        changes,
+    )
+}
+
+fn turn_end_text(
+    outcome: &TurnOutcome,
+    fault_code: Option<u16>,
+    clock: Option<&str>,
+    duration: Option<Duration>,
+    requests: u64,
+    tool_rounds: u64,
+    changes: Option<ChangeSummary>,
+) -> String {
+    let mut parts = vec![match (outcome, fault_code) {
+        (TurnOutcome::Completed, _) => "completed".to_owned(),
+        (TurnOutcome::Failed, Some(code)) => format!("failed [{code}]"),
+        (TurnOutcome::Failed, None) => "failed".to_owned(),
+        (TurnOutcome::Cancelled, _) => "cancelled".to_owned(),
+    }];
+    parts.extend(clock.map(str::to_owned));
+    if let Some(duration) = duration {
+        if clock.is_none() && *outcome == TurnOutcome::Completed {
+            let _ = write!(parts[0], " in {}", format_duration(duration));
+        } else {
+            parts.push(format_duration(duration));
         }
     }
-    if completed && requests > 0 {
+    if *outcome == TurnOutcome::Completed && requests > 0 {
         parts.push(plural(requests, "request"));
     }
     if tool_rounds > 0 {

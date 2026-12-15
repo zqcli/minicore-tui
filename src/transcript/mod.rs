@@ -151,6 +151,7 @@ pub struct GroupSummary {
     pub live: bool,
     /// The newest step is still actively streaming thinking.
     pub thinking: bool,
+    pub started_at: Option<Timestamp>,
     pub duration: Option<std::time::Duration>,
     pub tools: usize,
     pub searches: usize,

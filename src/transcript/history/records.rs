@@ -157,6 +157,7 @@ pub(super) fn append_record(
             let block = Block::TurnEnd {
                 turn_id: turn_id.clone(),
                 outcome: terminal.outcome,
+                finished_at: Some(terminal.finished_at),
                 reason: terminal.reason.clone(),
                 fault_code,
                 duration,

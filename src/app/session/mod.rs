@@ -75,6 +75,7 @@ pub struct LiveTurn {
     pub load_id: Option<LoadId>,
     pub state: TurnStateData,
     pub started: tokio::time::Instant,
+    pub bound_at: Option<Timestamp>,
     pub running_tool: Option<String>,
     pub running_search: Option<String>,
     pub interrupting: bool,

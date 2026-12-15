@@ -1072,6 +1072,7 @@ mod tests {
                 outcome: minicore_host_protocol::TurnOutcome::Completed,
                 reason: None,
                 fault_code: None,
+                finished_at: None,
                 duration: None,
                 requests: 1,
                 tool_rounds: 0,

@@ -172,6 +172,7 @@ pub(super) fn live(index: u64) -> LiveTurn {
         load_id: Some(native_id(1).parse().unwrap()),
         state,
         started: tokio::time::Instant::now(),
+        bound_at: None,
         running_tool: None,
         running_search: None,
         interrupting: false,
@@ -222,6 +223,7 @@ fn conversation(app: &mut App) {
         outcome: TurnOutcome::Completed,
         reason: None,
         fault_code: None,
+        finished_at: None,
         duration: Some(std::time::Duration::from_secs(12)),
         requests: 2,
         tool_rounds: 1,
@@ -1510,6 +1512,7 @@ pub(super) fn failed_turn(app: &mut App, reason: &str) {
         outcome: TurnOutcome::Failed,
         reason: Some(reason.into()),
         fault_code: None,
+        finished_at: stamp("2026-10-20T21:38:47Z"),
         duration: Some(std::time::Duration::from_secs(47)),
         requests: 1,
         tool_rounds: 2,
@@ -2091,6 +2094,8 @@ fn working_and_editor_stay_aligned_across_sidebar_and_feedback_changes() {
     let mut fixture = app();
     let app = &mut fixture.app;
     running_bash(app);
+    let session = app.resident.current_mut().unwrap();
+    session.live.as_mut().unwrap().bound_at = stamp("2026-10-20T21:38:05Z");
     let current = app.resident.current().unwrap().address();
     let check = |app: &mut App| {
         let screen = render(app, 120, 28);
@@ -2098,7 +2103,7 @@ fn working_and_editor_stay_aligned_across_sidebar_and_feedback_changes() {
         let lines: Vec<_> = screen.lines().collect();
         let y = usize::from(editor.y);
         assert!(
-            lines[y - 2].contains("Working 0m · running bash"),
+            lines[y - 2].contains("Working · 21:38:05 · 0m · running bash"),
             "{screen}"
         );
         for row in [y - 3, y - 1] {
@@ -2434,6 +2439,7 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
             outcome: TurnOutcome::Completed,
             reason: None,
             fault_code: None,
+            finished_at: None,
             duration: Some(Duration::from_secs(12)),
             requests: 2,
             tool_rounds: 2,

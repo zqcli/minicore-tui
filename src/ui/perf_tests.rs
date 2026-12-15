@@ -104,6 +104,7 @@ fn turn_end(index: usize) -> Block {
         outcome: TurnOutcome::Completed,
         reason: None,
         fault_code: None,
+        finished_at: None,
         duration: Some(Duration::from_secs(9)),
         requests: 2,
         tool_rounds: 2,

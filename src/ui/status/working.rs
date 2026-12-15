@@ -5,6 +5,7 @@ use ratatui::text::Span;
 
 use crate::app::Session;
 use crate::transcript::WaitingOnTasks;
+use crate::ui::blocks::{clock_label, local_zone};
 use crate::ui::theme::Styles;
 use crate::wrap;
 
@@ -48,7 +49,7 @@ fn compaction_label(session: &Session) -> Option<&'static str> {
     })
 }
 
-/// `⠋ Working · running bash … · request 3` while
+/// `⠋ Working · 14:32:08 · 0m · running bash · request 3` while
 /// something is in flight.
 pub(super) fn working_line(
     session: Option<&Session>,
@@ -62,6 +63,7 @@ pub(super) fn working_line(
     let interrupting =
         live.is_some_and(|live| live.interrupting || live.state.state == TurnState::Cancelling);
     let compaction = session.and_then(compaction_label);
+    let mut started_at = None;
     let text = if let Some(label) = &compaction {
         *label
     } else if has_interaction {
@@ -112,6 +114,7 @@ pub(super) fn working_line(
         }
         return Some(spans);
     } else if session.is_some_and(Session::is_busy) {
+        started_at = live.and_then(|live| live.bound_at);
         "Working"
     } else {
         return None;
@@ -153,6 +156,12 @@ pub(super) fn working_line(
     ];
     // Whole minutes: the line redraws with the spinner, not per second.
     if let Some(live) = live.filter(|_| compaction.is_none()) {
+        if let Some(at) = started_at {
+            spans.push(Span::styled(
+                format!(" · {} ·", clock_label(at, local_zone())),
+                styles.meta(),
+            ));
+        }
         spans.push(Span::styled(
             format!(" {}", minutes(live.started.elapsed())),
             styles.meta(),
