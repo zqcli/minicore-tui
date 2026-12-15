@@ -1,14 +1,14 @@
 # MiniCore Harness 扩展架构设计与 Super-agent 演进研究总报告
 
 > - **Purpose**: 独立记录 MiniCore 的 Harness 扩展架构、四轴微内核模型、三大复杂场景压力测试、DeepSeek Super-agent 系统深度对标与联合审查收敛结论（不计入 `SPEC.md`）。
-> - **Baseline**: `minicore-host 0.17.8 (a3d5598 / 生命周期钩子审查基线 261573f)` · `minicore-tui 0.17.8 (b4d6ce8 / 源码审查基线 06134d9)` · **Updated**: `2026-12-15`
+> - **Baseline**: `minicore-host 0.17.10 (dev@6c6d867 + Hooks WIP 4d5ddac)` · `minicore-tui 0.17.10 (dev@dfb8ca4)` · **Updated**: `2026-12-16`
 > - **Status**: 架构研究与多轮独立审查收敛定稿
 
 ---
 
 ## 0. 原始研究文档与独立审查归档索引
 
-本次研究的所有原始代码审计、行业对标、DeepSeek 文章调研以及独立 Reviewer 两轮原稿均完整保存在 [docs/harness-research/](harness-research/) 目录下：
+本次研究的所有正式设计报告、原始代码审计、行业对标、DeepSeek 文章调研以及多轮独立 Reviewer 原稿均完整保存在 [docs/harness-research/](harness-research/) 目录下：
 
 | 文档 | 内容说明 | 来源角色 |
 |---|---|---|
@@ -18,6 +18,12 @@
 | [04-deepseek-super-agent-research.md](harness-research/04-deepseek-super-agent-research.md) | DeepSeek《Super-agent 设计探索：迈向更自主的 Agent 系统》与官方公开原型调研 | Explorer (`deepseek-explorer`) |
 | [05-review-harness-v2-v3.md](harness-research/05-review-harness-v2-v3.md) | Harness 扩展机制 v2 独立源码审查与 v3 精简收敛复核（两轮原稿） | Reviewer (`arch-reviewer`) |
 | [06-review-super-agent-fit.md](harness-research/06-review-super-agent-fit.md) | MiniCore 承接 DeepSeek Super-agent 深度审查与最小可靠交付/主线重排收敛（两轮原稿） | Reviewer (`superagent-reviewer`) |
+| **[07-extension-plugin-architecture-report.md](harness-research/07-extension-plugin-architecture-report.md)** | **【正式定稿】MiniCore 可扩展性与可组合插件体系改造设计报告（四面分离、多插件组合、五大契约、五阶段路线）** | **主架构师 × Reviewer 联合定稿** |
+| [08-ext-agy-coupling-audit.md](harness-research/08-ext-agy-coupling-audit.md) | Phase 1b Hooks 与 `acp/`（AGY）迁出 `host-core` 的全量源码耦合审计 | Explorer (`ext-migration-audit`) |
+| [09-review-extension-package-phase2.md](harness-research/09-review-extension-package-phase2.md) | Phase 2 Extension Package 与 `ext-agy` 迁移方案两轮独立审查原稿 | Reviewer (`ext-pkg-reviewer-4`) |
+| [10-grill-me-extensibility-3rounds.md](harness-research/10-grill-me-extensibility-3rounds.md) | 三轮 “Grill Me” 架构对抗完整原始问答记录（Q1–Q17 + Round 3 终审签字与两项硬补正） | 主架构师 × Reviewer (`plugin-grill-reviewer`) |
+| **[11-extension-refactor-dev-plan.md](harness-research/11-extension-refactor-dev-plan.md)** | **【终审放行】MiniCore Extension 架构重构最终开发计划（WP-0 ~ WP-8、八项施工契约与零回归矩阵）** | **主架构师 × Reviewer (`plan-grill-reviewer`)** |
+| [12-grill-me-dev-plan-3rounds.md](harness-research/12-grill-me-dev-plan-3rounds.md) | 开发计划三轮 “Grill Me” 源码级对抗拷问与 Conditional GO 终审裁决记录 | 主架构师 × Reviewer (`plan-grill-reviewer`) |
 
 ---
 
