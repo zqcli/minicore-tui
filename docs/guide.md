@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.8` · **Updated**: `2026-12-15`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -346,7 +346,8 @@ not trigger `c` or `s`.
 
 Open `/sessions` or press `Ctrl+R` from any view. The left sidebar shows top-level
 sessions on two lines: title, status and relative age first; Agent and short ID
-second. Running sessions are first, sorted by Session ID; the rest are sorted by
+second. Both Sessions and Tasks show whole minutes (`0m`–`59m`) for the first
+hour. Running sessions are first, sorted by Session ID; the rest are sorted by
 the displayed age (newest first), then by Session ID. The order stays steady
 while browsing and updates when reopening the sidebar or switching scope. Wheel
 or drag the scrollbar to browse without changing selection. Finish inline rename

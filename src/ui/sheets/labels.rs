@@ -195,10 +195,8 @@ pub(crate) fn is_recent_session(updated_at: Timestamp, now_seconds: i64) -> bool
         <= RECENT_SESSION_SECS
 }
 
-/// `now`, `5m`, `3h`, `2d`, `1w`, `4mo` or `2y` from the Host timestamp.
+/// `0m`, `5m`, `3h`, `2d`, `1w`, `4mo` or `2y` from the Host timestamp.
 pub(crate) fn relative_age(updated_at: Timestamp, now: i64) -> String {
-    match crate::app::overlay::session_age(updated_at, now) {
-        (0, _, _) => "now".into(),
-        (_, count, suffix) => format!("{count}{suffix}"),
-    }
+    let (_, count, suffix) = crate::app::overlay::session_age(updated_at, now);
+    format!("{count}{suffix}")
 }

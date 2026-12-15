@@ -72,10 +72,9 @@ pub fn matching_sessions<'a>(
 /// Compare the displayed age, not a more precise instant hidden behind the label.
 /// The unit (seconds per step) sorts before the count: 59m, 1h, ..., 4w, 1mo.
 pub(crate) fn session_age(updated_at: Timestamp, now: i64) -> (i64, i64, &'static str) {
-    let seconds = now - updated_at.unix_milliseconds().div_euclid(1000);
+    let seconds = (now - updated_at.unix_milliseconds().div_euclid(1000)).max(0);
     let (unit, suffix) = match seconds {
-        ..=59 => return (0, 0, "now"),
-        60..=3599 => (60, "m"),
+        ..=3599 => (60, "m"),
         3600..=86_399 => (3600, "h"),
         86_400..=604_799 => (86_400, "d"),
         604_800..=2_591_999 => (604_800, "w"),

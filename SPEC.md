@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.8` · **Updated**: `2026-12-15`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -223,7 +223,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.17.7
+██▄  ▄██  MiniCore  v0.17.8
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -255,7 +255,8 @@ The tabs share the same ordering:
   passively, never switch its draft or foreground to a neighbour.
 
 Each two-line entry (`ITEM_HEIGHT = 2`) carries a `▎` selection rail, status
-dot, display title and relative age on Row 1. A fork has a small `↳` marker,
+dot, display title and relative age on Row 1. Sessions and Tasks show whole
+minutes (`0m` to `59m`) before switching to hours. A fork has a small `↳` marker,
 not a connector to an unrelated neighbour; use `/tree` for branch navigation.
 Keep the selection background. Row 2 shows only `Agent · short_id`. Workspace,
 status details and child counts remain in the detail pane. Reading a failure

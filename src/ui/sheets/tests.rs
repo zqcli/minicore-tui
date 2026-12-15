@@ -178,9 +178,13 @@ fn ages_cover_every_unit() {
     let stamp = stamp("2026-01-02T03:04:05Z");
     let base = super::super::blocks::timestamp(stamp).as_second();
     let age = |seconds| relative_age(stamp, base + seconds);
-    assert_eq!(age(30), "now");
+    assert_eq!(age(-60), "0m");
+    assert_eq!(age(0), "0m");
+    assert_eq!(age(59), "0m");
+    assert_eq!(age(60), "1m");
     assert_eq!(age(600), "10m");
-    assert_eq!(age(7200), "2h");
+    assert_eq!(age(3599), "59m");
+    assert_eq!(age(3600), "1h");
     assert_eq!(age(172_800), "2d");
     assert_eq!(age(14 * 86_400), "2w");
     assert_eq!(age(100 * 86_400), "3mo");

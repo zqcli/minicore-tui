@@ -1,10 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
+> - **Baseline**: `0.17.8` · **Updated**: `2026-12-15`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## 0.17.8 — 2026-12-15
+
+- Sessions and Tasks use the same minute-based activity labels from `0m` onward.
+- External quota uses the AGY account directories selected for the conversation.
 
 ## 0.17.7 — 2026-12-14
 
