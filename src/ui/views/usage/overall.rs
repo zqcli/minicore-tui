@@ -138,7 +138,7 @@ pub(crate) fn build_overall_layout(
     (lines, session_row)
 }
 
-/// Appends the independent `EXTERNAL HARNESS QUOTA` section (with a leading
+/// Appends the independent `EXTERNAL AGENT QUOTA` section (with a leading
 /// divider) whenever quota data is loading, ready with profiles, or errored.
 pub fn append_quota_section(
     lines: &mut Vec<Line<'static>>,
@@ -181,7 +181,7 @@ fn push_quota_section(
     use minicore_host_core::QuotaStatus;
 
     lines.push(two_sided_header(
-        "EXTERNAL HARNESS QUOTA",
+        "EXTERNAL AGENT QUOTA",
         "[r] refresh",
         width,
         styles.dim(),
@@ -189,7 +189,7 @@ fn push_quota_section(
     ));
     if quota_loading {
         lines.push(Line::styled(
-            "  Loading external harness quota…",
+            "  Loading external agent quota…",
             styles.dim(),
         ));
         return;

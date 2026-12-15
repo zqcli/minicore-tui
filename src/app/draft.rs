@@ -10,7 +10,7 @@ impl App {
             .map(|s| s.info.config.model.as_str())
             .or_else(|| self.catalog.launch.model.as_ref().map(ModelRef::as_str))
     }
-    /// Execution backend source (`native` or external harness like `agy`) of
+    /// Execution backend source (`native` or an external agent like `agy`) of
     /// the current Session or selected Agent.
     pub fn active_agent_source(&self) -> AgentSource {
         if let Some(session) = self.resident.current() {
@@ -21,8 +21,8 @@ impl App {
             .map(|agent| agent.source)
             .unwrap_or(AgentSource::Native)
     }
-    /// Whether any configured Agent or provider uses an external harness backend.
-    pub fn has_external_harness_agents(&self) -> bool {
+    /// Whether any configured Agent uses a non-native backend.
+    pub fn has_external_agents(&self) -> bool {
         self.catalog
             .agents
             .iter()
@@ -30,9 +30,8 @@ impl App {
     }
     /// Models selectable for an Agent/Session with execution backend `source`.
     ///
-    /// - `AgentSource::Native` excludes models backed by any external harness
-    ///   provider (`agy` today, or future harness sources).
-    /// - Specific external harness sources (`agy`, etc.) may only select models
+    /// - `AgentSource::Native` excludes models backed by external agents.
+    /// - External agents (`agy`, etc.) may only select models
     ///   backed by a provider targeting that exact source.
     pub fn selectable_models_for(
         &self,
@@ -444,7 +443,7 @@ mod tests {
             },
         ];
 
-        // Native agent excludes models backed by external harness providers (`agy`, etc.).
+        // Native agents exclude models backed by external agents (`agy`, etc.).
         let native_models = app.selectable_models();
         assert_eq!(native_models.len(), 1);
         assert_eq!(native_models[0].model.as_str(), "openai/gpt-6");

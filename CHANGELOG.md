@@ -1,10 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.9` · **Updated**: `2026-12-15`
+> - **Baseline**: `0.17.10` · **Updated**: `2026-12-15`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.17.10] - 2026-12-15
+
+- Renamed External Harness to External Agent. The Usage panel now labels the quota section `EXTERNAL AGENT QUOTA`.
+- Updated the guide to show how to configure launch settings in an Agent's `external_agent` block.
 
 ## 0.17.9 — 2026-12-15
 

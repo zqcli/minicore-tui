@@ -297,9 +297,10 @@ mod external_compaction {
 
     use minicore_host::{ClientSubscription, HostClient, SessionClient};
     use minicore_host_core::{
-        ActivityEvent, BoundHarnessResources, CompactionSource, HarnessCompactionFuture,
-        HarnessCompactionRequest, HarnessCompactionResult, HarnessResourceFuture, HarnessRunner,
-        HarnessTurnRequest, HistoryItemData, Host, PreparedTurnBinding, QuotaAgentTarget,
+        ActivityEvent, BoundExternalAgentResources, CompactionSource,
+        ExternalAgentCompactionFuture, ExternalAgentCompactionRequest,
+        ExternalAgentCompactionResult, ExternalAgentResourceFuture, ExternalAgentRunner,
+        ExternalAgentTurnRequest, HistoryItemData, Host, PreparedTurnBinding, QuotaAgentTarget,
         QuotaQueryFuture, ResourceFuture, ResourceResolver, UsageQuotaRequest, UsageQuotaResult,
     };
     use minicore_host_protocol::{
@@ -337,12 +338,12 @@ mod external_compaction {
 
     fn external_session() -> ExternalSessionRef {
         ExternalSessionRef {
-            harness: AgentSource::Agy,
+            external_agent: AgentSource::Agy,
             session_id: "fixture-agy-session".into(),
         }
     }
 
-    impl HarnessRunner for AgyTurn {
+    impl ExternalAgentRunner for AgyTurn {
         fn descriptor(&self) -> &ModelDescriptor {
             &self.0
         }
@@ -353,7 +354,7 @@ mod external_compaction {
 
         fn run_turn(
             self: Arc<Self>,
-            request: HarnessTurnRequest,
+            request: ExternalAgentTurnRequest,
         ) -> Pin<Box<dyn Future<Output = Result<(), Fault>> + Send>> {
             Box::pin(async move {
                 let sink = request.sink;
@@ -389,13 +390,13 @@ mod external_compaction {
             })
         }
 
-        fn resolve_for_harness<'a>(
+        fn resolve_for_external_agent<'a>(
             &'a self,
             _: &'a SessionConfig,
             _: PreparedTurnBinding,
-        ) -> HarnessResourceFuture<'a> {
+        ) -> ExternalAgentResourceFuture<'a> {
             Box::pin(async {
-                Ok(Some(BoundHarnessResources {
+                Ok(Some(BoundExternalAgentResources {
                     runner: self.turn.clone(),
                     options: ExecutionOptions::default(),
                 }))
@@ -413,15 +414,15 @@ mod external_compaction {
 
         fn compact_external_session(
             self: Arc<Self>,
-            request: HarnessCompactionRequest,
-        ) -> HarnessCompactionFuture {
+            request: ExternalAgentCompactionRequest,
+        ) -> ExternalAgentCompactionFuture {
             Box::pin(async move {
                 assert_eq!(request.external_session, external_session());
                 let (outcome, gate) = self.compactions.lock().unwrap().pop_front().unwrap();
                 gate.await.map_err(|_| {
                     Fault::new(FaultKind::SessionCompactionFailed, "fixture gate closed")
                 })?;
-                Ok(HarnessCompactionResult {
+                Ok(ExternalAgentCompactionResult {
                     outcome,
                     context: None,
                     usage: Some(

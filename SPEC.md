@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.17.9` · **Updated**: `2026-12-15`
+> - **Baseline**: `0.17.10` · **Updated**: `2026-12-15`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -194,7 +194,7 @@ confirmed zero and `+` marks a known subtotal. Output includes reasoning;
 cache hit is the Host-proven ratio. Failed/interrupted and compaction usage
 are shown separately when provided. There is no cost placeholder or inferred
 request-success KPI. Context occupancy is shared by `/usage`, the footer,
-`/session`, and `/context`. External harnesses report occupancy directly;
+`/session`, and `/context`. External agents report occupancy directly;
 native Sessions use the last single request's full prompt count while its
 model and compaction projection still match. `/context` labels the occupancy
 source (`reported`, `last single request`, or `unknown`), identifies external
@@ -205,7 +205,7 @@ in-flight requests without polling. Background query failures mark only the
 affected statistic and retain details in `/error`, without a footer notice.
 User-initiated failures also show a footer error and offer `r` to retry.
 In Overall, the tab identifies the view; the title retains range and scope.
-External harness quota groups each profile's windows by model group. Align the
+`EXTERNAL AGENT QUOTA` groups each profile's windows by model group. Align the
 window, remaining bar and percentage, and local reset time (`MM-DD HH:MM`, `—`
 if unavailable). Keep the percentage when the bar or reset column cannot fit.
 Entering Top Sessions or moving its selection reveals the row. Scroll freely
@@ -223,7 +223,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.17.9
+██▄  ▄██  MiniCore  v0.17.10
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -466,7 +466,7 @@ group so inter-agent exchanges never chop the Turn's progress or final answer:
   Run usage (`↑<prompt> ↓<generated>` or provider total if only that is known),
   skipping external placeholder records. When cache hit is calculable, it adds
   `cache <pct>%` (green at 70% or higher). `Working` can also show an external
-  harness's live occupancy as `ctx <used>/<window>` or `ctx <used>` with no
+  agent's live occupancy as `ctx <used>/<window>` or `ctx <used>` with no
   known window. That live label disappears when the group settles to `Worked`.
   The `TurnEnd` (`completed`) line does not repeat token or cache metrics.
 

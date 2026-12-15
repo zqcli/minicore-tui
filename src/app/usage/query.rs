@@ -440,7 +440,7 @@ impl App {
     }
 
     fn start_usage_quota_scan(&mut self, generation: u64, force: bool) {
-        if !self.has_external_harness_agents() {
+        if !self.has_external_agents() {
             self.usage_cache.quota = None;
             return;
         }

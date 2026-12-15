@@ -6,9 +6,9 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host::HostClient;
 use minicore_host_core::{
-    BoundHarnessResources, BoundResources, DIRECT_NETWORK, HarnessResourceFuture, HarnessRunner,
-    HarnessTurnRequest, Host, ModelDescription, PreparedTurnBinding, ProviderApi,
-    ProviderDescription, ResourceFuture, ResourceResolver,
+    BoundExternalAgentResources, BoundResources, DIRECT_NETWORK, ExternalAgentResourceFuture,
+    ExternalAgentRunner, ExternalAgentTurnRequest, Host, ModelDescription, PreparedTurnBinding,
+    ProviderApi, ProviderDescription, ResourceFuture, ResourceResolver,
     tools::{AgentTool, ScopeManager},
 };
 use minicore_host_protocol::{
@@ -179,9 +179,9 @@ impl Model for DelegatingModel {
     }
 }
 
-struct LocalHarness(ModelDescriptor);
+struct LocalExternalAgent(ModelDescriptor);
 
-impl HarnessRunner for LocalHarness {
+impl ExternalAgentRunner for LocalExternalAgent {
     fn descriptor(&self) -> &ModelDescriptor {
         &self.0
     }
@@ -192,7 +192,7 @@ impl HarnessRunner for LocalHarness {
 
     fn run_turn(
         self: Arc<Self>,
-        request: HarnessTurnRequest,
+        request: ExternalAgentTurnRequest,
     ) -> Pin<Box<dyn Future<Output = Result<(), Fault>> + Send>> {
         // Consume the delegated input without launching AGY or calling a provider.
         Box::pin(async move {
@@ -204,7 +204,7 @@ impl HarnessRunner for LocalHarness {
 
 struct DelegationResources {
     model: Arc<DelegatingModel>,
-    harness: Arc<LocalHarness>,
+    external_agent: Arc<LocalExternalAgent>,
     scopes: Arc<ScopeManager>,
 }
 
@@ -245,14 +245,14 @@ impl ResourceResolver for DelegationResources {
         })
     }
 
-    fn resolve_for_harness<'a>(
+    fn resolve_for_external_agent<'a>(
         &'a self,
         _: &'a SessionConfig,
         _: PreparedTurnBinding,
-    ) -> HarnessResourceFuture<'a> {
+    ) -> ExternalAgentResourceFuture<'a> {
         Box::pin(async {
-            Ok(Some(BoundHarnessResources {
-                runner: self.harness.clone(),
+            Ok(Some(BoundExternalAgentResources {
+                runner: self.external_agent.clone(),
                 options: ExecutionOptions::default(),
             }))
         })
@@ -306,7 +306,7 @@ async fn tasks_model_sheet_and_completion_use_the_child_backend() {
     });
     let host = Host::memory(Arc::new(DelegationResources {
         model: model.clone(),
-        harness: Arc::new(LocalHarness(descriptor("agy/fast", false))),
+        external_agent: Arc::new(LocalExternalAgent(descriptor("agy/fast", false))),
         scopes: ScopeManager::new(),
     }))
     .unwrap();

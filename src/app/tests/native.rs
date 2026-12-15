@@ -1317,7 +1317,7 @@ async fn overall_usage_renders_quota_while_overall_query_is_loading_or_failed() 
         .map(|cell| cell.symbol())
         .collect();
     assert!(
-        screen.contains("EXTERNAL HARNESS QUOTA"),
+        screen.contains("EXTERNAL AGENT QUOTA"),
         "quota section must show while overall usage is loading:\n{screen}"
     );
     assert!(screen.contains("Hydrogen"), "{screen}");

@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.8` · **Updated**: `2026-12-15`
+> - **Baseline**: `0.17.10` · **Updated**: `2026-12-15`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -119,6 +119,8 @@ files (`host.json` `prompts` block and `<config-dir>`-relative Role/Agent
 
 Key embedded-Host rules for TUI users:
 - Prefer `"api_key": "$VARIABLE_NAME"` in `host.json` providers.
+- Configure external agent launch settings in the Agent's `external_agent`
+  block, e.g. `{"source":"agy","external_agent":{"command":"agy"}}`.
 - Set `remote.listen` to `null` (use `/remote` for on-demand web access).
 - Keep `logging.output` pointed to a file (default `~/.minicore/logs/host.log`)
   so Host logs never corrupt the fullscreen terminal.
@@ -318,7 +320,7 @@ not trigger `c` or `s`.
   are not displayed. Committed usage refreshes the open view automatically.
   In Overall, press `k` to cycle to Top Sessions. Use `↑`/`↓` to select a row;
   `Enter` opens it, or locates it first if you scrolled it out of view.
-  External harness quota shows remaining capacity per model group and window,
+  `EXTERNAL AGENT QUOTA` shows remaining capacity per model group and window,
   with local reset times when available. Press `r` to refresh.
   A failed background refresh marks only the affected statistic. A query you
   request also shows a footer error and a retry hint (`r`). Both retain full
@@ -397,7 +399,7 @@ the same keys to switch between list and detail.
 | `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
-| `/compact`, `/context` | Trigger manual compaction through the Session's backend, or inspect context occupancy, latest response usage scope, and compaction status (`external` when the harness manages it) |
+| `/compact`, `/context` | Trigger manual compaction through the Session's backend, or inspect context occupancy, latest response usage scope, and compaction status (`external` when the external agent manages it) |
 | `/usage [overall]` | Open full-screen `Session` (`Main`/subagent/`All (+N)` switcher via `←`/`→`, `[`/`]`, `0`–`9`, `a`, click) & Host-backed `Overall` telemetry and heatmap view (`Tab`, `1`–`5`/`t`, `m`, `k`, `d`, `Enter`, `r`, `c`) |
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |
