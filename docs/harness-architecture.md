@@ -1,7 +1,7 @@
 # MiniCore Harness 扩展架构设计与 Super-agent 演进研究总报告
 
 > - **Purpose**: 独立记录 MiniCore 的 Harness 扩展架构、四轴微内核模型、三大复杂场景压力测试、DeepSeek Super-agent 系统深度对标与联合审查收敛结论（不计入 `SPEC.md`）。
-> - **Baseline**: `minicore-host 0.17.6 (261573f)` · `minicore-tui 0.17.7 (e2ec64a / 源码审查基线 b2b2ecd)` · **Updated**: `2026-12-14`
+> - **Baseline**: `minicore-host 0.17.8 (a3d5598 / 生命周期钩子审查基线 261573f)` · `minicore-tui 0.17.8 (b4d6ce8 / 源码审查基线 06134d9)` · **Updated**: `2026-12-15`
 > - **Status**: 架构研究与多轮独立审查收敛定稿
 
 ---
@@ -88,7 +88,7 @@
 ### 3.2 Harness 包结构与三层安全授权
 ```text
 config_dir/harnesses/<harness_id>/
-├── harness.toml         # 身份、版本、启用状态、能力声明
+├── harness.toml         # 身份、版本、启用状态、能力与生命周期钩子（hooks）声明
 ├── prompts/             # [可选] 静态系统提示词片段、按需 Skills 文档
 ├── commands/            # [可选] 模板命令与业务命令声明
 ├── templates/           # [可选] Role / Agent 创建模板（首期实例化为普通 Agent）
@@ -133,6 +133,58 @@ config_dir/harnesses/<harness_id>/
 3. **原生审批保护**：工具审批继续保留内联体验（维持输入保护期、防重提交和 `apply_patch` 分页审阅）；全局核心快捷键由主循环优先截获。
 4. **修复 `can_operate()` 与拆分控制状态**：不将 `control.occupied` 误判为“本连接可写”，区分共享控制占用状态与当前连接权威权限。
 
+### 3.5 生命周期钩子体系（Lifecycle Hooks）
+
+生命周期钩子是 Harness Package 与 Super-agent 体系的基本能力：既为业务 Harness 提供上下文注入与执行事件观察，也为轴 4 Governance 提供统一工具授权门禁。
+
+#### 1. 设计思路与核心原则
+- **直观命名，受控语义**：参考 Claude Code（`PreToolUse` / `PostToolUse`）、Pi（`before_agent_start` / `tool_call` / `turn_end`）、OpenCode 与 Codex 的主流惯例，对外统一采用 **`before_*` / `after_*` / `on_*`** 常规命名；内核底层则严格归入 **3 种扩展语义（`Prepare` / `Gate` / `Observe`）+ 1 种内核资源所有权协议（`Cleanup Barrier`）**，避免不同阶段语义混杂。
+- **三类语义底座与防卡死机制**：
+  | 底座 | 语义与主流程影响 | 超时 / 异常 / 防卡死护栏 |
+  |---|---|---|
+  | **`Prepare`**（如 `before_prompt`、`before_compact`） | 锁外异步只读计算，返回有界候选文本/约束；仅当前 Turn 准备期短等，不阻塞 Host 其他会话与人工控制 | 强制短超时 + `CancellationToken`；**可选增强默认跳过并记告警，主流程照常继续**；显式 `required` 项超时明确中止准备；候选未受理自动丢弃，迟到结果按代次作废，绝不污染共享缓存 |
+  | **`Gate`**（如 `before_tool_call`、`before_model_request`） | 锁外异步同步裁决，输入为冻结调用与可信主体；多策略**单调收窄**（`Deny > RequireApproval > Allow`），`Auto` 模式不得覆盖企业硬拒绝或强制审批；默认禁止改写参数 | 强制短超时 + `CancellationToken`；超时、异常或策略加载失败一律 **fail-closed（拒绝该次调用，绝不放行也不无限挂死）**；进入人工审批时使用独立有限截止时间，支持 `draining` 期间继续回答与 Headless 显式策略 |
+  | **`Observe`**（如 `on_session_created`、`after_tool_call`、`after_turn`、`on_session_closed`、`after_compact`） | 彻底旁路异步，消费已进入 Session 内存权威状态的不可变事实；主流程入队即走，**零阻塞** | 独立有界缓冲，满队不反压主执行链（记录过载诊断/停止交付）；独立容错，不逆转既成结果；**明确区分“执行结束”与“历史持久化确认”**，强可靠交付走 §5.3 持久化原语 |
+- **四条硬不变量**：
+  1. 任何 Hook 成功都不授予额外权限；
+  2. 任何 Observe 通知都不构成磁盘持久化确认或可靠交付证明；
+  3. 任何超时、取消或 Future 丢弃都不构成资源清理完成证明；
+  4. External Agent 能力按驱动实际支持范围诚实声明，不支持时配置/绑定期明确诊断，禁止静默降级或改塞用户消息。
+- **明确拒绝的反模式**：禁止在 `before_turn` 做同步业务编排或外部写副作用（编排归外置 Orchestrator）；首期禁止任意改写工具参数（`mutate_tool_args`）；禁止给纯查询 `command.expand` 挂 Hook；禁止内核直接执行工作区或配置文件中的任意 Shell 脚本/Webhook（外围通知通过轴 3 订阅 `events.subscribe` 消费）。
+- **内核资源屏障不开放为普通业务 Hook**：`TurnToolCleanup`、Session 存储/删除清理、Host 配置发布与代次退休属于内核资源所有权协议，清理未确认必须阻止虚假 `Finished` / `Stopped`，继续由对应 owner 直接管控。
+
+#### 2. 一次定型的统一框架（后期只做加法）
+1. **`HookRegistry` + 三套固定调度底座**：框架一次性实现 `Prepare` / `Gate` / `Observe` 三套调度器（锁外执行、超时与取消联动、确定性合并顺序、阻塞代码隔离到阻塞池/独立进程、提交前按阶段核验代次）；后期新增钩子只需在 `HookPoint` 注册，直接复用底座语义。
+2. **按阶段裁剪的 `HookContext`**：不传递 `Arc<Host>`、原始 `ResourceResolver`、完整 `TurnCapability` 或凭据容器——`PrepareContext` 仅提供只读快照与预算，`GateContext` 仅提供冻结调用、主体权限代次与 owner 托管审批入口，`ObserveContext` 仅提供不可变事件与受限查询，在编译期杜绝同链重入死锁。
+3. **复用 `ObservationEvent` 单一事实源**：外部客户端与外置 Orchestrator 直接通过 `events.subscribe` 消费；进程内受信任 Harness 在 `ObservationHub` 上使用**专用只读内部订阅身份**（不冒充外部连接、不参与人工 `operator` 锁竞争、入队前按权限裁剪敏感内容、有界队列防慢消费积压）。
+4. **显式 `SourceSupport` 声明**：每个钩子声明 `AllSources`、`HostExecutedTools`、`CapabilityGated` 或 `NativeOnly`，消除 Native 与 External Agent 之间的行为黑盒。
+
+#### 3. 生命周期钩子全景目录（按执行时间轴）
+
+| 钩子名 | 批次 | 语义 | 精确触发时机（在什么后面 → 在什么前面） | 典型应用场景 | 生效范围（Source） |
+|---|---|---|---|---|---|
+| **`on_session_created`** | **第一批** | `Observe` | 新 Session 完成创建/注册并发布初始状态 **之后** → 首条消息执行 **之前**（区分 `create` / `fork`，不含重启恢复） | 外部工单/IM 话题绑定、会话审计建档 | **所有 Source** |
+| **`before_prompt`** | **第一批** | `Prepare` | Session/Turn 资源绑定（或压缩后刷新）**之后** → 模型/外部执行器启动 **之前** | 注入 Harness 系统提示词、Skills 清单、项目规范、历史记忆摘要 | **所有 Source**（AGY 需驱动支持 `systemPrompt.append`，不支持则明确诊断） |
+| **`before_model_request`** | 后期扩展 | `Prepare` / `Gate` | 单次模型请求报文组装（含普通步与压缩分块）**之后** → 发往 LLM Provider **之前** | **Prepare**：按步动态注入 RAG/记忆（维护 `history_indices`）；**Gate**：DLP 阻断、预算/配额硬熔断 | **仅 Native**（External Agent 内部每次模型请求对 Host 不可见） |
+| **`before_tool_call`** | **第一批** | `Gate` | 模型产出工具调用且 Host 冻结实际参数 **之后** → 工具真正执行 **之前** | 高危命令/敏感路径拦截、硬 Mandate 校验、强制审批（审批展示直取冻结参数） | **所有经 Host 执行的工具**（Native 全部 + AGY 经 Host MCP 调用；AGY 自有工具仅走 ACP 权限请求） |
+| **`after_tool_output`** | 后期扩展 | `Gate`（治理） | 工具产生输出（流式片段与最终结果两处出口）**之后** → 写入实时流/日志文件/历史及回传模型 **之前** | 全链路 DLP 敏感凭据脱敏、输出截断（纯减上下文另设狭义模型投影裁剪） | **Native 全链路**；External Agent 仅覆盖 Host 托管 MCP 出口 |
+| **`after_tool_call`** | **第一批** | `Observe` | 单个工具执行结束并进入 Session 内存状态 **之后** → 下次模型请求或 Turn 收尾 **之前** | 实时进度播报、工具耗时/失败率监控、审计日志 | **所有 Source**（不代表磁盘落盘确认） |
+| **`after_turn`** | **第一批** | `Observe` | Turn 完成清理屏障并结算终态 **之后** → 下一轮 Turn 启动 **之前** | 完工通知（桌面/IM/Webhook）、长期记忆异步提炼、Orchestrator 下一步编排 | **所有 Source**（不代表磁盘落盘确认） |
+| **`before_compact`** | 后期扩展 | `Prepare` | 确认满足压缩条件进入规划 **之后** → 生成摘要与裁剪历史 **之前** | 声明必须保留的工作流状态（工单/计划），压缩前抢救重要记忆 | **仅 Native**（AGY `/compact` 不允许夹带附加文本） |
+| **`after_compact`** | 后期扩展 | `Observe` | 压缩结算（内核已完成缓存失效与 Prompt 刷新）**之后** → 下次模型请求 **之前** | 监控压缩率、同步记忆水位、区分外部已压缩与本地保存确认结果 | **所有 Source** |
+| **`on_session_closed`** | **第一批** | `Observe` | Session 进入 `Closed` 状态并发布 **之后** → 数据删除或内存回收 **之前** | 会话归档汇总、账单统计、解除外部群话题绑定 | **所有 Source** |
+
+#### 4. 生命周期钩子分阶段实施计划与验收门槛
+- **Phase H1（对应总计划第一阶段 / S0–S1：搭框架 + 第一批 6 个常规钩子）**：
+  - 落地 `HookRegistry`、`Prepare / Gate / Observe` 调度底座、按阶段裁剪的 `HookContext`、专用只读内部订阅身份与 `SourceSupport` 校验；
+  - 核心攻坚 **`before_tool_call`**（Native 与 AGY MCP 统一权威调用绑定、冻结参数审批展示、Subagent 自动继承父 Worker 门禁、并发审批串行化/冲突处理、独立审批期限与 Draining/Headless 语义）与 **`before_prompt`**（固定顺序与预算合并、动态策略段置末尾保 KV Cache、候选成功后发布缓存）；
+  - 接入 **`on_session_created`、`after_tool_call`、`after_turn`、`on_session_closed`**（对外继续复用 `events.subscribe`，对内走只读内部订阅）。
+  - **硬验收门槛**：MCP 无 ACP 权限请求仍强制受检；同名并发/参数不匹配时审批展示与执行一致且不可跨调用复用；`Auto` 不覆盖硬拒绝或强制审批；`before_prompt` 可选超时自动跳过继续执行、`before_tool_call` 超时直接拒绝；准备期 reload/取消不污染缓存；`ToolFinished` 后模拟保存失败不伪造持久化成功；慢观察者不阻塞主执行链。
+- **Phase H2（对应总计划第二阶段后半段 / S2：长会话与记忆扩展钩子）**：
+  - 随 Memory/RAG 与长周期工作流 Harness 需求增量落地 **`before_compact`**（仅 Native）、**`after_compact`**（全 Source，分离外部确认与本地保存状态）与 **`before_model_request`**（Prepare 侧动态上下文，仅 Native，保证 steering/自动压缩重建不重复注入且 `history_indices` 准确）。
+- **Phase H3（企业治理与全出口 DLP，按需外置治理扩展）**：
+  - 随轴 4 企业治理需求落地 **`before_model_request`**（Gate 侧 DLP 阻断与独立预算 owner 熔断，同时覆盖普通请求与压缩 utility 分块）与 **`after_tool_output`**（流式输出、Bash spill 日志、历史与 MCP 返回全出口治理），以及独立可恢复审计通路。
+
 ---
 
 ## 4. 复杂场景压力测试与“四轴微内核 + 外置 Orchestrator”架构
@@ -173,8 +225,8 @@ flowchart TB
         direction TB
         CORE["Host → Agent → Session → Turn · BackgroundJob · Team<br/>身份与授权: 单人工 Operator + Service Principal + 硬 Mandate<br/>可靠执行事实锚点 · 持久化存储 · 统一观察总线"]
         A1["轴 1: Execution & Env SPI<br/>Model Provider / ExternalAgentDriver / WorkspaceBackend"]
-        A2["轴 2: Workflow Harness<br/>Prompts / Skills / Commands / 受信任领域工具 / L1 视图投影"]
-        A4["轴 4: Governance & Telemetry<br/>统一 ToolPolicy / 委派权限收敛 / DLP / Audit Sink"]
+        A2["轴 2: Workflow Harness<br/>Prompts / Skills / Commands / Lifecycle Hooks (Prepare·Observe) / 受信任领域工具 / L1 视图投影"]
+        A4["轴 4: Governance & Telemetry<br/>统一 before_tool_call 授权 / 委派权限收敛 / DLP / Audit Sink"]
         A1 <--> CORE
         A2 <--> CORE
         A4 <--> CORE
@@ -196,7 +248,7 @@ flowchart TB
 ### 5.1 八大核心机制映射
 | DeepSeek Super-agent 机制 | MiniCore 承接方式 | 关键源码级修正 |
 |---|---|---|
-| **Router / Worker 双层架构** | 外置 Orchestrator 管理 Router 与独立 Worker Root Session | **不必重构 Team**：每个 Worker 是独立 root Session，天然拥有独立 Team（最多 12 个 Subagent）且对 Router 透明 |
+| **Router / Worker 双层架构** | 外置 Orchestrator 管理 Router 与独立 Worker Root Session；**普通日常对话主模型独立于 Super-agent 之外** | **不必重构 Team**：每个 Worker 是独立 root Session，天然拥有独立 Team（最多 12 个 Subagent）且对 Router 透明；主模型作为可信人工 Source 接入，避免日常对话与后台调度互相污染 |
 | **Trigger、两级过滤与 Thread 订阅直通** | Orchestrator 执行 Fast Path 与订阅扇出；Slow Path 投递 Router | **不必改 User `follow_up` 队列**：Orchestrator 在 SQLite 事务冻结 `batch_id` 并以单条结构化消息投递 Router Turn |
 | **领域事务、Effects、Outbox 与崩溃恢复** | Orchestrator SQLite 管业务事务 + Host 补 3 项最小执行事实原语 | 解决 `accepted` 仅驻内存、`OperationId` 非幂等、执行前无持久化屏障及 `last_outcome` 掩盖中途崩溃 4 大真实缺口 |
 | **Inline & Spill + Chain of Recall** | Harness（轴 2）提供受信任领域工具 `orchestrator_read` 与提示词 | 需先补齐 Host 受信任领域工具注册路径（当前 `builder.rs` 静态封闭），且召回权限与投递权限独立校验 |
@@ -205,13 +257,44 @@ flowchart TB
 | **面向人的跨 Session 任务中心** | TUI 新增 **Attached 常驻接入模式** + L1 动态 Ticket 列表/详情 | TUI 退出不再关停常驻 Host；明确区分“查看 Worker”与带代次校验的“接管 Worker”；收窄 Host 级全量 `Output` 订阅 |
 | **计算/状态/执行分离 & 外部 Watchdog** | 近期单机常驻 + `git worktree` + 双层 Watchdog；远期 `WorkspaceBackend` | Watchdog 拆分为 **外部进程健康监督（拉起/告警） + 内部受限语义进展审查 Session** |
 
-### 5.2 Host 最小可靠交付与崩溃对账原语（不把 Host 变成消息队列）
+### 5.2 主模型外置边界与 DSH 同构拓扑
+
+为兼顾“日常高纯净度人机交互”与“后台多任务自主调度”，明确将**普通主模型**与 **Super-agent 体系**解耦，使 Super-agent 内部保持与 DeepSeek `dsh-superagent` 原型完全同构的纯 2 层结构：
+
+```mermaid
+flowchart LR
+    USER(("人类用户")) <--> MAIN["普通主模型 Session<br/>(独立于 Super-agent 之外<br/>日常对话 / 编程 / 需求澄清)"]
+    USER <-->|"紧急审批 / 进度总览"| UI["TUI 任务中心 (L1) / IM Outbox"]
+
+    MAIN -->|"① 明确需求 → 投递 Trigger<br/>(作为可信人工 Source)"| ORCH
+    MAIN -.->|"② 用户问起时按需查询<br/>(orchestrator_read)"| ORCH
+    EXT["外部 Source<br/>(GitHub / 飞书 / Cron)"] --> ORCH
+
+    subgraph SA["Super-agent 体系 (与 DSH 同构的纯 2 层结构)"]
+        direction TB
+        ORCH["Orchestrator (非 LLM 执行机构)<br/>SQLite · Fast/Slow Path · Effects · Outbox"]
+        ROUTER["Router Session<br/>(纯后台调度总机 · 不陪人闲聊)"]
+        WORKER["Worker Sessions<br/>(隔离执行 · worktree · 硬 Mandate)"]
+        ORCH <--> ROUTER
+        ORCH <--> WORKER
+    end
+
+    ORCH -->|"③ 需人工拍板 / 最终交付"| UI
+```
+
+- **普通主模型作为可信人工 Source**：独立运行在 Super-agent 状态机之外，不订阅后台事件流、不被 Router 实时打断。用户在日常对话中明确任务需求后，主模型通过受控工具向 Orchestrator 投递带人工可信来源的 Trigger（与 GitHub/飞书等外部 Source 共用同一入口和 SQLite 账本，但来源信任等级严格区分）；用户问起后台进展时，主模型按需调用只读 `orchestrator_read` 查询账本。
+- **Super-agent 内部纯 2 层分工**：Orchestrator（非 LLM）负责 SQLite 事务、Fast Path、Thread 订阅直通、Effects 与 Outbox；Router Session 专司全局评估与派单；Worker Session 绑定独立 `git worktree` 与硬 Mandate 专注执行；需主动触达人的审批与结果交付统一走 **TUI 任务中心（L1）** 或 **Outbox 外部渠道**，消除 Router 与主模型之间的双向同步复杂度。
+- **吸收自 `dsh-superagent` 源码的工程实践**：
+  1. **Subagent 自动继承父 Worker 门禁**：Worker 派出的 Subagent 自动受同一 `before_tool_call` 工具白名单与 Ticket 存活/Mandate 门禁约束（工单一结束即锁定全部工具）。
+  2. **静默上下文注入 + 进窗体积控制**：支持低优先级状态变更以静默注入模式写入 Session 上下文但不唤醒新 Turn（同类合并覆盖）；常规 `progress` 不上报 Router；汇报摘要超长截断并附 `orchestrator_read` 资源指针；动态 Policy 固定拼在系统提示词末尾以保护 Prompt KV Cache。
+
+### 5.3 Host 最小可靠交付与崩溃对账原语（不把 Host 变成消息队列）
 **Host 只提供可核验的执行事实，Orchestrator 负责可靠交付、重试、恢复和业务去重**：
 1. **创建身份锚点**：Service Principal 创建持久 Session 时携带 `dispatch_id` 并持久化，原子防重创建并支持丢回执找回；创建与投递分两步，不依赖 `initial_message`。
 2. **输入交付 ID + 执行前持久化屏障**：要求可靠交付的服务输入携带独立交付 ID，在任何可能产生不可重复副作用的执行前确认交付身份已落盘，同一 Session 内原子防重复受理（覆盖 Native、External Agent 与轮中服务输入）。
 3. **正交执行事实查询**：联合队列、活跃 Turn、持久历史与 `TurnFinished` 暴露正交事实（是否排队/绑定/已持久/活跃执行/持久终态/Host incarnation/历史完整性），由 Orchestrator 判定 `pending / running / interrupted / settled / unknown`，无法确证时绝不自动重投。
 
-### 5.3 必须严守的 12 条架构不变式
+### 5.4 必须严守的 12 条架构不变式
 1. **单一权威所有者**：每个业务事实（Ticket 状态 vs Turn 执行事实）只有一个权威写入者，禁止 Host 与 Orchestrator 双向镜像同步。
 2. **权限维度正交**：调用主体（Principal）、消息来源（Provenance）、消费模式（Mode）与行动授权（Mandate）相互独立，来源必须由 Host 从可信连接推导。
 3. **输入不可自提权**：外部消息、评论、Prompt、订阅直通上下文均不能扩大任何硬权限边界。
@@ -227,17 +310,29 @@ flowchart TB
 
 ---
 
-## 6. 重排后的分阶段落地路线（以 Super-agent 闭环牵引）
+## 6. 三阶段总体改造计划与 Super-agent 落地路线
 
-保留四轴架构，将建设顺序调整为以 Super-agent 真实闭环驱动，通用 Harness 能力直接从 S1/S2 的真实需求中提炼（静态模板目录、通用 Hook、第三方动态插件与全面 `External Agent` SPI 正名可并行推进，不阻塞主干）：
+### 6.1 三阶段总体改造路线（保持 Host 极简微内核独立性）
+
+整体架构演进按以下三个递进阶段实施，先夯实内核扩展底座，再建立标准扩展包体系，最后将存量耦合能力平滑外置：
+
+| 总体阶段 | 核心目标 | 关键实施内容 | 阶段达成标志 |
+|---|---|---|---|
+| **第一阶段：完善生命周期钩子体系** | 建立 `minicore-host` 受控扩展与统一治理底座 | 搭建 `HookRegistry` + `Prepare / Gate / Observe` 调度底座、按阶段裁剪的 `HookContext`、专用只读内部订阅与 `SourceSupport` 声明；落地第一批 6 个常规钩子（`before_tool_call` 打通 Native + AGY MCP 统一权威授权与 Subagent 继承门禁、`before_prompt`、`on_session_created`、`after_tool_call`、`after_turn`、`on_session_closed`），补齐硬超时/取消/fail-closed 护栏与静默上下文注入原语 | 统一钩子框架定型且后期可平滑增量追加新钩子；Native 与 AGY MCP 工具执行门禁统一；钩子超时、过载或失败不卡死 Host 主流程 |
+| **第二阶段：完善 Extension Package（Harness Package）体系** | 让新能力均以外置扩展形态接入，保持 Host 独立性 | 完善 Harness Package 目录与清单规范（`harnesses/<id>/harness.toml`、`prompts/`、`commands/`、`templates/`、钩子与受信任领域工具注册）、三层安全授权、`harness.list` / `command.list` / `command.expand` / `harness.call`、`L1View` 协议级 UI 投影、Headless 契约与 `Service Principal`；将 Super-agent（外置 Orchestrator + 2 层 Router/Worker 适配）、Memory/RAG 等新能力作为扩展包或外置服务接入，并按需补齐第二批钩子（`before_compact` / `after_compact` / `before_model_request` Prepare 侧） | 新业务工作流与工具不再直接堆进 `minicore-host` 内核；Host 在无扩展包时仍保持完整、独立的纯核心能力；纯 Host 与 TUI 均能通过同一套协议消费扩展 |
+| **第三阶段：迁移当前 `minicore-host` 内置能力外置** | 瘦身微内核，完成存量非核心业务能力的解耦外置 | 基于前两阶段成熟的钩子与 Harness Package 体系，评估并逐步将当前耦合在 `minicore-host` 中的非微内核业务能力抽离为独立扩展包或外置组件（如内置业务角色提示词/模板、可插拔领域工具与工作流适配、可选治理与审计扩展等）；同步完成 `External Agent` SPI 正名与回归基线验证 | `minicore-host` 收敛为只负责协议、所有权状态机、统一授权、持久化、观察总线与执行环境 SPI 的独立极简微内核，无核心功能回归 |
+
+### 6.2 Super-agent 闭环里程碑映射（S0–S4）
+
+在三阶段总体改造框架下，具体业务闭环以 Super-agent 真实场景牵引拆分为以下里程碑（第三方动态插件 WASM 沙箱按 Backlog 独立推进）：
 
 | 阶段 | 主线目标 | 核心交付（Host / TUI / Orchestrator / Harness） | 硬退出门槛 |
 |---|---|---|---|
-| **S0：常驻服务与权限边界** | 人工控制台与自动化执行安全共存 | **Host**：`Service Principal`、可信自动化来源、作用域读写隔离、硬 Mandate + 委派权限收敛、Headless 策略、连接级 `capabilities.interactions`、未统一授权前禁止自动化进 AGY MCP；**TUI**：`Attached` 模式（断开不关 Host）、修复 `can_operate()`、处理 `host_incarnation` 切换；明确无人值守最低工具隔离 | TUI 随时接入/退出不中断后台；服务主体无法冒充人工或越权读其他会话；`observe` 与委派均无法越权写入 |
-| **S1：最小可靠 Orchestrator** | 1 个外部事件 → 可恢复独立任务闭环 | **Orchestrator**：SQLite 单一写入路径、1 个 Source/Channel、Fast Path、Router 批次决策、独立 Worker Root Session、`git worktree`、Effects/Outbox、基础并发预算与外部进程健康监督；**Host**：3 项最小可靠交付事实原语 + 受信任领域工具注册（首批即 Router/Worker 真实工具与 `orchestrator_read`）与统一授权 | 在 `session.create`、`message.send`、绑定、工具执行与渠道交付窗口注入故障，无静默丢单或未核验重复写入 |
-| **S2：任务中心与人工接管** | 底层 Session 退居幕后，统一人工控制台 | Host 薄 Harness Adapter 透传 Orchestrator 权威 `revision / generation`；TUI L1 `HarnessSheet` / `HarnessDetail`（Ticket 列表、待介入项、详情、跨 Session 跳转）；原子“查看 / 暂停 / 接管 / 恢复”；收窄 TUI Host 级全量 `Output` 订阅 | 用户无需记住 Session ID 即可追踪和接管任务；旧面板、迟到结果与重新派工不会误操作错误目标 |
-| **S3：异步 ReAct 与持续自治** | 后台长任务不阻塞 + 双层巡检自治 | Host `BackgroundJob`（`start/status/read/stop` + 流式有界日志 + 完成唤醒）；可配置等待转后台策略；精细资源预算与人工预留；内部受限语义 Watchdog Agent；多渠道交付与投机执行 | 长命令不阻塞前台新消息；高输出命令内存有界；后台满载时人工控制与审批仍及时响应 |
-| **S4：执行环境与云端解耦** | 对应 DeepSeek 文章 §5 终极形态 | 轴 1 `WorkspaceBackend`（文件/Patch/Git/Job 统一抽象）、端侧 Daemon、可恢复 Session 存储抽象、分布式执行所有权租约与云端无状态 Loop | 支持云端调度与间歇在线的本地/沙箱执行环境解耦 |
+| **S0：常驻服务与权限边界**<br>*(对接第一阶段)* | 人工控制台与自动化执行安全共存 | **Host**：`Service Principal`、可信自动化来源、作用域读写隔离、硬 Mandate + 委派权限收敛、Headless 策略、连接级 `capabilities.interactions`、**第一阶段钩子框架底座与 `before_tool_call`（Native + AGY MCP 统一权威授权与 Subagent 继承门禁）**、未统一授权前禁止自动化进 AGY MCP；**TUI**：`Attached` 模式（断开不关 Host）、修复 `can_operate()`、处理 `host_incarnation` 切换；明确无人值守最低工具隔离 | TUI 随时接入/退出不中断后台；服务主体无法冒充人工或越权读其他会话；`observe` 与委派均无法越权写入；Native 与 AGY MCP 实际工具调用均受统一授权门禁保护 |
+| **S1：最小可靠 Orchestrator**<br>*(对接第一/二阶段)* | 1 个外部事件 / 主模型需求 → 可恢复独立任务闭环 | **Orchestrator**：SQLite 单一写入路径、Source/Channel（含外部 Source 与普通主模型人工 Source）、Fast Path、纯 2 层 Router 批次决策、独立 Worker Root Session、`git worktree`、Effects/Outbox、基础并发预算与外部进程健康监督；**Host**：3 项最小可靠交付事实原语 + 受信任领域工具注册（Router/Worker 真实工具、`submit_request`、`orchestrator_read`）+ **第一阶段其余常规钩子（`before_prompt`、`on_session_created`、`after_tool_call`、`after_turn`、`on_session_closed` 及专用只读内部订阅）** | 在 `session.create`、`message.send`、绑定、工具执行与渠道交付窗口注入故障，无静默丢单或未核验重复写入；钩子超时/过载不阻塞主执行链且不污染缓存 |
+| **S2：任务中心与扩展包闭环**<br>*(对接第二阶段)* | 完整 Harness Package 闭环与统一人工控制台 | 落地完整 Harness Package 机制与 `L1View` 协议；Host 薄 Harness Adapter 透传 Orchestrator 权威 `revision / generation`；**按 Memory/长会话需求落地第二批钩子（`before_compact`、`after_compact`、`before_model_request` Prepare 侧）**；TUI L1 `HarnessSheet` / `HarnessDetail`（Ticket 列表、待介入项、详情、跨 Session 跳转）；原子“查看 / 暂停 / 接管 / 恢复”；收窄 TUI Host 级全量 `Output` 订阅 | 用户无需记住 Session ID 即可追踪和接管任务；新能力完全以扩展包/外置服务形态挂载；旧面板、迟到结果与重新派工不会误操作错误目标 |
+| **S3：异步 ReAct 与持续自治**<br>*(对接第二/三阶段)* | 后台长任务不阻塞 + 双层巡检自治 + 存量能力外置迁移 | Host `BackgroundJob`（`start/status/read/stop` + 流式有界日志 + 完成唤醒）；可配置等待转后台策略；精细资源预算与人工预留；内部受限语义 Watchdog Agent；多渠道交付与投机执行；**推进第三阶段存量内置业务能力外置迁移** | 长命令不阻塞前台新消息；高输出命令内存有界；后台满载时人工控制与审批仍及时响应；外置迁移后 Host 独立性验证通过 |
+| **S4：执行环境与云端解耦**<br>*(远期)* | 对应 DeepSeek 文章 §5 终极形态 | 轴 1 `WorkspaceBackend`（文件/Patch/Git/Job 统一抽象）、端侧 Daemon、可恢复 Session 存储抽象、分布式执行所有权租约与云端无状态 Loop | 支持云端调度与间歇在线的本地/沙箱执行环境解耦 |
 
 ---
 
@@ -247,4 +342,4 @@ flowchart TB
 2. **`minicore-web` 前端适配**：基于同一套 L1 协议原语实现浏览器侧通用容器，及后期可选 Web 专属组件（如 MCP Apps）。
 3. **通用第三方插件生态与 MCP Client**：通用外部 MCP Client、外部进程 Harness 协议桥接、不可信第三方插件 WASM+WIT 沙箱分发。
 4. **独立 Host CLI Harness 执行器**：面向命令行的 Harness 调用与结果渲染入口（如 `minicore-host harness run ...`）。
-5. **轴 4 企业治理扩展**：DLP 脱敏拦截、OpenTelemetry / SIEM 全量审计导出。
+5. **轴 4 企业治理扩展（Phase H3 钩子）**：`before_model_request`（Gate 侧 DLP 阻断与独立预算 owner 熔断）、`after_tool_output`（流式输出 + Bash spill + 历史 + MCP 全出口 DLP 脱敏）、OpenTelemetry / SIEM 独立可恢复审计导出。
