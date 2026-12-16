@@ -1,10 +1,16 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.17.10` · **Updated**: `2026-12-15`
+> - **Baseline**: `0.20.0` · **Updated**: `2026-12-16`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.20.0] - 2026-12-16
+
+- Adapted to the `minicore-host` 0.20.0 Extension Architecture: embedded Host assembly now uses `minicore_host::default_host_builder()`.
+- Added `host.extensions` read-only capability discovery (`Loading` / `Ready` / `Failed`) aligned with Host configuration revisions to drive external quota queries and compaction feature labels without hardcoding `ProviderApi::Agy` or `AgentSource::Agy`.
+- Kept built-in native tools, team delegation, Chat/Responses providers, and transcript/history schema v3 behavior unchanged.
 
 ## [0.17.10] - 2026-12-15
 

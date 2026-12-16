@@ -220,7 +220,7 @@ async fn resident_usage_uses_live_context_and_external_compaction_label() {
         .unwrap();
     let call = real_bounded(native.calls.recv()).await.unwrap();
     let mut info = client.info(CallOptions::default()).await.unwrap();
-    info.config.source = AgentSource::Agy;
+    info.config.source = AgentSource::External("agy".parse().unwrap());
     info.config.execution.compaction.enabled = true;
     let state = client.state(CallOptions::default()).await.unwrap();
     let mut context = client.context(CallOptions::default()).await.unwrap();
@@ -229,7 +229,7 @@ async fn resident_usage_uses_live_context_and_external_compaction_label() {
         turn_id: state.data.active_turn_id.clone().unwrap(),
         load_id: state.data.load_id.clone(),
     };
-    context.data.source = AgentSource::Agy;
+    context.data.source = AgentSource::External("agy".parse().unwrap());
     let mut session = crate::app::Session::new(info, state, 1, client);
     session.context = Some(context);
 
@@ -297,11 +297,11 @@ mod external_compaction {
 
     use minicore_host::{ClientSubscription, HostClient, SessionClient};
     use minicore_host_core::{
-        ActivityEvent, BoundExternalAgentResources, CompactionSource,
+        ActivityEvent, BoundExternalAgentResources, CompactionSource, DriverQuotaTarget,
         ExternalAgentCompactionFuture, ExternalAgentCompactionRequest,
         ExternalAgentCompactionResult, ExternalAgentResourceFuture, ExternalAgentRunner,
-        ExternalAgentTurnRequest, HistoryItemData, Host, PreparedTurnBinding, QuotaAgentTarget,
-        QuotaQueryFuture, ResourceFuture, ResourceResolver, UsageQuotaRequest, UsageQuotaResult,
+        ExternalAgentTurnRequest, HistoryItemData, Host, PreparedTurnBinding, QuotaQueryFuture,
+        ResourceFuture, ResourceResolver, UsageQuotaRequest, UsageQuotaResult,
     };
     use minicore_host_protocol::{
         AgentConfig, AgentCreate, CompactionOutcome, CompactionState, ExternalCompaction,
@@ -338,7 +338,7 @@ mod external_compaction {
 
     fn external_session() -> ExternalSessionRef {
         ExternalSessionRef {
-            external_agent: AgentSource::Agy,
+            external_agent: AgentSource::External("agy".parse().unwrap()),
             session_id: "fixture-agy-session".into(),
         }
     }
@@ -371,12 +371,28 @@ mod external_compaction {
                     usage: Usage::default().with_provider_total_tokens(Some(RESPONSE_TOKENS)),
                     timing: None,
                 })])
-                .await
+                .await?;
+                let _ = sink.try_complete_turn().await?;
+                Ok(())
             })
         }
     }
 
     impl ResourceResolver for AgyFixture {
+        fn external_agent_capabilities(
+            &self,
+        ) -> Vec<minicore_host_protocol::ExternalAgentCapabilityDescription> {
+            vec![minicore_host_protocol::ExternalAgentCapabilityDescription {
+                id: "agy".parse().unwrap(),
+                supports_quota: true,
+                supports_compaction: true,
+            }]
+        }
+
+        fn ensure_driver(&self, _: &AgentSource) -> Result<(), Fault> {
+            Ok(())
+        }
+
         fn validate(&self, _: &SessionConfig) -> Result<(), Fault> {
             Ok(())
         }
@@ -398,6 +414,7 @@ mod external_compaction {
             Box::pin(async {
                 Ok(Some(BoundExternalAgentResources {
                     runner: self.turn.clone(),
+                    tools: None,
                     options: ExecutionOptions::default(),
                 }))
             })
@@ -406,7 +423,7 @@ mod external_compaction {
         fn query_quota<'a>(
             &'a self,
             request: UsageQuotaRequest,
-            _: Vec<QuotaAgentTarget>,
+            _: Vec<DriverQuotaTarget>,
         ) -> QuotaQueryFuture<'a> {
             self.quota_forces.lock().unwrap().push(request.force);
             Box::pin(async { Ok(UsageQuotaResult::default()) })
@@ -474,7 +491,7 @@ mod external_compaction {
     impl Fixture {
         async fn seeded(outcomes: impl IntoIterator<Item = CompactionOutcome>) -> Self {
             let mut config = AgentConfig {
-                source: AgentSource::Agy,
+                source: AgentSource::External("agy".parse().unwrap()),
                 ..AgentConfig::default()
             };
             config.session_defaults.model = "agy/fast".parse().unwrap();

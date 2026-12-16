@@ -8,6 +8,7 @@ use minicore_host_core::{
 };
 use minicore_host_protocol::*;
 
+use super::state::ExtensionsState;
 use super::{
     App, Fatal, LaunchSettings, NoticeLevel, Overlay, ReturnEntry, Session, SessionOp, TaskFocus,
     agent_cards, control, inbox, overlay, paste, tasks, templates, tree, workspace,
@@ -101,11 +102,16 @@ pub enum Msg {
 
 pub struct NetworkSelected {
     pub result: NetworkSelectResult,
-    pub config: Result<HostConfigDescription, String>,
+    pub config: Result<Configuration, String>,
+}
+
+pub struct Configuration {
+    pub description: HostConfigDescription,
+    pub extensions: Result<HostExtensionsSnapshot, String>,
 }
 
 pub struct Ready {
-    pub config: Option<Box<HostConfigDescription>>,
+    pub config: Option<Box<Configuration>>,
     pub agents: Vec<AgentSummary>,
     pub selected_agent: Option<AgentId>,
 }
@@ -144,6 +150,7 @@ impl App {
                 }
                 Err(reason) => {
                     crate::host::diagnostics::fatal("bootstrap", None);
+                    self.catalog.extensions = ExtensionsState::Failed(reason.clone());
                     self.feedback.fatal = Some(Fatal { reason });
                 }
             },
@@ -153,6 +160,9 @@ impl App {
                     Ok(ready) => self.install_catalogs(ready),
                     Err(error) => {
                         self.catalog.pending_activity.clear();
+                        if matches!(self.catalog.extensions, ExtensionsState::Loading) {
+                            self.catalog.extensions = ExtensionsState::Failed(error.clone());
+                        }
                         self.notice(NoticeLevel::Error, error);
                     }
                 }
@@ -457,14 +467,23 @@ impl App {
         }
     }
 
-    pub(super) fn install_configuration(&mut self, config: HostConfigDescription) {
-        self.catalog.models = config.models;
-        self.catalog.providers = config.providers;
-        self.catalog.networks = config.networks;
+    pub(super) fn install_configuration(&mut self, config: Configuration) {
+        self.catalog.models = config.description.models;
+        self.catalog.providers = config.description.providers;
+        self.catalog.networks = config.description.networks;
+        self.catalog.extensions = match config.extensions {
+            Ok(snapshot) => ExtensionsState::Ready(snapshot),
+            Err(error) => ExtensionsState::Failed(error),
+        };
+        if let ExtensionsState::Failed(error) = &self.catalog.extensions {
+            self.notice(NoticeLevel::Error, format!("Host extensions: {error}"));
+        }
     }
 
     fn install_catalogs(&mut self, ready: Ready) {
-        if let Some(config) = ready.config {
+        if let Some(config) = ready.config
+            && !self.catalog.config_due
+        {
             self.install_configuration(*config);
         }
         self.catalog.agents = ready.agents;

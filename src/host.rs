@@ -8,7 +8,6 @@ pub use remote::RemoteServer;
 use std::sync::Arc;
 
 use minicore_host::HostClient;
-use minicore_host_core::runtime_resources::HostResourceBuilder;
 use minicore_host_core::{DollarValue, Host, HostProcessControl, HostProcessSnapshot};
 use minicore_host_protocol::{
     Fault, FaultKind, HostLifecycle, HostShutdownReceipt, HostShutdownRequest,
@@ -28,7 +27,7 @@ pub struct Hosted {
 impl Hosted {
     /// Lets Host load its bound directory before preparing production resources.
     pub async fn open(launch: &Launch) -> Result<Self, String> {
-        let builder = HostResourceBuilder::builtins().map_err(startup_fault)?;
+        let builder = minicore_host::default_host_builder().map_err(startup_fault)?;
         let mut diagnostics = None;
         let mut preparation_error = None;
         let host = Host::open_directory_configured(

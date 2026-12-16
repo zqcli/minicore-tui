@@ -102,8 +102,8 @@ async fn embedded_host_probe() {
     } else {
         ProviderApi::ChatCompletions
     };
-    let server = ScriptedServer::start(api).await;
-    let home = fixture(&root, &server.endpoint, api);
+    let server = ScriptedServer::start(api.clone()).await;
+    let home = fixture(&root, &server.endpoint, api.clone());
     if case == "chat" {
         std::fs::create_dir(home.dir().join("prompt")).unwrap();
         std::fs::write(home.dir().join("prompt/host.md"), HOST_PROMPT).unwrap();
@@ -544,7 +544,7 @@ fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
     let suffix = match api {
         ProviderApi::ChatCompletions => "/chat/completions",
         ProviderApi::Responses => "/responses",
-        ProviderApi::Agy => "",
+        ProviderApi::External(_) => "",
     };
     let baseurl = endpoint.strip_suffix(suffix).unwrap().to_owned();
     let config = HostConfig {

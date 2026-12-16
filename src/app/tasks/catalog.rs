@@ -8,6 +8,8 @@ use minicore_host_protocol::*;
 use tokio::sync::Mutex;
 
 use super::{Tx, operation_id, options};
+use crate::app::msg::Configuration;
+use crate::app::state::ExtensionsState;
 use crate::app::{App, Msg, NetworkSelected, Ready};
 
 pub async fn catalogs(
@@ -32,11 +34,26 @@ pub async fn catalogs(
     })
 }
 
-async fn read_config(client: &HostClient) -> Result<HostConfigDescription, String> {
-    client
+async fn read_config(client: &HostClient) -> Result<Configuration, String> {
+    let description = client
         .config(options())
         .await
-        .map_err(|error| crate::fault::call_error_details(&error))
+        .map_err(|error| crate::fault::call_error_details(&error))?;
+    let extensions = match client.host_extensions().await {
+        Ok(snapshot) if snapshot.host_incarnation != client.initial_info().host_incarnation => {
+            Err("Host incarnation changed during configuration read".into())
+        }
+        Ok(snapshot) if snapshot.config_revision != description.config_revision => Err(format!(
+            "Expected configuration revision {}, received {}",
+            description.config_revision, snapshot.config_revision
+        )),
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => Err(crate::fault::call_error_details(&error)),
+    };
+    Ok(Configuration {
+        description,
+        extensions,
+    })
 }
 
 pub async fn select_network(
@@ -169,6 +186,7 @@ impl App {
         });
     }
     pub(in crate::app) fn refresh_configuration_catalogs(&mut self) {
+        self.catalog.extensions = ExtensionsState::Loading;
         self.catalog.config_due = true;
         self.refresh_catalogs();
     }

@@ -158,7 +158,7 @@ fn render_features_left(
     let val_w = width.saturating_sub(key_w).max(8);
 
     // Row 1: Model (api) · reasoning
-    let model_text = match features.model_api {
+    let model_text = match features.model_api.as_deref() {
         Some(api) => format!("{} ({api}) · {}", features.model, features.reasoning),
         None => format!("{} · {}", features.model, features.reasoning),
     };

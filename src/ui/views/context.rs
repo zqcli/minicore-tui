@@ -322,7 +322,7 @@ mod tests {
             history_loaded: true,
             config_revision: 0,
             model: "gpt-6-luna".parse().unwrap(),
-            source: AgentSource::Agy,
+            source: AgentSource::External("agy".parse().unwrap()),
             occupancy: None,
             reasoning: ReasoningPreference::Auto,
             compaction_settings: CompactionSettings::default(),

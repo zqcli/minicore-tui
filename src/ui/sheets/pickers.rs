@@ -46,10 +46,10 @@ pub(super) fn models_sheet(app: &App, filter: &str, selected: usize, styles: Sty
                 .providers
                 .iter()
                 .find(|provider| provider.name == model.provider)
-                .map(|provider| match provider.api {
+                .map(|provider| match &provider.api {
                     ProviderApi::Responses => "responses",
                     ProviderApi::ChatCompletions => "chat",
-                    ProviderApi::Agy => "agy",
+                    ProviderApi::External(id) => id.as_str(),
                 });
             let levels: Vec<&str> = model
                 .supported_reasoning

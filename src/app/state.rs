@@ -143,9 +143,18 @@ impl HostRuntime {
     }
 }
 
+#[derive(Default)]
+pub enum ExtensionsState {
+    #[default]
+    Loading,
+    Ready(minicore_host_protocol::HostExtensionsSnapshot),
+    Failed(String),
+}
+
 /// Host-authoritative catalogs (agents, models, providers, networks, templates) and launch defaults.
 #[derive(Default)]
 pub struct CatalogState {
+    pub extensions: ExtensionsState,
     pub agents: Vec<AgentSummary>,
     pub selected_agent: Option<AgentId>,
     pub(super) loading: bool,

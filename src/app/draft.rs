@@ -1,6 +1,6 @@
 //! Selections for a new Session and committed settings of the current Session.
 
-use super::App;
+use super::{App, state::ExtensionsState};
 use minicore_host_protocol::*;
 
 impl App {
@@ -14,11 +14,11 @@ impl App {
     /// the current Session or selected Agent.
     pub fn active_agent_source(&self) -> AgentSource {
         if let Some(session) = self.resident.current() {
-            return session.info.config.source;
+            return session.info.config.source.clone();
         }
         self.current_agent_id()
             .and_then(|id| self.catalog.agents.iter().find(|agent| &agent.id == id))
-            .map(|agent| agent.source)
+            .map(|agent| agent.source.clone())
             .unwrap_or(AgentSource::Native)
     }
     /// Whether any configured Agent uses a non-native backend.
@@ -28,6 +28,34 @@ impl App {
             .iter()
             .any(|agent| !agent.source.is_native())
     }
+    /// Capability declaration reported by Host `host.extensions` for `source`, when loaded.
+    pub fn external_agent_capability(
+        &self,
+        source: &AgentSource,
+    ) -> Option<&ExternalAgentCapabilityDescription> {
+        let AgentSource::External(id) = source else {
+            return None;
+        };
+        let ExtensionsState::Ready(snapshot) = &self.catalog.extensions else {
+            return None;
+        };
+        snapshot.external_agents.iter().find(|cap| &cap.id == id)
+    }
+    /// Whether any configured external Agent supports Host quota queries.
+    pub fn has_quota_capable_external_agents(&self) -> bool {
+        match &self.catalog.extensions {
+            ExtensionsState::Ready(snapshot) => self.catalog.agents.iter().any(|agent| {
+                let AgentSource::External(id) = &agent.source else {
+                    return false;
+                };
+                snapshot
+                    .external_agents
+                    .iter()
+                    .any(|cap| &cap.id == id && cap.supports_quota)
+            }),
+            ExtensionsState::Loading | ExtensionsState::Failed(_) => self.has_external_agents(),
+        }
+    }
     /// Models selectable for an Agent/Session with execution backend `source`.
     ///
     /// - `AgentSource::Native` excludes models backed by external agents.
@@ -35,7 +63,7 @@ impl App {
     ///   backed by a provider targeting that exact source.
     pub fn selectable_models_for(
         &self,
-        source: AgentSource,
+        source: &AgentSource,
     ) -> Vec<minicore_host_core::ModelDescription> {
         self.catalog
             .models
@@ -57,7 +85,8 @@ impl App {
     }
     /// Models selectable for the current Agent/Session.
     pub fn selectable_models(&self) -> Vec<minicore_host_core::ModelDescription> {
-        self.selectable_models_for(self.active_agent_source())
+        let source = self.active_agent_source();
+        self.selectable_models_for(&source)
     }
     pub fn reasoning(&self) -> Option<ReasoningPreference> {
         self.resident
@@ -412,7 +441,7 @@ mod tests {
             },
             ProviderDescription {
                 name: "agy".into(),
-                api: ProviderApi::Agy,
+                api: ProviderApi::External("agy".parse().unwrap()),
                 stream: None,
                 request_timeout_ms: None,
                 default_network: minicore_host_core::DIRECT_NETWORK.into(),
@@ -454,7 +483,7 @@ mod tests {
             id: agy_id.clone(),
             host_id: HostId::new().unwrap(),
             name: "agy".into(),
-            source: AgentSource::Agy,
+            source: AgentSource::External("agy".parse().unwrap()),
             role: String::new(),
             mode: StorageMode::Memory,
             lifecycle: AgentLifecycle::Active,
@@ -469,9 +498,65 @@ mod tests {
         assert_eq!(filtered[0].model.as_str(), "agy/gemini-4-hydrogen");
 
         // Target-scoped helper lets Tasks filter a native child independently of an AGY parent.
-        let child_models = app.selectable_models_for(AgentSource::Native);
+        let child_models = app.selectable_models_for(&AgentSource::Native);
         assert_eq!(child_models.len(), 1);
         assert_eq!(child_models[0].model.as_str(), "openai/gpt-6");
+
+        drop(app);
+        fixture.finish().await;
+    }
+
+    #[tokio::test]
+    async fn extension_capabilities_gate_quota_and_compaction_honestly() {
+        use minicore_host_core::AgentSummary;
+
+        let fixture = NativeHost::new().await;
+        let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
+        let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
+        let custom_id: ExternalAgentId = "custom-ext".parse().unwrap();
+        let custom_source = AgentSource::External(custom_id.clone());
+        app.catalog.agents = vec![AgentSummary {
+            id: AgentId::new().unwrap(),
+            host_id: HostId::new().unwrap(),
+            name: "custom".into(),
+            source: custom_source.clone(),
+            role: String::new(),
+            mode: StorageMode::Memory,
+            lifecycle: AgentLifecycle::Active,
+            config_revision: ConfigRevision::default(),
+            default_session_id: None,
+            deletion: None,
+            sessions: Vec::new(),
+        }];
+
+        // Ready snapshot declaring supports_quota=false skips quota scan.
+        app.catalog.extensions = ExtensionsState::Ready(HostExtensionsSnapshot {
+            host_incarnation: fixture.client.initial_info().host_incarnation.clone(),
+            config_revision: ConfigRevision::default(),
+            external_agents: vec![ExternalAgentCapabilityDescription {
+                id: custom_id.clone(),
+                supports_quota: false,
+                supports_compaction: false,
+            }],
+        });
+        assert!(!app.has_quota_capable_external_agents());
+        assert_eq!(
+            app.external_agent_capability(&custom_source)
+                .map(|c| c.supports_compaction),
+            Some(false)
+        );
+
+        // Ready snapshot declaring supports_quota=true enables quota scan.
+        app.catalog.extensions = ExtensionsState::Ready(HostExtensionsSnapshot {
+            host_incarnation: fixture.client.initial_info().host_incarnation.clone(),
+            config_revision: ConfigRevision::default(),
+            external_agents: vec![ExternalAgentCapabilityDescription {
+                id: custom_id,
+                supports_quota: true,
+                supports_compaction: true,
+            }],
+        });
+        assert!(app.has_quota_capable_external_agents());
 
         drop(app);
         fixture.finish().await;

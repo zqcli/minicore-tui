@@ -37,7 +37,7 @@ fn install_mixed_catalog(app: &mut App) {
     // Supply catalog rows at the TUI boundary; the Host fixtures control execution.
     app.catalog.providers = [
         ("fixture", ProviderApi::Responses),
-        ("agy", ProviderApi::Agy),
+        ("agy", ProviderApi::External("agy".parse().unwrap())),
     ]
     .into_iter()
     .map(|(name, api)| ProviderDescription {
@@ -197,6 +197,7 @@ impl ExternalAgentRunner for LocalExternalAgent {
         // Consume the delegated input without launching AGY or calling a provider.
         Box::pin(async move {
             assert!(request.prompt_text.contains("Review model choices"));
+            let _ = request.sink.try_complete_turn().await?;
             Ok(())
         })
     }
@@ -225,6 +226,10 @@ impl DelegationResources {
 }
 
 impl ResourceResolver for DelegationResources {
+    fn ensure_driver(&self, _: &AgentSource) -> Result<(), Fault> {
+        Ok(())
+    }
+
     fn validate(&self, _: &SessionConfig) -> Result<(), Fault> {
         Ok(())
     }
@@ -253,6 +258,7 @@ impl ResourceResolver for DelegationResources {
         Box::pin(async {
             Ok(Some(BoundExternalAgentResources {
                 runner: self.external_agent.clone(),
+                tools: None,
                 options: ExecutionOptions::default(),
             }))
         })
@@ -318,7 +324,7 @@ async fn tasks_model_sheet_and_completion_use_the_child_backend() {
     });
     let root = create_session(&client, "Native model fixture", config).await;
     let mut config = AgentConfig {
-        source: AgentSource::Agy,
+        source: AgentSource::External("agy".parse().unwrap()),
         ..AgentConfig::default()
     };
     config.session_defaults.model = "agy/fast".parse().unwrap();
@@ -356,7 +362,10 @@ async fn tasks_model_sheet_and_completion_use_the_child_backend() {
     let child = app.resident.current().unwrap();
     assert_ne!(child.address(), worker);
     assert_eq!(child.info.delegated_by.as_ref(), Some(&root));
-    assert_eq!(app.active_agent_source(), AgentSource::Agy);
+    assert_eq!(
+        app.active_agent_source(),
+        AgentSource::External("agy".parse().unwrap())
+    );
     assert_eq!(
         app.resident.find(&root).unwrap().info.config.source,
         AgentSource::Native

@@ -405,10 +405,10 @@ impl App {
         let model_desc = self.catalog.models.iter().find(|m| m.model == cfg.model);
         let provider_desc =
             model_desc.and_then(|m| self.catalog.providers.iter().find(|p| p.name == m.provider));
-        let model_api = provider_desc.map(|p| match p.api {
-            ProviderApi::Responses => "responses",
-            ProviderApi::ChatCompletions => "chat",
-            ProviderApi::Agy => "agy",
+        let model_api = provider_desc.map(|p| match &p.api {
+            ProviderApi::Responses => "responses".to_owned(),
+            ProviderApi::ChatCompletions => "chat".to_owned(),
+            ProviderApi::External(id) => id.as_str().to_owned(),
         });
         let (web_search, web_search_active) = if model_desc.is_some_and(|m| !m.supports_web_search)
         {
@@ -471,7 +471,14 @@ impl App {
         });
         let storage = crate::ui::sheets::storage_label(info.mode).to_owned();
         let compaction = if !cfg.source.is_native() {
-            format!("external ({})", cfg.source.as_str())
+            if self
+                .external_agent_capability(&cfg.source)
+                .is_some_and(|cap| !cap.supports_compaction)
+            {
+                format!("external ({}, unsupported)", cfg.source.as_str())
+            } else {
+                format!("external ({})", cfg.source.as_str())
+            }
         } else if cfg.execution.compaction.enabled {
             format!(
                 "on (trigger {}% · target {}%)",

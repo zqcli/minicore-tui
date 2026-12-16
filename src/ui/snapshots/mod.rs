@@ -679,7 +679,7 @@ fn context_view_distinguishes_reported_occupancy_from_turn_usage() {
     let mut app = app();
     let session = app.resident.current_mut().unwrap();
     let mut snapshot = context(session, json!({}), Some(1_830_372), Some(800));
-    snapshot.data.source = minicore_host_protocol::AgentSource::Agy;
+    snapshot.data.source = minicore_host_protocol::AgentSource::External("agy".parse().unwrap());
     snapshot.data.occupancy = Some(ContextOccupancy {
         used_tokens: Some(278_900),
         window_tokens: Some(512_000),

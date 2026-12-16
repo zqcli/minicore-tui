@@ -346,7 +346,7 @@ pub struct ToolRow {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SessionFeatures {
     pub model: String,
-    pub model_api: Option<&'static str>,
+    pub model_api: Option<String>,
     pub reasoning: String,
     pub web_search: String,
     pub web_search_active: bool,

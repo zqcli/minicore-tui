@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use minicore_host::HostClient;
 use minicore_host_core::{
     Host, HostConfig, ModelSettings, ProviderApi, ProviderSettings,
-    runtime_resources::{HostCredentials, HostResourceBuilder},
+    runtime_resources::HostCredentials,
 };
 use minicore_host_protocol::{
     AgentConfig, AgentCreate, ApprovalMode, CallOptions, OperationId, ReasoningPreference,
@@ -165,7 +165,7 @@ async fn configured_host(
         )]),
         remote_access_key: None,
     };
-    let prepared = HostResourceBuilder::builtins()
+    let prepared = minicore_host::default_host_builder()
         .unwrap()
         .prepare_with_credentials(config, credentials)
         .await

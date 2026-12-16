@@ -318,7 +318,7 @@ pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) 
         }
     }
     if let Some(f) = &stats.features {
-        let model_desc = match f.model_api {
+        let model_desc = match f.model_api.as_deref() {
             Some(api) => format!("{} ({api})", f.model),
             None => f.model.clone(),
         };

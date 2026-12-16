@@ -203,7 +203,7 @@ fn context_snapshot(scope: UsageScope, valid: bool) -> SessionContextSnapshot {
             config_revision: 0,
             model: "fixture/model".parse().unwrap(),
             source: if scope == UsageScope::TurnAggregate {
-                AgentSource::Agy
+                AgentSource::External("agy".parse().unwrap())
             } else {
                 AgentSource::Native
             },

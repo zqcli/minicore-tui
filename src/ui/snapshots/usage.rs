@@ -382,7 +382,7 @@ fn complete_overall_fixture(app: &mut App) {
 #[test]
 fn quota_table_aligns_windows_percentages_and_local_resets() {
     let quota = serde_json::from_value(json!({"profiles": [{
-        "source": minicore_host_protocol::AgentSource::Agy,
+        "source": minicore_host_protocol::AgentSource::External("agy".parse().unwrap()),
         "profile": "default", "agents": ["agy"], "status": "ok",
         "groups": [
             {"name": "Gemini Models", "buckets": [

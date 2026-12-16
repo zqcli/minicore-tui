@@ -1281,7 +1281,7 @@ async fn overall_usage_renders_quota_while_overall_query_is_loading_or_failed() 
         generation,
         Ok(Box::new(UsageQuotaResult {
             profiles: vec![QuotaProfileRow {
-                source: AgentSource::Agy,
+                source: AgentSource::External("agy".parse().unwrap()),
                 profile: "default".into(),
                 agents: vec!["agy".into()],
                 status: QuotaStatus::Ok,
