@@ -1,7 +1,7 @@
 # MiniCore Harness 扩展架构设计与 Super-agent 演进研究总报告
 
 > - **Purpose**: 独立记录 MiniCore 的 Harness 扩展架构、四轴微内核模型、三大复杂场景压力测试、DeepSeek Super-agent 系统深度对标与联合审查收敛结论（不计入 `SPEC.md`）。
-> - **Baseline**: `minicore-host 0.17.10 (dev@6c6d867 + Hooks WIP 4d5ddac)` · `minicore-tui 0.17.10 (dev@dfb8ca4)` · **Updated**: `2026-12-16`
+> - **Baseline**: `minicore-host 0.20.0 (2a0af49)` · `minicore-tui 0.20.0 (641a0ba)` · **Updated**: `2026-12-16`
 > - **Status**: 架构研究与多轮独立审查收敛定稿
 
 ---
@@ -24,6 +24,8 @@
 | [10-grill-me-extensibility-3rounds.md](harness-research/10-grill-me-extensibility-3rounds.md) | 三轮 “Grill Me” 架构对抗完整原始问答记录（Q1–Q17 + Round 3 终审签字与两项硬补正） | 主架构师 × Reviewer (`plugin-grill-reviewer`) |
 | **[11-extension-refactor-dev-plan.md](harness-research/11-extension-refactor-dev-plan.md)** | **【终审放行】MiniCore Extension 架构重构最终开发计划（WP-0 ~ WP-8、八项施工契约与零回归矩阵）** | **主架构师 × Reviewer (`plan-grill-reviewer`)** |
 | [12-grill-me-dev-plan-3rounds.md](harness-research/12-grill-me-dev-plan-3rounds.md) | 开发计划三轮 “Grill Me” 源码级对抗拷问与 Conditional GO 终审裁决记录 | 主架构师 × Reviewer (`plan-grill-reviewer`) |
+| **[13-general-extension-architecture-v021.md](harness-research/13-general-extension-architecture-v021.md)** | **【正式定稿】MiniCore `0.21.0` 通用扩展生态架构设计报告（Package 一等公民、静态热开关、外置跨语言进程插件、L1 协议级 UI 与三阶段演进）** | **主架构师 × Reviewer (`grill-v021-reviewer`)** |
+| [14-grill-me-general-extension-3rounds.md](harness-research/14-grill-me-general-extension-3rounds.md) | `0.21.0` 通用扩展生态架构三轮 “Grill Me” 源码级对抗问答与终审裁决原始归档（Q1–Q25 / Q50–Q63 / B1–B5 / H1–H9） | 主架构师 × Reviewer (`grill-v021-reviewer`) |
 
 ---
 
