@@ -12,11 +12,11 @@ use crate::ui::theme::Styles;
 use super::chrome as draw_chrome;
 
 /// Content and chrome inputs for [`render`].
-pub struct Page<'a> {
+pub struct Page<'a, L = &'a [Line<'static>]> {
     pub title: &'a str,
     pub hints: &'a [(&'a str, &'a str)],
     pub filter: Option<(&'a str, &'a str)>,
-    pub lines: &'a [Line<'static>],
+    pub lines: L,
     pub scroll: usize,
     pub selection: Option<selection::Drag>,
 }
@@ -24,11 +24,11 @@ pub struct Page<'a> {
 /// Renders a full-screen single-pane view with `← Title`, optional top
 /// filter bar, scrollable content with right-edge scrollbar, and bottom
 /// key hints. Returns `(clamped_scroll, visible_rows, ViewSurface)`.
-pub fn render(
+pub fn render<'a>(
     frame: &mut Frame,
     area: Rect,
     styles: Styles,
-    page: Page<'_>,
+    page: Page<'_, impl Into<chrome::ScrollLines<'a>>>,
 ) -> (usize, usize, selection::ViewSurface) {
     draw_chrome(frame, area, styles, page.title, page.hints);
     let top = super::top_chrome_rows(area.height);

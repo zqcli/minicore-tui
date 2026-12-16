@@ -2,8 +2,6 @@
 //! the scrollable hunks of the selected file, built on the shared [`super::split`]
 //! two-pane engine so its layout, focus model and mouse use behavior match `Ctrl+B`.
 
-use std::sync::Arc;
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -29,8 +27,7 @@ const FILE_COLUMN: u16 = 36;
 #[derive(Debug, Default)]
 pub struct DiffLayout {
     key: Option<(usize, Styles)>,
-    lines: Vec<Line<'static>>,
-    copy_text: Arc<[String]>,
+    body: chrome::LaidOutLines,
     #[cfg(test)]
     builds: usize,
 }
@@ -38,19 +35,18 @@ pub struct DiffLayout {
 impl DiffLayout {
     pub fn clear(&mut self) {
         self.key = None;
-        self.lines.clear();
-        self.copy_text = Arc::default();
+        self.body = Default::default();
     }
 
     pub(crate) fn prepare(&mut self, rows: &[DiffRow], width: usize, styles: Styles) {
         if self.key == Some((width, styles)) {
             return;
         }
-        self.lines.clear();
+        let mut lines = Vec::new();
         for row in rows {
             let line = row.line(styles);
             let Some((body, gutter)) = line.spans.split_last() else {
-                self.lines.push(Line::default());
+                lines.push(Line::default());
                 continue;
             };
             let indent: usize = gutter
@@ -65,10 +61,10 @@ impl DiffLayout {
                     vec![Span::raw(" ".repeat(indent))]
                 };
                 spans.push(Span::styled(chunk, body.style));
-                self.lines.push(Line::from(spans));
+                lines.push(Line::from(spans));
             }
         }
-        self.copy_text = self.lines.iter().map(ToString::to_string).collect();
+        self.body = chrome::LaidOutLines::new(lines);
         self.key = Some((width, styles));
         #[cfg(test)]
         {
@@ -571,10 +567,7 @@ fn render_hunks(
     let (clamped, surface) = chrome::render_scrollable_lines_selected(
         frame,
         content,
-        chrome::ScrollLines {
-            styled: &diff.layout.lines,
-            copy_text: Some(&diff.layout.copy_text),
-        },
+        (&diff.layout.body).into(),
         diff.scroll,
         true,
         selection,
@@ -590,6 +583,7 @@ mod tests {
     use crate::app::diff::{hunk_rows, rows, text};
     use minicore_host_core::workspace::DiffResult;
     use serde_json::json;
+    use std::sync::Arc;
 
     use super::super::capture;
     use crate::ui::theme::Palette;
@@ -959,7 +953,7 @@ mod tests {
         assert!(text.iter().any(|line| line.contains("fresh diff")));
         view.select(1);
         assert!(
-            view.layout.lines.is_empty(),
+            view.layout.body.lines.is_empty(),
             "changing files releases the old layout"
         );
     }
@@ -1019,7 +1013,7 @@ mod tests {
             .unwrap();
         println!(
             "Diff first layout {} rows: {:.0}us",
-            diff.layout.lines.len(),
+            diff.layout.body.lines.len(),
             now.elapsed().as_secs_f64() * 1e6
         );
         let mut times: Vec<_> = (0..200)

@@ -1,5 +1,7 @@
 //! Declarative Host projection. All strings in the chrome are untrusted.
-use minicore_host_protocol::{ExtensionDetailSection, ExtensionTable, ExtensionView};
+use minicore_host_protocol::{
+    ExtensionDetailSection, ExtensionListItem, ExtensionTable, ExtensionView,
+};
 use ratatui::{Frame, layout::Rect, text::Line};
 
 use super::page;
@@ -9,20 +11,46 @@ use crate::app::{picker, selection};
 use crate::ui::{chrome, markdown, theme::Styles};
 use crate::wrap;
 
-pub(super) fn render(
-    frame: &mut Frame,
-    area: Rect,
+/// Panel-local cache. Reindexing after a filter edit or a completed request
+/// drops the layout; request_seq also separates loading from the previous page.
+#[derive(Debug)]
+pub(crate) struct Layout {
+    key: (u64, usize, Styles, bool),
+    title: String,
+    body: chrome::LaidOutLines,
+    first: Option<usize>,
+    selected: usize,
+}
+
+fn list_line(
+    item: &ExtensionListItem,
+    selected: bool,
+    width: usize,
     styles: Styles,
-    panel: &mut ExtensionViewState,
-    selection: Option<selection::Drag>,
-) -> selection::ViewSurface {
-    let width = usize::from(area.width.saturating_sub(2)).max(1);
+) -> Line<'static> {
+    let mut row = format!(
+        "{} {}",
+        if selected { "→" } else { " " },
+        clean(&item.title)
+    );
+    for field in [&item.subtitle, &item.badge].into_iter().flatten() {
+        row.push_str(" · ");
+        row.push_str(&clean(field));
+    }
+    Line::styled(
+        wrap::truncate(&row, width),
+        if selected {
+            styles.selection()
+        } else {
+            styles.text()
+        },
+    )
+}
+
+fn layout(panel: &ExtensionViewState, width: usize, styles: Styles) -> Layout {
     let mut title = format!("/{}:{}", panel.extension_id, panel.command);
     let mut lines = Vec::new();
-    let mut hints = Vec::new();
-    let mut filter = None;
-    let mut scroll = panel.scroll;
-    let selected_label;
+    let mut first = None;
     if panel.loading {
         lines.push(Line::styled("Loading…", styles.dim()));
     } else if let Some(error) = &panel.error {
@@ -58,37 +86,17 @@ pub(super) fn render(
         }
         match panel.view() {
             Some(ExtensionView::List { empty_text, .. }) => {
-                if panel.filtering {
-                    filter = Some((panel.list.filter.as_str(), "Filter items"));
-                    hints.push(("enter", "done"));
-                } else if !panel.list.filter.is_empty() {
+                if !panel.filtering && !panel.list.filter.is_empty() {
                     lines.push(Line::styled(
                         format!("Filter: {}", panel.list.filter),
                         styles.dim(),
                     ));
                 }
-                let first = lines.len();
-                for (index, item) in panel.items().enumerate() {
-                    let selected = index == panel.list.selected;
-                    let mut row = format!(
-                        "{} {}",
-                        if selected { "→" } else { " " },
-                        clean(&item.title)
-                    );
-                    for field in [&item.subtitle, &item.badge].into_iter().flatten() {
-                        row.push_str(" · ");
-                        row.push_str(&clean(field));
-                    }
-                    lines.push(Line::styled(
-                        wrap::truncate(&row, width),
-                        if selected {
-                            styles.selection()
-                        } else {
-                            styles.text()
-                        },
-                    ));
-                }
-                if lines.len() == first {
+                first = Some(lines.len());
+                lines.extend(panel.items().enumerate().map(|(index, item)| {
+                    list_line(item, index == panel.list.selected, width, styles)
+                }));
+                if panel.items().len() == 0 {
                     let empty = if panel.list.filter.is_empty() {
                         empty_text.as_deref().unwrap_or("No items")
                     } else {
@@ -96,11 +104,6 @@ pub(super) fn render(
                     };
                     lines.push(Line::styled(clean(empty), styles.dim()));
                 }
-                let visible = area.height.saturating_sub(
-                    super::top_chrome_rows(area.height) + 1 + if panel.filtering { 2 } else { 0 },
-                );
-                scroll =
-                    picker::window(first + panel.list.selected, lines.len(), visible.into()).start;
             }
             Some(ExtensionView::Detail { sections, .. }) => {
                 for section in sections {
@@ -113,24 +116,75 @@ pub(super) fn render(
                 lines.extend(wrap::wrapped(&wrap::sanitize(&data), width, styles.code()));
             }
         }
-        if !panel.filtering {
-            let actions = panel.actions();
-            if let Some((_, action)) = actions.get(panel.selected_action) {
-                selected_label =
-                    wrap::truncate(&clean(&action.label), width.saturating_sub(20).max(1));
-                hints.push(("enter", &selected_label));
-                if actions.len() > 1 {
-                    hints.push(("←/→", "action"));
+    }
+    Layout {
+        key: (panel.request_seq, width, styles, panel.filtering),
+        title,
+        first,
+        selected: panel.list.selected,
+        body: chrome::LaidOutLines::new(lines),
+    }
+}
+
+pub(super) fn render(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    panel: &mut ExtensionViewState,
+    selection: Option<selection::Drag>,
+) -> selection::ViewSurface {
+    let width = usize::from(area.width.saturating_sub(2)).max(1);
+    let key = (panel.request_seq, width, styles, panel.filtering);
+    let mut cached = panel
+        .layout
+        .take()
+        .filter(|layout| layout.key == key)
+        .unwrap_or_else(|| layout(panel, width, styles));
+    let mut hints = Vec::new();
+    let mut filter = None;
+    let mut scroll = panel.scroll;
+    let selected_label;
+    if let Some(first) = cached.first {
+        if panel.filtering {
+            filter = Some((panel.list.filter.as_str(), "Filter items"));
+            hints.push(("enter", "done"));
+        }
+        let selected = panel.list.selected;
+        if selected != cached.selected {
+            for (idx, active) in [(cached.selected, false), (selected, true)] {
+                if let Some(item) = panel.items().nth(idx) {
+                    cached
+                        .body
+                        .replace(first + idx, list_line(item, active, width, styles));
                 }
             }
-            if result.next_cursor.is_some() {
-                hints.push(("n", "next page"));
+            cached.selected = selected;
+        }
+        let visible = area.height.saturating_sub(
+            super::top_chrome_rows(area.height) + 1 + if panel.filtering { 2 } else { 0 },
+        );
+        scroll = picker::window(first + selected, cached.body.lines.len(), visible.into()).start;
+    }
+    if !panel.loading
+        && !panel.filtering
+        && panel.error.is_none()
+        && let Some(result) = &panel.result
+    {
+        let actions = panel.actions();
+        if let Some((_, action)) = actions.get(panel.selected_action) {
+            selected_label = wrap::truncate(&clean(&action.label), width.saturating_sub(20).max(1));
+            hints.push(("enter", &selected_label));
+            if actions.len() > 1 {
+                hints.push(("←/→", "action"));
             }
-            if matches!(panel.view(), Some(ExtensionView::List { .. })) {
-                hints.extend([("/", "filter"), ("↑↓", "select")]);
-            } else {
-                hints.push(("↑↓", "scroll"));
-            }
+        }
+        if result.next_cursor.is_some() {
+            hints.push(("n", "next page"));
+        }
+        if matches!(panel.view(), Some(ExtensionView::List { .. })) {
+            hints.extend([("/", "filter"), ("↑↓", "select")]);
+        } else {
+            hints.push(("↑↓", "scroll"));
         }
     }
     hints.push(("esc", if panel.filtering { "done" } else { "close" }));
@@ -139,14 +193,15 @@ pub(super) fn render(
         area,
         styles,
         page::Page {
-            title: &title,
+            title: &cached.title,
             hints: &hints,
             filter,
-            lines: &lines,
+            lines: &cached.body,
             scroll,
             selection,
         },
     );
+    panel.layout = Some(cached);
     panel.visible_rows = visible;
     if matches!(panel.view(), Some(ExtensionView::List { .. })) {
         panel.list.scroll = clamped;

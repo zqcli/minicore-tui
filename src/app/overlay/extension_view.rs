@@ -20,6 +20,8 @@ pub struct ExtensionViewState {
     pub error: Option<String>,
     pub list: FilterList,
     pub filtering: bool,
+    pub(in crate::app) matched: Vec<usize>,
+    pub(crate) layout: Option<crate::ui::views::extension_view::Layout>,
     pub scroll: usize,
     pub visible_rows: usize,
     pub selected_action: usize,
@@ -39,22 +41,38 @@ impl ExtensionViewState {
         self.result.as_ref()?.view.as_ref()
     }
 
-    pub fn items(&self) -> impl Iterator<Item = &ExtensionListItem> {
-        let items = match self.view() {
+    fn all_items(&self) -> &[ExtensionListItem] {
+        match self.view() {
             Some(ExtensionView::List { items, .. }) => items.as_slice(),
             _ => &[],
-        };
-        items.iter().filter(|item| {
-            self.list.filter.is_empty()
-                || [
-                    Some(item.title.as_str()),
-                    item.subtitle.as_deref(),
-                    item.badge.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|field| picker::fuzzy_match(field, &self.list.filter))
-        })
+        }
+    }
+
+    pub fn items(&self) -> impl ExactSizeIterator<Item = &ExtensionListItem> {
+        let items = self.all_items();
+        self.matched.iter().map(move |&i| &items[i])
+    }
+
+    /// Refresh together with the filter or accepted response, before the next key.
+    pub(in crate::app) fn reindex(&mut self) {
+        self.layout = None;
+        self.matched = self
+            .all_items()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                self.list.filter.is_empty()
+                    || [
+                        Some(item.title.as_str()),
+                        item.subtitle.as_deref(),
+                        item.badge.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|field| picker::fuzzy_match(field, &self.list.filter))
+            })
+            .map(|(i, _)| i)
+            .collect();
     }
 
     /// Item actions carry an item id. Global actions never inherit the selection.

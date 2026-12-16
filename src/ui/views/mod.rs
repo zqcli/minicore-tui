@@ -5,7 +5,7 @@
 pub mod context;
 pub mod diff;
 mod error;
-mod extension_view;
+pub(crate) mod extension_view;
 pub mod help;
 mod mermaid;
 pub mod page;

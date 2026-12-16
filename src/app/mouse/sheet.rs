@@ -6,47 +6,9 @@ use crate::app::{Action, Answer, App, DOUBLE_CLICK, Overlay, inbox};
 impl App {
     pub(super) fn select_sheet_index(&mut self, index: usize) -> bool {
         let tasks_fallback = self.tasks_fallback_active();
-        let model_count = if let Overlay::Models(list) = &self.overlay {
-            Some(
-                crate::app::overlay::matching_models(&self.selectable_models(), &list.filter).len(),
-            )
-        } else {
-            None
-        };
         match &mut self.overlay {
-            Overlay::Palette { selected }
-            | Overlay::AgentDelete { selected, .. }
-            | Overlay::Reasoning { selected }
-            | Overlay::Unconfirmed { selected, .. } => {
+            Overlay::Unconfirmed { selected, .. } => {
                 *selected = index;
-                true
-            }
-            Overlay::Models(list) => {
-                if index >= model_count.unwrap_or(0) {
-                    return false;
-                }
-                list.select(index);
-                true
-            }
-            Overlay::Inbox {
-                list,
-                confirm_delete,
-                ..
-            } => {
-                *confirm_delete = None;
-                list.select(index);
-                true
-            }
-            Overlay::Network(list) | Overlay::Agents(list) => {
-                list.select(index);
-                true
-            }
-            Overlay::Files(browser) => {
-                browser.list.select(index);
-                true
-            }
-            Overlay::Workspace(picker) => {
-                picker.list.select(index);
                 true
             }
             Overlay::Tree(tree) => {
@@ -67,7 +29,7 @@ impl App {
                 }
                 false
             }
-            _ => false,
+            _ => self.select_picker_index(index),
         }
     }
 

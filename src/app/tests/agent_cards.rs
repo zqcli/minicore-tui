@@ -3185,11 +3185,7 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
     }));
     assert!(matches!(
         h.app.sessions_sidebar(),
-        Some(crate::app::overlay::SessionsSidebar {
-            focus: TaskFocus::List,
-            detail_open: false,
-            ..
-        })
+        Some(sb) if sb.focus == TaskFocus::List && !sb.detail_open
     ));
     let _ = h.render_text(80, 24);
     assert!(!h.app.sessions_sidebar().unwrap().hit.list_area.is_empty());

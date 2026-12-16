@@ -19,7 +19,11 @@ impl App {
                 panel.filtering = false;
                 return None;
             }
-            if panel.list.handle_filter_key(key).is_consumed() {
+            let (outcome, changed) = panel.list.apply_filter_key(key);
+            if outcome.is_consumed() {
+                if changed {
+                    panel.reindex();
+                }
                 panel.selected_action = 0;
                 return None;
             }
@@ -38,7 +42,7 @@ impl App {
             return None;
         }
         if list {
-            let len = panel.items().count();
+            let len = panel.items().len();
             if panel.list.handle_nav_key(key, len, page).is_consumed() {
                 panel.selected_action = 0;
                 return None;

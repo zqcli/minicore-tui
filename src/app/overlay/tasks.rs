@@ -135,13 +135,8 @@ pub(crate) fn task_items_for<'a>(app: &'a App, root: &SessionRef) -> Vec<AsyncTa
     let mut seen_sessions: std::collections::HashSet<_> =
         items.iter().map(AsyncTaskItem::session_id).collect();
     if let Some(session) = app.resident.find(root) {
-        for block in session.transcript.blocks().iter().rev() {
-            if let crate::transcript::Block::User {
-                kind: crate::transcript::UserKind::Delegated,
-                text,
-                ..
-            } = block
-                && let Some(summary) = crate::ui::delegated::summary(text)
+        for index in (0..session.transcript.blocks().len()).rev() {
+            if let Some(summary) = session.transcript.delegated_summary(index)
                 && seen_sessions.insert(summary.session_id)
             {
                 items.push(AsyncTaskItem::StandaloneDelegated { summary });
@@ -270,7 +265,7 @@ impl App {
                 matches!(item, AsyncTaskItem::Agent(card) if &card.association.child == target)
             });
         }
-        if let Some(id) = self.tasks_sidebar()?.selected_history.as_deref() {
+        if let Some(id) = self.tasks_sidebar()?.selected_target.history() {
             return matched.iter().position(|item| {
                 matches!(item, AsyncTaskItem::StandaloneDelegated { .. }) && item.session_id() == id
             });
@@ -284,7 +279,7 @@ impl App {
         let now_ms = Timestamp::now().unix_milliseconds();
         let matches =
             |item: &AsyncTaskItem<'_>| item.matches(self, tb.scope, &tb.list.filter, now_ms);
-        if let Some(target) = &tb.selected_target {
+        if let Some(target) = tb.selected_target.as_ref() {
             let item = AsyncTaskItem::Agent(task_card_for(
                 &self.resident,
                 &self.agent_cards,
@@ -293,7 +288,7 @@ impl App {
             )?);
             return matches(&item).then_some(item);
         }
-        if let Some(id) = tb.selected_history.as_deref() {
+        if let Some(id) = tb.selected_target.history() {
             return task_items_for(self, &tb.root).into_iter().find(|item| {
                 matches!(item, AsyncTaskItem::StandaloneDelegated { .. })
                     && item.session_id() == id

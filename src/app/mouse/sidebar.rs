@@ -201,7 +201,7 @@ impl App {
                         .hit
                         .list_item_at(column, row, shown.len())
                         .map(|idx| (idx, shown[idx].open_target().map(|(child, _)| child)));
-                    (picked, tb.selected_target.clone())
+                    (picked, tb.selected_target.as_ref().cloned())
                 };
                 if let Some(tb) = self.tasks_sidebar_mut() {
                     tb.focus = TaskFocus::List;
@@ -223,8 +223,7 @@ impl App {
                     if target != prev_target || target.is_none() {
                         tb.fallback.reset();
                     }
-                    tb.selected_target = target;
-                    tb.selected_history = None;
+                    tb.selected_target = target.into();
                 }
                 self.activate_tasks_selection(false);
                 if confirmed {

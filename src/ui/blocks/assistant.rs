@@ -1,5 +1,7 @@
 //! Assistant reply and reasoning (thinking) block rendering.
 
+use std::borrow::Cow;
+
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -92,6 +94,11 @@ pub fn folded_thinking<'a>(
 
 /// Reasoning arrives as one short heading or sentence per line; markdown would
 /// fold those lines into one paragraph, so every newline is a hard break.
-pub fn reasoning_source(reasoning: &str) -> String {
-    reasoning.trim().replace('\n', "  \n")
+pub fn reasoning_source(reasoning: &str) -> Cow<'_, str> {
+    let text = reasoning.trim();
+    if text.contains('\n') {
+        Cow::Owned(text.replace('\n', "  \n"))
+    } else {
+        Cow::Borrowed(text)
+    }
 }

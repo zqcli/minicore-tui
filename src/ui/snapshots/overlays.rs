@@ -497,7 +497,7 @@ fn busy_child_session_shows_cancel_hint_alongside_esc_back() {
     app.resident.insert(child);
     app.resident.select(Some(2));
     let mut tasks = crate::app::overlay::TasksSidebar::new(parent.clone());
-    tasks.selected_target = Some(child_target.clone());
+    tasks.selected_target = Some(child_target.clone()).into();
     app.nav.return_stack.push(crate::app::ReturnEntry {
         active: child_target,
         host_session: parent,

@@ -287,6 +287,40 @@ pub fn highlight_line(line: &Line<'static>, from: u16, to: u16) -> Line<'static>
     }
 }
 
+/// Styled content and a matching immutable snapshot for offscreen copy.
+#[derive(Debug, Default)]
+pub(crate) struct LaidOutLines {
+    pub lines: Vec<Line<'static>>,
+    copy_text: Arc<[String]>,
+}
+
+impl LaidOutLines {
+    pub fn new(lines: Vec<Line<'static>>) -> Self {
+        let copy_text = lines.iter().map(ToString::to_string).collect();
+        Self { lines, copy_text }
+    }
+
+    pub fn replace(&mut self, row: usize, line: Line<'static>) {
+        Arc::make_mut(&mut self.copy_text)[row] = line.to_string();
+        self.lines[row] = line;
+    }
+}
+
+impl<'a> From<&'a LaidOutLines> for ScrollLines<'a> {
+    fn from(body: &'a LaidOutLines) -> Self {
+        Self {
+            styled: &body.lines,
+            copy_text: Some(&body.copy_text),
+        }
+    }
+}
+
+impl<'a> From<&'a Vec<Line<'static>>> for ScrollLines<'a> {
+    fn from(lines: &'a Vec<Line<'static>>) -> Self {
+        lines.as_slice().into()
+    }
+}
+
 /// The visible styled rows and, for cached layouts, their shared copy text.
 pub struct ScrollLines<'a> {
     pub styled: &'a [Line<'static>],

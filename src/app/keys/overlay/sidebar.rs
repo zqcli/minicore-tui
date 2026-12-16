@@ -19,9 +19,7 @@ impl App {
         let focus = self.sidebar.as_ref()?.focus();
         if focus == TaskFocus::Composer {
             if self.sidebar_fallback_active() {
-                if let Some(sb) = &mut self.sidebar {
-                    sb.set_focus(TaskFocus::List);
-                }
+                self.sidebar.as_mut()?.set_focus(TaskFocus::List);
                 return None;
             }
             if self.has_interaction() {
@@ -43,13 +41,6 @@ impl App {
             }
             return None;
         }
-        let has_selection = |app: &Self| {
-            if is_tasks {
-                app.tasks_selected_item().is_some()
-            } else {
-                app.selected_session().is_some()
-            }
-        };
         let enter_focus = |app: &Self| {
             let target = if is_tasks {
                 app.tasks_selected_item()?
@@ -72,45 +63,37 @@ impl App {
         let fallback_active = |app: &Self| is_tasks && app.tasks_fallback_active();
         match code {
             KeyCode::Esc | KeyCode::Left if focus == TaskFocus::Detail && plain => {
-                if let Some(sb) = &mut self.sidebar {
-                    sb.set_focus(TaskFocus::List);
-                    sb.set_detail_open(false);
-                }
+                let sb = self.sidebar.as_mut()?;
+                sb.set_focus(TaskFocus::List);
+                sb.set_detail_open(false);
             }
             KeyCode::Esc if focus == TaskFocus::List => {
-                let narrow = if let Some(sb) = &self.sidebar {
-                    let hit = sb.hit();
-                    if !hit.list_area.is_empty() || !hit.detail_area.is_empty() {
-                        hit.list_area.is_empty()
-                    } else {
-                        self.view.layout.viewport.width > 0
-                            && self.view.layout.viewport.width
-                                < crate::ui::views::split::MIN_SPLIT_WIDTH
-                    }
+                let sb = self.sidebar.as_mut()?;
+                let hit = sb.hit();
+                let width = self.view.layout.viewport.width;
+                let narrow = if hit.list_area.is_empty() && hit.detail_area.is_empty() {
+                    width > 0 && width < crate::ui::views::split::MIN_SPLIT_WIDTH
                 } else {
-                    false
+                    hit.list_area.is_empty()
                 };
-                if narrow
-                    && let Some(sb) = &mut self.sidebar
-                    && sb.detail_open()
-                {
+                if narrow && sb.detail_open() {
                     sb.set_detail_open(false);
                 } else {
                     self.close_sidebar();
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') if focus == TaskFocus::Detail && plain => {
-                if fallback_active(self) {
-                    self.tasks_fallback_scroll_by(-3);
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j')
+                if focus == TaskFocus::Detail && plain =>
+            {
+                let delta = if matches!(code, KeyCode::Up | KeyCode::Char('k')) {
+                    -3
                 } else {
-                    self.scroll_by(-3);
-                }
-            }
-            KeyCode::Down | KeyCode::Char('j') if focus == TaskFocus::Detail && plain => {
+                    3
+                };
                 if fallback_active(self) {
-                    self.tasks_fallback_scroll_by(3);
+                    self.tasks_fallback_scroll_by(delta);
                 } else {
-                    self.scroll_by(3);
+                    self.scroll_by(delta);
                 }
             }
             KeyCode::PageUp | KeyCode::PageDown => {
@@ -122,42 +105,24 @@ impl App {
                     self.scroll_by(direction * self.page_rows());
                 }
             }
-            KeyCode::Home => {
-                if fallback_active(self) {
-                    self.tasks_fallback_jump_to_top();
-                } else {
-                    self.jump_to_top();
-                }
-            }
-            KeyCode::End => {
-                if fallback_active(self) {
-                    self.tasks_fallback_scroll_by(isize::MAX);
-                } else {
-                    self.scroll_by(isize::MAX);
-                }
-            }
+            KeyCode::Home if fallback_active(self) => self.tasks_fallback_jump_to_top(),
+            KeyCode::Home => self.jump_to_top(),
+            KeyCode::End if fallback_active(self) => self.tasks_fallback_scroll_by(isize::MAX),
+            KeyCode::End => self.scroll_by(isize::MAX),
             KeyCode::Enter | KeyCode::Tab if focus == TaskFocus::Detail && !ctrl => {
-                if enter_focus(self) == Some(TaskFocus::Composer)
-                    && let Some(sb) = &mut self.sidebar
-                {
-                    sb.set_focus(TaskFocus::Composer);
+                if enter_focus(self) == Some(TaskFocus::Composer) {
+                    self.sidebar.as_mut()?.set_focus(TaskFocus::Composer);
                 }
             }
-            KeyCode::Right | KeyCode::Tab if focus == TaskFocus::List && !ctrl => {
-                if has_selection(self)
-                    && let Some(sb) = &mut self.sidebar
-                {
-                    sb.set_focus(TaskFocus::Detail);
-                    sb.set_detail_open(true);
-                }
-            }
-            KeyCode::Enter if focus == TaskFocus::List && !ctrl => {
-                if let Some(focus) = enter_focus(self)
-                    && let Some(sb) = &mut self.sidebar
-                {
-                    sb.set_focus(focus);
-                    sb.set_detail_open(true);
-                }
+            KeyCode::Right | KeyCode::Tab | KeyCode::Enter if focus == TaskFocus::List && !ctrl => {
+                let focus = enter_focus(self)?;
+                let sb = self.sidebar.as_mut()?;
+                sb.set_focus(if code == KeyCode::Enter {
+                    focus
+                } else {
+                    TaskFocus::Detail
+                });
+                sb.set_detail_open(true);
             }
             KeyCode::BackTab if focus == TaskFocus::List && !ctrl => {
                 let next = match self.sidebar.as_ref()?.scope() {
@@ -167,68 +132,45 @@ impl App {
                 };
                 self.select_sidebar_scope(next);
             }
-            KeyCode::Char('e') if ctrl => {
-                if is_tasks {
-                    self.open_selected_delegation();
-                } else {
-                    self.open_selected_session_full_view();
-                }
-            }
-            KeyCode::Char('i') if ctrl => {
-                if is_tasks {
-                    self.open_inbox_for_selected_task();
-                } else {
-                    self.open_inbox_for_selected_session();
-                }
-            }
+            KeyCode::Char('e') if ctrl && is_tasks => self.open_selected_delegation(),
+            KeyCode::Char('e') if ctrl => self.open_selected_session_full_view(),
+            KeyCode::Char('i') if ctrl && is_tasks => self.open_inbox_for_selected_task(),
+            KeyCode::Char('i') if ctrl => self.open_inbox_for_selected_session(),
             KeyCode::Char('g') if ctrl && is_tasks => self.goto_selected_delegation(),
             KeyCode::Char('n') if ctrl && !is_tasks => self.start_rename(),
             KeyCode::Char('d') if ctrl && !is_tasks => self.delete_confirm(),
-            KeyCode::Char('y') if ctrl => {
-                if is_tasks {
-                    self.copy_selected_delegation();
-                } else {
-                    self.copy_selected_session();
-                }
-            }
+            KeyCode::Char('y') if ctrl && is_tasks => self.copy_selected_delegation(),
+            KeyCode::Char('y') if ctrl => self.copy_selected_session(),
             KeyCode::Char('f') if ctrl && !fallback_active(self) => {
                 self.open_panel(crate::app::Panel::Find);
             }
-            KeyCode::Char('o') if ctrl => {
+            KeyCode::Char('o' | 't') if ctrl => {
                 if fallback_active(self) {
                     self.tasks_fallback_pin_view();
                 } else {
                     self.pin_view();
                 }
-                let state = self.cycle_conversation_details();
-                self.flash_text(format!("Conversation details: {state}"));
-            }
-            KeyCode::Char('t') if ctrl => {
-                if fallback_active(self) {
-                    self.tasks_fallback_pin_view();
+                if code == KeyCode::Char('o') {
+                    let state = self.cycle_conversation_details();
+                    self.flash_text(format!("Conversation details: {state}"));
                 } else {
-                    self.pin_view();
+                    self.view.show_reasoning = !self.view.show_reasoning;
+                    let state = if self.view.show_reasoning {
+                        "visible"
+                    } else {
+                        "hidden"
+                    };
+                    self.flash_text(format!("Thinking blocks: {state}"));
                 }
-                self.view.show_reasoning = !self.view.show_reasoning;
-                let state = if self.view.show_reasoning {
-                    "visible"
-                } else {
-                    "hidden"
-                };
-                self.flash_text(format!("Thinking blocks: {state}"));
             }
             KeyCode::F(1) => self.open_panel(crate::app::Panel::Help),
-            _ if focus == TaskFocus::List => {
-                let changed = self
-                    .sidebar
-                    .as_mut()
-                    .is_some_and(|sidebar| sidebar.list_mut().apply_filter_key(key).1);
-                if changed {
-                    if is_tasks {
-                        self.activate_tasks_selection(true);
-                    } else {
-                        self.reconcile_sessions_selection(true);
-                    }
+            _ if focus == TaskFocus::List
+                && self.sidebar.as_mut()?.list_mut().apply_filter_key(key).1 =>
+            {
+                if is_tasks {
+                    self.activate_tasks_selection(true);
+                } else {
+                    self.reconcile_sessions_selection(true);
                 }
             }
             _ => {}
@@ -271,8 +213,7 @@ impl App {
         if let Some(tb) = self.tasks_sidebar_mut() {
             tb.list.select(next);
             tb.detail_open = false;
-            tb.selected_target = target;
-            tb.selected_history = None;
+            tb.selected_target = target.into();
             tb.fallback.reset();
         }
         self.activate_tasks_selection(false);

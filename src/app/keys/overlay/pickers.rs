@@ -6,7 +6,94 @@ use crate::app::overlay::{
     matching_agents, matching_models, matching_networks, session_label, session_target,
 };
 use crate::app::picker;
-use crate::app::{Action, App, Overlay, find};
+use crate::app::{Action, App, FilterList, Overlay, find};
+
+#[derive(Clone, Copy)]
+enum RowInput {
+    Step(isize),
+    Select(usize),
+}
+
+impl RowInput {
+    fn on_sheet(self, sheet: &mut Overlay, app: &App) -> bool {
+        match sheet {
+            Overlay::Palette { selected } => self.index(selected, || app.palette_rows().len()),
+            Overlay::Reasoning { selected } => {
+                self.index(selected, || app.reasoning_levels().len())
+            }
+            Overlay::AgentDelete {
+                selected, sessions, ..
+            } => self.index(selected, || sessions.len()),
+            Overlay::Models(list) => {
+                let len = matching_models(&app.selectable_models(), &list.filter).len();
+                match self {
+                    RowInput::Select(index) if index >= len => return false,
+                    RowInput::Step(_) => list.clamp(len),
+                    RowInput::Select(_) => {}
+                }
+                self.apply(list, |_| len);
+            }
+            Overlay::Agents(list) => self.apply(list, |list| {
+                matching_agents(&app.catalog.agents, &list.filter).len()
+            }),
+            Overlay::Network(list) => self.apply(list, |list| {
+                matching_networks(app.network_choices(), &list.filter).count()
+            }),
+            Overlay::Inbox {
+                tab,
+                target_scope,
+                list,
+                confirm_delete,
+                ..
+            } => {
+                *confirm_delete = None;
+                self.apply(list, |list| {
+                    let all = crate::app::inbox::collect_items(app, target_scope.as_ref());
+                    crate::app::inbox::filter_items(&all, tab, &list.filter).len()
+                });
+            }
+            Overlay::Files(browser) => {
+                let len = browser.rows().len();
+                self.apply(&mut browser.list, |_| len);
+            }
+            Overlay::Workspace(picker) => match self {
+                Self::Step(delta) => {
+                    let len = picker.rows().len();
+                    picker.list.step(delta, len);
+                }
+                Self::Select(index) => picker.list.select(index),
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    fn apply(self, list: &mut FilterList, len: impl FnOnce(&FilterList) -> usize) {
+        match self {
+            Self::Step(delta) => {
+                list.step(delta, len(list));
+            }
+            Self::Select(index) => list.select(index),
+        }
+    }
+
+    fn index(self, selected: &mut usize, len: impl FnOnce() -> usize) {
+        *selected = match self {
+            Self::Step(delta) => picker::step(*selected, delta, len()),
+            Self::Select(index) => index,
+        };
+    }
+}
+
+impl FilterList {
+    fn edit_filter(&mut self, edit: impl FnOnce(&mut String) -> bool) -> bool {
+        let changed = edit(&mut self.filter);
+        if changed {
+            self.reset_selection();
+        }
+        changed
+    }
+}
 
 impl App {
     /// Ctrl+D opens confirmation for the selected agent or session.
@@ -50,87 +137,46 @@ impl App {
         self.show_match();
     }
 
-    /// Moves the selected row of the active overlay by `delta`.
+    /// Resolve each picker's rows against the catalog only when needed. The
+    /// sheet owns the cursor; row providers borrow the rest of the app.
+    fn picker_input(&mut self, input: RowInput) -> bool {
+        let mut sheet = std::mem::replace(&mut self.overlay, Overlay::None);
+        let accepted = input.on_sheet(&mut sheet, self);
+        self.overlay = sheet;
+        accepted
+    }
+
+    pub(in crate::app) fn select_picker_index(&mut self, index: usize) -> bool {
+        self.picker_input(RowInput::Select(index))
+    }
+
     pub fn overlay_move(&mut self, delta: isize) {
-        let len = match &self.overlay {
-            Overlay::Palette { .. } | Overlay::Files(_) => self.completion_len(),
-            Overlay::Workspace(picker) => picker.rows().len(),
-            Overlay::Models(list) => {
-                let models = self.selectable_models();
-                matching_models(&models, &list.filter).len()
-            }
-            Overlay::Network(list) => {
-                matching_networks(self.network_choices(), &list.filter).count()
-            }
-            Overlay::Agents(list) => matching_agents(&self.catalog.agents, &list.filter).len(),
-            Overlay::Reasoning { .. } => self.reasoning_levels().len(),
-            Overlay::AgentDelete { sessions, .. } => sessions.len(),
-            Overlay::Inbox {
-                tab,
-                target_scope,
-                list,
-                ..
-            } => {
-                let all = crate::app::inbox::collect_items(self, target_scope.as_ref());
-                crate::app::inbox::filter_items(&all, tab, &list.filter).len()
-            }
-            Overlay::Diff(diff) => diff.matching_indices().len(),
-            _ => 0,
-        };
         match &mut self.overlay {
-            Overlay::Palette { selected }
-            | Overlay::AgentDelete { selected, .. }
-            | Overlay::Reasoning { selected } => *selected = picker::step(*selected, delta, len),
-            Overlay::Models(list) => {
-                list.clamp(len);
-                list.step(delta, len);
-            }
-            Overlay::Inbox {
-                list,
-                confirm_delete,
-                ..
-            } => {
-                *confirm_delete = None;
-                list.step(delta, len);
-            }
-            Overlay::Network(list) | Overlay::Agents(list) => {
-                list.step(delta, len);
-            }
-            Overlay::Files(browser) => {
-                browser.list.step(delta, len);
-            }
-            Overlay::Workspace(picker) => {
-                picker.list.step(delta, len);
-            }
             Overlay::Diff(diff) => {
+                let len = diff.matching_indices().len();
                 if diff.list.step_clamped(delta, len) {
                     diff.select(diff.list.selected);
                     self.load_selected_diff();
                 }
             }
-            Overlay::Help(list) => {
-                list.scroll = list.scroll.saturating_add_signed(delta * 3);
-            }
-            Overlay::Error { scroll, .. }
-            | Overlay::Context { scroll }
-            | Overlay::SessionInfo { scroll }
-            | Overlay::Remote { scroll, .. } => *scroll = scroll.saturating_add_signed(delta * 3),
+            Overlay::Help(_)
+            | Overlay::Error { .. }
+            | Overlay::Context { .. }
+            | Overlay::SessionInfo { .. }
+            | Overlay::Remote { .. } => self.scroll_view(delta * 3),
             Overlay::Find { .. } => self.find_step(delta > 0),
             Overlay::Unconfirmed { .. } => self.move_local_input(delta),
             Overlay::Tree(tree) => tree.move_by(delta),
-            Overlay::ExtensionView(_)
-            | Overlay::Confirm { .. }
-            | Overlay::Usage(_)
-            | Overlay::Mermaid(_)
-            | Overlay::None => {}
+            _ => {
+                self.picker_input(RowInput::Step(delta));
+            }
         }
     }
 
-    /// Types `character` into the overlay's filter, or deletes the last one.
     pub(super) fn overlay_filter_push(&mut self, character: Option<char>) {
         self.edit_overlay_filter(|text| match character {
-            Some(character) => {
-                text.push(character);
+            Some(ch) => {
+                text.push(ch);
                 true
             }
             None => text.pop().is_some(),
@@ -138,14 +184,11 @@ impl App {
     }
 
     pub(super) fn edit_overlay_filter(&mut self, edit: impl FnOnce(&mut String) -> bool) {
-        let show_reasoning = self.view.show_reasoning;
-        let transcript = self.resident.current().map(|session| &session.transcript);
         match &mut self.overlay {
             Overlay::Models(list) | Overlay::Network(list) | Overlay::Agents(list) => {
-                if !edit(&mut list.filter) {
+                if !list.edit_filter(edit) {
                     return;
                 }
-                list.reset_selection();
             }
             Overlay::Find {
                 query,
@@ -155,8 +198,11 @@ impl App {
                 if !edit(query) {
                     return;
                 }
-                *matches = transcript
-                    .map(|transcript| find::find_matches(transcript, query, show_reasoning))
+                let show_reasoning = self.view.show_reasoning;
+                *matches = self
+                    .resident
+                    .current()
+                    .map(|session| find::find_matches(&session.transcript, query, show_reasoning))
                     .unwrap_or_default();
                 *current = 0;
             }

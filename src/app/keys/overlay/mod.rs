@@ -71,6 +71,7 @@ impl App {
         match &mut self.overlay {
             Overlay::ExtensionView(panel) => {
                 if panel.filtering && panel.list.paste_single_line(text) {
+                    panel.reindex();
                     panel.selected_action = 0;
                 }
                 true

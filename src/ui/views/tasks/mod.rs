@@ -37,23 +37,11 @@ pub fn render_with_reserve(
     app: &mut App,
     detail_bottom_reserve: u16,
 ) {
-    let top = super::top_chrome_rows(area.height);
-    let body = Rect {
-        y: area.y + top,
-        height: area.height.saturating_sub(top),
-        ..area
-    };
-    if let Some(tb) = app.tasks_sidebar_mut() {
-        tb.hit
-            .reset_with_header(list::ITEM_HEIGHT, list::LIST_HEADER_ROWS);
-        tb.inbox_hit = None;
-        tb.tasks_hit = None;
-        tb.tab_hits.clear();
-        tb.fallback.fallback_scrollbar = None;
-    } else {
+    let Some(sidebar @ Sidebar::Tasks(_)) = &mut app.sidebar else {
         return;
-    }
-
+    };
+    let panes = super::sessions::sidebar_panes(frame, area, styles, sidebar, detail_bottom_reserve);
+    app.tasks_sidebar_mut().unwrap().fallback.fallback_scrollbar = None;
     let tb = app.tasks_sidebar().unwrap();
     let root = tb.root.clone();
     let focus = tb.focus;
@@ -62,15 +50,6 @@ pub fn render_with_reserve(
 
     let list_col = list_column_width(area.width);
     let detail_focused = focus != TaskFocus::List;
-    let panes = split::layout_panes_with_detail_bottom(
-        frame,
-        body,
-        list_col,
-        tb.detail_open || detail_focused,
-        detail_focused,
-        detail_bottom_reserve,
-        styles,
-    );
     let detail_area = panes.detail.filter(|area| !area.is_empty());
 
     let (
@@ -85,42 +64,25 @@ pub fn render_with_reserve(
         selected_agent_short,
         selected_role,
         selected_inbox,
-        fallback_lines,
+        mut fallback_lines,
     ) = {
         let now_ms = minicore_host_protocol::Timestamp::now().unix_milliseconds();
         let all = app.task_sidebar_rows();
         let matched = app.filter_picker_tasks(&all, tb.scope, filter, now_ms);
-        let crate::app::overlay::TaskCounts {
-            needs_input,
-            running,
-            blocked,
-            paused,
-            failed,
-            idle,
-            closed,
-        } = crate::app::overlay::task_counts(app, &all);
-
+        let counts = crate::app::overlay::task_counts(app, &all);
         let mut summary = Vec::new();
-        if needs_input > 0 {
-            summary.push(format!("{needs_input} needs input"));
-        }
-        if running > 0 {
-            summary.push(format!("{running} running"));
-        }
-        if blocked > 0 {
-            summary.push(format!("{blocked} blocked"));
-        }
-        if paused > 0 {
-            summary.push(format!("{paused} paused"));
-        }
-        if failed > 0 {
-            summary.push(format!("{failed} failed"));
-        }
-        if idle > 0 {
-            summary.push(format!("{idle} idle"));
-        }
-        if closed > 0 {
-            summary.push(format!("{closed} closed"));
+        for (count, label) in [
+            (counts.needs_input, "needs input"),
+            (counts.running, "running"),
+            (counts.blocked, "blocked"),
+            (counts.paused, "paused"),
+            (counts.failed, "failed"),
+            (counts.idle, "idle"),
+            (counts.closed, "closed"),
+        ] {
+            if count > 0 {
+                summary.push(format!("{count} {label}"));
+            }
         }
         if summary.is_empty() {
             summary.push("0 tasks".to_owned());
@@ -216,25 +178,10 @@ pub fn render_with_reserve(
         )
     };
 
-    if let Some((area, first, len, tabs)) = list
-        && let Some(tb) = app.tasks_sidebar_mut()
-    {
-        tb.list.scroll = first;
-        tb.hit.list_area = area;
-        tb.hit.list_len = len;
-        tb.hit.list_first = first;
-        tb.tab_hits = tabs;
-    }
-
-    let Some(detail_area) = panes.detail else {
+    super::sessions::record_list(app, list);
+    let Some(detail_area) = detail_area else {
         return;
     };
-    if let Some(tb) = app.tasks_sidebar_mut() {
-        tb.hit.detail_area = detail_area;
-    }
-    if detail_area.is_empty() {
-        return;
-    }
 
     let Some(header) = header_line else {
         frame.buffer_mut().set_line(
@@ -298,7 +245,6 @@ pub fn render_with_reserve(
             .tasks_sidebar()
             .is_some_and(|tb| tb.fallback.scrollbar_grab.is_some());
         let scrollbar = app.scrollbar_glyph(grabbing);
-        let show_scrollbar = app.scrollbar_shown();
         let fold = Fold {
             expanded: app.view.tools_expanded,
             groups_expanded: app.view.groups_expanded,
@@ -339,29 +285,11 @@ pub fn render_with_reserve(
                 }
                 return;
             }
-            let lines = crate::ui::agent_cards::detail_lines(
+            fallback_lines = Some(crate::ui::agent_cards::detail_lines(
                 card,
                 styles,
                 usize::from(transcript_area.width),
-            );
-            let fallback_scroll = app
-                .tasks_sidebar()
-                .map_or(0, |tb| tb.fallback.fallback_scroll);
-            let (clamped, surface) = chrome::render_scrollable_lines_selected(
-                frame,
-                transcript_area,
-                lines.as_slice().into(),
-                fallback_scroll,
-                show_scrollbar,
-                app.view.selection,
-                styles,
-            );
-            if let Some(tb) = app.tasks_sidebar_mut() {
-                tb.fallback.fallback_scrollbar = Some((transcript_area, lines.len()));
-                tb.fallback.fallback_scroll = clamped;
-            }
-            app.view.view_surface = Some(surface);
-            return;
+            ));
         }
     }
 

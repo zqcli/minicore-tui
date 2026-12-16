@@ -7,62 +7,28 @@ use crate::app::diff::DiffMode;
 use crate::app::filter_list::FilterList;
 use crate::app::{App, NoticeLevel};
 
-impl Panel {
-    /// Whether the panel reads a session, so a draft has nothing to show in it.
-    fn needs_session(&self) -> bool {
-        matches!(self, Self::Context | Self::SessionInfo | Self::Diff)
-    }
-}
-
 impl App {
     /// Opens a picker or view, seeding it from the current state.
     pub fn open_panel(&mut self, panel: Panel) {
-        if panel == Panel::Sessions {
-            self.open_sessions_sidebar();
-            return;
-        }
-        if panel == Panel::Delegations {
-            self.open_tasks_sidebar(None, None);
-            return;
-        }
-        if panel == Panel::AgentDelete {
-            if let Some(id) = self.current_agent_id().cloned() {
-                self.confirm_agent_delete(id);
-            } else {
-                self.notice(NoticeLevel::Info, "Select an Agent first");
-            }
-            return;
-        }
-        if panel == Panel::Unconfirmed {
-            self.open_unconfirmed();
-            return;
-        }
-        if panel == Panel::Files {
-            self.open_files();
-            return;
-        }
-        if panel == Panel::Workspace {
-            self.open_workspace_picker();
-            return;
-        }
-        if self.resident.current().is_none() {
-            let hint = match panel {
-                _ if panel.needs_session() => Some("No session is open"),
-                _ => None,
-            };
-            if let Some(hint) = hint {
-                // The command list the panel was picked from closes too.
-                self.overlay = Overlay::None;
-                self.notice(NoticeLevel::Info, hint);
+        self.overlay = match panel {
+            Panel::Sessions => return self.open_sessions_sidebar(),
+            Panel::Delegations => return self.open_tasks_sidebar(None, None),
+            Panel::Unconfirmed => return self.open_unconfirmed(),
+            Panel::Files => return self.open_files(),
+            Panel::Workspace => return self.open_workspace_picker(),
+            Panel::AgentDelete => {
+                if let Some(id) = self.current_agent_id().cloned() {
+                    self.confirm_agent_delete(id);
+                } else {
+                    self.notice(NoticeLevel::Info, "Select an Agent first");
+                }
                 return;
             }
-        }
-        self.overlay = match panel {
-            Panel::Unconfirmed | Panel::AgentDelete | Panel::Files | Panel::Workspace => {
-                unreachable!("confirmation panels open before session panels")
-            }
-            Panel::Delegations | Panel::Sessions => {
-                unreachable!("handled by sidebar openers")
+            Panel::Context | Panel::SessionInfo | Panel::Diff
+                if self.resident.current().is_none() =>
+            {
+                self.notice(NoticeLevel::Info, "No session is open");
+                Overlay::None
             }
             Panel::Agents => Overlay::Agents(FilterList::with_selected(
                 self.catalog

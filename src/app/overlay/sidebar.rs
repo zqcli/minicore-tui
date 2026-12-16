@@ -50,31 +50,34 @@ impl SessionScopeCounts {
 }
 
 /// Active keyboard focus inside a two-pane conversation workspace (`/sessions`, `/tasks`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TaskFocus {
+    #[default]
     List,
     Detail,
     Composer,
 }
 
-/// Persistent `/sessions` (`Ctrl+R`) left sidebar shell that coexists with the
-/// foreground `Ctrl+E` conversation engine, bottom sheets, and sub-views.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionsSidebar {
+/// Shared viewport, keyboard focus and last-frame pointer targets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SidebarShell {
     pub list: FilterList,
-    pub selected_target: Option<SessionRef>,
-    /// Display order, refreshed on open and scope changes.
-    pub rows: Vec<SessionRef>,
-    /// Scope filter tab (`All` / `Active` / `Recently`).
     pub scope: SessionScope,
     pub focus: TaskFocus,
     pub detail_open: bool,
-    /// Inline rename draft `(target, draft_title)` in the left pane header.
-    pub renaming: Option<(SessionRef, String)>,
     pub hit: crate::ui::views::split::SplitHitAreas,
     pub tab_hits: Vec<(ratatui::layout::Rect, SessionScope)>,
     pub tasks_hit: Option<ratatui::layout::Rect>,
     pub inbox_hit: Option<ratatui::layout::Rect>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionsSidebar {
+    shell: SidebarShell,
+    pub selected_target: Option<SessionRef>,
+    /// Display order, refreshed on open and scope changes.
+    pub rows: Vec<SessionRef>,
+    pub renaming: Option<(SessionRef, String)>,
 }
 
 impl SessionsSidebar {
@@ -85,17 +88,13 @@ impl SessionsSidebar {
             .unwrap_or(0);
         let selected_target = rows.get(selected).cloned().or(current);
         Self {
-            list: FilterList::with_selected(selected),
+            shell: SidebarShell {
+                list: FilterList::with_selected(selected),
+                ..Default::default()
+            },
             selected_target,
             rows,
-            scope: SessionScope::All,
-            focus: TaskFocus::List,
-            detail_open: false,
             renaming: None,
-            hit: crate::ui::views::split::SplitHitAreas::default(),
-            tab_hits: Vec::new(),
-            tasks_hit: None,
-            inbox_hit: None,
         }
     }
 }
@@ -201,43 +200,76 @@ impl EvictedPreviewState {
     }
 }
 
-/// Persistent `/tasks` (`Ctrl+B`) left sidebar shell that browses delegated
-/// tasks of an anchored `root` conversation while reusing the foreground
-/// `Ctrl+E` conversation engine for live/retained child sessions.
+/// A standalone history row has no openable session. An unanchored cursor
+/// resolves by index on the next activation.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum TaskSelection {
+    #[default]
+    Unanchored,
+    Session(SessionRef),
+    History(String),
+}
+
+impl From<Option<SessionRef>> for TaskSelection {
+    fn from(target: Option<SessionRef>) -> Self {
+        target.map_or(Self::Unanchored, Self::Session)
+    }
+}
+
+impl TaskSelection {
+    pub fn as_ref(&self) -> Option<&SessionRef> {
+        if let Self::Session(target) = self {
+            Some(target)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_none(&self) -> bool {
+        self.as_ref().is_none()
+    }
+
+    pub(super) fn history(&self) -> Option<&str> {
+        if let Self::History(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct TasksSidebar {
+    shell: SidebarShell,
     pub root: SessionRef,
-    pub scope: SessionScope,
-    /// Rank by the same child ID used to merge cards and standalone results.
     pub(in crate::app) ranks: std::collections::HashMap<String, usize>,
-    pub(in crate::app) selected_history: Option<String>,
-    pub list: FilterList,
-    pub selected_target: Option<SessionRef>,
-    pub focus: TaskFocus,
-    pub detail_open: bool,
-    pub hit: crate::ui::views::split::SplitHitAreas,
-    pub inbox_hit: Option<ratatui::layout::Rect>,
-    pub tasks_hit: Option<ratatui::layout::Rect>,
-    pub tab_hits: Vec<(ratatui::layout::Rect, SessionScope)>,
+    pub selected_target: TaskSelection,
     pub fallback: Box<EvictedPreviewState>,
 }
 
 impl TasksSidebar {
     pub fn new(root: SessionRef) -> Self {
         Self {
+            shell: SidebarShell::default(),
             root,
-            scope: SessionScope::All,
             ranks: Default::default(),
-            selected_history: None,
-            list: FilterList::new(),
-            selected_target: None,
-            focus: TaskFocus::List,
-            detail_open: false,
-            hit: crate::ui::views::split::SplitHitAreas::default(),
-            inbox_hit: None,
-            tasks_hit: None,
-            tab_hits: Vec::new(),
+            selected_target: TaskSelection::Unanchored,
             fallback: Box::default(),
+        }
+    }
+
+    pub(in crate::app) fn selection(item: &super::AsyncTaskItem<'_>) -> TaskSelection {
+        match item.open_target() {
+            Some((target, _)) => TaskSelection::Session(target),
+            None => TaskSelection::History(item.session_id().to_owned()),
+        }
+    }
+
+    pub(in crate::app) fn anchor(&mut self, next: TaskSelection) {
+        if next != self.selected_target {
+            self.fallback.reset();
+            self.selected_target = next;
         }
     }
 }
@@ -251,68 +283,75 @@ pub enum Sidebar {
     Tasks(TasksSidebar),
 }
 
+impl std::ops::Deref for SessionsSidebar {
+    type Target = SidebarShell;
+    fn deref(&self) -> &Self::Target {
+        &self.shell
+    }
+}
+impl std::ops::DerefMut for SessionsSidebar {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.shell
+    }
+}
+
+impl std::ops::Deref for TasksSidebar {
+    type Target = SidebarShell;
+    fn deref(&self) -> &Self::Target {
+        &self.shell
+    }
+}
+impl std::ops::DerefMut for TasksSidebar {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.shell
+    }
+}
+
+impl std::ops::Deref for Sidebar {
+    type Target = SidebarShell;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Sessions(sb) => sb,
+            Self::Tasks(tb) => tb,
+        }
+    }
+}
+impl std::ops::DerefMut for Sidebar {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Sessions(sb) => sb,
+            Self::Tasks(tb) => tb,
+        }
+    }
+}
+
 impl Sidebar {
     pub(crate) fn scope(&self) -> SessionScope {
-        match self {
-            Self::Sessions(sb) => sb.scope,
-            Self::Tasks(tb) => tb.scope,
-        }
+        self.scope
     }
-
     pub(crate) fn tab_hits(&self) -> &[(ratatui::layout::Rect, SessionScope)] {
-        match self {
-            Self::Sessions(sb) => &sb.tab_hits,
-            Self::Tasks(tb) => &tb.tab_hits,
-        }
+        &self.tab_hits
     }
-
     pub fn focus(&self) -> TaskFocus {
-        match self {
-            Self::Sessions(sb) => sb.focus,
-            Self::Tasks(tb) => tb.focus,
-        }
+        self.focus
     }
-
     pub fn set_focus(&mut self, focus: TaskFocus) {
-        match self {
-            Self::Sessions(sb) => sb.focus = focus,
-            Self::Tasks(tb) => tb.focus = focus,
-        }
+        self.focus = focus;
     }
-
     pub fn detail_open(&self) -> bool {
-        match self {
-            Self::Sessions(sb) => sb.detail_open,
-            Self::Tasks(tb) => tb.detail_open,
-        }
+        self.detail_open
     }
-
     pub fn set_detail_open(&mut self, open: bool) {
-        match self {
-            Self::Sessions(sb) => sb.detail_open = open,
-            Self::Tasks(tb) => tb.detail_open = open,
-        }
+        self.detail_open = open;
     }
-
     pub fn list(&self) -> &FilterList {
-        match self {
-            Self::Sessions(sb) => &sb.list,
-            Self::Tasks(tb) => &tb.list,
-        }
+        &self.list
     }
-
     pub fn list_mut(&mut self) -> &mut FilterList {
-        match self {
-            Self::Sessions(sb) => &mut sb.list,
-            Self::Tasks(tb) => &mut tb.list,
-        }
+        &mut self.list
     }
-
     pub fn hit(&self) -> &crate::ui::views::split::SplitHitAreas {
-        match self {
-            Self::Sessions(sb) => &sb.hit,
-            Self::Tasks(tb) => &tb.hit,
-        }
+        &self.hit
     }
 
     pub fn as_sessions(&self) -> Option<&SessionsSidebar> {

@@ -38,6 +38,8 @@ impl App {
             error: None,
             list: FilterList::new(),
             filtering: false,
+            matched: Vec::new(),
+            layout: None,
             selected_action: 0,
             scroll: 0,
             visible_rows: 1,
@@ -164,6 +166,7 @@ impl App {
             Ok(_) => panel.error = Some("Extension response context mismatch".into()),
             Err(error) => panel.error = Some(error),
         }
+        panel.reindex();
         true
     }
 }

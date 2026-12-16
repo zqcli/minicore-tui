@@ -10,7 +10,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 
 use crate::app::overlay::SessionScope;
-use crate::app::{App, TaskFocus};
+use crate::app::{App, Sidebar, TaskFocus};
 use crate::ui::chrome;
 use crate::ui::panel::Tone;
 use crate::ui::theme::Styles;
@@ -28,21 +28,14 @@ pub fn render_with_reserve(
     app: &mut App,
     detail_bottom_reserve: u16,
 ) {
-    if let Some(sb) = app.sessions_sidebar_mut() {
-        sb.hit
-            .reset_with_header(list::ITEM_HEIGHT, list::LIST_HEADER_ROWS);
-        sb.inbox_hit = None;
-        sb.tasks_hit = None;
-        sb.tab_hits.clear();
-    } else {
+    let Some(sidebar @ Sidebar::Sessions(_)) = &mut app.sidebar else {
         return;
-    }
-
+    };
+    let panes = sidebar_panes(frame, area, styles, sidebar, detail_bottom_reserve);
     let sb = app.sessions_sidebar().unwrap();
     let filter = sb.list.filter.as_str();
     let scope = sb.scope;
     let focus = sb.focus;
-    let detail_focused = focus != TaskFocus::List;
 
     let catalog = app.picker_session_rows(&sb.rows);
     let now_ms = minicore_host_protocol::Timestamp::now().unix_milliseconds();
@@ -73,21 +66,6 @@ pub fn render_with_reserve(
     let hints = crate::ui::status::sidebar_hints(app, selected.is_some(), target.as_ref());
     split::sidebar_chrome(frame, area, styles, &title, &hints);
 
-    let top = super::top_chrome_rows(area.height);
-    let panes = split::layout_panes_with_detail_bottom(
-        frame,
-        Rect {
-            y: area.y + top,
-            height: area.height.saturating_sub(top),
-            ..area
-        },
-        tasks::list_column_width(area.width),
-        sb.renaming.is_none() && (sb.detail_open || detail_focused),
-        detail_focused,
-        detail_bottom_reserve,
-        styles,
-    );
-
     let list = panes.list.map(|list_area| {
         let view = list::ListView {
             shown: list::Rows::Sessions(&shown),
@@ -97,25 +75,14 @@ pub fn render_with_reserve(
             empty,
         };
         let (first, tabs) = list::render_list(frame, list_area, styles, app, &view);
-        (list_area, first, tabs)
+        (list_area, first, list_len, tabs)
     });
     let detail = panes
         .detail
         .and(selected)
         .map(|idx| SessionSummary::clone(shown[idx]));
-    if let Some((list_area, first, tabs)) = list
-        && let Some(sb) = app.sessions_sidebar_mut()
-    {
-        sb.list.scroll = first;
-        sb.hit.list_area = list_area;
-        sb.hit.list_len = list_len;
-        sb.hit.list_first = first;
-        sb.tab_hits = tabs;
-    }
+    record_list(app, list);
     if let Some(detail_area) = panes.detail {
-        if let Some(sb) = app.sessions_sidebar_mut() {
-            sb.hit.detail_area = detail_area;
-        }
         if let Some(info) = detail {
             header::render_detail(frame, detail_area, styles, app, &info, focus);
         } else {
@@ -145,5 +112,53 @@ pub(super) fn tone_style(tone: Tone, styles: Styles) -> Style {
         Tone::Success => styles.success(),
         Tone::Failure => styles.failure(),
         Tone::Warning => styles.warning(),
+    }
+}
+
+/// Reset the previous frame's targets even when a narrow pane disappears.
+pub(super) fn sidebar_panes(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    sidebar: &mut Sidebar,
+    reserve: u16,
+) -> split::SplitRegions {
+    sidebar
+        .hit
+        .reset_with_header(list::ITEM_HEIGHT, list::LIST_HEADER_ROWS);
+    sidebar.inbox_hit = None;
+    sidebar.tasks_hit = None;
+    sidebar.tab_hits.clear();
+    let top = super::top_chrome_rows(area.height);
+    let detail_focused = sidebar.focus != TaskFocus::List;
+    let renaming = matches!(sidebar, Sidebar::Sessions(sb) if sb.renaming.is_some());
+    let panes = split::layout_panes_with_detail_bottom(
+        frame,
+        Rect {
+            y: area.y + top,
+            height: area.height.saturating_sub(top),
+            ..area
+        },
+        tasks::list_column_width(area.width),
+        !renaming && (sidebar.detail_open || detail_focused),
+        detail_focused,
+        reserve,
+        styles,
+    );
+    sidebar.hit.detail_area = panes.detail.unwrap_or_default();
+    panes
+}
+
+type ListHits = (Rect, usize, usize, Vec<(Rect, SessionScope)>);
+
+pub(super) fn record_list(app: &mut App, list: Option<ListHits>) {
+    if let Some((area, first, len, tabs)) = list
+        && let Some(sb) = &mut app.sidebar
+    {
+        sb.list.scroll = first;
+        sb.hit.list_area = area;
+        sb.hit.list_len = len;
+        sb.hit.list_first = first;
+        sb.tab_hits = tabs;
     }
 }
