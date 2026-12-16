@@ -1326,6 +1326,54 @@ async fn overall_usage_renders_quota_while_overall_query_is_loading_or_failed() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn overall_quota_keeps_same_named_profiles_and_errors_scoped_to_their_sources() {
+    use minicore_host_protocol::AgentSource;
+
+    let mut h = Harness::opened().await;
+    h.app.open_usage(crate::usage::UsageTab::Overall);
+    let quota = serde_json::from_value(serde_json::json!({"profiles": [
+        {
+            "source": AgentSource::External("ext-a".parse().unwrap()),
+            "profile": "standard", "agents": [], "status": "error",
+            "message": "Quota service offline", "groups": []
+        },
+        {
+            "source": AgentSource::External("ext-b".parse().unwrap()),
+            "profile": "standard", "agents": ["assistant"], "status": "ok",
+            "groups": [{"name": "Models", "buckets": [
+                {"id": "daily", "name": "Daily", "remaining_pct": 64}
+            ]}]
+        }
+    ]}))
+    .unwrap();
+    h.app.on_msg(Msg::UsageQuotaLoaded {
+        generation: h.app.usage_cache.generation,
+        result: Ok(Box::new(quota)),
+    });
+
+    let screen = h.render_text(110, 30);
+    let (_, profiles) = screen.split_once("ext-a · standard").unwrap();
+    let (failed, healthy) = profiles.split_once("ext-b · standard").unwrap();
+    assert!(failed.lines().next().unwrap().contains("error"), "{screen}");
+    assert!(failed.contains("Quota service offline"), "{screen}");
+    assert!(!failed.contains("Daily"), "{screen}");
+    assert!(healthy.lines().next().unwrap().contains("ok"), "{screen}");
+    let daily = healthy.lines().find(|line| line.contains("Daily")).unwrap();
+    assert!(daily.contains('█') && daily.contains('░'), "{screen}");
+    assert!(daily.contains("64%"), "{screen}");
+
+    // At 20 content columns the error status would truncate the profile name.
+    let narrow = h.render_text(22, 30);
+    assert_eq!(narrow.matches("standard").count(), 2, "{narrow}");
+    assert!(
+        narrow.contains("ext-a") && narrow.contains("ext-b"),
+        "{narrow}"
+    );
+    h.app.close_usage();
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn working_row_shows_step_zero_usage_as_soon_as_first_tool_runs() {
     use minicore_host_runtime::model::Usage;
 

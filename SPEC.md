@@ -205,8 +205,10 @@ in-flight requests without polling. Background query failures mark only the
 affected statistic and retain details in `/error`, without a footer notice.
 User-initiated failures also show a footer error and offer `r` to retry.
 In Overall, the tab identifies the view; the title retains range and scope.
-`EXTERNAL AGENT QUOTA` groups each profile's windows by model group. Align the
-window, remaining bar and percentage, and local reset time (`MM-DD HH:MM`, `—`
+`EXTERNAL AGENT QUOTA` shows each `source · profile` with its own status and
+message. With multiple sources, wrap the pair to keep both names visible.
+A source error leaves the other profiles' tables intact. Group windows by
+model group. Align the window, remaining bar and percentage, and local reset time (`MM-DD HH:MM`, `—`
 if unavailable). Keep the percentage when the bar or reset column cannot fit.
 Entering Top Sessions or moving its selection reveals the row. Scroll freely
 to read other sections. Enter locates an offscreen selection before opening it.

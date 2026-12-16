@@ -203,28 +203,29 @@ fn push_quota_section(
     let Some(result) = quota else {
         return;
     };
+    let multiple_sources = result
+        .profiles
+        .split_first()
+        .is_some_and(|(first, rest)| rest.iter().any(|row| row.source != first.source));
     for profile in &result.profiles {
-        let agents = if profile.agents.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", profile.agents.join(", "))
+        let (status_label, status_style) = match profile.status {
+            QuotaStatus::Ok => ("ok", styles.dim()),
+            QuotaStatus::Unavailable => ("unavailable", styles.dim()),
+            QuotaStatus::Error => ("error", styles.failure()),
         };
-        let header_left = format!(
-            "{} · {}{}",
-            profile.source.as_str(),
-            profile.profile,
-            agents
-        );
-        let status_label = match profile.status {
-            QuotaStatus::Ok => "ok",
-            QuotaStatus::Unavailable => "unavailable",
-            QuotaStatus::Error => "error",
-        };
-        let status_style = match profile.status {
-            QuotaStatus::Ok => styles.dim(),
-            QuotaStatus::Unavailable => styles.dim(),
-            QuotaStatus::Error => styles.failure(),
-        };
+        let mut header_left = format!("{} · {}", profile.source.as_str(), profile.profile);
+        // Preserve the full source/profile pair even when the status needs the last columns.
+        let available = width.saturating_sub(status_label.len() + 1);
+        if multiple_sources && crate::wrap::width(&header_left) > available {
+            let mut rows = crate::wrap::wrap_line(&header_left, available);
+            header_left = rows.pop().expect("nonempty quota identity");
+            lines.extend(rows.into_iter().map(|row| Line::styled(row, styles.text())));
+        }
+        if !profile.agents.is_empty()
+            && (!multiple_sources || crate::wrap::width(&header_left) < available)
+        {
+            header_left = format!("{header_left} ({})", profile.agents.join(", "));
+        }
         lines.push(two_sided_header(
             &header_left,
             status_label,
