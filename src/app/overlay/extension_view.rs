@@ -72,11 +72,9 @@ impl ExtensionViewState {
             }
             None => &[],
         };
-        for action in result.actions.iter().chain(view_actions) {
-            if !actions
-                .iter()
-                .any(|(item, a)| item.is_none() && a.id == action.id)
-            {
+        // A global fallback must not bypass a selected item or view's safeguards.
+        for action in view_actions.iter().chain(&result.actions) {
+            if !actions.iter().any(|(_, a)| a.id == action.id) {
                 actions.push((None, action));
             }
         }

@@ -180,6 +180,114 @@ async fn explicit_escape_sends_literal_extension_text() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn f8_blocks_reserved_edits_but_can_retry_the_original_literal() {
+    use crate::app::unconfirmed::ReviewMode;
+
+    let mut h = Harness::opened().await;
+    h.type_text("//fixture:show original");
+    h.press(KeyCode::Enter);
+    let id = h.app.dock.local_inputs[0].id;
+    h.app.on_msg(Msg::LocalPushed(
+        id,
+        Err(CallError::WaitTimeout { wait_timeout_ms: 1 }),
+    ));
+    let call = h.next_call().await;
+    h.until(|app| app.is_busy()).await;
+    call.text("ok");
+    call.finish();
+    h.until(|app| !app.is_busy()).await;
+
+    h.press(KeyCode::F(8));
+    h.press(KeyCode::Char('e'));
+    let edited = "/fixture:show edited";
+    h.app.dock.unconfirmed_editor.set_text(edited);
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Char('y'));
+    assert!(
+        matches!(h.app.overlay, Overlay::Unconfirmed { mode: ReviewMode::Edit(i), .. } if i == id)
+    );
+    assert_eq!(h.app.dock.unconfirmed_editor.text(), edited);
+    assert!(h.notices().iter().any(|n| n.contains("Reserved extension")));
+    assert_eq!(h.app.dock.local_inputs.len(), 1);
+    assert!(h.native.calls.try_recv().is_err());
+
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Char('r'));
+    h.press(KeyCode::Char('y'));
+    let retry = &h.app.dock.local_inputs[1];
+    assert_eq!(retry.retry_of, Some(id));
+    assert_eq!(retry.entry.text(), "/fixture:show original");
+    assert_ne!(retry.message_id, h.app.dock.local_inputs[0].message_id);
+    let call = h.next_call().await;
+    h.until(|app| app.is_busy()).await;
+    call.text("ok");
+    call.finish();
+    h.until(|app| !app.is_busy()).await;
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn global_action_cannot_bypass_view_or_item_safeguards() {
+    let mut h = Harness::opened().await;
+    h.app.catalog.extensions = catalog(&h, true);
+    h.type_text("/fixture:show");
+    h.press(KeyCode::Enter);
+    let Overlay::ExtensionView(panel) = &h.app.overlay else {
+        panic!()
+    };
+    let guarded =
+        json!({"id":"change","label":"Change","confirm":"Proceed?","requires_revision_token":true});
+    let result = ExtensionCallResult {
+        host_incarnation: panel.host_incarnation.clone(),
+        config_revision: panel.config_revision,
+        operation_id: OperationId::new().unwrap(),
+        extension_id: panel.extension_id.clone(),
+        command: panel.command.clone(),
+        data: json!(null),
+        revision_token: None,
+        next_cursor: None,
+        actions: serde_json::from_value(json!([
+            {"id":"change","label":"Change","requires_revision_token":false}
+        ]))
+        .unwrap(),
+        view_warning: None,
+        view: Some(
+            serde_json::from_value(json!({
+                "kind":"list", "title":"Rows", "actions":[guarded], "items":[
+                    {"id":"1","title":"First"},
+                    {"id":"2","title":"Second","actions":[guarded]}
+                ]
+            }))
+            .unwrap(),
+        ),
+    };
+    let reply = Msg::ExtensionCalled(
+        panel.panel_instance_id,
+        panel.request_seq,
+        Ok(Box::new(result)),
+    );
+    assert!(h.app.on_msg(reply));
+    for item in [None, Some("2")] {
+        let Overlay::ExtensionView(panel) = &h.app.overlay else {
+            panic!()
+        };
+        let actions = panel.actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].0, item);
+        assert_eq!(actions[0].1.confirm.as_deref(), Some("Proceed?"));
+        assert!(actions[0].1.requires_revision_token);
+        h.press(KeyCode::Enter);
+        assert!(
+            h.notices()
+                .iter()
+                .any(|n| n.contains("requires a revision token"))
+        );
+        h.press(KeyCode::Down);
+    }
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn panel_correlates_replies_filters_confirms_and_closes_without_reopening() {
     let mut h = Harness::opened().await;
     h.app.catalog.extensions = catalog(&h, true);

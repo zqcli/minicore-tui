@@ -359,6 +359,11 @@ impl App {
         }
         let (text, bytes) = if edited {
             let editor = &self.dock.unconfirmed_editor;
+            if super::commands::extension(editor.text()).is_some() {
+                self.set_review_mode(ReviewMode::Edit(retry_of));
+                self.notice_reserved_extension();
+                return;
+            }
             (editor.text(), editor.submission_bytes())
         } else {
             (input.entry.text(), input.entry.retained_bytes())
@@ -388,7 +393,14 @@ impl App {
             }
         };
         let entry = if edited {
-            self.dock.unconfirmed_editor.take_submission()
+            let editor = &mut self.dock.unconfirmed_editor;
+            if editor.text().starts_with("//")
+                && super::commands::extension(&editor.text()[1..]).is_some()
+            {
+                let literal = editor.text()[1..].to_owned();
+                editor.set_text(&literal);
+            }
+            editor.take_submission()
         } else {
             input.entry.clone()
         };

@@ -27,7 +27,15 @@ pub struct Hosted {
 impl Hosted {
     /// Lets Host load its bound directory before preparing production resources.
     pub async fn open(launch: &Launch) -> Result<Self, String> {
-        let builder = minicore_host::default_host_builder().map_err(startup_fault)?;
+        let mut builder = minicore_host::default_host_builder().map_err(startup_fault)?;
+        // Plugins can start during prepare. Resolve/report the key only on /remote.
+        let remote_env = match launch.remote.access_key_source() {
+            Ok(Some(DollarValue::Env(name))) => Some(name),
+            _ => None,
+        };
+        if let Some(name) = remote_env {
+            builder = builder.with_excluded_env_names([name.to_owned()]);
+        }
         let mut diagnostics = None;
         let mut preparation_error = None;
         let host = Host::open_directory_configured(
@@ -59,8 +67,7 @@ impl Hosted {
         )
         .await
         .map_err(|fault| preparation_error.unwrap_or_else(|| startup_fault(fault)))?;
-        // Protect the variable before any tool runs. Resolve/report it only on /remote.
-        if let Ok(Some(DollarValue::Env(name))) = launch.remote.access_key_source() {
+        if let Some(name) = remote_env {
             host.exclude_tool_environment_variable(name);
         }
         if let Some(diagnostics) = diagnostics.as_ref() {

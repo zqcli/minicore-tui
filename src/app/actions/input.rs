@@ -11,6 +11,13 @@ use crate::app::{
 };
 
 impl App {
+    pub(in crate::app) fn notice_reserved_extension(&mut self) {
+        self.notice(
+            NoticeLevel::Usage,
+            "Reserved extension command · use // to send literally",
+        );
+    }
+
     pub(super) fn submit_composer(&mut self, follow: bool) {
         if let Overlay::Unconfirmed { mode, .. } = &mut self.overlay {
             if let unconfirmed::ReviewMode::Edit(id) = *mode {
@@ -24,10 +31,7 @@ impl App {
         // Also guard direct Submit intents and expanded templates. Preserve the
         // escape in the draft until submission has passed the admission checks.
         if crate::app::commands::extension(self.composer.text()).is_some() {
-            self.notice(
-                NoticeLevel::Usage,
-                "Reserved extension command · use // to send literally",
-            );
+            self.notice_reserved_extension();
             return;
         }
         if !self.feedback.ready || self.nav.loading_session || !self.require_control() {
