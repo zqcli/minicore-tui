@@ -154,6 +154,7 @@ async fn configured_host(
             default_reasoning: None,
             supports_tools: true,
             web_search: None,
+            stream: None,
         }],
         tools: selection.clone(),
         ..HostConfig::default()

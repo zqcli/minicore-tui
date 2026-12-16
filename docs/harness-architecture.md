@@ -3,6 +3,15 @@
 > - **Purpose**: 独立记录 MiniCore 的 Harness 扩展架构、四轴微内核模型、三大复杂场景压力测试、DeepSeek Super-agent 系统深度对标与联合审查收敛结论（不计入 `SPEC.md`）。
 > - **Baseline**: `minicore-host 0.20.0 (2a0af49)` · `minicore-tui 0.20.0 (641a0ba)` · **Updated**: `2026-12-16`
 > - **Status**: 架构研究与多轮独立审查收敛定稿
+> - **Update when**: 仅在归档导航或现状映射变化时更新；保留原始基线与研究正文。
+
+**历史归档（2026-12-16）**：[原始研究档案 01–14](harness-research/) 已冻结。下表对应 TUI 0.22.0 源码，当前契约见[架构说明](architecture.md#module-overview)与[使用指南](guide.md#slash-commands)。Host 依赖仍锁定 0.17.10，待 0.22.0 推送后更新。
+
+| 历史提案 | 0.22.0 实现 |
+|---|---|
+| `harness.*` 发现与调用 | `host.extensions` 发现扩展包，`extension.call` 调用命令与动作 |
+| `AgentSource::Agy` | `AgentSource::External(id)`，按扩展包 ID 匹配能力 |
+| `L1View` | 协议 `ExtensionView`，TUI 通过 `Overlay::ExtensionView` 展示列表、详情及 JSON 回退 |
 
 ---
 

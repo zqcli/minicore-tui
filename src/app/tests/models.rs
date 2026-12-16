@@ -68,6 +68,7 @@ fn install_mixed_catalog(app: &mut App) {
         supports_tools: true,
         supports_web_search: false,
         web_search: None,
+        stream: None,
     })
     .collect();
 }

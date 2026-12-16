@@ -595,6 +595,7 @@ async fn config_refresh_after_reload_or_resubscribe_survives_an_active_agent_cat
             supports_tools: true,
             supports_web_search: false,
             web_search: None,
+            stream: None,
         };
         h.app.catalog.models = vec![cached.clone()];
         h.app.catalog.networks.clear();
@@ -686,6 +687,7 @@ async fn network_selection_preserves_the_last_snapshot_when_its_refresh_fails() 
             default_reasoning: None,
             supports_tools: false,
             web_search: None,
+            stream: None,
         }],
         ..HostConfig::default()
     };

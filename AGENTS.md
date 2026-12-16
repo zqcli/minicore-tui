@@ -1,14 +1,16 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)
 embedding `minicore-host` in-process via `HostClient::in_process`. Host owns
 execution, Agents, Sessions, tools, credentials, persistence and workspace
 operations; TUI owns terminal interaction and presentation. Current package
-version and pinned Host revision live in `Cargo.toml`.
+version and pinned Host revision live in `Cargo.toml`. The source targets Host
+0.22.1; the [dependency update](docs/development.md#paired-release-with-minicore-host)
+from 0.17.10 (`6c6d867`) awaits the authorized Host push.
 
 ## Commands
 
@@ -23,7 +25,7 @@ version and pinned Host revision live in `Cargo.toml`.
 
 | Path | Responsibility |
 |---|---|
-| `src/main.rs`, `src/main/`, `src/host/`, `src/fault.rs` | Startup & CLI session selection, terminal loop, frame pacing, embedded Host wiring, `Scope::Client` diagnostics, unified `Fault`/`CallError` formatting, shutdown |
+| `src/main.rs`, `src/main/`, `src/host.rs`, `src/host/`, `src/fault.rs` | Startup & CLI session selection, terminal loop, frame pacing, embedded Host wiring, `Scope::Client` diagnostics, unified `Fault`/`CallError` formatting, shutdown |
 | `src/config/`, `src/cli.rs` | Shared config paths, local `tui.json` preferences, CLI flags |
 | `src/app/` (`mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `overlay/`, `actions/`, `agent_cards/`, `control/`, `composer/`, `keys/`, `mouse/`, `tasks/`, `tree/`, `diff/`, `inbox/`, `live/`, `workspace/`, `session/`) | Domain `App` reducer, `SidebarShell` for Sessions and Tasks, `TaskSelection`, shared `FilterList`, async Host operations, session projection, input & overlays |
 | `src/delegated.rs`, `src/app/control/output.rs`, `src/ui/delegated.rs` | Delegation result provenance and summaries, shared `OutputChannel` for Sessions and Agent cards, result rendering |
@@ -31,7 +33,8 @@ version and pinned Host revision live in `Cargo.toml`.
 | `src/app/state.rs`, `src/app/actions/extension.rs`, `src/app/{overlay,keys/overlay}/extension_view.rs`, `src/ui/views/extension_view.rs` | Package discovery, command dispatch, L1 view state, input and rendering |
 | `src/usage/`, `src/app/usage/`, `src/ui/views/usage/` | Telemetry projection, native `HostClient::usage_query` snapshots and per-source/profile quota display |
 | `src/ui/` (`panel/`, `sheets/`, `status/`, `blocks/`, `markdown/`, `transcript/`, `views/{sessions,tasks,usage}/`, `chrome.rs`, `theme.rs`) | Rendering, theme, sheets, full-screen & sidebar views, Markdown (pure — no I/O) |
-| `src/terminal/` | Platform input decoding and frame batching |
+| `src/app/mermaid.rs`, `src/ui/views/mermaid.rs`, `src/ui/chrome.rs` | Mermaid navigation and rendering; shared `chrome::LaidOutLines` for scrollable content |
+| `src/terminal.rs`, `src/terminal/` | Terminal lifecycle, platform input decoding and frame batching |
 | `src/testing.rs`, `src/testing/`, `src/app/tests/`, `tests/` | Real in-process Host reducer tests, snapshots & production integration |
 
 ## Documentation (Read On Demand)
@@ -47,6 +50,7 @@ version and pinned Host revision live in `Cargo.toml`.
 | Planned TUI features and verified frontend bugs | [docs/requirements.md](docs/requirements.md) |
 | Host error codes (`1xxx–4xxx`), `CallError` & `diagnostic_id` reference | [`../minicore-host/docs/error-codes.md`](../minicore-host/docs/error-codes.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
+| Historical reviews and proposals (not current contracts) | [UI review](docs/ui-review.md), [Harness architecture](docs/harness-architecture.md) |
 
 ## Cross-Repo Navigation
 

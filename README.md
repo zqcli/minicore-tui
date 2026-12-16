@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -10,8 +10,11 @@ same executable and calls its typed Rust client through `HostClient::in_process`
 Host owns Agents, Sessions, execution, tools, credentials, history and
 persistence; the TUI owns terminal interaction and presentation.
 
-The backend is pinned to an immutable Git revision in `Cargo.toml` and locked
-by `Cargo.lock`. Run `/remote` inside the TUI to expose the embedded Host over
+**Build status:** The source targets Host 0.22.1. `Cargo.toml` and `Cargo.lock`
+still pin 0.17.10 (`6c6d867`). The [paired update](docs/development.md#paired-release-with-minicore-host)
+and locked checks below await publication of the Host commit.
+
+Run `/remote` inside the TUI to expose the embedded Host over
 WSS or authenticated local WS for `minicore-web`. Each start generates a fresh
 access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
@@ -25,10 +28,11 @@ cargo build --locked --release
 target/release/minicore-tui --config-dir ./config --workspace ./project
 ```
 
-On first run in a fresh configuration directory, the TUI writes starter JSON
-files (`host.json`, `roles/`, `agents/`, `tui.json`, `commands/`) and exits so
+On first run in a fresh configuration directory, the TUI writes starter files
+(`host.json`, `roles/`, `agents/`, `prompts/`, `tui.json`, `commands/`) and exits with code `1` so
 you can configure your provider `baseurl`, `api` (`chat_completions` or
-`responses`), `"$ENV_VAR"` `api_key` reference and `models`.
+`responses`), `"$ENV_VAR"` `api_key` reference and `models`. Invalid arguments
+or configuration fail before fullscreen with exit code `2`.
 
 ## Highlights
 
@@ -49,11 +53,12 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
   `/session` and categorized `F1` Help.
 - **Host extensions**: discover `/<ext>:<cmd>` in the [command palette](docs/guide.md#slash-commands),
   browse searchable lists and details, and run actions with confirmation when
-  requested. `/usage` reads quota capabilities from each extension package
+  requested. Use `//` for a literal leading slash. `/usage overall` reads quota capabilities from each extension package
   and keeps results and errors separate by source and profile.
 - **Safe native operations**: `Enter` steer vs `Alt+Enter`/`Ctrl+Enter`
   follow-up, `/pause` & `/continue` (cascading to delegated subagents),
-  explicit `F8` confirmation review for uncertain sends, `@` Host file picker,
+  `F8` local queue for uncertain sends (edit, copy, confirm resend or forget;
+  no automatic retries), `@` Host file picker,
   `/cmd` prompt templates, reviewable multi-file patch approvals and graceful
   Host shutdown.
 

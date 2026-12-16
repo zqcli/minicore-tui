@@ -547,6 +547,7 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
             supports_tools: true,
             supports_web_search: false,
             web_search: None,
+            stream: None,
         })
         .collect();
     h.app.open_panel(Panel::Models);

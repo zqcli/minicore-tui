@@ -5,10 +5,11 @@
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
-It links the consolidated 5-crate `minicore-host` workspace (`minicore-host`,
+The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`) at the immutable Git revision in `Cargo.toml`; all
-native components come from that revision. The frontend calls
+dev `minicore-host-provider`). Source targets Host 0.22.0; the manifest and lockfile
+still pin 0.17.10 (`6c6d867`) pending the [paired update](development.md#paired-release-with-minicore-host).
+The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
 remote view layer.
@@ -31,7 +32,7 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | Module / Path | Responsibility |
 |---|---|
 | `src/main.rs`, `src/main/` (`startup.rs`, `tests.rs`), `src/lib.rs`, `src/cli.rs` | Binary startup, session selection, terminal event loop, frame scheduling, CLI flags, graceful shutdown |
-| `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError`/`HistoryError` formatting (codes in [`minicore-host/docs/error-codes.md`](../../minicore-host/docs/error-codes.md)), `/remote` WSS exposure |
+| `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError`/`HistoryError` formatting (codes in [`minicore-host/docs/error-codes.md`](../../minicore-host/docs/error-codes.md)), `/remote` via WSS or authenticated WS |
 | `src/config/` (`directory.rs`, `settings.rs`, `scaffold.rs`) | Shared config directory resolution, `tui.json` preferences and initial config scaffolding |
 | `src/editor.rs`, `src/prompt_history.rs`, `src/wrap.rs`, `src/title.rs` | Multiline editor buffer, accepted-input history, Unicode wrapping cache and terminal title |
 | `src/app/mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `ops.rs`, `actions/`, `tasks/` | Domain `App` reducer, message dispatch, shared `FilterList` navigation for pickers and sheets, captured user intents, async Host reads/mutations and bounded subscription pumps |
@@ -45,7 +46,10 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage/` (`mod.rs`, `cache.rs`, `query.rs`, `input.rs`, `view.rs`), `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall & scoped delegation (`root_session`/`session`) snapshots backed by Host's event-push `UsageLedger`, per-session/subagent rollups and cached `/usage` view |
 | `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `rails.rs`, `panel/`, `sheets/`, `status/`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and `/` & `@` popups) |
 | `src/ui/` (`transcript/`, `blocks/` (`mod.rs`, `user.rs`, `assistant.rs`, `turn_end.rs`, `group.rs`, `search.rs`, `tool/`), `composer.rs`, `markdown/` (`mod.rs`, `blocks.rs`, `inline.rs`, `stream.rs`)) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
-| `src/ui/views/` (`help.rs`, `diff.rs`, `tree.rs`, `context.rs`, `sessions/`, `tasks/`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & unified split sidebar views (`/help`, `/diff`, `/tree`, `/context`, `/sessions`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
+| `src/app/actions/extension.rs`, `src/app/{overlay,keys/overlay}/extension_view.rs`, `src/ui/views/extension_view.rs` | Extension requests, L1 state, key routing and presentation |
+| `src/app/mermaid.rs`, `src/ui/views/mermaid.rs` | Diagram preview, source toggle and two-axis navigation |
+| `src/ui/views/tree.rs`, `src/ui/views/sidebar_list.rs`, `src/ui/chrome.rs` | `/tree` bottom sheet, shared Sessions/Tasks rows and `chrome::LaidOutLines` for measured scrollable content |
+| `src/ui/views/` (`help.rs`, `diff.rs`, `context.rs`, `sessions/`, `tasks/`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & unified split sidebar views (`/help`, `/diff`, `/context`, `/sessions`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
 | `src/terminal.rs`, `src/terminal/` (`input.rs`, `windows_frames.rs`) | Raw-mode restoration, platform key/paste decoding and Windows frame batching |
 | `src/testing.rs`, `src/testing/`, `src/app/tests/`, `src/ui/snapshots/`, `src/ui/perf_tests.rs`, `tests/` | Real in-process Host reducer tests, golden snapshots, perf benches and production Host integration (`built_in_host.rs`, `local_timezone.rs`) |
 
@@ -65,10 +69,11 @@ prompt.
 
 ## Startup and lifetime
 
-Configuration preparation occurs before entering fullscreen. The shared
-`host-config` library resolves `--config-dir` and `--data-root` and generates
-initial Host/Role/Agent JSON. The TUI adds and reads `tui.json`, then passes the
-same resolved directory to `Host::open_directory_configured`. Host alone parses
+Configuration preparation occurs before entering fullscreen.
+`minicore_host_core::config::{resolve_config_paths, create_config_directory}`
+resolve `--config-dir` and `--data-root` and generate initial Host resources.
+The TUI adds and reads `tui.json`, then prepares `minicore_host::default_host_builder()`
+with remote key exclusions for `Host::open_directory_configured`. Host alone parses
 business files and retains the exclusive data-root lease for its lifetime.
 
 Host reconciles file declarations at startup and explicit directory reload.
@@ -126,7 +131,7 @@ never whatever Turn happens to be active when a future runs.
 
 Native state snapshots own lifecycle, residency, queues, pauses, pending
 approvals, compaction and blocking. Mutation receipts trigger reads; they do not
-synthesize successful execution, delivery or cancellation. Host 0.17.0 uses
+synthesize successful execution, delivery or cancellation. Host uses
 single-phase persistence, so the TUI carries no separate history/metadata save
 status model; resident compaction completions and terminal failures are derived
 from `SessionContextSnapshot.data.compaction` and deduplicated per Session
@@ -156,7 +161,9 @@ and configuration revision. The palette and `/<ext>:<cmd>` dispatcher share
 the enabled, ready packages. Loading and failed catalogs remain distinct.
 Prompt submission and edited `F8` retries share input parsing and command
 preparation. The matching package declares `quota` independently of its optional
-external driver, which declares compaction. Quota rendering preserves each `(source, profile)` row, including
+external driver, which declares compaction. For an external Agent, Overall still
+attempts quota during catalog `Loading` or `Failed`; `Ready` requires a matching
+enabled package with `quota`. Quota rendering preserves each `(source, profile)` row, including
 its status and message, even when another plugin reports an error.
 
 `Overlay::ExtensionView` owns the generic L1 list/detail state and a local
@@ -204,7 +211,8 @@ Ordinary read failures remain visible and do not replay mutations. A send with
 unknown acceptance stays in the F8 owner with its original target and text.
 Only explicit user confirmation sends it again, with a new Message ID and a
 possible-duplicate warning. Verified acceptance enters local prompt recall;
-rejection restores the original draft. Message IDs or text alone do not
+rejection restores the original draft only when safe, never overwriting newer
+input. Message IDs or text alone do not
 identify one history occurrence.
 
 ## History, views and memory
@@ -318,8 +326,9 @@ keys, and paste remains text. Ordinary Enter steers and plain Ctrl+J inserts a
 newline. Terminal profiles must preserve modifiers; no timer or decoder tries
 to reconstruct a modifier from plain CR/LF.
 
-Local query paste belongs to the focused Find, Sessions, Models or Agents
-overlay. Single-line normalization reuses terminal sanitization, and pasted and
+Local query paste belongs to the focused Find, Sessions or Tasks list, Models,
+Network, Agents, Help, Diff list, Files or Workspace filter. Inbox, Tree and
+Extension View accept filter text while filtering. Single-line normalization reuses terminal sanitization, and pasted and
 typed text share the same query-change path for matching and selection reset.
 Changing a Session filter clears pending deletion. Other editors and native
 interaction answers retain their own paste ownership; a hidden conversation
@@ -356,7 +365,8 @@ anchors `root: SessionRef` (protecting it from resident eviction and scoping
 the task list) while selecting any live or retained child Session switches
 `app.resident.current()` directly to that child so it reuses the full foreground
 `Ctrl+E` conversation engine (per-Session drafts, all `/` commands, `@`,
-`/usage`, `/diff`, `/tree`, `Ctrl+I`, `F8`, and inline approvals); only
+`/usage`, `/diff`, `/tree`, `F8`, and inline approvals). `Ctrl+I` opens the
+selected Inbox only from sidebar List or Detail focus. Only
 reclaimed ephemeral `memory` children fall back to a read-only
 `EvictedPreviewState` card preview. On `/usage`'s `Session` tab, the frontend
 defaults to `Main` and queries Host's native `usage.query` (served from Host's

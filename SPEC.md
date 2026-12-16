@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -226,7 +226,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.17.10
+██▄  ▄██  MiniCore  v0.22.1
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -453,8 +453,8 @@ group so inter-agent exchanges never chop the Turn's progress or final answer:
 - Open (`▾`), the steps follow one level in (two columns) under the summary,
   and each opens into its card at that level, so an Agent card or tool card
   reads as part of its group. Click the summary (or the newest-step row while
-  `Working` is closed) to toggle; Ctrl+O opens every group along with
-  everything else.
+  `Working` is closed) to toggle. Both open states in the [Ctrl+O cycle](#interaction-rules)
+  expose steps; only All expanded opens every card.
 - Live thinking and running tool steps inside the transcript animate with a
   compact centered 2×2 clockwise Braille fill-and-drain (`⠐ ⠰ ⠴ ⠶ ⠦ ⠆ ⠂ ⠒`,
   80 ms/frame) in place of `∴` / static `●`, visually smaller and calmer than
@@ -515,15 +515,15 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     focuses the right conversation pane; `Enter` focuses the right-column
     composer for that child; `Ctrl+E` closes the sidebar on the selected child
     Session (`Esc` returns to Tasks); `Ctrl+Esc` interrupts the selected
-    child’s active Turn or compaction; `Ctrl+G` jumps to the origin dispatch;
-    `Ctrl+Y` copies the answer.
+    child’s active Turn or compaction. In list/detail, `Ctrl+G` jumps to the
+    origin dispatch, `Ctrl+Y` copies task text and `Ctrl+I` opens its Inbox.
   - **Right pane (Detail & Composer focus):** for any live or retained child
     Session, selecting it activates that child directly in the foreground
     `Ctrl+E` conversation engine (the exact same `Working`/`Worked` transcript
     renderer, collapsible groups, live thinking spinners, indented tool cards,
     Markdown, scrollbar, `Jump to latest message · End`, inline tool approvals,
     per-Session draft preservation, full `/` slash commands, `@` file browser,
-    `/usage`, `/diff`, `/tree`, `Ctrl+I`, `F8`, and bottom picker sheets docked
+    `/usage`, `/diff`, `/tree`, `/inbox`, `F8`, and bottom picker sheets docked
     in the right column; sub-views return to Tasks on `Esc`). A compact 4-row
     pinned header above the transcript shows: Row 1 member/task title,
     `#short_id`, status, and focus badge (`· scrolling` / `· messaging`); Row 2
@@ -588,7 +588,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 |---|---|---|
 | `▎` | Rail | User messages, editor, expanded cards, open thinking and summaries |
 | `⠐ ⠰ ⠴ ⠶ ⠦ ⠆ ⠂ ⠒` | Compact 2×2 Braille fill-and-drain (80 ms) | Live thinking and running tool steps in transcript |
-| `●` `✓` `✗` `⊘` | Running · done · failed · denied or cancelled | Step rows, Agent cards, delegations sheet |
+| `●` `✓` `✗` `⊘` | Running · done · failed · denied or cancelled | Step rows, Agent cards, Tasks sidebar |
 | `○` | No longer observable | Agent cards |
 | `∴` | Thinking | Folded thinking row, a group's newest step; fills `⠐ ⠰ ⠴ ⠶ ⠦ ⠆ ⠂ ⠒` while live |
 | `›` | Note | A group's or an Agent card's newest step when it is text |
@@ -621,7 +621,7 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 ```
 
 - Shared by every bottom sheet (`Agents`, `Inbox`, `Workspace`,
-  `Models`, `Network`, `Reasoning`, `/tree`, `Approval`/`Question`, `Confirm`, `F8`,
+  `Models`, `Network`, `Reasoning`, `/tree`, `Approval`, `Confirm`, `F8`,
   `Find`) and by the floating `/` command and `@` file completion semi-popups.
 - Sheets inherit the terminal's native background (`Color::Reset`) so every popup
   matches the conversation transcript seamlessly in both dark and light themes
@@ -719,8 +719,9 @@ with `← Title`: the arrow says Esc goes back.
   share one scrollable page container with right-edge scrollbar thumbs and
   aligned key-value tables (`kv_lines`). Help toggles open/closed with `F1` and
   uses a single `Filter: ` prompt so commands match with or without a leading `/`;
-  read-only views share `q`/`Esc`
-  close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, and `c` copy. `/session` surfaces
+  printable keys such as `q`, `j` and `k` filter Help. Other pages use `q`/`Esc`
+  to close and `j`/`k`/`↑`/`↓` to scroll. See [view controls](docs/guide.md#pickers-views--interactions).
+  `/session` surfaces
   Host's authoritative `status` (paired with orthogonal `last turn` outcome)
   at the top of Runtime State.
 - **Extension views** (`Overlay::ExtensionView`) render generic L1 lists and
@@ -741,14 +742,15 @@ with `← Title`: the arrow says Esc goes back.
 
 ### Confirmations
 
-Destructive or irreversible actions (closing from `/session` or `/close` in
-`Ctrl+B`, Session or Agent deletion, resend, forget) open a confirmation sheet
+Destructive or irreversible actions (closing any open Session from `/session`
+or `/close`, Session or Agent deletion, resend, forget) open a confirmation sheet
 that names the exact target. Only `y` (case-insensitive, without Ctrl/Alt)
 confirms; Enter, `n` and Esc cancel.
 Inbox removal shows the queued message being removed. Changing selection or
 losing that target cancels confirmation. F8 previews the actual resend text
 and target; cancelling an edited resend returns to the edit. Tool approval
-uses its own guarded prompt: only unmodified Enter activates the selected row.
+uses its own prompt: after the 250 ms guard, only unmodified Enter activates
+the selected row; `y` allows and `n` denies. Esc denies immediately.
 An `apply_patch` approval lists every operation and path supplied by Host. Paths
 wrap without clipping. Use `←` / `→` to review additional pages; the Allow once
 and Deny rows stay available.
@@ -780,10 +782,11 @@ and Deny rows stay available.
   while keeping the queue. It requires CSI u keyboard enhancement; older
   terminals can use `/stop`.
 - **Enter** in the editor steers (blank Enter never auto-resumes a paused Session;
-  use `/continue`); **Alt+Enter** sends a follow-up. A slash command runs instead
-  of being sent.
+  use `/continue`); **Alt+Enter** and **Ctrl+Enter** send `FollowUp`.
+  Use `//` to send a literal leading slash, including built-in command names.
 - The palette lists commands from enabled, ready packages in `host.extensions`.
-  Reserve `/<ext>:<cmd>` even during discovery or on failure. If the command
+  Reserve `/<extension>:<command> [args]` even during discovery or on failure.
+  There is no standalone `/ext` command. If the command
   cannot run, keep the draft and explain why. Repeated Enter and follow-up
   shortcuts must never send it as a prompt. In `F8`, return a reserved edit
   to the editor with a `//` escape hint. An unchanged literal can still be
@@ -795,7 +798,8 @@ and Deny rows stay available.
   the Jump label resumes following. The entire Jump row shields underlying
   content from clicks and selection. Find opens the containing folds and
   reveals the current match, including across display-line wraps.
-- **Ctrl+O** cycles full details, open work groups with folded tool details, and folded work groups. Ctrl+T hides or shows thinking.
+- **Ctrl+O** cycles Collapsed → All expanded → Work groups only → Collapsed,
+  resetting individual group overrides each time. Ctrl+T hides or shows thinking.
 - Commands with fixed choices open their choices when run without an argument;
   invalid arguments keep the draft and say what is valid.
 - Route transient notices through the [footer](#footer). Keep persistent

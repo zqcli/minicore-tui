@@ -1525,6 +1525,7 @@ async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
                 default_reasoning: Some(ReasoningPreference::XHigh),
                 supports_tools: true,
                 web_search: None,
+                stream: None,
             },
             ModelSettings {
                 model: "p/target".parse().unwrap(),
@@ -1535,6 +1536,7 @@ async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
                 default_reasoning: Some(ReasoningPreference::Medium),
                 supports_tools: true,
                 web_search: None,
+                stream: None,
             },
         ],
         ..HostConfig::default()

@@ -371,6 +371,7 @@ mod tests {
                 supports_tools: true,
                 supports_web_search: true,
                 web_search: None,
+                stream: None,
             },
             ModelDescription {
                 model: "p/beta".parse().unwrap(),
@@ -386,6 +387,7 @@ mod tests {
                 supports_tools: true,
                 supports_web_search: true,
                 web_search: None,
+                stream: None,
             },
             ModelDescription {
                 model: "p/gamma".parse().unwrap(),
@@ -396,6 +398,7 @@ mod tests {
                 supports_tools: true,
                 supports_web_search: false,
                 web_search: None,
+                stream: None,
             },
         ];
         // Start on alpha with Max manually chosen.
@@ -456,6 +459,7 @@ mod tests {
                 supports_tools: true,
                 supports_web_search: true,
                 web_search: None,
+                stream: None,
             },
             ModelDescription {
                 model: "agy/gemini-4-hydrogen".parse().unwrap(),
@@ -466,6 +470,7 @@ mod tests {
                 supports_tools: true,
                 supports_web_search: false,
                 web_search: None,
+                stream: None,
             },
         ];
 

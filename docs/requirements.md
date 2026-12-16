@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.17.9` · **Updated**: `2026-12-15`
+> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -39,13 +39,20 @@ Each item states the observed behavior and the required outcome. See the [combin
 
 ### P1 — Target Ownership & Draft Safety
 
-- [x] **`T1` [P1] Tasks list live reordering can send a child draft to the wrong child Session**
-  - **Resolution**: Resolved by unifying `Ctrl+R` and `Ctrl+B` onto `Sidebar { Sessions, Tasks }` (`src/app/overlay/sidebar.rs`), anchoring `TasksSidebar` selection by full `SessionRef` (`selected_target`) and activating the selected child directly in `app.resident.current()` with per-Session drafts (deleting `Overlay::Delegations` and `TaskInspector`).
+- [ ] **`T25` [P1] Remove Host `usage.quota` consumption from `/usage` (defer AGY quota to AGY plugin modal)**
+  - **Location**: `src/app/usage/`, `src/ui/views/usage/`, `src/usage/` (coordinated with `../minicore-host/docs/requirements.md` `H20`)
+  - **Decision**: Once Host removes `QuotaProvider` and `usage.quota`, remove external quota fetching and display from TUI `/usage`; AGY quota inspection will later be provided via AGY's own self-rendered plugin modal panel (`modal` PTY panel).
 
-- [ ] **`T2` [P1] Inspector resident LRU eviction (>8) drops unsent drafts and breaks F8 resend context**
-  - **Location**: `src/app/resident.rs`, `src/app/mod.rs`
-  - **Problem**: When inspecting >8 child Sessions, LRU eviction drops `Session.draft`, `returned` and epoch-bound unconfirmed entries.
-  - **Plan**: Skip Sessions with non-empty drafts or unconfirmed sends during LRU eviction, or store them in an address-keyed side table restored seamlessly on reopen.
+- [ ] **`T26` [P1] Host/TUI extension separation (`extensions.json`) & embedded PTY self-rendered panels (`workspace` + `modal`)**
+  - **Location**: `src/config/`, `src/app/{mod,commands,overlay,actions/extension,keys}/`, `src/ui/` (coordinated with `../minicore-host/docs/requirements.md` `H21`)
+  - **Plan**: Remove old L1 `ExtensionView` (fall back to bounded JSON viewer for backend `/<ext>:<cmd>`); load local `enabled` + `ui.tui` from `<config-dir>/extensions.json`; add `/<ext>:ui:<panel_id>` slash commands, single `PanelSupervisor`, background VT worker + immutable visible snapshots, `F6` host escape key, approval-routing isolation, `/remote` reclaim gate, and P1 Unix/Windows PTY safety verification (`workspace` + `modal` slots first).
+
+- [x] **`T1` [P1] Tasks list live reordering can send a child draft to the wrong child Session**
+  - **Resolution**: Sessions and Tasks share `SidebarShell` (`src/app/overlay/sidebar.rs`). `TaskSelection` distinguishes `Unanchored`, `Session(SessionRef)` and `History` rows. Live selection activates the addressed child with its own draft; history-only previews stay read-only. Eviction verification is tracked under T2.
+
+- [-] **`T2` [P1] Verify draft and F8 ownership under resident eviction**
+  - **Implemented**: `src/app/resident.rs::evict_idle_except` protects current, kept, busy, compacting and interaction-bearing Sessions, nonempty drafts and `returned` entries. The global `dock.local_inputs` queue (`src/app/{state,unconfirmed}.rs`) retains the original target independently of resident rows.
+  - **Remaining**: Exercise more than eight children, reopen after eviction and check draft/returned text, stale receipts and explicit resend across epoch changes. Do not assume that an address alone permits retry.
 
 ### P2 — Views, Markdown & Remote Control
 
@@ -58,33 +65,31 @@ Each item states the observed behavior and the required outcome. See the [combin
 - [ ] **`T24` [P2] Align `Working`/`Worked` and Turn-end statistics**
   - **Plan**: Share one summary model and renderer for per-run and whole-Turn statistics, including historical Turns. Aggregate tool calls, searches, token usage, cache hits and file writes across steering messages for the Turn end. Replace its `requests` and `tool rounds` counters with those totals. Preserve status, errors and `/diff`.
 
-- [ ] **`T20` [P2] Secondary TUI error presentation & diagnostic hygiene (`F8`, `/diff`, `/context`, `/session`, `Ctrl+B`, clipboard, startup/panic)**
-  - **Location**: `src/app/{unconfirmed,commands,templates,local_files}.rs`, `src/app/{workspace,tasks,live,tree}/`, `src/ui/{agent_cards,delegated}.rs`, `src/ui/sheets/`, `src/ui/views/{diff,context,tree,mod}.rs`, `src/ui/views/tasks/`, `src/host/{diagnostics,remote}.rs`, `src/{host,main,clipboard,editor}.rs`, `src/transcript/history/`
-  - **Problem**: Secondary views and local operations still drop or clip diagnostic context: `F8` unconfirmed/rejected inputs do not retain per-item failure reasons; `/diff`, `/context`, `/tree`, and `Files`/`Agents`/`Workspace` bottom sheets clip unwrapped errors; `/session` omits `block_reason`/`observation_error`; `Ctrl+B` preview transcripts for failed children can omit `card.fault()` while `agent_cards::detail_lines` duplicates `observation_error` and `delegated.rs` clips at 8 lines without a hint; `workspace_roots()` RPC errors are masked by `unwrap_or_default()`; `host/diagnostics.rs` and `main.rs` panic hook drop paths/causes; clipboard OSC 52 fallback flashes `"Copied!"` identically to native copy; and minor command usage wording, `Usage` notice expiry, and Markdown export `{:?}` enum labels remain inconsistent.
-  - **Plan**: Record per-item error reasons on `LocalInput`, wrap/sanitize errors across views and sheets, surface session/child fault state cleanly without duplication, preserve underlying errors in startup/workspace/diagnostics/panic paths, distinguish OSC 52 clipboard feedback, and clean up minor command wording and Markdown export labels.
+- [-] **`T20` [P2] Secondary TUI error presentation & diagnostic hygiene**
+  - **Implemented**: `src/ui/views/context.rs` sanitizes and wraps compaction facts and errors. `src/app/workspace/browse.rs` propagates `workspace_roots()` failures separately from empty roots.
+  - **Remaining**: `LocalInput` (`src/app/unconfirmed.rs`) stores status without a per-item fault. Remote startup (`src/app/actions/host.rs`) still converts a failed roots check to `false` via `unwrap_or(false)`. Preserve these causes and review clipping in Diff/Tree/sheets, Session and child fault detail, panic/diagnostic paths, OSC 52 feedback, usage notices, command wording and Markdown export labels.
 
 - [ ] **`T19` [P2] On-demand shutdown wait output with draining blocker reasons & clean `Resume:` exit hygiene**
-  - **Location**: `src/main.rs` (`finish_host` and terminal teardown; depends on `../minicore-host/docs/requirements.md` `H16`)
+  - **Location**: `src/main/startup.rs` (`finish_host`), `src/main.rs` (terminal teardown; depends on Host `H16`)
   - **Problem**: `finish_host` unconditionally prints `Waiting for accepted Host work and saves; Ctrl+C requests force shutdown.` before checking whether Host has already stopped, gives no visibility into what is keeping Host in `Draining` (e.g. running child Session, paused Session with queued input, or `WaitingForInput` approval that can no longer be answered after exiting TUI), and restores cooked terminal echo before `local_files.finish()` and `print!("{}", app.exit_output())` so stray exit keystrokes (e.g. `^[[A`) can appear glued in front of `Resume:`.
   - **Plan**: Issue `HostShutdownStrategy::Graceful` and wait briefly (~150ms) before printing any wait banner (exiting silently when already `Stopped`); when still `Draining`/`Stopping`, print the concrete Host blocker summary (explicitly flagging `WaitingForInput` / paused-with-input cases so the user knows `Ctrl+C` forces shutdown); and ensure `Resume:` starts on a clean line without stray cooked-mode echo prefixing it.
 
 - [ ] **`T18` [P2] Review how Usage errors expose their details**
   - **Location**: `src/app/usage/`, TUI notices.
-  - **Problem**: A failed Overall query shows a retry hint while the exact Host fault is shown in the standard app notice. When the notice is replaced or dismissed, the failure reason and error code are no longer visible.
-  - **Decision**: Keep existing Usage error presentation in 0.15.9. Revisit how to find the actual error code and reason after the notice is no longer visible; do not add permanent in-page error details without a design decision.
+  - **Status**: Failed Overall queries retain a retry state; `/error` exposes the latest foreground diagnostic. Background Session statistics failures do not overwrite an existing diagnostic.
+  - **Decision**: Review discoverability after the notice expires or a later foreground error replaces it. Permanent in-page details still require a design decision.
 
 - [x] **`T17` [P2] Show failed single-Session usage reads without displaying false zeros**
   - **Location**: `src/app/usage/`
-  - **Problem**: If history loading fails and the Host usage fallback also errors, the view can discard the error and present an empty rollup as zero or display a partial rollup without a warning.
-  - **Plan**: Use the scoped Host query for all cumulative Usage data. Retain the existing notice and retry affordance, and present unknown or incomplete usage without substituting zero.
+  - **Resolution**: Scoped `usage.query` reads supply cumulative totals. Loading, failed and ready states remain distinct; `—` denotes unknown, `+` a known subtotal. `r` retries the selected target.
 
-- [ ] **`T4` [P2] In-place `/diff` refresh retains stale file selection and content when changed files disappear**
+- [x] **`T4` [P2] In-place `/diff` refresh retains stale file selection and content when changed files disappear**
   - **Location**: `src/app/diff/`, `src/ui/views/diff.rs`
-  - **Plan**: Validate selected path on refresh; fall back to first file or clear preview and scroll state immediately when the change list becomes empty.
+  - **Resolution**: Refresh retires pending reads and clears rows. `DiffState::set_files` keeps a visible path or clamps the prior index to the new list. `select` clears rows and scroll even for an empty result.
 
-- [ ] **`T5` [P2] `/diff` scroll ceiling uses logical row count instead of wrapped visual row count**
+- [x] **`T5` [P2] `/diff` scroll ceiling uses logical row count instead of wrapped visual row count**
   - **Location**: `src/app/diff/`, `src/ui/views/diff.rs`
-  - **Plan**: Compute and cache wrapped visual row count for the current pane width (recomputing on resize) so wrapped file tails remain reachable.
+  - **Resolution**: The selected file layout caches wrapped `chrome::LaidOutLines` for the current width. Scroll clamps against visual rows after layout, including resize.
 
 - [ ] **`T6` [P2] Markdown CJK emphasis preprocessor leaks `U+E000` into 4-space indented code blocks**
   - **Location**: `src/ui/markdown/`
@@ -98,25 +103,32 @@ Each item states the observed behavior and the required outcome. See the [combin
 
 - [ ] **`T10` [P3] Nested Markdown list selection copy flattens indentation** (`src/ui/rails.rs`)
 - [ ] **`T21` [P3] Context-overflow `/compact` affordance & `src/fault.rs` metadata deduplication cleanup**
-  - **Location**: `src/fault.rs`, `src/ui/status.rs` (paired with `../minicore-host/docs/requirements.md` `H18` & `H19`)
-  - **Problem**: If Host splits `ContextOverflow` into a dedicated `42xx` fault code (`H18`), TUI can offer a direct `/compact` hint without parsing `Fault.message`. Separately, `src/fault.rs` currently uses `contains(...)` deduplication heuristics because `host-provider` embeds `provider_type`/`provider_code`/`request_id` text lines inside `Fault.message` while also populating `FaultDetails::Upstream` (`H19`).
-  - **Plan**: Revisit alongside Host `H18`/`H19` — keep `src/fault.rs` strictly code-driven (`FaultKind`) and simplify deduplication if durable `TurnFinished` ever carries structured fault metadata.
-- [ ] **`T13` [P2] Three-step `Ctrl+O` detail fold cycle (Collapsed → Working steps → All expanded)**
+  - **Location**: `src/fault.rs`, `src/ui/status/{mod,footer}.rs` (see [Host tracker](../../minicore-host/docs/requirements.md))
+  - **Status**: Host H19 removed duplicate upstream metadata from `Fault.message`. Review remaining presentation `contains` checks against historical data. H18 remains open; wait for a dedicated overflow code before offering `/compact`, without parsing messages for control flow.
+- [x] **`T13` [P2] Three-step `Ctrl+O` detail fold cycle**
   - **Location**: `src/app/keys/composer.rs`, `src/transcript/layout.rs`, `src/ui/blocks/mod.rs`
-  - **Plan**: Replace the two-state `tools_expanded` boolean with a 3-state cycle (`Collapsed` resetting per-block overrides → `Working` opening work groups with compact step rows → `All` expanding tool bodies, thinking, summaries and long messages).
+  - **Resolution**: `cycle_conversation_details` cycles Collapsed → All expanded → Work groups only → Collapsed and resets group overrides in all resident transcripts.
 - [ ] **`T14` [P2] Dedicated shortcuts for `/usage` (`Ctrl+U` conflict resolution) and `/sessions` (`Ctrl+S`)**
-  - **Location**: `src/app/keys/{mod,composer,overlay}.rs`, `src/ui/sheets.rs`
+  - **Location**: `src/app/keys/{mod,composer}.rs`, `src/app/keys/overlay/`, `src/ui/sheets/`
   - **Plan**: Add `Ctrl+S` alongside `Ctrl+R` for `/sessions` and resolve the existing readline clear-line / clear-filter `Ctrl+U` binding before assigning a direct `/usage` hotkey.
 - [ ] **`T15` [P2] Global return-to-main shortcut (`Ctrl+M` + portable fallback)**
-  - **Location**: `src/app/keys/mod.rs`, `src/terminal.rs`
+  - **Location**: `src/app/keys/mod.rs`, `src/terminal.rs`, `src/terminal/input.rs`
   - **Plan**: Add a one-shot return-to-main shortcut closing active overlays/views (protecting active `/remote`) on CSI-u terminals via `Ctrl+M` paired with a legacy-terminal fallback (e.g. `Alt+M` / `F12`) because raw `0x0D` collides with `Enter` without Kitty keyboard disambiguation.
-- [ ] **`T16` [P2] Hosted `web_search` configuration & live execution/citation visibility**
-  - **Location**: `src/ui/status.rs`, `src/ui/sheets.rs`, `src/ui/blocks/mod.rs`, `src/transcript/` (depends on `../minicore-host/docs/requirements.md` `H12`)
-  - **Plan**: Distinguish `web:live` vs `web:cached` in the footer badge, add an interactive `/search` bottom sheet (`off` / `cached` / `live`) when invoked without arguments (like `/reasoning`), surface live search progress (`Searching the web…`) inside `Working`/`Worked` tool steps, and render collapsible `Sources (N)` / URL citations under assistant replies.
+- [-] **`T16` [P2] Hosted `web_search` configuration & live execution/citation visibility**
+  - **Implemented**: `src/transcript/web_search.rs` and `src/ui/blocks/search.rs` project live phases and expandable search sources. `/search` toggles without arguments and accepts explicit modes.
+  - **Remaining**: Review distinct live/cached badges (`src/ui/status/`), a mode picker (`src/ui/sheets/`) and structured reply citations (Host H12).
 
 ---
 
 ## Completed Milestones
+
+These entries record changes at the time they landed. The [current guide](guide.md)
+supersedes earlier bindings, sidebar layouts and scope names.
+
+- [x] **UX-12–18** — Sidebar interrupt safety, selection contrast, footer priorities, searchable Help, conversation rhythm, sheet empty states and Sessions navigation. See the [implementation index](ui-review.md) for the corresponding SPEC sections.
+- [x] **0.22.0 source adaptation** — Typed Host receipts, delegation facts, shared `SidebarShell`, `TaskSelection`, `FilterList`, `OutputChannel`, `LaidOutLines` and stream layout invalidation. Host pin and locked verification remain pending the [paired update](development.md#paired-release-with-minicore-host).
+- [x] **0.21.0** — Qualified extension commands, L1 list/detail views and actions, per-source/profile quota and remote key exclusion.
+- [x] **0.20.0** — Default embedded Host builder, revision-scoped `host.extensions` discovery and capability-driven external Agent features.
 
 - [x] **Host `0.17.0` adaptation, unified `Sidebar`, `App` decomposition & full `>600` LOC modularization** — Migrated to the consolidated 5-crate `minicore-host 0.17.0` workspace; removed obsolete two-phase persistence UI/state (`save pending`/`save failed`), legacy `ToolInput`/`RequestInput` interactions (retaining tool `Approval` only), and legacy delegated result parsers; unified `Ctrl+R` (`/sessions`) and `Ctrl+B` (`/tasks`) onto `Sidebar { Sessions, Tasks }` sharing the foreground `Ctrl+E` conversation engine (deleting `TaskInspector` / `Overlay::Delegations` and closing `T1`); decomposed `App` from 89 fields to 13 domain state groups; extracted shared `FilterList` across 11 filtered views; simplified `/usage` fingerprinting via `SessionFeatures: Hash`; and split all 28 `>600` LOC pure-production files across `src/app/`, `src/ui/`, `src/transcript/`, and `src/main/`.
 

@@ -1043,6 +1043,7 @@ fn usage_session_renders_active_outbound_and_custom_header_count() {
         supports_tools: true,
         supports_web_search: true,
         web_search: None,
+        stream: None,
     }];
     app.catalog.providers = vec![ProviderDescription {
         name: "edge".into(),

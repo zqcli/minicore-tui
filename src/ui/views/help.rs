@@ -59,6 +59,16 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Conversation & Queue",
+        keys: "extension command",
+        action: "/<extension>:<command> [args] · unavailable commands stay in the draft",
+    },
+    KeyRow {
+        category: "Conversation & Queue",
+        keys: "//",
+        action: "send a literal leading slash, e.g. //stop sends /stop as text",
+    },
+    KeyRow {
+        category: "Conversation & Queue",
         keys: "/command, /cmd",
         action: "browse prompt templates; enter/tab fills /cmd name without sending",
     },
@@ -70,7 +80,12 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Conversation & Queue",
         keys: "f8",
-        action: "review retained local confirmations; edit separately, warn before resend, no automatic retry",
+        action: "review local inputs · ↑/↓ or tab select · c copy · esc/q close · no automatic retry",
+    },
+    KeyRow {
+        category: "Conversation & Queue",
+        keys: "f8: enter/e · r · d",
+        action: "once no longer sending: edit then enter to preview · review resend · review forget · y confirms, n/esc/enter cancels; a fresh ID may duplicate a message",
     },
     KeyRow {
         category: "Editing & Clipboard",
@@ -86,6 +101,16 @@ const KEYS: &[KeyRow] = &[
         category: "Editing & Clipboard",
         keys: "delete · ctrl+z / ctrl+y",
         action: "delete as one edit · undo / redo, including paste chips",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "ctrl+a / ctrl+e",
+        action: "composer: move to line start / end",
+    },
+    KeyRow {
+        category: "Editing & Clipboard",
+        keys: "ctrl+u / ctrl+k",
+        action: "composer: delete to line start / end",
     },
     KeyRow {
         category: "Editing & Clipboard",
@@ -140,12 +165,12 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Editing & Clipboard",
         keys: "query: paste",
-        action: "append to Find, Sessions, Models, Agents or Async Tasks filter; preserve the draft",
+        action: "paste into focused filters including Find, Sessions, Tasks, Models, Network, Agents and Help; preserve the draft",
     },
     KeyRow {
         category: "Navigation & Views",
         keys: "ctrl+o",
-        action: "expand or fold tools, thinking, summaries and failure details",
+        action: "collapsed → all expanded → work groups only → collapsed; resets group overrides",
     },
     KeyRow {
         category: "Navigation & Views",
@@ -185,7 +210,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Navigation & Views",
         keys: "f1",
-        action: "toggle this help; type to filter",
+        action: "open Help from composer or sidebar list/detail · type to filter · ctrl+u clear · ↑↓/pgup/pgdn scroll · tab down · f1/esc back",
     },
     KeyRow {
         category: "Navigation & Views",
@@ -195,12 +220,32 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Navigation & Views",
         keys: "remote: /remote",
-        action: "expose this Host over WSS/WS for minicore-web; c copy key · u copy url · s show/hide · r rotate generated key · esc/q stop",
+        action: "WSS/WS · c copy key · u copy url · s show/hide · r rotate generated key · ↑↓/jk, pgup/pgdn, home/end scroll · esc/q stop",
     },
     KeyRow {
         category: "Navigation & Views",
-        keys: "usage: /usage [overall]",
-        action: "full-screen usage & activity view; tab switch Session/Overall · Session agents: ←/→, [/], 0-9, a · Overall: 1-5/t range, m metric, k models/keys/sessions, d tasks, enter open · r refresh · c copy · ↑/↓ scroll · esc/q back",
+        keys: "/usage [overall|session]",
+        action: "tab/shift+tab switch · Session agents: ←/→, [/], 0-9, a · r refresh current tab · c copy · ↑↓/pgup/pgdn scroll · esc/q/ctrl+c back",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "usage overall: k",
+        action: "cycle models / keys / top sessions · ↑↓ select session, enter reveal/open · 1-5/t range · m metric · d include/exclude tasks",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "extension view: / · n",
+        action: "filter list (enter/esc finish) · next result page if available · ↑↓, pgup/pgdn, home/end navigate · j/k scroll details · esc/q close without cancelling sent operations",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "extension view: ←/→ · tab",
+        action: "choose action (shift+tab reverses) · plain enter runs · y confirms when prompted",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "mermaid: arrows · s · c",
+        action: "pan preview (pgup/pgdn page) · toggle source/diagram when available · copy source · esc back",
     },
     KeyRow {
         category: "Navigation & Views",
@@ -214,8 +259,18 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Navigation & Views",
-        keys: "diff: tab · r / f5",
-        action: "in /diff, switch Git/Session tab; in Session tab filter All/Inside/Outside (ctrl+←/→); →/enter enters hunks; r or f5 refreshes",
+        keys: "diff: tab · f5 · ctrl+y",
+        action: "switch Git/Session · refresh · copy · ctrl+←/→ filters All/Inside/Outside in Session · pgup/pgdn, home/end scroll hunks",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "diff list: ↑↓ · →/enter",
+        action: "select file · reveal selection or enter hunks · type to filter paths · esc back",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "diff detail: ↑↓/jk · r · c",
+        action: "scroll hunks · refresh · copy · ←/esc/q return to list",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
@@ -230,7 +285,7 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "sessions: enter · ctrl+e",
-        action: "focus right composer (all /commands, @files, approvals & shortcuts) · close sidebar staying on selected session; ctrl+b tasks · ctrl+i inbox",
+        action: "focus right composer (all /commands, @files, approvals & shortcuts) · close sidebar staying on selected session; ctrl+b tasks",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
@@ -260,7 +315,12 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Sessions, Agents & Tasks",
         keys: "ctrl+b, /tasks",
-        action: "toggle async tasks workspace from any view: type to filter, ⇧tab cycles All/Active/Recently, →/tab scroll conversation, enter message or approve, run /commands (@files, /usage, /context, /diff), ctrl+i inbox, ctrl+e full view (esc returns), ctrl+g goto, ctrl+y copy",
+        action: "toggle tasks · type to filter · ⇧tab cycles All/Active/Recently · →/tab read · enter compose or approve · ctrl+e full view (esc returns)",
+    },
+    KeyRow {
+        category: "Sessions, Agents & Tasks",
+        keys: "sidebar: ctrl+i / ctrl+y",
+        action: "list/detail only: open selected Inbox / copy task text or session answer (else ID) · tasks ctrl+g jumps to origin · composer ctrl+g edits externally, ctrl+y redoes",
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
@@ -284,8 +344,8 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Interactions",
-        keys: "approval: y / n, esc",
-        action: "allow this call / deny this call",
+        keys: "approval: y / n, enter",
+        action: "↑↓ select · after 250 ms: allow / deny, or plain enter for the selected answer · esc denies immediately",
     },
     KeyRow {
         category: "Interactions",
@@ -455,6 +515,35 @@ mod tests {
         assert!(text.contains("shift+arrows"), "{text}");
         assert!(text.contains("/compact"), "{text}");
         assert!(text.contains("Compact the session context now"), "{text}");
+    }
+
+    #[test]
+    fn focused_shortcuts_are_searchable_and_render_in_help() {
+        for (query, expected) in [
+            ("/<EXTENSION>", "[args]"),
+            ("//", "literal"),
+            ("f8:", "resend"),
+            ("work groups only", "ctrl+o"),
+            ("ctrl+k", "line start"),
+            ("usage overall", "top sessions"),
+            ("diff list", "filter paths"),
+            ("diff detail", "return to list"),
+            ("sidebar:", "ctrl+i"),
+            ("250 ms", "approval"),
+            ("mermaid", "copy source"),
+            ("extension view", "choose action"),
+        ] {
+            let rows = capture(
+                |frame| {
+                    let _ = render(frame, frame.area(), styles(), COMMANDS, &mut 0, query, None);
+                },
+                100,
+                16,
+            );
+            let screen = rows.join(" ");
+            assert!(screen.contains(expected), "{query}: {screen}");
+            assert!(!screen.contains("send, or steer"), "{query}: {screen}");
+        }
     }
 
     #[test]

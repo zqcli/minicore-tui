@@ -15,6 +15,7 @@
 - [File references & clipboard](#file-references--clipboard)
 - [Transcript, mouse & folding](#transcript-mouse--folding)
 - [Pickers, views & interactions](#pickers-views--interactions)
+- [Sessions workspace](#sessions-workspace)
 - [Slash commands](#slash-commands)
 
 ---
@@ -30,7 +31,7 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 | `--config-dir <DIR>` | JSON configuration directory (default `~/.minicore/config`; relative paths resolve from CWD) |
 | `--data-root <DIR>` | Runtime storage directory (independently defaults to `~/.minicore/data`) |
 | `--agent-id <ID>` | Select an existing Host Agent |
-| `--workspace <DIR>`, `[WORKSPACE]` | Workspace override for a newly created Session (e.g. `minicore .`); defaults to CWD |
+| `--workspace <DIR>`, `[WORKSPACE]` | Workspace override for a newly created Session (e.g. `minicore-tui .`); defaults to CWD |
 | `--session <ID>` | Open this Session (an explicit Agent must match its actual owner) |
 | `--continue` | Open the most recently active Session in the workspace |
 | `--model <REF>` | Full native model reference, applied once to the startup Session or new draft |
@@ -109,7 +110,7 @@ root at a time.
 
 ## Host resources, Roles, Agents & Reload
 
-With embedded Host 0.15.4, configure retries in top-level `host.json`
+Configure retries in top-level `host.json`
 (`"model_retries": 1` is the default) and remove the old Agent execution
 key `model_retry_attempts`. Responses providers configured for WSS no
 longer fall back to SSE.
@@ -117,7 +118,8 @@ longer fall back to SSE.
 Full Host schema, 3-level `default_model` fallback, externalized Host prompt
 files (`host.json` `prompts` block and `<config-dir>`-relative Role/Agent
 `instructions_file`), storage format v3 and tool approval details live in
-`../minicore-host/docs/guide.md`.
+the [Host guide](../../minicore-host/docs/guide.md). See [extension features](../../minicore-host/docs/guide.md#extension-features)
+for `extensions` configuration and package capabilities.
 
 Key embedded-Host rules for TUI users:
 - Prefer `"api_key": "$VARIABLE_NAME"` in `host.json` providers.
@@ -185,7 +187,9 @@ queues a follow-up (`↳ next turn`).
 
 All keyboard shortcuts match ASCII letters case-insensitively (so Caps Lock
 never disables shortcuts), while typing in editors and filters preserves case.
-`F1` toggles the categorized in-app key & command reference with live
+`F1` opens Help from the normal composer (including a sidebar composer) or
+sidebar list/detail and closes Help. The slash palette passes `F1` through
+to the composer; rename, approvals and other views own their keys. Help provides live
 filtering (`model` and `/model` both find the command), and `F4` toggles the
 dark/light theme from any view.
 
@@ -226,7 +230,7 @@ dark/light theme from any view.
 | `PageUp`/`PageDown`, Wheel (`Alt+Wheel` 5×) | Scroll transcript (upward scroll anchors reading position; click `Jump to latest message · End` or press `End` to follow) |
 | `Ctrl+Home` / empty-draft `Home` | Jump to top and request an older history page |
 | `Ctrl+↑`, `Ctrl+↓` | Jump between user messages |
-| `Ctrl+O` | Global expand/fold for tools, thinking, summaries and failure details |
+| `Ctrl+O` | Collapsed → All expanded → Work groups only → Collapsed; resets group overrides |
 | `Ctrl+T` | Hide or show thinking. Folded thinking follows the newest line while streaming and returns to the first line when the reply starts or the stream ends. |
 | `Ctrl+F` | Search loaded history and reveal matches in folded messages (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` previous). Open a child Session to search its own history. |
 | `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions workspace, model picker, cycle model, cycle reasoning |
@@ -256,12 +260,20 @@ not trigger `c` or `s`.
   scrollbars (wheel, click, drag), fixed preview heights (`Inbox` 3 lines,
   `Agents` locked per list) preventing height bounce during `↑`/`↓`, single-click
   highlight / double-click confirm, and `y`-only destructive confirmations.
-- **Read-only full-screen views** (`/usage`, `/diff`, `F1` Help, `/context`,
-  `/session`, `/remote`, `/error`): expand across the full height above the
-  footer (hiding the inactive composer), sharing the `← Title` top bar, subtle
-  divider rule, tracked scrollbar, uppercase section headers, unified `q`/`Esc`
-  close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, `c` copy, and bottom key hints
-  (`Esc` returns with transcript scroll intact).
+- **Help:** type or paste to filter, `Backspace` edits, `Ctrl+U` clears.
+  `↑`/`↓` and `PgUp`/`PgDn` scroll; `Tab` also moves down. `F1` or `Esc`
+  closes. Printable keys including `q`, `j` and `k` are filter text.
+- **Remote:** `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn` and `Home`/`End` scroll.
+  `c` copies the key, `u` the URL, `s` shows/hides the key and `r` rotates
+  a generated key. `Esc`/`q` stops remote access.
+- **Context, Session and Error:** scroll as in Remote; `q`/`Esc` returns.
+  `c` copies the view (Session: ID only); `r` refreshes Context or retries
+  recovery in Session/Error. In Session, `l` loads, `u` unloads, `x` requests close.
+- **F8 local queue** (`/unconfirmed`): `↑`/`↓` or `Tab` selects, `c` copies,
+  `Esc`/`q` closes. Once no longer sending, `Enter`/`e` edits a separate copy
+  (`Enter` previews), `r` reviews resend and `d` reviews forgetting the entry.
+  `y` confirms; `n`, `Esc` or `Enter` cancels the confirmation. Check the
+  target and duplicate warning: resends use a fresh Message ID and are never automatic.
 - **Conversation tree sheet (`/tree`, `/fork`, `/duplicate pick`)**: opens as a
   non-fullscreen adaptive bottom sheet (keeping the live transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
   for earlier-page parents) with the active path to `●` highlighted. `↑↓`/`PgUp`/`PgDn`
@@ -279,8 +291,11 @@ not trigger `c` or `s`.
   changes and the current Session's retained tool-write snapshots via `Tab` or
   mouse click. Wheel over filenames to browse without switching files or moving
   the hunk. Type to filter paths; `→`/`Enter` reveals an offscreen selection or
-  enters the selected file's hunks. `F5`/`r`
-  refreshes, `Ctrl+Y`/`c` copies. Line counts are filled when a file is opened;
+  enters the selected file's hunks. `↑`/`↓` selects in the list; printable
+  letters filter there. In detail, `↑`/`↓` or `j`/`k` scroll, `r` refreshes,
+  `c` copies and `←`/`Esc`/`q` returns to the list. In either pane, `F5`
+  refreshes, `Ctrl+Y` copies and `PgUp`/`PgDn` or `Home`/`End` scroll hunks.
+  Line counts are filled when a file is opened;
   unmeasured files show a dot. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
 - **Interactive `Ctrl+B` / `/tasks` workspace**: shares the two-pane sidebar
@@ -299,17 +314,20 @@ not trigger `c` or `s`.
   `/inbox`, `/pause`, `/continue`, `/stop`, `/compact`, `/close`, and `F8`;
   `Esc` returns from sub-views to Tasks), while reclaimed ephemeral `memory`
   children render in a read-only preview fallback. `Ctrl+R ↔ Ctrl+B` switch
-  globally at any time; `Ctrl+Esc` interrupts the selected child, `Ctrl+T`
+  globally at any time; `Ctrl+Esc` interrupts the selected child. In list/detail, `Ctrl+T`
   toggles thinking, `Ctrl+I` opens that task's Inbox, `Ctrl+E` closes the
   sidebar on the selected child (`Esc` returns to Tasks), `Ctrl+G` jumps to
-  origin, and `Ctrl+Y` copies the result.
-- **Usage telemetry (`/usage [overall]`)**: full-screen `Session` and
-  Host-backed `Overall` tabs (`Tab` switches tabs). On the `Session` tab, `Main`
+  origin, and `Ctrl+Y` copies task text. In the composer, `Ctrl+G` edits
+  externally and `Ctrl+Y` redoes; use `/inbox` there.
+- **Usage telemetry (`/usage [overall|session]`)**: full-screen `Session` and
+  Host-backed `Overall` tabs (`Tab`/`Shift+Tab`, or `←`/`→` without multiple
+  Session targets). `PgUp`/`PgDn` pages, `↑`/`↓` scrolls outside the session
+  ranking, `c` copies the summary and `Esc`/`q`/`Ctrl+C` returns. On the `Session` tab, `Main`
   is shown by default; whenever delegated subagents exist (live, persistent, or
   reclaimed `memory` tasks), a pinned clickable `Agent` switcher strip appears
   above the body (`[Main]  <subagent-1>  ...  All (+N)`) using the exact same
   `Session` layout for every target (`←`/`→`, `[`/`]`, `0` Main, `1`–`9`
-  subagents, `a` combined `All (+N)`, or click). `Overall` shows only the Host
+  subagents, `a` toggles combined `All (+N)` and Main, or click). `Overall` shows only the Host
   total for the selected filters. `All (+N)` likewise shows only the Host's
   aggregate for that Session tree. Pending or failed queries show loading or
   an error; they do not substitute locally opened Sessions, the main Session,
@@ -320,15 +338,18 @@ not trigger `c` or `s`.
   its source, see `/context`. The `m` heatmap
   toggle offers tokens or Sessions; cost and request-success placeholders
   are not displayed. Committed usage refreshes the open view automatically.
-  In Overall, press `k` to cycle to Top Sessions. Use `↑`/`↓` to select a row;
+  In Overall, `1`–`5` select 7 days, 30 days, 90 days, one year or all time;
+  `t` cycles the range, `d` toggles delegated
+  usage and `k` cycles models, keys/providers and Top Sessions. Use `↑`/`↓` to select a row;
   `Enter` opens it, or locates it first if you scrolled it out of view.
   `EXTERNAL AGENT QUOTA` shows each `source · profile` separately, even when
   plugins reuse a profile name. An error for one pair leaves the other tables
   visible. Each table shows remaining capacity by model group and window,
-  with local reset times when available. Press `r` to refresh.
-  A failed background refresh marks only the affected statistic. A query you
-  request also shows a footer error and a retry hint (`r`). Both retain full
-  details in `/error`.
+  with local reset times when available. `r` refreshes the selected Session
+  target or refreshes Overall with a forced quota refresh.
+  Background Session statistics failures fill `/error` only when empty,
+  preserving existing foreground diagnostics and scroll position. A failed
+  foreground query shows a footer error and a retry hint (`r`).
 - **Unified bottom `Inbox` sheet (`/inbox [all|agent|user]`)**: non-fullscreen
   bottom sheet (`Tab` switches scope tabs `[<target>] · All · Agent · User`; `/`
   filters; `e` removes a User message from Host and loads it into the bottom
@@ -342,7 +363,7 @@ not trigger `c` or `s`.
   above the editor opens `User`; clicking the status bar Agent inbox badge
   (`N⇥ M↳ · /inbox`) opens `Agent`.
 - **Tool approvals**: after the 250 ms guard, plain `Enter` activates the
-  selection, `y` allows once and `n` or `Esc` denies. Modified Enter events
+  selection, `y` allows once and `n` denies. `Esc` denies immediately. Modified Enter events
   do not approve. For an `apply_patch` approval, use `←` / `→` to review
   any additional pages of the files and operations included in this call.
   `Ctrl+R` and `Ctrl+B` remain available globally from any
@@ -376,9 +397,10 @@ the same keys to switch between list and detail.
 | Detail | `↑`/`↓`, `j`/`k`, wheel | Scroll the transcript |
 | List, detail or composer | `PgUp`/`PgDn` | Page through the transcript |
 | List or detail | `Home`/`End` | Load earlier history or jump to the latest message |
-| List or detail | `Ctrl+O`, `Ctrl+T`, `Ctrl+Y`, `Ctrl+F` | Fold transcript details, toggle thinking, copy latest answer, or search transcript |
+| List or detail | `Ctrl+O`, `Ctrl+T`, `Ctrl+Y`, `Ctrl+F` | Fold transcript details, toggle thinking, copy latest answer (otherwise Session ID), or search transcript |
 | List or detail | `Ctrl+E` | Close the left sidebar into full-width view on the selected session |
-| Any | `Ctrl+B`, `Ctrl+I` | Open the selected session’s Tasks or Inbox (`Esc` returns to Sessions) |
+| Any | `Ctrl+B` | Toggle Tasks |
+| List or detail | `Ctrl+I` | Open the selected Session's Inbox (`Esc` returns to Sessions) |
 | List or detail | `Ctrl+N`, `Ctrl+D` | Rename inline (`Enter` saves, `Esc` cancels) or review deletion (`y` confirms, `Esc` cancels) |
 | Composer | All `Ctrl+E` keys & `/` commands | Full `Ctrl+E` parity (`/usage`, `/model`, `/context`, `/diff`, `/tree`, `@` files, `Ctrl+L`/`P`/`F`/`G`, `Shift+Tab`, `Alt+↑`, `↑/↓` history) |
 | Composer | `Esc`, `Tab` with an empty draft | Close any open sheet/popup first, then return focus to the left list |
@@ -398,14 +420,16 @@ Escape it as `//<extension>:<command>` to send literal text, or retry the
 original literal unchanged with confirmation.
 
 In extension views, use `/` to filter a list, `Enter` or `Esc` to finish
-filtering, `↑`/`↓` to select or scroll, and `PgUp`/`PgDn` to page. Details
-also support `j`/`k`. Select an action with `←`/`→` or `Tab`, run it with
-`Enter`, and confirm with `y` when prompted. `n` requests the next result
-page when available. `Esc` closes the panel and stops local waiting; sent
+filtering, `↑`/`↓` to select or scroll, `Home`/`End` for edges and `PgUp`/`PgDn` to page. Details
+also support `j`/`k`. Select an action with `←`/`→` or `Tab`/`Shift+Tab`, run it with
+plain `Enter`, and confirm with `y` when prompted. `n` requests the next result
+page when available. Outside filtering, `Esc`/`q` closes the panel and stops local waiting; sent
 operations may still complete on the Host.
 
 | Command | Effect |
 |---|---|
+| `/<extension>:<command> [args]` | Run a qualified extension command; there is no standalone `/ext` |
+| `//` | Escape any leading slash, e.g. `//stop` sends `/stop` as text |
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
 | `/new [path]`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), inspect, set default, or rename Sessions |
 | `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
@@ -415,13 +439,14 @@ operations may still complete on the Host.
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
 | `/stop` | Interrupt the active Turn or compaction while keeping queued inputs (terminal-independent alternative to `Ctrl+Esc`) |
+| `/close` | Request confirmation to close the current open Session, including but not limited to delegated children |
 | `/model [ref]`, `/reasoning [level]` | Switch Session model (applying target `default_reasoning`) or reasoning preference (omit arg for picker) |
 | `/network [name\|direct\|default]` | Open the filterable outbound network picker (`direct` + configured `network` profiles with descriptions & live availability), switch the active provider to a profile or `direct`, or clear override with `default` |
-| `/search [live\|cached\|off]` | Configure hosted web search for Responses Sessions (`web` badge in footer; detail in `/usage`) |
+| `/search [live\|cached\|off]` | Set hosted web search on supported models. Without an argument, live/cached switches off; otherwise it switches to live. |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
 | `/compact`, `/context` | Trigger manual compaction through the Session's backend, or inspect context occupancy, latest response usage scope, and compaction status (`external` when the external agent manages it) |
-| `/usage [overall]` | Open full-screen `Session` (`Main`/subagent/`All (+N)` switcher via `←`/`→`, `[`/`]`, `0`–`9`, `a`, click) & Host-backed `Overall` telemetry and heatmap view (`Tab`, `1`–`5`/`t`, `m`, `k`, `d`, `Enter`, `r`, `c`) |
+| `/usage [overall\|session]` | Open Session (default) or Overall telemetry, heatmap and external quota. See [view controls](#pickers-views--interactions). |
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |
 | `/theme [dark\|light]`, `/reload` | Switch/save theme (`F4`) or reload bound Host config directory |

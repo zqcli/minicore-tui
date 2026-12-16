@@ -4,6 +4,13 @@
 > - **Baseline**: `0.17.7` · **Updated**: `2026-12-14`
 > - **Update when**: Revisiting these findings or recording the outcome of a design trial. Adopted interaction contracts belong in [SPEC.md](../SPEC.md).
 
+> **Archive · 2026-12-16.** Evidence and proposals below retain their original
+> baseline. For implemented behavior in 0.22.0, see UX-12 [keyboard safety](../SPEC.md#interaction-rules),
+> UX-13 [selection contrast](../SPEC.md#colour-tokens), UX-14 [footer priorities](../SPEC.md#footer),
+> UX-15 [Help filtering](../SPEC.md#full-screen-views), UX-16 [conversation rhythm](../SPEC.md#vertical-rhythm),
+> UX-17 [sheet layout](../SPEC.md#bottom-sheet-and-semi-popup-template) and
+> UX-18 [Sessions hierarchy](../SPEC.md#sessions-workspace).
+
 [Round one: UX-01–11 and UX-A–D](requirements.md#interaction-review--completed) retains the original reproductions. Apply the [engineering rules](rules.md#2-frontend-ui-and-runtime-rules) and [design language](../SPEC.md#design-language) to both rounds.
 
 **Scope.** `dev` at `70a12ca`, Host `f1cd0b7`, macOS Intel CI package (run `48919958691`). Real PTY, isolated Host and storage, loopback responses, scripted keys, text frames and emitted true-color cells. No production provider or existing user data. These are reproducible observations, not user-study results. Tests of text layout do not measure font rendering or terminal-specific physical key mappings.
@@ -35,7 +42,7 @@ Visual QA checked 92 true-colour frames. At 60, 64, 80, 120 and 180 columns in b
 
 **Observed.** Hold a model response open. At 120×34, open Sessions with Ctrl+R and press Ctrl+X with list focus. The header went from `1 running` to idle, the conversation showed `cancelled`, and `/session` confirmed `last turn: cancelled`. F1 describes only cutting a selection or copying the last answer. Tasks and Detail use the same branch; those combinations were inspected in code only.
 
-**Decision.** Remove the extra interrupt binding from [sidebar routing](../src/app/keys/overlay/sidebar.rs#L194). Do not rebind it to a different sidebar action. Keep [editor behavior](../src/app/keys/composer.rs#L137), explicit [Ctrl+Esc](../src/app/keys/mod.rs#L57) and `/stop`. Test each focus with a running turn and compaction. The new invariant for UX-01 and UX-12: changing focus must not turn an editing key into consent or cancellation.
+**Decision.** Remove the extra interrupt binding from [sidebar routing (`on_sidebar_key`)](../src/app/keys/overlay/sidebar.rs). Do not rebind it to a different sidebar action. Keep [editor behavior](../src/app/keys/composer.rs#L137), explicit [Ctrl+Esc](../src/app/keys/mod.rs#L57) and `/stop`. Test each focus with a running turn and compaction. The new invariant for UX-01 and UX-12: changing focus must not turn an editing key into consent or cancellation.
 
 ### UX-13 · P2 — Make selection easier to read than the surrounding list
 
@@ -57,11 +64,11 @@ The [Sessions list](../src/ui/views/sidebar_list.rs) now applies the selection s
 
 **Decision.** Use the [footer priority order](../SPEC.md#footer) at all widths. Elide parent path components first. Let the tab name the Usage view and keep range and scope in the title: `← Usage · All-Time · Main only    Session [Overall]`. Keep the legend and export self-contained, independent of title clipping. Verify both tabs, long models, CJK titles and the remaining click regions.
 
-Sources: [footer budget](../src/ui/status/footer.rs#L139), [welcome](../src/ui/transcript/welcome.rs#L23), [Usage header](../src/ui/views/usage/chrome.rs#L41), [legend](../src/ui/views/usage/overall.rs#L355). Design reference: VS Code UX Guidelines, Status Bar (primary workspace context left, secondary facts right).
+Sources: [footer budget (`footer`)](../src/ui/status/footer.rs), [welcome (`header`)](../src/ui/transcript/welcome.rs), [Usage header (`render_lines`)](../src/ui/views/usage/chrome.rs), [legend (`push_heatmap_section`)](../src/ui/views/usage/overall.rs). Design reference: VS Code UX Guidelines, Status Bar (primary workspace context left, secondary facts right).
 
 ### UX-15 · P2 — Help should find what it prints
 
-**Observed.** At 80×24, F1 found `rename`, `workspace`, `compact` and `model`, but typing the displayed `/rename`, `/workspace`, `/compact` or `/model` returned no matches. `/stop` matched a sentence about Ctrl+Esc but not its command row. [Matching](../src/ui/views/help.rs#L356) now uses the displayed command, and the [title](../src/ui/views/help.rs#L416) stays fixed.
+**Observed.** At 80×24, F1 found `rename`, `workspace`, `compact` and `model`, but typing the displayed `/rename`, `/workspace`, `/compact` or `/model` returned no matches. `/stop` matched a sentence about Ctrl+Esc but not its command row. [Matching (`lines`)](../src/ui/views/help.rs) now uses the displayed command, and the [title (`render`)](../src/ui/views/help.rs) stays fixed.
 
 **Decision.** Match command names with or without a leading slash, preserving result order and shortcut text search. Keep the title `Help` and one query field with a neutral label. Never execute a help query. Check `/`, partial names, mixed case, Ctrl+U, F1 and Esc, including a pre-existing draft.
 
@@ -80,9 +87,9 @@ Sources: [welcome insertion](../src/ui/transcript/draw.rs#L54), [turn summary](.
 
 **Observed.** At 60×20 the empty Inbox occupied rows 12–19, four zero counts accompanied a sentence clipped at `appear h`, and a horizontal rule plus two padding rows framed one line of content. A two-entry Workspace used ten rows. This is distinct from UX-10 (availability of actions).
 
-**Decision.** Keep the [shared layout](../src/ui/panel/sheet.rs#L209), toolbar, tab counts and notes area. `0 queued` and `(0)` communicate a known result. Shorten the clipped message to `No queued messages`. Verify 0 → 1 → 0, filter misses, empty tabs and unavailable data; no separate height target or compact empty variant.
+**Decision.** Keep the [shared layout (`Sheet::build_layout`)](../src/ui/panel/sheet.rs), toolbar, tab counts and notes area. `0 queued` and `(0)` communicate a known result. Shorten the clipped message to `No queued messages`. Verify 0 → 1 → 0, filter misses, empty tabs and unavailable data; no separate height target or compact empty variant.
 
-In [Workspace](../src/ui/sheets/workspace.rs#L96), use `../` and `name/` consistently for parent and folder rows. Remove repeated type labels uniformly only with a path formatter that retains the slash. Avoid a second format based on clipping. Keep `recent`, `root` and the distinction between opening and applying a directory. See also [Inbox](../src/ui/sheets/inbox.rs#L47).
+In [Workspace](../src/ui/sheets/workspace.rs#L96), use `../` and `name/` consistently for parent and folder rows. Remove repeated type labels uniformly only with a path formatter that retains the slash. Avoid a second format based on clipping. Keep `recent`, `root` and the distinction between opening and applying a directory. See also [Inbox (`inbox_sheet`)](../src/ui/sheets/inbox.rs).
 
 ### UX-18 · Sessions hierarchy and quiet navigation
 

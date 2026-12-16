@@ -567,6 +567,7 @@ fn fixture(root: &Path, endpoint: &str, api: ProviderApi) -> ConfigDirectory {
             default_reasoning: None,
             supports_tools: true,
             web_search: None,
+            stream: None,
         }],
         logging: LogSettings {
             output: LogOutput::File {
@@ -642,6 +643,7 @@ fn host_file(directory: &Path, config: &HostConfig) -> Value {
         "context_window": model.context_window,
         "supports_tools": model.supports_tools,
         "web_search": model.web_search,
+        "stream": model.stream,
     }]);
     file
 }
