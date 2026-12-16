@@ -236,25 +236,14 @@ impl super::App {
             .find(|template| template.name == name)?;
         Some(template.expand(arg))
     }
+}
 
-    /// The rewrite of a line no built-in command claims: `//` escapes a leading
-    /// slash; `Err` names a bare `/word` (or a single-line
-    /// `/word arg` whose name is a close typo of a known command) that is neither.
-    pub fn prompt_text<'a>(&self, text: &'a str) -> Result<Option<String>, &'a str> {
-        if let Some(escaped) = text.strip_prefix('/').filter(|rest| rest.starts_with('/')) {
-            return Ok(Some(escaped.to_owned()));
-        }
-        if let Some(word) = bare_word(text) {
-            return Err(word);
-        }
-        if let Some(word) = command_word(text) {
-            let known = COMMANDS.iter().map(|command| command.name);
-            if closest(word, known).is_some() {
-                return Err(word);
-            }
-        }
-        Ok(None)
-    }
+/// A bare unknown command or a likely misspelling followed by arguments.
+pub fn possible_typo(text: &str) -> Option<&str> {
+    bare_word(text).or_else(|| {
+        let word = command_word(text)?;
+        closest(word, COMMANDS.iter().map(|command| command.name)).map(|_| word)
+    })
 }
 
 /// Splits `/name arg`; `None` when the input is not a command line.
@@ -266,6 +255,17 @@ pub fn parse(input: &str) -> Option<(&str, &str)> {
         None => (rest, ""),
     };
     Some((name, arg))
+}
+
+/// Reserve the namespace before validating either identifier. Even malformed
+/// or not-yet-discovered commands must never become model input.
+pub fn extension(input: &str) -> Option<(&str, &str, &str)> {
+    let (name, args) = parse(input)?;
+    if name.starts_with('/') {
+        return None;
+    }
+    let (id, command) = name.split_once(':')?;
+    Some((id, command, args))
 }
 
 /// Resolves one command line to an action or a panel.
@@ -403,7 +403,7 @@ pub fn filter<'a>(input: &str, templates: &'a [Template]) -> Vec<Command<'a>> {
         .chain(
             templates
                 .iter()
-                .filter(|template| !input.is_empty() && !is_builtin(&template.name))
+                .filter(|template| !input.is_empty() && !reserved_name(&template.name))
                 .map(Template::command),
         )
         .filter(|command| crate::app::picker::fuzzy_match(command.name, input))
@@ -412,8 +412,9 @@ pub fn filter<'a>(input: &str, templates: &'a [Template]) -> Vec<Command<'a>> {
     matches
 }
 
-pub fn is_builtin(name: &str) -> bool {
-    COMMANDS.iter().any(|command| command.name == name)
+/// Templates that collide with a reserved name remain available via `/cmd`.
+pub fn reserved_name(name: &str) -> bool {
+    name.contains(':') || COMMANDS.iter().any(|command| command.name == name)
 }
 
 pub fn template_filter<'a>(templates: &'a [Template], input: &str) -> Vec<Command<'a>> {

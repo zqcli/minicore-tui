@@ -244,6 +244,7 @@ pub fn sheet(app: &App, styles: Styles, width: u16, room: u16) -> Option<Sheet> 
         | Overlay::Context { .. }
         | Overlay::SessionInfo { .. }
         | Overlay::Help(_)
+        | Overlay::ExtensionView(_)
         | Overlay::Error { .. }
         | Overlay::Remote { .. }
         | Overlay::Diff(_)

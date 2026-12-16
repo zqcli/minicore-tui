@@ -21,6 +21,15 @@ impl App {
         if self.sidebar_fallback_active() {
             return;
         }
+        // Also guard direct Submit intents and expanded templates. Preserve the
+        // escape in the draft until submission has passed the admission checks.
+        if crate::app::commands::extension(self.composer.text()).is_some() {
+            self.notice(
+                NoticeLevel::Usage,
+                "Reserved extension command · use // to send literally",
+            );
+            return;
+        }
         if !self.feedback.ready || self.nav.loading_session || !self.require_control() {
             return;
         }
@@ -37,6 +46,10 @@ impl App {
                     "Local input confirmation budget is full; F8 to review retained inputs",
                 );
                 return;
+            }
+            if !follow && self.composer.text().starts_with("//") {
+                let literal = self.composer.text()[1..].to_owned();
+                self.composer.set_text(&literal);
             }
             let entry = self.composer.take_submission();
             self.submit_entry(entry, follow, None);

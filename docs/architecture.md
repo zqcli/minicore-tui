@@ -1,7 +1,7 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.17.0` · **Updated**: `2026-12-11`
+> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
@@ -149,6 +149,15 @@ successor. Routine Agent/Session refreshes retain the model catalog. Models are
 read at bootstrap, after an applied Host reload, on Host resubscription and when
 terminal control returns from remote access. These full refreshes use the same
 gate, so an in-flight Agent-only read cannot discard a pending model refresh.
+
+`host.extensions` supplies package commands and external Agent capabilities
+for the same Host incarnation and configuration revision. The palette and
+reserved command dispatcher use the same ready packages. An extension panel
+owns its local `extension.call` waiter and correlates replies by instance and
+request sequence. Calls pin Host and optional Session revisions; confirmations
+retain the selected action, item identity and revision token. Closing the
+panel drops the local wait without assuming cancellation of admitted work.
+
 Automatic workspace status reads have a separate per-Session gate
 and run on opening or switching, workspace changes and Turn completion.
 Unrelated scheduling and model controls do not start an idle status read. A

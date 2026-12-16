@@ -60,6 +60,11 @@ impl App {
             KeyCode::PageUp if plain && rows > 0 => self.overlay_move(-8),
             KeyCode::PageDown if plain && rows > 0 => self.overlay_move(8),
             KeyCode::Tab if plain && rows > 0 => self.apply_completion(),
+            // A fuzzy match must not silently execute a different extension command.
+            KeyCode::Enter if plain && commands::extension(self.composer.text()).is_some() => {
+                self.overlay = Overlay::None;
+                return self.submit_or_command();
+            }
             KeyCode::Enter if plain && rows > 0 => return self.accept_completion(),
             KeyCode::Enter if plain && self.template_query().is_some() => {}
             // No command matches: the line is a prompt.
@@ -121,7 +126,7 @@ impl App {
             return true;
         }
         if !querying
-            && (commands::is_builtin(choice)
+            && (commands::reserved_name(choice)
                 || !self
                     .catalog
                     .templates

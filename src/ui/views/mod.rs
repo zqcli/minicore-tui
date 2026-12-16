@@ -5,6 +5,7 @@
 pub mod context;
 pub mod diff;
 mod error;
+mod extension_view;
 pub mod help;
 mod mermaid;
 pub mod page;
@@ -189,6 +190,11 @@ pub fn draw_with_reserve(
         return true;
     }
     match &mut app.overlay {
+        Overlay::ExtensionView(panel) => {
+            app.view.view_surface = Some(extension_view::render(
+                frame, area, styles, panel, selection,
+            ));
+        }
         Overlay::Mermaid(view) => {
             mermaid::render(frame, area, styles, view);
             app.view.view_surface = None;

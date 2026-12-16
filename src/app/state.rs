@@ -13,7 +13,8 @@ use minicore_host_core::{
     SessionSnapshot, SessionSummary,
 };
 use minicore_host_protocol::{
-    AgentId, InputList, MessageMode, ModelRef, NullablePatch, ReasoningPreference,
+    AgentId, ExtensionCommandDescription, ExtensionHealthState, ExtensionPackageDescription,
+    HostExtensionsSnapshot, InputList, MessageMode, ModelRef, NullablePatch, ReasoningPreference,
     SessionConfigPatch, SessionIdentity, SessionOverrides, SessionRef, Timestamp, WebSearchMode,
     WorkspaceRef,
 };
@@ -147,8 +148,63 @@ impl HostRuntime {
 pub enum ExtensionsState {
     #[default]
     Loading,
-    Ready(minicore_host_protocol::HostExtensionsSnapshot),
+    Ready(HostExtensionsSnapshot),
     Failed(String),
+}
+
+impl ExtensionsState {
+    fn ready(package: &ExtensionPackageDescription) -> bool {
+        package.enabled && package.health == ExtensionHealthState::Ready
+    }
+
+    pub fn command(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<
+        (
+            &HostExtensionsSnapshot,
+            &ExtensionPackageDescription,
+            &ExtensionCommandDescription,
+        ),
+        String,
+    > {
+        let snapshot = match self {
+            Self::Loading => return Err("Extension catalog is loading".into()),
+            Self::Failed(reason) => {
+                return Err(format!("Extension catalog failed to load: {reason}"));
+            }
+            Self::Ready(snapshot) => snapshot,
+        };
+        let package = snapshot
+            .packages
+            .iter()
+            .find(|p| p.id.as_str() == id)
+            .ok_or("Extension unavailable")?;
+        if !package.enabled || package.health == ExtensionHealthState::Disabled {
+            return Err("Extension disabled".into());
+        }
+        if !Self::ready(package) {
+            return Err(format!("Extension unavailable: {:?}", package.health));
+        }
+        let command = package
+            .commands
+            .iter()
+            .find(|c| c.name == name)
+            .ok_or("Extension command unavailable")?;
+        Ok((snapshot, package, command))
+    }
+
+    pub fn commands(&self) -> impl Iterator<Item = (&str, &ExtensionCommandDescription)> {
+        let packages = match self {
+            Self::Ready(snapshot) => snapshot.packages.as_slice(),
+            _ => &[],
+        };
+        packages
+            .iter()
+            .filter(|p| Self::ready(p))
+            .flat_map(|p| p.commands.iter().map(move |c| (p.id.as_str(), c)))
+    }
 }
 
 /// Host-authoritative catalogs (agents, models, providers, networks, templates) and launch defaults.

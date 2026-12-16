@@ -387,7 +387,11 @@ impl ResourceResolver for GatedPreparationDouble {
     }
 }
 
-async fn until(app: &mut App, messages: &mut mpsc::Receiver<Msg>, ready: impl Fn(&App) -> bool) {
+pub(super) async fn until(
+    app: &mut App,
+    messages: &mut mpsc::Receiver<Msg>,
+    ready: impl Fn(&App) -> bool,
+) {
     real_bounded(async {
         while !ready(app) {
             app.on_msg(messages.recv().await.expect("App message stream ended"));
@@ -419,7 +423,7 @@ async fn take_agent_created(
     .await
 }
 
-async fn finish_host(
+pub(super) async fn finish_host(
     mut app: App,
     mut messages: mpsc::Receiver<Msg>,
     host: Arc<Host>,

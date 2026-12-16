@@ -118,7 +118,11 @@ impl App {
             Overlay::Find { .. } => self.find_step(delta > 0),
             Overlay::Unconfirmed { .. } => self.move_local_input(delta),
             Overlay::Tree(tree) => tree.move_by(delta),
-            Overlay::Confirm { .. } | Overlay::Usage(_) | Overlay::Mermaid(_) | Overlay::None => {}
+            Overlay::ExtensionView(_)
+            | Overlay::Confirm { .. }
+            | Overlay::Usage(_)
+            | Overlay::Mermaid(_)
+            | Overlay::None => {}
         }
     }
 
@@ -209,6 +213,7 @@ impl App {
             | Overlay::Diff(_)
             | Overlay::Usage(_)
             | Overlay::Mermaid(_)
+            | Overlay::ExtensionView(_)
             | Overlay::Inbox { .. }
             | Overlay::None => None,
         }

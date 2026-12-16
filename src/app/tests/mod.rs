@@ -2,6 +2,7 @@ mod agent_cards;
 mod diff;
 mod editor;
 mod errors;
+mod extensions;
 mod files;
 mod harness;
 mod inbox;

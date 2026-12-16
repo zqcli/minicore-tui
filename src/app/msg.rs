@@ -15,6 +15,7 @@ use super::{
 };
 
 pub enum Msg {
+    ExtensionCalled(u64, u64, Result<Box<ExtensionCallResult>, String>),
     Ready(Result<Ready, String>),
     Catalogs(Result<Ready, String>),
     RefreshCatalogs(Result<(), String>),
@@ -140,6 +141,9 @@ impl App {
             return false;
         }
         match msg {
+            Msg::ExtensionCalled(instance, seq, reply) => {
+                return self.extension_called(instance, seq, reply);
+            }
             Msg::LocalPushed(id, result) => self.on_local_pushed(id, result),
             Msg::Failed(reason) => self.feedback.fatal = Some(Fatal { reason }),
             Msg::Ready(result) => match result {

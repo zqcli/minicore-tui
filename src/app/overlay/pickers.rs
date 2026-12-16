@@ -100,6 +100,26 @@ impl App {
         .then_some((name, rest.trim()))
     }
 
+    /// Keep keyboard selection and the displayed palette in exactly the same order.
+    pub fn palette_commands(&self, query: &str) -> Vec<(String, &str, String)> {
+        let mut rows: Vec<_> = commands::filter(query, &self.catalog.templates)
+            .into_iter()
+            .map(|c| (c.name.to_owned(), c.args, c.description.to_owned()))
+            .collect();
+        for (id, command) in self.catalog.extensions.commands() {
+            let name = format!("{id}:{}", command.name);
+            if crate::app::picker::fuzzy_match(&name, query) {
+                rows.push((
+                    name,
+                    "",
+                    crate::app::filter_list::sanitize_single_line(&command.description),
+                ));
+            }
+        }
+        rows.sort_by_key(|(name, ..)| (name != query, !name.starts_with(query)));
+        rows
+    }
+
     /// The command list's rows as `(name, description)`: the commands for the
     /// typed name, or the values the command accepts for its argument.
     pub fn palette_rows(&self) -> Vec<(String, String)> {
@@ -122,18 +142,18 @@ impl App {
         let Some(query) = self.palette_query() else {
             return Vec::new();
         };
-        commands::filter(query, &self.catalog.templates)
+        self.palette_commands(query)
             .into_iter()
-            .map(|command| {
-                let mut detail = if command.args.is_empty() {
-                    command.description.to_owned()
+            .map(|(name, args, description)| {
+                let mut detail = if args.is_empty() {
+                    description
                 } else {
-                    format!("{} — {}", command.args, command.description)
+                    format!("{args} — {description}")
                 };
-                if let Some(current) = self.current_value(command.name) {
+                if let Some(current) = self.current_value(&name) {
                     detail = format!("now {current} · {detail}");
                 }
-                (command.name.to_owned(), detail)
+                (name, detail)
             })
             .collect()
     }

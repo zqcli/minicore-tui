@@ -531,6 +531,7 @@ mod tests {
 
         // Ready snapshot declaring supports_quota=false skips quota scan.
         app.catalog.extensions = ExtensionsState::Ready(HostExtensionsSnapshot {
+            packages: vec![],
             host_incarnation: fixture.client.initial_info().host_incarnation.clone(),
             config_revision: ConfigRevision::default(),
             external_agents: vec![ExternalAgentCapabilityDescription {
@@ -548,6 +549,7 @@ mod tests {
 
         // Ready snapshot declaring supports_quota=true enables quota scan.
         app.catalog.extensions = ExtensionsState::Ready(HostExtensionsSnapshot {
+            packages: vec![],
             host_incarnation: fixture.client.initial_info().host_incarnation.clone(),
             config_revision: ConfigRevision::default(),
             external_agents: vec![ExternalAgentCapabilityDescription {

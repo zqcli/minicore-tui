@@ -79,31 +79,29 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 return Some(sheet);
             }
             let query = app.palette_query()?;
-            let matched = crate::app::commands::filter(query, &app.catalog.templates);
+            let matched = app.palette_commands(query);
             let total = COMMANDS.len()
+                + app.catalog.extensions.commands().count()
                 + if query.is_empty() {
                     0
                 } else {
                     app.catalog
                         .templates
                         .iter()
-                        .filter(|template| !crate::app::commands::is_builtin(&template.name))
+                        .filter(|template| !crate::app::commands::reserved_name(&template.name))
                         .count()
                 };
             let rows: Vec<Row> = matched
                 .into_iter()
-                .map(|command| {
-                    let badge = match (
-                        app.current_value(command.name),
-                        command_hotkey(command.name),
-                    ) {
+                .map(|(name, args, description)| {
+                    let badge = match (app.current_value(&name), command_hotkey(&name)) {
                         (Some(val), Some(key)) => format!("● {val} · {key}"),
                         (Some(val), None) => format!("● {val}"),
                         (None, Some(key)) => key.to_owned(),
                         (None, None) => String::new(),
                     };
-                    Row::new(format!("/{}", command.name), command.description)
-                        .args(command.args)
+                    Row::new(format!("/{name}"), description)
+                        .args(args)
                         .badge(badge)
                 })
                 .collect();
@@ -125,7 +123,11 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                 ]);
             if rows.is_empty() {
                 sheet = sheet.notes(vec![Line::styled(
-                    "  No matching command · enter sends as prompt",
+                    if crate::app::commands::extension(app.composer.text()).is_some() {
+                        "  No matching extension command · // sends as text"
+                    } else {
+                        "  No matching command · enter sends as prompt"
+                    },
                     styles.dim(),
                 )]);
             } else {

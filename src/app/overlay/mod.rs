@@ -1,6 +1,7 @@
 //! The one picker or view that owns input at a time. Its state lives in the
 //! variant, so closing it drops everything it held.
 
+mod extension_view;
 mod panel;
 mod pickers;
 mod sessions;
@@ -14,6 +15,7 @@ use super::diff::DiffState;
 use super::filter_list::FilterList;
 use super::find;
 
+pub use extension_view::ExtensionViewState;
 pub(crate) use pickers::approval_label;
 pub use pickers::{matching_agents, matching_models, matching_networks, network_description};
 pub(crate) use sessions::session_age;
@@ -86,6 +88,7 @@ pub enum Overlay {
         scroll: usize,
     },
     Diff(Box<DiffState>),
+    ExtensionView(Box<ExtensionViewState>),
     Tree(Box<super::tree::TreeState>),
     Mermaid(Box<super::mermaid::Mermaid>),
     /// Find in the transcript.
@@ -117,6 +120,7 @@ impl Overlay {
         matches!(
             self,
             Self::Diff(_)
+                | Self::ExtensionView(_)
                 | Self::Mermaid(_)
                 | Self::Help(_)
                 | Self::Error { .. }

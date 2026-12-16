@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.17.10` · **Updated**: `2026-12-15`
+> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -382,6 +382,19 @@ the same keys to switch between list and detail.
 | Any | `Ctrl+Esc` | Interrupt the active session’s Turn or compaction; use `/stop` on terminals without CSI u |
 
 ## Slash commands
+
+`/<extension>:<command> [args]` runs a Host extension command. Use `Tab` to
+complete a partial name; `Enter` runs the exact qualified name. Arguments are
+passed as one JSON value when valid JSON, otherwise as text. Unavailable or
+unknown extension commands never become prompts, including with `Alt+Enter`.
+Use `//` and `Enter` to send a leading slash literally.
+
+In extension views, use `/` to filter a list, `Enter` or `Esc` to finish
+filtering, `↑`/`↓` to select or scroll, and `PgUp`/`PgDn` to page. Details
+also support `j`/`k`. Select an action with `←`/`→` or `Tab`, run it with
+`Enter`, and confirm with `y` when prompted. `n` requests the next result
+page when available. `Esc` closes the panel and stops local waiting; sent
+operations may still complete on the Host.
 
 | Command | Effect |
 |---|---|

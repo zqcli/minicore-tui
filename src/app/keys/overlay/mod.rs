@@ -1,5 +1,6 @@
 //! Keys for pickers, sheets and views.
 
+mod extension_view;
 mod pickers;
 mod sidebar;
 mod views;
@@ -68,6 +69,12 @@ impl App {
             }
         }
         match &mut self.overlay {
+            Overlay::ExtensionView(panel) => {
+                if panel.filtering && panel.list.paste_single_line(text) {
+                    panel.selected_action = 0;
+                }
+                true
+            }
             Overlay::Diff(diff) => {
                 if diff.focus == crate::ui::views::split::PaneFocus::List
                     && diff.list.paste_single_line(text)
@@ -100,6 +107,9 @@ impl App {
     }
 
     pub(super) fn on_overlay_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if matches!(self.overlay, Overlay::ExtensionView(_)) {
+            return self.on_extension_key(key);
+        }
         if matches!(self.overlay, Overlay::Mermaid(_)) {
             self.on_mermaid_key(key);
             return None;

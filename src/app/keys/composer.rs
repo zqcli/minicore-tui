@@ -244,6 +244,9 @@ impl App {
     /// Prompt templates expand for either queue; other slash text keeps the
     /// follow-up shortcut's existing literal-input behavior.
     fn submit_follow_up(&mut self) -> Option<Action> {
+        if commands::extension(self.composer.text()).is_some() {
+            return self.submit_or_command();
+        }
         if commands::parse(self.composer.text()).is_some_and(|(name, _)| name == "cmd") {
             self.submit_or_command()?;
         }
@@ -253,11 +256,22 @@ impl App {
     /// A draft is a command only when its first word names one; anything else
     /// starting with `/` (a path, say) is a prompt.
     pub(super) fn submit_or_command(&mut self) -> Option<Action> {
+        let text = self.composer.text().to_owned();
+        if let Some((id, command, args)) = commands::extension(&text) {
+            if self.dock.inbox_edit.is_some() {
+                self.notice(
+                    NoticeLevel::Usage,
+                    "Finish editing the queued message before running an extension",
+                );
+            } else if let Err(error) = self.open_extension(id, command, args) {
+                self.notice(NoticeLevel::Usage, error);
+            }
+            return None;
+        }
         // An Inbox edit is queued message text, including any leading slash.
         if self.dock.inbox_edit.is_some() {
             return Some(Action::Submit { follow: false });
         }
-        let text = self.composer.text().to_owned();
         if let Some(("cmd", argument)) = commands::parse(&text) {
             let (name, args) = argument
                 .split_once(char::is_whitespace)
@@ -353,17 +367,14 @@ impl App {
     /// A draft no built-in command claims: a typo that Enter warns
     /// about once, or a prompt. `//` escapes a leading slash.
     fn submit_line(&mut self, text: &str) -> Option<Action> {
-        match self.prompt_text(text) {
-            Ok(None) => {}
-            Ok(Some(rewritten)) => self.composer.set_text(&rewritten),
-            Err(name) if self.dock.armed_unknown.as_deref() != Some(text.trim()) => {
-                let known = commands::COMMANDS.iter().map(|command| command.name);
-                let notice = commands::unknown_notice(name, commands::closest(name, known));
-                self.dock.armed_unknown = Some(text.trim().to_owned());
-                self.notice(NoticeLevel::Usage, notice);
-                return None;
-            }
-            Err(_) => {}
+        if let Some(name) = commands::possible_typo(text)
+            && self.dock.armed_unknown.as_deref() != Some(text.trim())
+        {
+            let known = commands::COMMANDS.iter().map(|command| command.name);
+            let notice = commands::unknown_notice(name, commands::closest(name, known));
+            self.dock.armed_unknown = Some(text.trim().to_owned());
+            self.notice(NoticeLevel::Usage, notice);
+            return None;
         }
         Some(Action::Submit { follow: false })
     }
