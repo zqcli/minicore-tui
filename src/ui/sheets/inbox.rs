@@ -59,7 +59,7 @@ pub(super) fn inbox_sheet(
             let mode_cell = if item.is_result_notification() {
                 Cell::with_glyph("✓ ", Tone::Success, "result", Tone::Success)
             } else {
-                match (item.channel, item.queue) {
+                match (item.record.source.channel(), item.record.queue) {
                     (InputChannel::User, InputQueue::NextStep) => {
                         Cell::with_glyph("↗ ", Tone::Accent, "steer", Tone::Accent)
                     }
@@ -107,7 +107,7 @@ pub(super) fn inbox_sheet(
             styles.dim(),
         )],
         Some(item) => {
-            let channel = match item.channel {
+            let channel = match item.record.source.channel() {
                 InputChannel::User => "User",
                 InputChannel::Agent => "Agent",
             };
@@ -176,7 +176,7 @@ pub(super) fn inbox_sheet(
         if !filter.is_empty() {
             f.push(FooterItem::key("ctrl+u", "clear"));
         }
-        if item.channel == InputChannel::User {
+        if !item.record.source.is_agent() {
             f.push(FooterItem::key("e", "edit"));
         }
         f.push(FooterItem::key("d", "remove"));

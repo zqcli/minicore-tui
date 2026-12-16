@@ -284,19 +284,15 @@ async fn embedded_host_probe() {
             reasoning = Some(read_reasoning(&mut observation, &turn).await);
         }
         let result = wait_turn(&session, &turn, &mut observation).await;
-        assert_eq!(
-            result.data.info.as_ref().unwrap().state,
-            TurnState::Finished
-        );
+        let info = result.info().unwrap();
+        assert_eq!(info.state, TurnState::Finished);
         assert!(
-            result.data.info.as_ref().unwrap().fault.is_none(),
-            "scripted provider response must complete successfully: {:?}",
-            result.data.info
+            info.fault.is_none(),
+            "scripted provider response must complete successfully: {info:?}"
         );
         assert!(
             result
-                .data
-                .history
+                .history()
                 .iter()
                 .any(|entry| assistant_answer(&entry.item))
         );
@@ -304,8 +300,7 @@ async fn embedded_host_probe() {
             assert_eq!(observed, REASONING);
             assert!(
                 result
-                    .data
-                    .history
+                    .history()
                     .iter()
                     .any(|entry| assistant_reasoning(&entry.item) == Some(observed))
             );
@@ -448,8 +443,8 @@ async fn reopen(root: &Path) {
         .turn_result(turn, CallOptions::default())
         .await
         .unwrap();
-    assert!(result.data.info.is_none());
-    assert!(result.data.saved_terminal.is_some());
+    assert!(result.info().is_none());
+    assert!(result.saved_terminal().is_some());
     hosted
         .shutdown(HostShutdownStrategy::Graceful)
         .await

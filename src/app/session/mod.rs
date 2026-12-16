@@ -73,6 +73,17 @@ pub(super) fn is_session_unavailable(error: &CallError) -> bool {
 }
 
 impl Session {
+    pub(super) fn clear_read_error(&mut self, recovered: Option<String>) {
+        if recovered.is_some() && self.observation_error == recovered {
+            self.observation_error = self
+                .failed_turn_reads
+                .values()
+                .chain(self.failed_tool_reads.values())
+                .next()
+                .cloned();
+        }
+    }
+
     pub(super) fn read_error(&self, error: &CallError) -> Option<String> {
         (!(self.is_closing_or_closed_memory() && is_session_unavailable(error)))
             .then(|| crate::fault::call_error_details(error))

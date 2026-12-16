@@ -612,6 +612,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            assert!(receipt.result.accepted.is_none());
             let address = minicore_host_protocol::SessionRef {
                 agent_id: receipt.agent_id.unwrap(),
                 session_id: receipt.session_id.unwrap(),

@@ -21,13 +21,6 @@ impl App {
             .map(|agent| agent.source.clone())
             .unwrap_or(AgentSource::Native)
     }
-    /// Whether any configured Agent uses a non-native backend.
-    pub fn has_external_agents(&self) -> bool {
-        self.catalog
-            .agents
-            .iter()
-            .any(|agent| !agent.source.is_native())
-    }
     /// Capability declaration reported by Host `host.extensions` for `source`, when loaded.
     pub fn external_agent_capability(
         &self,
@@ -39,22 +32,26 @@ impl App {
         let ExtensionsState::Ready(snapshot) = &self.catalog.extensions else {
             return None;
         };
-        snapshot.external_agents.iter().find(|cap| &cap.id == id)
+        snapshot
+            .packages
+            .iter()
+            .filter(|p| p.enabled)
+            .filter_map(|p| p.external_agent.as_ref())
+            .find(|cap| &cap.id == id)
     }
     /// Whether any configured external Agent supports Host quota queries.
     pub fn has_quota_capable_external_agents(&self) -> bool {
-        match &self.catalog.extensions {
-            ExtensionsState::Ready(snapshot) => self.catalog.agents.iter().any(|agent| {
-                let AgentSource::External(id) = &agent.source else {
-                    return false;
-                };
-                snapshot
-                    .external_agents
-                    .iter()
-                    .any(|cap| &cap.id == id && cap.supports_quota)
-            }),
-            ExtensionsState::Loading | ExtensionsState::Failed(_) => self.has_external_agents(),
-        }
+        self.catalog.agents.iter().any(|agent| {
+            let AgentSource::External(id) = &agent.source else {
+                return false;
+            };
+            match &self.catalog.extensions {
+                ExtensionsState::Ready(snapshot) => snapshot.packages.iter().any(|package| {
+                    package.enabled && package.quota && package.id.as_str() == id.as_str()
+                }),
+                ExtensionsState::Loading | ExtensionsState::Failed(_) => true,
+            }
+        })
     }
     /// Models selectable for an Agent/Session with execution backend `source`.
     ///
@@ -508,36 +505,30 @@ mod tests {
 
     #[tokio::test]
     async fn extension_capabilities_gate_quota_and_compaction_honestly() {
-        use minicore_host_core::AgentSummary;
-
         let fixture = NativeHost::new().await;
         let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
         let custom_id: ExternalAgentId = "custom-ext".parse().unwrap();
         let custom_source = AgentSource::External(custom_id.clone());
-        app.catalog.agents = vec![AgentSummary {
-            id: AgentId::new().unwrap(),
-            host_id: HostId::new().unwrap(),
-            name: "custom".into(),
-            source: custom_source.clone(),
-            role: String::new(),
-            mode: StorageMode::Memory,
-            lifecycle: AgentLifecycle::Active,
-            config_revision: ConfigRevision::default(),
-            default_session_id: None,
-            deletion: None,
-            sessions: Vec::new(),
-        }];
+        app.catalog.agents = fixture.client.agents(Default::default()).await.unwrap();
+        app.catalog.agents[0].source = custom_source.clone();
 
-        // Ready snapshot declaring supports_quota=false skips quota scan.
         app.catalog.extensions = ExtensionsState::Ready(HostExtensionsSnapshot {
-            packages: vec![],
             host_incarnation: fixture.client.initial_info().host_incarnation.clone(),
             config_revision: ConfigRevision::default(),
-            external_agents: vec![ExternalAgentCapabilityDescription {
-                id: custom_id.clone(),
-                supports_quota: false,
-                supports_compaction: false,
+            packages: vec![ExtensionPackageDescription {
+                id: custom_id.as_str().parse().unwrap(),
+                kind: ExtensionKind::Builtin,
+                enabled: true,
+                health: ExtensionHealthState::Ready,
+                tools: vec![],
+                hook_points: vec![],
+                commands: vec![],
+                quota: false,
+                external_agent: Some(ExternalAgentCapabilityDescription {
+                    id: custom_id,
+                    supports_compaction: false,
+                }),
             }],
         });
         assert!(!app.has_quota_capable_external_agents());
@@ -547,18 +538,14 @@ mod tests {
             Some(false)
         );
 
-        // Ready snapshot declaring supports_quota=true enables quota scan.
-        app.catalog.extensions = ExtensionsState::Ready(HostExtensionsSnapshot {
-            packages: vec![],
-            host_incarnation: fixture.client.initial_info().host_incarnation.clone(),
-            config_revision: ConfigRevision::default(),
-            external_agents: vec![ExternalAgentCapabilityDescription {
-                id: custom_id,
-                supports_quota: true,
-                supports_compaction: true,
-            }],
-        });
+        // A package can publish quota without a driver.
+        let ExtensionsState::Ready(snapshot) = &mut app.catalog.extensions else {
+            unreachable!()
+        };
+        snapshot.packages[0].external_agent = None;
+        snapshot.packages[0].quota = true;
         assert!(app.has_quota_capable_external_agents());
+        assert!(app.external_agent_capability(&custom_source).is_none());
 
         drop(app);
         fixture.finish().await;

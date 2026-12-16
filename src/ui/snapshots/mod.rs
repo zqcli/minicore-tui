@@ -1067,6 +1067,12 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
         json!({
             "input": {"message_id": native_id(2), "text": result_xml, "mode": Steer},
             "source": {"kind": "agent", "source": {"agent_id": child_agent, "session_id": child_a}, "message_kind": "result"},
+            "delegations": [{
+                "parent": session.address(),
+                "child": {"agent_id": child_agent, "session_id": child_a},
+                "origin": {"turn_id": native_id(4), "tool_call_id": "dispatch"},
+                "task_message_id": native_id(5), "name": "worker", "outcome": "failed"
+            }],
             "queue": "next-step",
             "order": 1
         }),
@@ -1093,6 +1099,9 @@ fn delegated_result_notifications_stay_out_of_the_dock_queue_preview() {
     );
     session.state.data.scheduling = Scheduling::Paused;
     session.state.data.status = SessionStatus::Paused;
+    let items = crate::app::inbox::collect_items(&app, None);
+    assert!(items[1].is_result_notification());
+    assert_eq!(items[1].preview(), "[result] worker · failed");
     let rendered = render(&mut app, 100, 14);
     assert!(rendered.contains("also check Wuhan"), "{rendered}");
     assert!(!rendered.contains("<delegation-result"), "{rendered}");

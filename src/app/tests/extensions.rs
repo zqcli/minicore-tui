@@ -96,7 +96,6 @@ fn catalog(h: &Harness, enabled: bool) -> ExtensionsState {
     ExtensionsState::Ready(HostExtensionsSnapshot {
         host_incarnation: h.native.client.initial_info().host_incarnation.clone(),
         config_revision: ConfigRevision::default(),
-        external_agents: vec![],
         packages: vec![ExtensionPackageDescription {
             id: "fixture".parse().unwrap(),
             kind: ExtensionKind::Builtin,
@@ -109,6 +108,7 @@ fn catalog(h: &Harness, enabled: bool) -> ExtensionsState {
             tools: vec![],
             hook_points: vec![],
             external_agent: None,
+            quota: false,
             commands: vec![ExtensionCommandDescription {
                 name: "show".into(),
                 description: "Show fixture".into(),

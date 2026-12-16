@@ -87,7 +87,7 @@ pub enum SessionOp {
     State(Result<SessionSnapshot, CallError>),
     Info(Result<SessionInfo, CallError>),
     Inputs(Result<InputList, CallError>),
-    Context(Result<SessionContextSnapshot, CallError>),
+    Context(Result<Box<SessionContextSnapshot>, CallError>),
     Workspace {
         revision: ConfigRevision,
         result: Result<WorkspaceSnapshot<minicore_host_core::workspace::StatusResult>, CallError>,

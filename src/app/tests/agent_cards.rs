@@ -2397,7 +2397,7 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
     assert_eq!(parent.context.loop_id, parent_loop);
     let receipt = parent.tool_result().expect("agent create tool receipt");
     assert_eq!(
-        receipt["result"]["delivery"], "accepted",
+        receipt["result"]["accepted"]["delivery"], "accepted",
         "agent create did not deliver the task: {receipt}"
     );
     let child = SessionRef {

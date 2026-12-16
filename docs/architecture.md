@@ -154,7 +154,8 @@ gate, so an in-flight Agent-only read cannot discard a pending model refresh.
 and configuration revision. The palette and `/<ext>:<cmd>` dispatcher share
 the enabled, ready packages. Loading and failed catalogs remain distinct.
 Prompt submission and edited `F8` retries independently guard the reserved
-syntax. Quota rendering preserves each `(source, profile)` row, including
+syntax. The matching package declares quota independently of its optional
+external driver, which declares compaction. Quota rendering preserves each `(source, profile)` row, including
 its status and message, even when another plugin reports an error.
 
 `Overlay::ExtensionView` owns the generic L1 list/detail state and a local
@@ -279,7 +280,10 @@ animation or a known UI expiry schedules frames; a frame cap coalesces bursts.
 Rendering does no Host or filesystem I/O. Clipboard selection omits chrome,
 status hints, timestamps and layout rails.
 
-Delegated Agent cards stay on the original startup ToolCall. Host supplies the
+Turn reads project complete items and unfinished responses in Host position order.
+Retained results apply live Turn state; saved results append the recorded terminal.
+Inbox previews prefer the queued sender and matching parent/child association
+over the result envelope. Delegated Agent cards stay on the original startup ToolCall. Host supplies the
 parent/child identities, first task Message ID, settled outcome, and optional
 `terminal_turn_id` identifying the last Turn of that task. History previews use
 these endpoints to exclude later tasks in a reused child Session, while keeping

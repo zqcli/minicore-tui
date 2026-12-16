@@ -4,8 +4,8 @@
 mod actions;
 
 use minicore_host_protocol::{
-    InputChannel, InputList, InputQueue, MessageId, MessageMode, MessageSource, QueuedInputRecord,
-    SessionRef,
+    AgentMessageKind, DelegationAssociation, InputChannel, InputList, InputQueue, MessageId,
+    MessageMode, MessageSource, QueuedInputRecord, SessionRef, TurnOutcome,
 };
 
 use super::overlay::{AsyncTaskItem, Overlay, async_tasks, short_session_id};
@@ -37,8 +37,6 @@ pub struct InboxEntryKey {
 pub struct InboxItem<'a> {
     pub target: SessionRef,
     pub target_label: String,
-    pub channel: InputChannel,
-    pub queue: InputQueue,
     pub record: &'a QueuedInputRecord,
     pub wait_reason: &'static str,
 }
@@ -56,7 +54,7 @@ impl InboxItem<'_> {
     }
 
     pub fn mode_label(&self) -> &'static str {
-        match self.queue {
+        match self.record.queue {
             InputQueue::NextStep => "steer",
             InputQueue::NextTurn => "follow-up",
         }
@@ -72,11 +70,40 @@ impl InboxItem<'_> {
         }
     }
 
+    fn result_association(&self) -> Option<&DelegationAssociation> {
+        let MessageSource::Agent {
+            source,
+            message_kind: Some(AgentMessageKind::Result) | None,
+            ..
+        } = &self.record.source
+        else {
+            return None;
+        };
+        self.record
+            .delegations
+            .iter()
+            .find(|d| d.parent == self.target && &d.child == source)
+    }
+
     pub fn is_result_notification(&self) -> bool {
-        crate::delegated::result_source(&self.record.source, &self.record.input.text)
+        self.result_association().is_some()
+            || crate::delegated::result_source(&self.record.source, &self.record.input.text)
     }
 
     pub fn preview(&self) -> String {
+        if let Some(result) = self.result_association() {
+            let who = result
+                .name
+                .as_deref()
+                .unwrap_or_else(|| short_session_id(result.child.session_id.as_str()));
+            let outcome = match result.outcome {
+                Some(TurnOutcome::Completed) => "completed",
+                Some(TurnOutcome::Failed) => "failed",
+                Some(TurnOutcome::Cancelled) => "cancelled",
+                None => "not executed",
+            };
+            return format!("[result] {who} · {outcome}");
+        }
         if let Some(summary) =
             crate::delegated::sourced_summary(&self.record.input.text, &self.record.source)
         {
@@ -331,57 +358,26 @@ pub fn collect_items<'a>(
             continue;
         };
         let wait_reason = wait_reason_for(app, &target);
-        let push_lane = |out: &mut Vec<InboxItem<'a>>,
-                         records: &'a [QueuedInputRecord],
-                         channel: InputChannel,
-                         queue: InputQueue| {
-            for rec in records {
-                out.push(InboxItem {
-                    target: target.clone(),
-                    target_label: target_label.clone(),
-                    channel,
-                    queue,
-                    record: rec,
-                    wait_reason,
-                });
-            }
-        };
-        push_lane(
-            &mut items,
-            &list.next_step,
-            InputChannel::User,
-            InputQueue::NextStep,
-        );
-        push_lane(
-            &mut items,
-            &list.next_turn,
-            InputChannel::User,
-            InputQueue::NextTurn,
-        );
-        push_lane(
-            &mut items,
-            &list.agent_next_step,
-            InputChannel::Agent,
-            InputQueue::NextStep,
-        );
-        push_lane(
-            &mut items,
-            &list.agent_next_turn,
-            InputChannel::Agent,
-            InputQueue::NextTurn,
-        );
+        for record in list
+            .next_step
+            .iter()
+            .chain(&list.next_turn)
+            .chain(&list.agent_next_step)
+            .chain(&list.agent_next_turn)
+        {
+            items.push(InboxItem {
+                target: target.clone(),
+                target_label: target_label.clone(),
+                record,
+                wait_reason,
+            });
+        }
     }
     // Order: steers first, then follow-ups; newest/highest-priority sessions natural order.
     items.sort_by_key(|item| {
         (
-            match item.queue {
-                InputQueue::NextStep => 0u8,
-                InputQueue::NextTurn => 1u8,
-            },
-            match item.channel {
-                InputChannel::User => 0u8,
-                InputChannel::Agent => 1u8,
-            },
+            item.record.queue == InputQueue::NextTurn,
+            item.record.source.is_agent(),
             item.record.received_at,
             item.record.order,
         )
@@ -405,8 +401,8 @@ pub fn filter_items<'a, 'record>(
         .filter(|item| match tab {
             InboxTab::Target { session, .. } => &item.target == session,
             InboxTab::All => true,
-            InboxTab::Agent => item.channel == InputChannel::Agent,
-            InboxTab::User => item.channel == InputChannel::User,
+            InboxTab::Agent => item.record.source.is_agent(),
+            InboxTab::User => !item.record.source.is_agent(),
         })
         .filter(|item| {
             if tokens.is_empty() {
@@ -414,7 +410,7 @@ pub fn filter_items<'a, 'record>(
             }
             let haystack = format!(
                 "{} {} {} {} {} {} {} {}",
-                match item.channel {
+                match item.record.source.channel() {
                     InputChannel::User => "user",
                     InputChannel::Agent => "agent",
                 },
@@ -450,14 +446,8 @@ pub fn tabs_for(
         ));
     }
     let all_count = items.len();
-    let agent_count = items
-        .iter()
-        .filter(|i| i.channel == InputChannel::Agent)
-        .count();
-    let user_count = items
-        .iter()
-        .filter(|i| i.channel == InputChannel::User)
-        .count();
+    let agent_count = items.iter().filter(|i| i.record.source.is_agent()).count();
+    let user_count = all_count - agent_count;
     tabs.push((InboxTab::All, "All".to_owned(), all_count));
     tabs.push((InboxTab::Agent, "Agent".to_owned(), agent_count));
     tabs.push((InboxTab::User, "User".to_owned(), user_count));

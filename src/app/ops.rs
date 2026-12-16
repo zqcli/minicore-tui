@@ -234,7 +234,7 @@ impl App {
                                     _ => None,
                                 },
                             );
-                            session.context = Some(context);
+                            session.context = Some(*context);
                             if info_stale {
                                 self.refresh_session_info_for(epoch);
                             }
@@ -403,24 +403,7 @@ impl App {
             SessionOp::Turn(turn, result) => {
                 self.session_mut(epoch).turn_reads.remove(&turn);
                 match result {
-                    Ok(result) => {
-                        if result.source.turn_id == turn
-                            && self.session_mut(epoch).turn_matches(&result.source)
-                        {
-                            let session = self.session_mut(epoch);
-                            if let Some(error) = session.failed_turn_reads.remove(&turn)
-                                && session.observation_error.as_ref() == Some(&error)
-                            {
-                                session.observation_error = session
-                                    .failed_turn_reads
-                                    .values()
-                                    .chain(session.failed_tool_reads.values())
-                                    .next()
-                                    .cloned();
-                            }
-                            self.install_turn(epoch, result);
-                        }
-                    }
+                    Ok(result) => self.install_turn(epoch, &turn, result),
                     Err(error) => {
                         if let Some(error) = self.session_mut(epoch).read_error(&error) {
                             let error = format!("Turn {turn} result: {error}");
@@ -442,16 +425,8 @@ impl App {
                             && self.session_mut(epoch).turn_matches(&read.source.turn)
                         {
                             let session = self.session_mut(epoch);
-                            if let Some(error) = session.failed_tool_reads.remove(&tool)
-                                && session.observation_error.as_ref() == Some(&error)
-                            {
-                                session.observation_error = session
-                                    .failed_turn_reads
-                                    .values()
-                                    .chain(session.failed_tool_reads.values())
-                                    .next()
-                                    .cloned();
-                            }
+                            let recovered = session.failed_tool_reads.remove(&tool);
+                            session.clear_read_error(recovered);
                             self.install_tool(epoch, read);
                         }
                     }

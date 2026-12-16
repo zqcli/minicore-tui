@@ -304,9 +304,11 @@ mod external_compaction {
         ResourceFuture, ResourceResolver, UsageQuotaRequest, UsageQuotaResult,
     };
     use minicore_host_protocol::{
-        AgentConfig, AgentCreate, CompactionOutcome, CompactionState, ExternalCompaction,
-        ExternalSessionRef, Fault, FaultKind, HostLifecycle, HostShutdownRequest,
-        HostShutdownStrategy, OperationId, Scheduling, SessionConfig, StorageMode, TurnOutcome,
+        AgentConfig, AgentCreate, CompactionOutcome, CompactionState, ExtensionHealthState,
+        ExtensionKind, ExtensionPackageDescription, ExternalAgentCapabilityDescription,
+        ExternalCompaction, ExternalSessionRef, Fault, FaultKind, HostLifecycle,
+        HostShutdownRequest, HostShutdownStrategy, OperationId, Scheduling, SessionConfig,
+        StorageMode, TurnOutcome,
     };
     use minicore_host_runtime::{
         AssistantHistory, ExecutionOptions, HistoryItem,
@@ -379,13 +381,20 @@ mod external_compaction {
     }
 
     impl ResourceResolver for AgyFixture {
-        fn external_agent_capabilities(
-            &self,
-        ) -> Vec<minicore_host_protocol::ExternalAgentCapabilityDescription> {
-            vec![minicore_host_protocol::ExternalAgentCapabilityDescription {
+        fn extension_packages(&self) -> Vec<ExtensionPackageDescription> {
+            vec![ExtensionPackageDescription {
                 id: "agy".parse().unwrap(),
-                supports_quota: true,
-                supports_compaction: true,
+                kind: ExtensionKind::Builtin,
+                enabled: true,
+                health: ExtensionHealthState::Ready,
+                tools: vec![],
+                hook_points: vec![],
+                commands: vec![],
+                quota: true,
+                external_agent: Some(ExternalAgentCapabilityDescription {
+                    id: "agy".parse().unwrap(),
+                    supports_compaction: true,
+                }),
             }]
         }
 
@@ -736,7 +745,7 @@ mod external_compaction {
         let context = session.context(CallOptions::default()).await.unwrap();
         app.on_msg(Msg::Session(
             epoch,
-            Box::new(SessionOp::Context(Ok(context))),
+            Box::new(SessionOp::Context(Ok(Box::new(context)))),
         ));
         let context = app.resident.current().unwrap().context.as_ref().unwrap();
         let activity = context.data.compaction.as_ref().unwrap();

@@ -7,57 +7,62 @@ use crate::app::{App, Scroll};
 use crate::transcript::{Block, HistorySource, RequestKey, ToolKey, WebSearchKey};
 
 impl App {
-    pub(in crate::app) fn install_turn(&mut self, epoch: u64, result: TurnResultSnapshot) {
-        if !self.session_mut(epoch).turn_matches(&result.source) {
+    pub(in crate::app) fn install_turn(
+        &mut self,
+        epoch: u64,
+        turn: &TurnId,
+        result: TurnResultSnapshot,
+    ) {
+        let source = result.identity();
+        let session = self.session_mut(epoch);
+        if &source.turn_id != turn || !session.turn_matches(&source) {
             return;
         }
-        let turn_id = result.source.turn_id.clone();
-        let mut records: Vec<_> = result
-            .data
-            .history
-            .into_iter()
-            .map(|record| HistoryRecordData {
+        let recovered = session.failed_turn_reads.remove(turn);
+        session.clear_read_error(recovered);
+        let project = |record| match record {
+            TurnRecordData::Item(record) => HistoryRecordData {
                 delegations: record.delegations,
                 position: record.position,
                 recorded_at: record.recorded_at,
-                turn_id: Some(turn_id.clone()),
+                turn_id: Some(turn.clone()),
                 response_index: record.response_index,
                 item: record.item,
-            })
-            .chain(
-                result
-                    .data
-                    .partials
-                    .into_iter()
-                    .map(|partial| HistoryRecordData {
-                        delegations: Vec::new(),
-                        position: partial.position,
-                        recorded_at: partial.recorded_at,
-                        turn_id: Some(turn_id.clone()),
-                        response_index: Some(partial.response_index),
-                        item: HistoryItemData::Partial {
-                            partial: partial.partial,
-                        },
-                    }),
-            )
-            .collect();
-        if let Some(saved) = result.data.saved_terminal {
-            records.push(HistoryRecordData {
+            },
+            TurnRecordData::Partial(partial) => HistoryRecordData {
                 delegations: Vec::new(),
-                position: saved.position,
-                recorded_at: saved.recorded_at,
-                turn_id: Some(turn_id.clone()),
-                response_index: None,
-                item: HistoryItemData::TurnFinished {
-                    terminal: saved.terminal,
+                position: partial.position,
+                recorded_at: partial.recorded_at,
+                turn_id: Some(turn.clone()),
+                response_index: Some(partial.response_index),
+                item: HistoryItemData::Partial {
+                    partial: partial.partial,
                 },
-            });
-            self.session_mut(epoch).completed.insert(turn_id.clone());
-        }
-        records.sort_by_key(|record| record.position);
-        self.install_records(epoch, &records);
-        if let Some(info) = result.data.info {
-            self.apply_turn_state(epoch, result.source, info);
+            },
+        };
+        match result.origin {
+            TurnResultOrigin::Retained { info, records, .. } => {
+                let records: Vec<_> = records.into_iter().map(project).collect();
+                self.install_records(epoch, &records);
+                self.apply_turn_state(epoch, source, *info);
+            }
+            TurnResultOrigin::Saved {
+                terminal: saved,
+                records,
+            } => {
+                let terminal = HistoryRecordData {
+                    delegations: Vec::new(),
+                    position: saved.position,
+                    recorded_at: saved.recorded_at,
+                    turn_id: Some(result.turn_id),
+                    response_index: None,
+                    item: HistoryItemData::TurnFinished {
+                        terminal: saved.terminal,
+                    },
+                };
+                let records: Vec<_> = records.into_iter().map(project).chain([terminal]).collect();
+                self.install_records(epoch, &records);
+            }
         }
     }
 

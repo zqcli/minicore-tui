@@ -393,21 +393,20 @@ async fn finished_tool_output_is_not_appended_again_after_buffer_release() {
 #[tokio::test(start_paused = true)]
 async fn reading_a_retained_partial_does_not_claim_persistence_or_load_the_session() {
     let mut app = app().await;
-    let mut source = source(&app).turn;
-    source.load_id = Some("00000000000000000005".parse().unwrap());
+    let source = source(&app).turn;
     let info: TurnStateData = serde_json::from_value(serde_json::json!({
         "history_position":1,"recorded_at":"2026-11-13T00:00:00Z","finished_at":"2026-11-13T00:00:00Z",
         "state":"finished","runner_revision":5,"config_revision":0,"outcome":"cancelled",
         "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null
     })).unwrap();
     let result = TurnResultSnapshot {
-        source,
-        data: TurnResultData {
-            info: Some(info),
-            config: Some(app.session_mut(1).info.config.clone()),
-            saved_terminal: None,
-            history: Vec::new(),
-            partials: vec![TurnPartialData {
+        session: source.session,
+        turn_id: source.turn_id.clone(),
+        origin: TurnResultOrigin::Retained {
+            load_id: "00000000000000000005".parse().unwrap(),
+            info: Box::new(info),
+            config: Box::new(app.session_mut(1).info.config.clone()),
+            records: vec![TurnRecordData::Partial(TurnPartialData {
                 position: 0,
                 recorded_at: stamp(),
                 response_index: 0,
@@ -416,10 +415,10 @@ async fn reading_a_retained_partial_does_not_claim_persistence_or_load_the_sessi
                     incomplete_tool_calls: Vec::new(),
                     usage: None,
                 },
-            }],
+            })],
         },
     };
-    app.install_turn(1, result);
+    app.install_turn(1, &source.turn_id, result);
     assert!(app.session_mut(1).state.data.load_id.is_none());
     assert!(
         matches!(&app.session_mut(1).transcript.blocks()[0], Block::Assistant { partial: true, text, .. } if text == "unfinished actual text")
@@ -626,7 +625,7 @@ async fn explicit_recovery_retries_a_failed_read_of_an_already_finished_native_t
             if let super::super::Msg::Session(1, op) = message {
                 match *op {
                     super::super::SessionOp::Turn(known, Ok(result)) if known == turn => {
-                        assert_eq!(result.source.turn_id, turn);
+                        assert_eq!(result.turn_id, turn);
                         // Replace only this read's delivered result to
                         // model a failed read; the Turn itself is real.
                         app.on_op(

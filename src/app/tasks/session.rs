@@ -278,7 +278,7 @@ impl App {
         session.context_loading = true;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Context(client.context(options()).await)
+            SessionOp::Context(client.context(options()).await.map(Box::new))
         });
     }
     pub(in crate::app) fn refresh_session_details_for(&mut self, epoch: u64) {

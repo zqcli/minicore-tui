@@ -886,11 +886,8 @@ async fn submitted_input_streams_then_installs_one_native_terminal_result() {
         .turn_result(turn, Default::default())
         .await
         .unwrap();
-    assert_eq!(
-        result.data.info.unwrap().outcome,
-        Some(TurnOutcome::Completed)
-    );
-    assert!(result.data.partials.is_empty());
+    assert_eq!(result.info().unwrap().outcome, Some(TurnOutcome::Completed));
+    assert!(result.partials().is_empty());
     h.finish().await;
 }
 
