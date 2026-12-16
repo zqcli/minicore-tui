@@ -206,7 +206,8 @@ affected statistic and retain details in `/error`, without a footer notice.
 User-initiated failures also show a footer error and offer `r` to retry.
 In Overall, the tab identifies the view; the title retains range and scope.
 `EXTERNAL AGENT QUOTA` shows each `source · profile` with its own status and
-message. With multiple sources, wrap the pair to keep both names visible.
+message. Keep identical profile names from different plugins separate. With
+multiple sources, wrap the pair to keep both names visible.
 A source error leaves the other profiles' tables intact. Group windows by
 model group. Align the window, remaining bar and percentage, and local reset time (`MM-DD HH:MM`, `—`
 if unavailable). Keep the percentage when the bar or reset column cannot fit.
@@ -723,16 +724,21 @@ with `← Title`: the arrow says Esc goes back.
   close, `j`/`k`/`↑`/`↓` scroll, `r` refresh, and `c` copy. `/session` surfaces
   Host's authoritative `status` (paired with orthogonal `last turn` outcome)
   at the top of Runtime State.
-- **Extension views** use the shared scrollable page with a single-line title
+- **Extension views** (`Overlay::ExtensionView`) render generic L1 lists and
+  details on the shared scrollable page with a single-line title
   and summary, searchable list rows or ordered detail sections. Tables align
   and truncate by display width. Missing presentations show formatted JSON;
   a rejected presentation adds a warning above the data. The bottom bar names
   the selected action and offers pagination only with a continuation cursor.
+  For a shared action ID, prefer the selected item, then the view, then the
+  global action. Block actions missing a required revision token.
   Confirmation sheets return to the same panel. Closing a pending view reports
   that sent operations can still complete.
 - **Remote** shows a newly generated access key on entry, but masks a configured
   key and labels it fixed. Both can be revealed or copied explicitly; only
-  generated keys offer in-place rotation.
+  generated keys offer in-place rotation. A configured key variable is excluded
+  from plugin environments before the first Host preparation. Report missing
+  or blank values when starting `/remote`.
 
 ### Confirmations
 
@@ -777,6 +783,12 @@ and Deny rows stay available.
 - **Enter** in the editor steers (blank Enter never auto-resumes a paused Session;
   use `/continue`); **Alt+Enter** sends a follow-up. A slash command runs instead
   of being sent.
+- The palette lists commands from enabled, ready packages in `host.extensions`.
+  Reserve `/<ext>:<cmd>` even during discovery or on failure. If the command
+  cannot run, keep the draft and explain why. Repeated Enter and follow-up
+  shortcuts must never send it as a prompt. In `F8`, return a reserved edit
+  to the editor with a `//` escape hint. An unchanged literal can still be
+  retried with explicit confirmation.
 - **Click** toggles what it hits: a step row or card, a thinking row, a group
   row, a failure. It folds in place: the row clicked stays where it is.
   Dragging always selects instead of toggling.

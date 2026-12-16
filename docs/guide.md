@@ -98,7 +98,9 @@ root at a time.
 - **`remote.access_key`**: omit it or leave it blank to generate a fresh random
   key on each start. For a reusable key, export a strong random value as
   `MINICORE_REMOTE_KEY` before launching the TUI and use the reference above.
-  A missing or blank variable fails `/remote` without handing off control.
+  The TUI excludes that variable from plugin environments before the first
+  plugin starts and from tool environments. A missing or blank variable
+  fails `/remote` without handing off control.
   A literal is stored in plaintext; use `$$` for a literal leading `$`.
   Fixed keys start masked. Press `s` to reveal or hide and `c` to copy.
   Only generated keys rotate with `r` or `/remote key`. To replace a fixed key,
@@ -320,7 +322,9 @@ not trigger `c` or `s`.
   are not displayed. Committed usage refreshes the open view automatically.
   In Overall, press `k` to cycle to Top Sessions. Use `↑`/`↓` to select a row;
   `Enter` opens it, or locates it first if you scrolled it out of view.
-  `EXTERNAL AGENT QUOTA` shows remaining capacity per model group and window,
+  `EXTERNAL AGENT QUOTA` shows each `source · profile` separately, even when
+  plugins reuse a profile name. An error for one pair leaves the other tables
+  visible. Each table shows remaining capacity by model group and window,
   with local reset times when available. Press `r` to refresh.
   A failed background refresh marks only the affected statistic. A query you
   request also shows a footer error and a retry hint (`r`). Both retain full
@@ -383,11 +387,15 @@ the same keys to switch between list and detail.
 
 ## Slash commands
 
-`/<extension>:<command> [args]` runs a Host extension command. Use `Tab` to
+`/<extension>:<command> [args]` runs a Host extension command. The palette
+lists commands from enabled, ready packages. Some require a Session. Use `Tab` to
 complete a partial name; `Enter` runs the exact qualified name. Arguments are
 passed as one JSON value when valid JSON, otherwise as text. Unavailable or
-unknown extension commands never become prompts, including with `Alt+Enter`.
-Use `//` and `Enter` to send a leading slash literally.
+unknown extension commands never become prompts, even with repeated `Enter`,
+`Alt+Enter` or `Ctrl+Enter`. Use `//` to send a leading slash literally.
+In `F8`, an edit beginning with a reserved command returns to the editor.
+Escape it as `//<extension>:<command>` to send literal text, or retry the
+original literal unchanged with confirmation.
 
 In extension views, use `/` to filter a list, `Enter` or `Esc` to finish
 filtering, `↑`/`↓` to select or scroll, and `PgUp`/`PgDn` to page. Details

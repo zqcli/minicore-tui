@@ -150,13 +150,24 @@ read at bootstrap, after an applied Host reload, on Host resubscription and when
 terminal control returns from remote access. These full refreshes use the same
 gate, so an in-flight Agent-only read cannot discard a pending model refresh.
 
-`host.extensions` supplies package commands and external Agent capabilities
-for the same Host incarnation and configuration revision. The palette and
-reserved command dispatcher use the same ready packages. An extension panel
-owns its local `extension.call` waiter and correlates replies by instance and
-request sequence. Calls pin Host and optional Session revisions; confirmations
-retain the selected action, item identity and revision token. Closing the
-panel drops the local wait without assuming cancellation of admitted work.
+`host.extensions` supplies a package snapshot scoped to the Host incarnation
+and configuration revision. The palette and `/<ext>:<cmd>` dispatcher share
+the enabled, ready packages. Loading and failed catalogs remain distinct.
+Prompt submission and edited `F8` retries independently guard the reserved
+syntax. Quota rendering preserves each `(source, profile)` row, including
+its status and message, even when another plugin reports an error.
+
+`Overlay::ExtensionView` owns the generic L1 list/detail state and a local
+`extension.call` waiter. Calls pin Host and optional Session revisions. The
+reducer checks the operation, panel instance, request sequence and current
+context before showing results. Confirmations retain the selected action,
+item identity and revision token. Closing the panel drops the local wait
+without assuming cancellation of admitted work.
+
+Process plugins can start during the first Host preparation. `Hosted::open`
+passes the `remote.access_key` environment variable name to the builder's
+exclusion list before opening the directory and excludes it from tool
+environments on the running Host. `/remote` resolves the value on demand.
 
 Automatic workspace status reads have a separate per-Session gate
 and run on opening or switching, workspace changes and Turn completion.

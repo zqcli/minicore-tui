@@ -1,10 +1,17 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.20.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.21.0] - 2026-12-16
+
+- Added package-level `host.extensions` discovery and completion for `/<ext>:<cmd>`. Reserved commands cannot fall through to prompts, including edited `F8` retries. Use `//` for literal text.
+- Added generic L1 extension views with searchable lists, details, JSON fallback, pagination and actions that preserve confirmation and revision checks.
+- Separated `/usage` quota tables and errors by `(source, profile)` across plugins.
+- Excluded the `/remote` access-key environment variable before the first Host preparation so startup plugins cannot inherit it.
 
 ## [0.20.0] - 2026-12-16
 
