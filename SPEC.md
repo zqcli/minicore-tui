@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -495,9 +495,8 @@ buried in earlier collapsed runs when the user steers or starts later turns:
 - **Single-line Dock status:** in ordinary chat with async tasks, the right
   side of the activity line shows color-coded aggregate counts
   without adding extra rows: `⚠ N needs input · M running · K failed · C idle`.
-- **`Ctrl+B` / `/tasks` Async Tasks workspace (unified `Sidebar`):** shares the
-  same two-pane sidebar engine as `/sessions` (`Sidebar::Sessions` /
-  `Sidebar::Tasks`; `≥96×12` side-by-side split, single-pane list ↔ conversation
+- **`Ctrl+B` / `/tasks` Async Tasks workspace:** shares the same two-pane
+  sidebar as `/sessions` (`≥96×12` side-by-side split, single-pane list ↔ conversation
   on smaller terminals; `Ctrl+R ↔ Ctrl+B` switch seamlessly from any view or
   focus state). Order by urgency on open and scope change; preserve order
   while browsing, updating status in place and appending new children:

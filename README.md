@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -49,8 +49,8 @@ you can configure your provider `baseurl`, `api` (`chat_completions` or
   `/session` and categorized `F1` Help.
 - **Host extensions**: discover `/<ext>:<cmd>` in the [command palette](docs/guide.md#slash-commands),
   browse searchable lists and details, and run actions with confirmation when
-  requested. `/usage` keeps each plugin's quota and errors separate by source
-  and profile.
+  requested. `/usage` reads quota capabilities from each extension package
+  and keeps results and errors separate by source and profile.
 - **Safe native operations**: `Enter` steer vs `Alt+Enter`/`Ctrl+Enter`
   follow-up, `/pause` & `/continue` (cascading to delegated subagents),
   explicit `F8` confirmation review for uncertain sends, `@` Host file picker,

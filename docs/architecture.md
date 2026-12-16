@@ -1,7 +1,7 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
@@ -31,15 +31,16 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | Module / Path | Responsibility |
 |---|---|
 | `src/main.rs`, `src/main/` (`startup.rs`, `tests.rs`), `src/lib.rs`, `src/cli.rs` | Binary startup, session selection, terminal event loop, frame scheduling, CLI flags, graceful shutdown |
-| `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError` formatting (codes in [`../minicore-host/docs/error-codes.md`](../minicore-host/docs/error-codes.md)), `/remote` WSS exposure |
+| `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError`/`HistoryError` formatting (codes in [`minicore-host/docs/error-codes.md`](../../minicore-host/docs/error-codes.md)), `/remote` WSS exposure |
 | `src/config/` (`directory.rs`, `settings.rs`, `scaffold.rs`) | Shared config directory resolution, `tui.json` preferences and initial config scaffolding |
 | `src/editor.rs`, `src/prompt_history.rs`, `src/wrap.rs`, `src/title.rs` | Multiline editor buffer, accepted-input history, Unicode wrapping cache and terminal title |
-| `src/app/mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `ops.rs`, `actions/`, `tasks/` | 13-field domain `App` reducer (`host`, `resident`, `catalog`, `nav`, `composer`, `dock`, `view`, `hits`, `feedback`, `overlay`, `sidebar`, `usage_cache`, `agent_cards`), message dispatch, shared `FilterList` primitive across 11 filtered views, captured user intents, async Host reads/mutations and bounded subscription pumps |
+| `src/app/mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `ops.rs`, `actions/`, `tasks/` | Domain `App` reducer, message dispatch, shared `FilterList` navigation for pickers and sheets, captured user intents, async Host reads/mutations and bounded subscription pumps |
 | `src/app/resident.rs`, `live/`, `session/`, `control/` (`mod.rs`, `events.rs`, `output.rs`, `records.rs`, `catalog.rs`), `unconfirmed.rs` | Session addresses, local epochs, native snapshot/catalog projection, revisions, tool approvals and `F8` unconfirmed queue |
 | `src/app/composer/` (`mod.rs`, `edit.rs`, `motion.rs`, `history.rs`), `draft.rs`, `keys/` (`mod.rs`, `composer.rs`, `completion.rs`, `overlay/`), `mouse/`, `selection.rs`, `scrollbar.rs`, `find.rs` | Key/mouse dispatch, multiline composer, per-Session drafts, text selection, scrollbar dragging and transcript search |
 | `src/app/paste.rs`, `src/clipboard.rs` | Explicit native clipboard reads, temporary screenshot PNGs and original-editor delivery |
 | `src/app/commands.rs`, `picker.rs`, `overlay/` (`mod.rs`, `sidebar.rs`, `sessions.rs`, `tasks.rs`, `task_item.rs`, `pickers.rs`, `panel.rs`), `diff/`, `tree/`, `inbox/`, `workspace/`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, unified `Sidebar` (`Sessions` / `Tasks`), pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `/inbox`, `/workspace`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
-| `src/app/agent_cards/` (`mod.rs`, `observer.rs`, `output.rs`, `history.rs`), `src/transcript/agent_card.rs`, `src/ui/agent_cards.rs`, `src/ui/delegated.rs` | Native delegation observation, bounded child previews, `<delegation-result ...>` XML parsing and original-startup card rendering |
+| `src/delegated.rs`, `src/ui/delegated.rs` | Shared result provenance, envelope decoding and summaries for Inbox and history; UI formatting |
+| `src/app/agent_cards/` (`mod.rs`, `observer.rs`, `output.rs`, `history.rs`), `src/app/control/output.rs`, `src/transcript/agent_card.rs`, `src/ui/agent_cards.rs` | Native delegation observation, `OutputChannel` shared with the main Session, bounded child previews and original-startup card rendering |
 | `src/history.rs`, `src/transcript/` (`mod.rs`, `group.rs`, `insert.rs`, `tokens.rs`, `block.rs`, `layout.rs`, `tool_call/`, `history/`, `web_search.rs`) | Native history pagination/export, positioned blocks, work-run grouping, tool cards, revisions and layout caching |
 | `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage/` (`mod.rs`, `cache.rs`, `query.rs`, `input.rs`, `view.rs`), `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall & scoped delegation (`root_session`/`session`) snapshots backed by Host's event-push `UsageLedger`, per-session/subagent rollups and cached `/usage` view |
 | `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `rails.rs`, `panel/`, `sheets/`, `status/`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and `/` & `@` popups) |
@@ -153,13 +154,15 @@ gate, so an in-flight Agent-only read cannot discard a pending model refresh.
 `host.extensions` supplies a package snapshot scoped to the Host incarnation
 and configuration revision. The palette and `/<ext>:<cmd>` dispatcher share
 the enabled, ready packages. Loading and failed catalogs remain distinct.
-Prompt submission and edited `F8` retries independently guard the reserved
-syntax. The matching package declares quota independently of its optional
+Prompt submission and edited `F8` retries share input parsing and command
+preparation. The matching package declares `quota` independently of its optional
 external driver, which declares compaction. Quota rendering preserves each `(source, profile)` row, including
 its status and message, even when another plugin reports an error.
 
 `Overlay::ExtensionView` owns the generic L1 list/detail state and a local
-`extension.call` waiter. Calls pin Host and optional Session revisions. The
+`extension.call` waiter. Its `chrome::LaidOutLines` cache tracks request sequence,
+width, styles and filter mode. Reindexing drops the layout; moving the selection
+updates only the affected list rows. Calls pin Host and optional Session revisions. The
 reducer checks the operation, panel instance, request sequence and current
 context before showing results. Confirmations retain the selected action,
 item identity and revision token. Closing the panel drops the local wait
@@ -249,14 +252,15 @@ breaks. The frontend does not infer boundaries from fragments or headings.
 
 The main view and Tasks use the same transcript layout and visible-row
 rendering. Expanded Working groups reuse incremental rendering at their
-indented width. Rendering uses per-block revisions and layout caches. One
+indented width. `Layout::prepare` skips the block scan when the transcript's
+`mutation_epoch` and block count match the prepared layout. One
 separator row belongs between visible blocks, except between two adjacent step
 rows (folded tools and thinking-only responses), which stack. Zero-row entries
 consume no height or separator, but retain canonical identities for late-output
 suppression. A Turn's grouping (one group per run between user messages: head summary
 row with the newest step, hidden members, open state) is presentation metadata
-on the transcript, recomputed for the live Turn after each session event; changing it bumps the
-affected blocks' revisions, so the cache needs no separate group key. History
+on the transcript. A separate `preview_revision` invalidates rows that display
+the folded preview without changing the expanded head block's `revision`. History
 blocks carry their Turn on the record source, so grouping also applies after
 reopening and after an older page fills in a Turn. Likewise, `link_delegations` marks later
 sends into a child and the result it delivers as drawn inside the Agent card
@@ -280,10 +284,12 @@ animation or a known UI expiry schedules frames; a frame cap coalesces bursts.
 Rendering does no Host or filesystem I/O. Clipboard selection omits chrome,
 status hints, timestamps and layout rails.
 
-Turn reads project complete items and unfinished responses in Host position order.
-Retained results apply live Turn state; saved results append the recorded terminal.
-Inbox previews prefer the queued sender and matching parent/child association
-over the result envelope. Delegated Agent cards stay on the original startup ToolCall. Host supplies the
+Turn reads project `TurnRecordData` items and partial responses directly in Host
+order. `TurnResultOrigin::Retained` applies live Turn state; `TurnResultOrigin::Saved`
+appends the recorded terminal. Inbox and transcript history prefer the native
+sender and matching `DelegationAssociation` for identity and `outcome`. The
+envelope supplies presentation text and a fallback for legacy messages.
+Delegated Agent cards stay on the original startup ToolCall. Host supplies the
 parent/child identities, first task Message ID, settled outcome, and optional
 `terminal_turn_id` identifying the last Turn of that task. History previews use
 these endpoints to exclude later tasks in a reused child Session, while keeping
@@ -343,8 +349,9 @@ residency; close is a lifecycle transition. Esc cancels its captured Turn with
 input. Approval allows one call or denies it; native Session policy changes use
 `/approval`.
 
-`Ctrl+R` (`/sessions`) and `Ctrl+B` (`/tasks`) share one unified `Sidebar`
-state (`Sidebar::Sessions` / `Sidebar::Tasks` on `app.sidebar`). `TasksSidebar`
+`Sidebar::Sessions` (`Ctrl+R`) and `Sidebar::Tasks` (`Ctrl+B`) share a
+`SidebarShell` for filtering, scope, focus and hit areas. `TaskSelection`
+distinguishes an unanchored cursor, a Session and a history-only row. `TasksSidebar`
 anchors `root: SessionRef` (protecting it from resident eviction and scoping
 the task list) while selecting any live or retained child Session switches
 `app.resident.current()` directly to that child so it reuses the full foreground

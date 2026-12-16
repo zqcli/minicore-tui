@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
 > - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -283,8 +283,8 @@ not trigger `c` or `s`.
   refreshes, `Ctrl+Y`/`c` copies. Line counts are filled when a file is opened;
   unmeasured files show a dot. In the `Session` tab, click `All`/`Inside`/
   `Outside` or press `Ctrl+←`/`Ctrl+→` to filter against the current workspace.
-- **Interactive `Ctrl+B` / `/tasks` workspace**: shares the unified `Sidebar`
-  two-pane split engine with `/sessions` (`≥96×12`; adaptive `28..=36` left pane
+- **Interactive `Ctrl+B` / `/tasks` workspace**: shares the two-pane sidebar
+  with `/sessions` (`≥96×12`; adaptive `28..=36` left pane
   with one two-line row per child: status, task name and last activity if known,
   then Agent and short Session ID; toggle list ↔ conversation on smaller terminals).
   Click or press `Shift+Tab` in the list to switch `All`, `Active` and `Recently`

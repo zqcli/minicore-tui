@@ -1,10 +1,17 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.22.0] - 2026-12-16
+
+- Updated to Host 0.22.0: project ordered records directly from `TurnResultOrigin::{Retained, Saved}`, read package-level `quota`, and handle create receipts with `accepted: Option<MessageAcceptedFacts>`. Inbox and transcript history now prefer native `DelegationAssociation` identity and `outcome` over envelope text.
+- Shared `SidebarShell` between Sessions and Tasks, made task selection explicit with `TaskSelection`, and unified picker and sheet navigation through `FilterList` with exhaustive `open_panel` dispatch. Views reuse `LaidOutLines`; `ExtensionView` caches layout by content.
+- Preserved typed `CallError` and `HistoryError` instead of matching message substrings. Shared `OutputChannel` between the main Session and `AgentCard`, reused Host Usage types for single-pass Session projection, and unified input parsing and command preparation.
+- Separated folded-group `preview_revision` from block `revision`. With a large leading tool card in an expanded group, streaming frame time fell from about 2.4 ms to 0.3 ms (8× faster). Unchanged layouts now take an O(1) `mutation_epoch` fast path in `Layout::prepare`, and `Cow<str>` avoids allocating unchanged reasoning text.
 
 ## [0.21.0] - 2026-12-16
 

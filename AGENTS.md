@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.21.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)
@@ -25,7 +25,8 @@ version and pinned Host revision live in `Cargo.toml`.
 |---|---|
 | `src/main.rs`, `src/main/`, `src/host/`, `src/fault.rs` | Startup & CLI session selection, terminal loop, frame pacing, embedded Host wiring, `Scope::Client` diagnostics, unified `Fault`/`CallError` formatting, shutdown |
 | `src/config/`, `src/cli.rs` | Shared config paths, local `tui.json` preferences, CLI flags |
-| `src/app/` (`mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `overlay/`, `actions/`, `agent_cards/`, `control/`, `composer/`, `keys/`, `mouse/`, `tasks/`, `tree/`, `diff/`, `inbox/`, `live/`, `workspace/`, `session/`) | 13-field domain `App` reducer, unified `Sidebar` (`Sessions` / `Tasks`), shared `FilterList` primitive, async Host operations, session projection, input & overlays |
+| `src/app/` (`mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `overlay/`, `actions/`, `agent_cards/`, `control/`, `composer/`, `keys/`, `mouse/`, `tasks/`, `tree/`, `diff/`, `inbox/`, `live/`, `workspace/`, `session/`) | Domain `App` reducer, `SidebarShell` for Sessions and Tasks, `TaskSelection`, shared `FilterList`, async Host operations, session projection, input & overlays |
+| `src/delegated.rs`, `src/app/control/output.rs`, `src/ui/delegated.rs` | Delegation result provenance and summaries, shared `OutputChannel` for Sessions and Agent cards, result rendering |
 | `src/history.rs`, `src/transcript/` (`mod.rs`, `group.rs`, `insert.rs`, `tokens.rs`, `history/`, `tool_call/`, `layout.rs`, `block.rs`, `agent_card.rs`, `web_search.rs`) | Native paged history/export, positioned blocks, tools, grouping & layout cache |
 | `src/app/state.rs`, `src/app/actions/extension.rs`, `src/app/{overlay,keys/overlay}/extension_view.rs`, `src/ui/views/extension_view.rs` | Package discovery, command dispatch, L1 view state, input and rendering |
 | `src/usage/`, `src/app/usage/`, `src/ui/views/usage/` | Telemetry projection, native `HostClient::usage_query` snapshots and per-source/profile quota display |
