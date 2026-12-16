@@ -90,18 +90,11 @@ fn prepare_layout(
     let styles = Styles::of(Palette::dark());
     let blocks = transcript.blocks();
     layout.state.prepare((width, styles), blocks);
-    let mut render = |state: &mut RenderState, index: usize, block: &Block| {
-        state.render(block, transcript.grouping(index), (width, fold, styles))
+    let mut render = |state: &mut RenderState, index: usize, _: &Block| {
+        state.render_at(transcript, index, (width, fold, styles))
     };
-    layout.prepare(
-        blocks,
-        transcript.revisions(),
-        |index| transcript.grouping(index),
-        width,
-        fold,
-        &mut render,
-    );
-    while layout.settle(blocks, 0, 1000, &mut render) {}
+    layout.prepare(transcript, width, fold, &mut render);
+    while layout.settle(transcript, 0, 1000, &mut render) {}
     layout.viewport = Viewport {
         top: 0,
         height: layout.total_rows(),
@@ -443,6 +436,77 @@ fn folded_thinking_returns_to_the_start_on_reply_and_history_reload() {
     let history = Transcript::from_history(&tool_history());
     let restored = prepare_layout(&mut Layout::default(), &history, 60, fold);
     assert_eq!(preview(&restored).trim(), "∴ First step  +3");
+}
+
+#[test]
+fn history_result_renders_the_native_failure_and_member_over_conflicting_xml() {
+    let child = json!({"agent_id":"00000000000000000002","session_id":"00000000000000000003"});
+    let record = serde_json::from_value(json!({
+        "position":0, "recorded_at":"2026-11-15T10:00:00Z", "kind":"user",
+        "turn_id":"00000000000000000001",
+        "source":{"kind":"agent","source":child,"member":"sender","message_kind":"result"},
+        "delegations":[{
+            "parent":{"agent_id":"00000000000000000002","session_id":"00000000000000000004"},
+            "origin":{"turn_id":"00000000000000000005","tool_call_id":"dispatch"},
+            "child":child,"name":"worker","task_message_id":"00000000000000000006","outcome":"failed"
+        }],
+        "text":"<delegation-result member=\"other\" session=\"wrong\" outcome=\"completed\">\npartial answer\n</delegation-result>"
+    }))
+    .unwrap();
+    let transcript = Transcript::from_history(&[record]);
+    let summary = transcript.delegated_summary(0).unwrap();
+    assert_eq!(summary.member, Some("worker"));
+    assert_eq!(summary.session_id, "00000000000000000003");
+    assert_eq!(summary.outcome, "failed");
+    assert_eq!(summary.answer, Some("partial answer"));
+    let fold = Fold {
+        groups_expanded: true,
+        ..Fold::default()
+    };
+    let rows = prepare_layout(&mut Layout::default(), &transcript, 100, fold);
+    assert!(
+        rows.iter()
+            .map(text)
+            .any(|row| row.contains("✗ ← From worker [final]") && row.contains("failed"))
+    );
+}
+
+#[test]
+fn live_preview_only_invalidates_a_closed_tool_head_including_after_settle() {
+    let mut transcript = Transcript::default();
+    transcript.push(Transcript::from_history(&tool_history()).blocks()[1].clone());
+    let tail = assistant(1, "initial", "", true);
+    let turn = tail.turn_id().unwrap().clone();
+    let key = RequestKey::response(turn.clone(), 1);
+    transcript.push(tail);
+    transcript.regroup(&turn);
+    let mut layout = Layout::default();
+    let open = Fold {
+        groups_expanded: true,
+        expanded: true,
+        ..Fold::default()
+    };
+    let closed = Fold {
+        groups_expanded: false,
+        ..open
+    };
+    let append = |transcript: &mut Transcript, delta: &str| {
+        let Block::Assistant { text, .. } = transcript.assistant_mut(&key) else {
+            unreachable!()
+        };
+        text.push_str(delta);
+        assert!(transcript.refresh_stream_group(&key));
+    };
+    prepare_layout(&mut layout, &transcript, 80, open);
+    let before = layout.stats.blocks_rendered;
+    append(&mut transcript, " first");
+    prepare_layout(&mut layout, &transcript, 80, open);
+    assert_eq!(layout.stats.blocks_rendered, before + 1);
+    let rows = prepare_layout(&mut layout, &transcript, 80, closed);
+    assert!(text(&rows[1]).contains("initial first"));
+    append(&mut transcript, " second");
+    let rows = prepare_layout(&mut layout, &transcript, 80, closed);
+    assert!(text(&rows[1]).contains("initial first second"));
 }
 
 #[test]

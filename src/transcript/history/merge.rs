@@ -267,6 +267,7 @@ impl HistoryIndex {
                 let turn = turn.clone();
                 if let Block::Compaction { turn_id, .. } = &mut transcript.blocks[at] {
                     *turn_id = Some(turn.clone());
+                    transcript.mark_mutated();
                 }
                 // Grouping (not the ownership hint itself) invalidates rendered rows.
                 regroup.insert(turn);

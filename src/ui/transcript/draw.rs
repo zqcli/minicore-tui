@@ -271,11 +271,11 @@ impl Pane<'_> {
         }
         // The header rides in front of block 0, so it scrolls and anchors with the
         // transcript without being a block.
-        let mut render = |state: &mut RenderState, index: usize, block: &Block| {
+        let mut render = |state: &mut RenderState, index: usize, _: &Block| {
             let mut rows = if transcript.absorbed(index) {
                 Rows::default()
             } else {
-                state.render(block, transcript.grouping(index), key)
+                state.render_at(transcript, index, key)
             };
             if index == 0 {
                 state.header_rows = 0;
@@ -287,17 +287,10 @@ impl Pane<'_> {
             }
             rows
         };
-        layout.prepare(
-            blocks,
-            transcript.revisions(),
-            |index| transcript.grouping(index),
-            width,
-            fold,
-            &mut render,
-        );
+        layout.prepare(transcript, width, fold, &mut render);
         let height = area.height as usize;
         if switch_pane && had_rows {
-            layout.settle(blocks, 0, 1, &mut render);
+            layout.settle(transcript, 0, 1, &mut render);
         }
         let header_changed = had_rows && layout.state.header_rows != old_header;
         if header_changed {
@@ -323,7 +316,7 @@ impl Pane<'_> {
         {
             let block = found.block;
             // Reflowing the preceding block can move the target out of the window.
-            while layout.settle(blocks, layout.anchor_row(block, 0), 1, &mut render) {}
+            while layout.settle(transcript, layout.anchor_row(block, 0), 1, &mut render) {}
             let header = layout.state.header_rows_for(block);
             let mut hit = find::project(layout.block_lines(block).skip(header), found);
             hit.row += header + usize::from(layout.anchor_row(block, 0) > 0);
@@ -359,7 +352,7 @@ impl Pane<'_> {
             }
         };
         let mut top = resolve(layout);
-        while layout.settle(blocks, top, height, &mut render) {
+        while layout.settle(transcript, top, height, &mut render) {
             top = resolve(layout);
         }
         let total = layout.total_rows();

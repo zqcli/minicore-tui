@@ -27,8 +27,11 @@ pub(super) fn append_record(
             source: sender,
             ..
         } => {
+            let association = sender.as_ref().and_then(|source| {
+                crate::delegated::result_association(source, &record.delegations, None)
+            });
             let at = if let Some(sender) = sender
-                && crate::delegated::result_source(sender, text)
+                && (association.is_some() || crate::delegated::result_source(sender, text))
             {
                 let at = transcript.push(Block::User {
                     text: text.clone(),
@@ -38,7 +41,7 @@ pub(super) fn append_record(
                 });
                 transcript.metadata[at].delegated = Some(Box::new(crate::delegated::Provenance {
                     sender: sender.clone(),
-                    delegations: record.delegations.clone(),
+                    association: association.cloned(),
                 }));
                 at
             } else if let Some(sender @ MessageSource::Agent { .. }) = sender {

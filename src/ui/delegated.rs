@@ -29,8 +29,23 @@ pub fn render(
     width: usize,
     expanded: bool,
 ) -> Option<Vec<Line<'static>>> {
-    let parsed = summary(text)?;
-    let failed = parsed.outcome == "failed" || parsed.fault.is_some();
+    Some(render_summary(summary(text)?, at, styles, width, expanded))
+}
+
+pub(super) fn render_summary(
+    parsed: Summary<'_>,
+    at: Option<Timestamp>,
+    styles: Styles,
+    width: usize,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    let failed = parsed.outcome == "failed";
+    if width < MIN_WIDTH {
+        return vec![Line::styled(
+            wrap::truncate(parsed.outcome, width),
+            styles.dim(),
+        )];
+    }
     let cancelled = matches!(parsed.outcome, "cancelled" | "not executed");
     let completed = parsed.outcome == "completed";
     let (glyph, glyph_style, status_style, rail, surface) = if failed {
@@ -96,13 +111,13 @@ pub fn render(
     }
     let header_row = Line::from(row_spans(left, right, width));
     if !expanded {
-        return Some(vec![header_row]);
+        return vec![header_row];
     }
 
     let mut lines = vec![header_row];
     let card_width = width.saturating_sub(INSET);
     if card_width < MIN_WIDTH {
-        return Some(lines);
+        return lines;
     }
     let row =
         |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
@@ -181,7 +196,7 @@ pub fn render(
         styles.accent(),
     )]))));
     lines.push(spacer());
-    Some(lines)
+    lines
 }
 
 /// Full scrollable detail lines for a standalone delegated result shown inside

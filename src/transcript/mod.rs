@@ -58,6 +58,8 @@ fn next_revision() -> u64 {
 
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
+    /// Globally unique on mutation, including across diverging transcript clones.
+    mutation_epoch: u64,
     blocks: Vec<Block>,
     metadata: Vec<BlockMeta>,
     tokens: TokenTotals,
@@ -70,6 +72,7 @@ pub struct Transcript {
 #[derive(Clone, Debug)]
 struct BlockMeta {
     revision: u64,
+    preview_revision: u64,
     history: Vec<HistorySource>,
     user: Option<UserIdentity>,
     delegated: Option<Box<crate::delegated::Provenance>>,
@@ -84,6 +87,7 @@ impl Default for BlockMeta {
     fn default() -> Self {
         Self {
             revision: next_revision(),
+            preview_revision: 0,
             history: Vec::new(),
             user: None,
             delegated: None,
@@ -237,8 +241,13 @@ impl Transcript {
             })
     }
 
+    fn mark_mutated(&mut self) {
+        self.mutation_epoch = next_revision();
+    }
+
     fn bump(&mut self, index: usize) {
-        self.metadata[index].revision = next_revision();
+        self.mark_mutated();
+        self.metadata[index].revision = self.mutation_epoch;
     }
 
     /// Invalidates block 0's cached rows when header chrome (e.g. earlier-history
@@ -344,16 +353,20 @@ impl Transcript {
     }
 
     pub(crate) fn delegated_summary(&self, index: usize) -> Option<crate::delegated::Summary<'_>> {
-        let Block::User {
-            text,
-            kind: UserKind::Delegated,
-            ..
-        } = self.blocks.get(index)?
-        else {
-            return None;
+        let facts = self.metadata.get(index)?.delegated.as_deref();
+        let text = match &self.blocks[index] {
+            Block::User {
+                text,
+                kind: UserKind::Delegated,
+                ..
+            } => text,
+            Block::AgentMessage { text, .. } if facts.is_some() => text,
+            _ => return None,
         };
-        match &self.metadata[index].delegated {
-            Some(facts) => crate::delegated::sourced_summary(text, &facts.sender),
+        match facts {
+            Some(facts) => {
+                crate::delegated::sourced_summary(text, &facts.sender, facts.association.as_ref())
+            }
             None => crate::delegated::summary(text),
         }
     }

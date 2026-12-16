@@ -151,7 +151,7 @@ impl Transcript {
                     // Match the full native child and task when present. Older records
                     // without provenance can still link via the envelope session.
                     let card = match self.metadata[index].delegated.as_deref() {
-                        Some(facts) => match facts.association() {
+                        Some(facts) => match &facts.association {
                             Some(task) => by_task.get(&(&task.child, &task.task_message_id)),
                             None => by_session.get(facts.child().session_id.as_str()).filter(|&&at| {
                                 matches!(&self.blocks[at], Block::Tool(call) if call.agent_card.as_ref().is_some_and(|card| &card.key.child == facts.child()))
@@ -199,21 +199,26 @@ impl Transcript {
 
     pub fn retain_recent(&mut self, count: usize) -> bool {
         let dropped = self.blocks.len().saturating_sub(count);
+        if dropped == 0 {
+            return false;
+        }
+        self.mark_mutated();
         self.blocks.drain(..dropped);
         self.metadata.drain(..dropped);
-        dropped > 0
+        true
     }
 
     pub fn push(&mut self, block: Block) -> usize {
-        self.blocks.push(block);
-        self.metadata.push(BlockMeta::default());
-        self.blocks.len() - 1
+        let index = self.blocks.len();
+        self.insert(index, block);
+        index
     }
 
-    #[cfg(test)]
-    pub fn insert(&mut self, index: usize, block: Block) {
+    pub(crate) fn insert(&mut self, index: usize, block: Block) {
+        let meta = BlockMeta::default();
+        self.mutation_epoch = meta.revision;
         self.blocks.insert(index, block);
-        self.metadata.insert(index, BlockMeta::default());
+        self.metadata.insert(index, meta);
     }
 
     pub fn block_mut(&mut self, index: usize) -> Option<&mut Block> {
@@ -230,6 +235,7 @@ impl Transcript {
         turn_id: Option<TurnId>,
         message_id: Option<MessageId>,
     ) {
+        self.mark_mutated();
         self.metadata[index].user = Some(UserIdentity {
             turn_id,
             message_id,
@@ -267,6 +273,8 @@ impl Transcript {
         let at = self.tool_index(key)?;
         if visible_change {
             self.bump(at);
+        } else {
+            self.mark_mutated();
         }
         let Block::Tool(call) = &mut self.blocks[at] else {
             unreachable!()
@@ -310,9 +318,13 @@ impl Transcript {
             let Block::WebSearch(step) = &mut self.blocks[at] else {
                 unreachable!()
             };
+            // A replay can fill missing live timing even when the phase is unchanged.
+            let timing_missing = step.started_at.is_none() || step.recorded_at.is_none();
             let changed = step.apply_live_update(phase, action, recorded_at);
             if changed {
                 self.bump(at);
+            } else if timing_missing {
+                self.mark_mutated();
             }
             return changed;
         }
@@ -328,15 +340,7 @@ impl Transcript {
         let insert_at = self.blocks.iter().rposition(
             |block| matches!(block, Block::Assistant { key: req, .. } if req == &key.request),
         );
-        match insert_at {
-            Some(at) => {
-                self.blocks.insert(at, Block::WebSearch(step));
-                self.metadata.insert(at, BlockMeta::default());
-            }
-            None => {
-                self.push(Block::WebSearch(step));
-            }
-        }
+        self.insert(insert_at.unwrap_or(self.len()), Block::WebSearch(step));
         true
     }
 
@@ -362,6 +366,7 @@ impl Transcript {
         }
         let mut order: Vec<_> = (0..self.blocks.len()).collect();
         order.sort_by_key(|&at| key(at));
+        self.mark_mutated();
         let mut blocks: Vec<_> = std::mem::take(&mut self.blocks)
             .into_iter()
             .map(Some)

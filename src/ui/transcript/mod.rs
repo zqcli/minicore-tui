@@ -84,6 +84,31 @@ impl RenderState {
         });
     }
 
+    fn render_at(
+        &mut self,
+        transcript: &Transcript,
+        index: usize,
+        key @ (width, fold, styles): (u16, Fold, Styles),
+    ) -> Rows {
+        let block = &transcript.blocks()[index];
+        let grouping = transcript.grouping(index);
+        if let Block::User { at, expanded, .. } | Block::AgentMessage { at, expanded, .. } = block
+            && let Some(summary) = transcript.delegated_summary(index)
+        {
+            return blocks::render_grouped(block, grouping, styles, width, fold, |width| {
+                super::delegated::render_summary(
+                    summary,
+                    *at,
+                    styles,
+                    width.into(),
+                    expanded.unwrap_or(fold.expanded),
+                )
+            })
+            .into();
+        }
+        self.render(block, grouping, key)
+    }
+
     fn render(
         &mut self,
         block: &Block,

@@ -57,7 +57,13 @@ pub(super) fn inbox_sheet(
         .iter()
         .map(|item| {
             let mode_cell = if item.is_result_notification() {
-                Cell::with_glyph("✓ ", Tone::Success, "result", Tone::Success)
+                let (glyph, tone) = match item.result_summary().map(|summary| summary.outcome) {
+                    Some("completed") => ("✓ ", Tone::Success),
+                    Some("failed") => ("✗ ", Tone::Failure),
+                    Some("cancelled" | "not executed") => ("⊘ ", Tone::Dim),
+                    _ => ("○ ", Tone::Dim),
+                };
+                Cell::with_glyph(glyph, tone, "result", tone)
             } else {
                 match (item.record.source.channel(), item.record.queue) {
                     (InputChannel::User, InputQueue::NextStep) => {

@@ -85,9 +85,12 @@ pub(super) fn render_tail(
 }
 
 /// A step of an open group, one level in under its summary row.
-pub(super) fn member(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Line<'static>> {
+pub(super) fn member(
+    width: u16,
+    body: impl FnOnce(u16) -> Vec<Line<'static>>,
+) -> Vec<Line<'static>> {
     let inner = width.saturating_sub(GROUP_INDENT as u16);
-    render_block(block, styles, inner, fold)
+    body(inner)
         .into_iter()
         .map(|line| indent(line, GROUP_INDENT))
         .collect()

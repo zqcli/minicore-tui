@@ -4,8 +4,8 @@
 mod actions;
 
 use minicore_host_protocol::{
-    AgentMessageKind, DelegationAssociation, InputChannel, InputList, InputQueue, MessageId,
-    MessageMode, MessageSource, QueuedInputRecord, SessionRef, TurnOutcome,
+    DelegationAssociation, InputChannel, InputList, InputQueue, MessageId, MessageMode,
+    MessageSource, QueuedInputRecord, SessionRef,
 };
 
 use super::overlay::{AsyncTaskItem, Overlay, async_tasks, short_session_id};
@@ -61,6 +61,9 @@ impl InboxItem<'_> {
     }
 
     pub fn sender_label(&self) -> String {
+        if let Some(summary) = self.result_summary() {
+            return crate::delegated::sender_handle(&summary).into_owned();
+        }
         match &self.record.source {
             MessageSource::User => "[you]".to_owned(),
             source @ MessageSource::Agent { .. } => {
@@ -71,18 +74,11 @@ impl InboxItem<'_> {
     }
 
     fn result_association(&self) -> Option<&DelegationAssociation> {
-        let MessageSource::Agent {
-            source,
-            message_kind: Some(AgentMessageKind::Result) | None,
-            ..
-        } = &self.record.source
-        else {
-            return None;
-        };
-        self.record
-            .delegations
-            .iter()
-            .find(|d| d.parent == self.target && &d.child == source)
+        crate::delegated::result_association(
+            &self.record.source,
+            &self.record.delegations,
+            Some(&self.target),
+        )
     }
 
     pub fn is_result_notification(&self) -> bool {
@@ -90,23 +86,16 @@ impl InboxItem<'_> {
             || crate::delegated::result_source(&self.record.source, &self.record.input.text)
     }
 
+    pub(crate) fn result_summary(&self) -> Option<crate::delegated::Summary<'_>> {
+        crate::delegated::sourced_summary(
+            &self.record.input.text,
+            &self.record.source,
+            self.result_association(),
+        )
+    }
+
     pub fn preview(&self) -> String {
-        if let Some(result) = self.result_association() {
-            let who = result
-                .name
-                .as_deref()
-                .unwrap_or_else(|| short_session_id(result.child.session_id.as_str()));
-            let outcome = match result.outcome {
-                Some(TurnOutcome::Completed) => "completed",
-                Some(TurnOutcome::Failed) => "failed",
-                Some(TurnOutcome::Cancelled) => "cancelled",
-                None => "not executed",
-            };
-            return format!("[result] {who} · {outcome}");
-        }
-        if let Some(summary) =
-            crate::delegated::sourced_summary(&self.record.input.text, &self.record.source)
-        {
+        if let Some(summary) = self.result_summary() {
             let who = summary
                 .member
                 .unwrap_or_else(|| short_session_id(summary.session_id));

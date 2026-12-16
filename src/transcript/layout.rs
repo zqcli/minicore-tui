@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::{Block, Grouping, StepKind};
+use super::{Block, BlockMeta, Grouping, StepKind, Transcript};
 
 /// The render inputs that only some blocks depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,6 +112,8 @@ impl Rows {
 #[derive(Clone, Debug)]
 struct Cached {
     revision: u64,
+    preview_revision: u64,
+    uses_preview: bool,
     /// The width and fold the rows were built under, and the part of the fold they read.
     width: u16,
     fold: Fold,
@@ -121,6 +123,11 @@ struct Cached {
 }
 
 impl Cached {
+    fn matches(&self, meta: &BlockMeta) -> bool {
+        self.revision == meta.revision
+            && (!self.uses_preview || self.preview_revision == meta.preview_revision)
+    }
+
     /// Whether the rows still fit `width` and `fold`; a stale block keeps its
     /// old height as the estimate until it renders again.
     fn fits(&self, width: u16, fold: Fold) -> bool {
@@ -163,6 +170,7 @@ impl Viewport {
 
 /// Ordered blocks plus their render cache and prefix heights.
 pub struct Layout<S = ()> {
+    prepared_epoch: Option<u64>,
     cached: Vec<Cached>,
     /// `prefix[i]` is the first screen row of block `i`; `prefix[blocks.len()]`
     /// is the total height. Empty until the first successful prepare.
@@ -181,6 +189,7 @@ pub struct Layout<S = ()> {
 impl<S: Default> Default for Layout<S> {
     fn default() -> Self {
         Self {
+            prepared_epoch: None,
             cached: Vec::new(),
             prefix: Vec::new(),
             width: 0,
@@ -197,6 +206,7 @@ impl<S> Layout<S> {
     /// Drops every cached block, for changes the cache key cannot see (theme, a
     /// different session).
     pub fn clear(&mut self) {
+        self.prepared_epoch = None;
         self.cached.clear();
         self.prefix.clear();
     }
@@ -212,11 +222,9 @@ impl<S> Layout<S> {
     /// or changed. A block is found again by its revision wherever it moved to,
     /// except across the first position, where the renderer adds the header.
     /// Blocks a new width or fold makes stale wait for [`Layout::settle`].
-    pub fn prepare<'a, F, R>(
+    pub fn prepare<F, R>(
         &mut self,
-        blocks: &[Block],
-        revisions: impl IntoIterator<Item = u64> + Clone,
-        grouping: impl Fn(usize) -> &'a Grouping,
+        transcript: &Transcript,
         width: u16,
         fold: Fold,
         render_block: &mut F,
@@ -224,14 +232,18 @@ impl<S> Layout<S> {
         F: FnMut(&mut S, usize, &Block) -> R,
         R: Into<Rows>,
     {
-        let started = Instant::now();
         self.width = width;
         self.fold = fold;
+        let blocks = transcript.blocks();
+        if self.prepared_epoch == Some(transcript.mutation_epoch) && self.len() == blocks.len() {
+            return;
+        }
+        let started = Instant::now();
         let kept = self
             .cached
             .iter()
-            .zip(revisions.clone())
-            .take_while(|(cached, revision)| cached.revision == *revision)
+            .zip(&transcript.metadata)
+            .take_while(|(cached, meta)| cached.matches(meta))
             .count();
         let moved = self.cached.split_off(kept);
         let mut by_revision: HashMap<u64, Cached> = moved
@@ -240,22 +252,17 @@ impl<S> Layout<S> {
             .filter(|(offset, _)| kept + offset > 0)
             .map(|(_, cached)| (cached.revision, cached))
             .collect();
-        for (index, (block, revision)) in blocks.iter().zip(revisions).enumerate().skip(kept) {
-            let entry = match by_revision.remove(&revision) {
-                Some(cached) if index > 0 => cached,
-                _ => self.render_entry(
-                    index,
-                    block,
-                    revision,
-                    Uses::of(block, grouping(index)),
-                    render_block,
-                ),
+        for (index, meta) in transcript.metadata.iter().enumerate().skip(kept) {
+            let entry = match by_revision.remove(&meta.revision) {
+                Some(cached) if index > 0 && cached.matches(meta) => cached,
+                _ => self.render_entry(transcript, index, render_block),
             };
             self.cached.push(entry);
         }
         if kept < blocks.len() || self.prefix.len() != blocks.len() + 1 {
             self.rebuild_prefix(kept);
         }
+        self.prepared_epoch = Some(transcript.mutation_epoch);
         self.stats.prepare_max = self.stats.prepare_max.max(started.elapsed());
     }
 
@@ -265,7 +272,7 @@ impl<S> Layout<S> {
     /// of scrolling exact.
     pub fn settle<F, R>(
         &mut self,
-        blocks: &[Block],
+        transcript: &Transcript,
         top: usize,
         height: usize,
         render_block: &mut F,
@@ -286,10 +293,7 @@ impl<S> Layout<S> {
         let mut row = self.prefix.get(index).copied().unwrap_or(0);
         while index < self.cached.len() && row < to {
             if !self.cached[index].fits(self.width, self.fold) {
-                let revision = self.cached[index].revision;
-                let uses = self.cached[index].uses;
-                self.cached[index] =
-                    self.render_entry(index, &blocks[index], revision, uses, render_block);
+                self.cached[index] = self.render_entry(transcript, index, render_block);
                 rendered = true;
             }
             // Keep this window exact while settling; update the untouched suffix
@@ -307,24 +311,27 @@ impl<S> Layout<S> {
 
     fn render_entry<F, R>(
         &mut self,
+        transcript: &Transcript,
         index: usize,
-        block: &Block,
-        revision: u64,
-        uses: Uses,
         render_block: &mut F,
     ) -> Cached
     where
         F: FnMut(&mut S, usize, &Block) -> R,
         R: Into<Rows>,
     {
+        let block = &transcript.blocks[index];
+        let meta = &transcript.metadata[index];
         let rows: Rows = render_block(&mut self.state, index, block).into();
         self.stats.blocks_rendered += 1;
         self.stats.rows_rendered += rows.len as u64;
         Cached {
-            revision,
+            revision: meta.revision,
+            preview_revision: meta.preview_revision,
+            uses_preview: matches!(&meta.grouping, Grouping::Head { open, .. }
+                if !(*open ^ self.fold.groups_expanded)),
             width: self.width,
             fold: self.fold,
-            uses,
+            uses: Uses::of(block, &meta.grouping),
             rows,
             separated: false,
         }
@@ -508,6 +515,21 @@ mod tests {
         }
     }
 
+    fn fixture<'a>(
+        blocks: &[Block],
+        revisions: impl IntoIterator<Item = u64>,
+        grouping: impl Fn(usize) -> &'a Grouping,
+    ) -> Transcript {
+        let mut transcript = Transcript::default();
+        for (block, revision) in blocks.iter().zip(revisions) {
+            let index = transcript.push(block.clone());
+            transcript.metadata[index].revision = revision;
+            transcript.metadata[index].grouping = grouping(index).clone();
+        }
+        assert_eq!(transcript.len(), blocks.len());
+        transcript
+    }
+
     fn ungrouped(_: usize) -> &'static Grouping {
         &Grouping::None
     }
@@ -527,35 +549,39 @@ mod tests {
     }
 
     #[test]
+    fn diverging_transcript_clones_and_cache_clear_invalidate_the_epoch() {
+        let mut first = Transcript::default();
+        first.push(user("initial"));
+        let mut second = first.clone();
+        *first.block_mut(0).unwrap() = user("first");
+        *second.block_mut(0).unwrap() = user("second");
+        let mut layout = Layout::<()>::default();
+        for transcript in [&first, &second] {
+            layout.prepare(transcript, 40, fold(), &mut |_, _, _| lines(1));
+            assert_eq!(layout.prepared_epoch, Some(transcript.mutation_epoch));
+        }
+        assert_eq!(layout.stats.blocks_rendered, 2);
+        layout.clear();
+        assert_eq!(layout.prepared_epoch, None);
+    }
+
+    #[test]
     fn unchanged_blocks_are_not_rendered_again() {
         let mut layout = Layout::<()>::default();
         let blocks = [user("a"), user("b"), user("c")];
         let revisions = [1, 2, 3];
         let mut rendered: Vec<usize> = vec![];
-        layout.prepare(
-            &blocks,
-            revisions,
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, index, _| {
-                rendered.push(index);
-                lines(2)
-            },
-        );
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| {
+            rendered.push(index);
+            lines(2)
+        });
         assert_eq!(rendered, vec![0, 1, 2]);
         rendered.clear();
-        layout.prepare(
-            &blocks,
-            revisions,
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, index, _| {
-                rendered.push(index);
-                lines(2)
-            },
-        );
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| {
+            rendered.push(index);
+            lines(2)
+        });
         assert!(rendered.is_empty(), "nothing changed, nothing re-rendered");
         assert_eq!(
             layout.total_rows(),
@@ -569,22 +595,15 @@ mod tests {
         let mut layout = Layout::<()>::default();
         let blocks = [user("a"), user("b")];
         let revisions = [1, 2];
-        layout.prepare(&blocks, revisions, ungrouped, 40, fold(), &mut |_, _, _| {
-            lines(2)
-        });
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(2));
         let revisions = [1, 9];
         let mut rendered: Vec<usize> = vec![];
-        layout.prepare(
-            &blocks,
-            revisions,
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, index, _| {
-                rendered.push(index);
-                lines(3)
-            },
-        );
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| {
+            rendered.push(index);
+            lines(3)
+        });
         assert_eq!(rendered, vec![1]);
         assert_eq!(layout.total_rows(), 6);
         assert_eq!(layout.row_of(1), 2);
@@ -629,15 +648,9 @@ mod tests {
             rendered.push(index);
             lines(2)
         };
-        layout.prepare(
-            blocks,
-            revisions.iter().copied(),
-            ungrouped,
-            40,
-            fold,
-            &mut render,
-        );
-        while layout.settle(blocks, 0, 1000, &mut render) {}
+        let transcript = fixture(blocks, revisions.iter().copied(), ungrouped);
+        layout.prepare(&transcript, 40, fold, &mut render);
+        while layout.settle(&transcript, 0, 1000, &mut render) {}
         rendered.sort();
         rendered
     }
@@ -646,16 +659,15 @@ mod tests {
     fn a_width_change_renders_every_block_again() {
         let mut layout = Layout::<()>::default();
         let blocks = [user("a"), user("b")];
-        layout.prepare(&blocks, [1, 2], ungrouped, 40, fold(), &mut |_, _, _| {
-            lines(1)
-        });
+        let transcript = fixture(&blocks, [1, 2], ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(1));
         let mut count = 0;
         let mut render = |_: &mut (), _: usize, _: &Block| {
             count += 1;
             lines(1)
         };
-        layout.prepare(&blocks, [1, 2], ungrouped, 50, fold(), &mut render);
-        while layout.settle(&blocks, 0, 10, &mut render) {}
+        layout.prepare(&transcript, 50, fold(), &mut render);
+        while layout.settle(&transcript, 0, 10, &mut render) {}
         assert_eq!(count, 2);
     }
 
@@ -664,14 +676,8 @@ mod tests {
         let mut layout = Layout::<()>::default();
         let blocks: Vec<Block> = (0..30).map(|_| card(None)).collect();
         let revisions: Vec<u64> = (1..=30).collect();
-        layout.prepare(
-            &blocks,
-            revisions.iter().copied(),
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, _, _| lines(1),
-        );
+        let transcript = fixture(&blocks, revisions.iter().copied(), ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(1));
         // Every visible block keeps a one-row gap from the one above it.
         assert_eq!(layout.total_rows(), 59);
         let expanded = Fold {
@@ -683,17 +689,10 @@ mod tests {
             rendered.push(index);
             lines(5)
         };
-        layout.prepare(
-            &blocks,
-            revisions.iter().copied(),
-            ungrouped,
-            40,
-            expanded,
-            &mut render,
-        );
+        layout.prepare(&transcript, 40, expanded, &mut render);
         assert_eq!(layout.total_rows(), 59, "nothing rendered yet");
         // Following the tail: each pass resolves the top again, as a frame does.
-        while layout.settle(&blocks, layout.total_rows() - 10, 10, &mut render) {}
+        while layout.settle(&transcript, layout.total_rows() - 10, 10, &mut render) {}
         assert!(
             rendered.len() < 30 && rendered.contains(&29),
             "only blocks near the bottom window rendered: {rendered:?}"
@@ -712,14 +711,10 @@ mod tests {
             open: false,
         };
         let grouped = |index: usize| if index < 2 { &member } else { &Grouping::None };
-        layout.prepare(
-            &blocks,
-            revisions,
-            grouped,
-            40,
-            fold(),
-            &mut |_, index, _| lines(usize::from(index == 2)),
-        );
+        let transcript = fixture(&blocks, revisions, grouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| {
+            lines(usize::from(index == 2))
+        });
         assert_eq!(layout.total_rows(), 1);
         let expanded = Fold {
             groups_expanded: true,
@@ -730,8 +725,8 @@ mod tests {
             rendered.push(index);
             lines(2)
         };
-        layout.prepare(&blocks, revisions, grouped, 40, expanded, &mut render);
-        while layout.settle(&blocks, 0, 10, &mut render) {}
+        layout.prepare(&transcript, 40, expanded, &mut render);
+        while layout.settle(&transcript, 0, 10, &mut render) {}
         assert_eq!(
             rendered,
             [0, 1],
@@ -805,9 +800,8 @@ mod tests {
         let blocks = [user("a"), user("c"), user("d")];
         assert!(rendered_by(&mut layout, &blocks, &[1, 3, 4], fold()).is_empty());
         assert_eq!(layout.total_rows(), 3 * 2 + 2);
-        layout.prepare(&blocks[..1], [1], ungrouped, 40, fold(), &mut |_, _, _| {
-            lines(9)
-        });
+        let transcript = fixture(&blocks[..1], [1], ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(9));
         assert_eq!(
             layout.total_rows(),
             2,
@@ -820,28 +814,16 @@ mod tests {
         let mut layout = Layout::<()>::default();
         let mut blocks = vec![user("a")];
         let mut revisions = vec![1];
-        layout.prepare(
-            &blocks,
-            revisions.iter().copied(),
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, _, _| lines(2),
-        );
+        let transcript = fixture(&blocks, revisions.iter().copied(), ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(2));
         blocks.push(user("b"));
         revisions.push(2);
         let mut rendered: Vec<usize> = vec![];
-        layout.prepare(
-            &blocks,
-            revisions.iter().copied(),
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, index, _| {
-                rendered.push(index);
-                lines(4)
-            },
-        );
+        let transcript = fixture(&blocks, revisions.iter().copied(), ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| {
+            rendered.push(index);
+            lines(4)
+        });
         assert_eq!(rendered, vec![1]);
         assert_eq!(layout.total_rows(), 7);
         assert_eq!(layout.row_of(1), 2);
@@ -852,9 +834,8 @@ mod tests {
         let mut layout = Layout::<()>::default();
         let blocks = [user("a"), user("b"), user("c")];
         let revisions = [1, 2, 3];
-        layout.prepare(&blocks, revisions, ungrouped, 40, fold(), &mut |_, _, _| {
-            lines(3)
-        });
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(3));
         assert_eq!(layout.block_at(0), (0, 0));
         assert_eq!(layout.block_at(2), (0, 2));
         assert_eq!(
@@ -876,19 +857,14 @@ mod tests {
         let mut layout = Layout::<()>::default();
         let blocks = [user("a"), user("b")];
         let revisions = [1, 2];
-        layout.prepare(
-            &blocks,
-            revisions,
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, index, _| lines(if index == 1 { 10 } else { 1 }),
-        );
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| {
+            lines(if index == 1 { 10 } else { 1 })
+        });
         assert_eq!(layout.anchor_row(1, 8), 9);
         let revisions = [1, 3];
-        layout.prepare(&blocks, revisions, ungrouped, 40, fold(), &mut |_, _, _| {
-            lines(1)
-        });
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(1));
         assert_eq!(
             layout.anchor_row(1, 8),
             2,
@@ -901,14 +877,8 @@ mod tests {
         let mut layout = Layout::<()>::default();
         let blocks = [user("a"), user("b"), user("c")];
         let revisions = [1, 2, 3];
-        layout.prepare(
-            &blocks,
-            revisions,
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, index, _| lines(index + 1),
-        );
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| lines(index + 1));
         let window: Vec<String> = layout
             .visible(1, 2)
             .into_iter()
@@ -922,9 +892,8 @@ mod tests {
     fn a_click_maps_to_the_block_row_it_landed_on() {
         let mut layout = Layout::<()>::default();
         let blocks = [user("a"), user("b")];
-        layout.prepare(&blocks, [1, 2], ungrouped, 40, fold(), &mut |_, _, _| {
-            lines(2)
-        });
+        let transcript = fixture(&blocks, [1, 2], ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(2));
         layout.viewport = Viewport {
             top: 1,
             height: 4,
@@ -951,7 +920,8 @@ mod tests {
             user("two"),
             user(""),
         ];
-        layout.prepare(&blocks, 1..=6, ungrouped, 40, fold(), &mut |_, _, block| {
+        let transcript = fixture(&blocks, 1..=6, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, block| {
             let Block::User { text, .. } = block else {
                 unreachable!()
             };
@@ -1001,13 +971,15 @@ mod tests {
                 .into_iter()
                 .collect::<Vec<_>>()
         };
-        layout.prepare(&blocks, revisions, ungrouped, 40, fold(), &mut render);
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut render);
         let one = layout.cached[1].rows.chunks.last().unwrap().clone();
         let two = layout.cached[2].rows.chunks.last().unwrap().clone();
         for (revision, first, expected_height) in [(4, "new", 5), (5, "", 3)] {
             blocks[0] = user(first);
             revisions[0] = revision;
-            layout.prepare(&blocks, revisions, ungrouped, 40, fold(), &mut render);
+            let transcript = fixture(&blocks, revisions, ungrouped);
+            layout.prepare(&transcript, 40, fold(), &mut render);
             assert_eq!(layout.total_rows(), expected_height);
             assert!(Arc::ptr_eq(
                 &one,
@@ -1025,14 +997,10 @@ mod tests {
     fn stale_zero_height_blocks_are_settled_at_the_window_boundary() {
         let mut layout = Layout::<()>::default();
         let blocks = [card(None), card(None), user("tail")];
-        layout.prepare(
-            &blocks,
-            [1, 2, 3],
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, index, _| lines(usize::from(index == 2)),
-        );
+        let transcript = fixture(&blocks, [1, 2, 3], ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, index, _| {
+            lines(usize::from(index == 2))
+        });
         assert_eq!(layout.total_rows(), 1);
         let expanded = Fold {
             expanded: true,
@@ -1043,20 +1011,18 @@ mod tests {
             rendered.push(index);
             lines(2)
         };
-        layout.prepare(&blocks, [1, 2, 3], ungrouped, 40, expanded, &mut render);
-        while layout.settle(&blocks, 0, 10, &mut render) {}
+        layout.prepare(&transcript, 40, expanded, &mut render);
+        while layout.settle(&transcript, 0, 10, &mut render) {}
         assert_eq!(rendered, [0, 1]);
         assert_eq!(layout.total_rows(), 7);
 
         let mut empty = Layout::<()>::default();
-        empty.prepare(&blocks, [1, 2, 3], ungrouped, 40, fold(), &mut |_, _, _| {
-            lines(0)
-        });
+        empty.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(0));
         assert_eq!(empty.total_rows(), 0);
         assert!(empty.visible(0, 10).is_empty());
         let mut render = |_: &mut (), _: usize, _: &Block| lines(2);
-        empty.prepare(&blocks, [1, 2, 3], ungrouped, 50, fold(), &mut render);
-        while empty.settle(&blocks, 0, 10, &mut render) {}
+        empty.prepare(&transcript, 50, fold(), &mut render);
+        while empty.settle(&transcript, 0, 10, &mut render) {}
         // Every visible block keeps a one-row separator above it.
         assert_eq!(empty.total_rows(), 8);
     }
@@ -1085,13 +1051,15 @@ mod tests {
             ..fold()
         };
         let mut render = |_: &mut (), _: usize, _: &Block| lines(1);
-        layout.prepare(&blocks[..2], 1..=2, ungrouped, 40, expanded, &mut render);
-        layout.prepare(&blocks, 1..=4, ungrouped, 40, expanded, &mut render);
+        let transcript = fixture(&blocks[..2], 1..=2, ungrouped);
+        layout.prepare(&transcript, 40, expanded, &mut render);
+        let transcript = fixture(&blocks, 1..=4, ungrouped);
+        layout.prepare(&transcript, 40, expanded, &mut render);
         assert_eq!(layout.prefix, [0, 1, 3, 5, 7]);
 
         let mut render = |_: &mut (), i, _: &Block| lines(usize::from(i != 1));
-        layout.prepare(&blocks, 1..=4, ungrouped, 40, fold(), &mut render);
-        while layout.settle(&blocks, 0, 7, &mut render) {}
+        layout.prepare(&transcript, 40, fold(), &mut render);
+        while layout.settle(&transcript, 0, 7, &mut render) {}
         assert_eq!(layout.prefix, [0, 1, 1, 3, 5]);
         assert_eq!(layout.anchor(1), (2, 0));
         layout.viewport = Viewport {
@@ -1117,14 +1085,8 @@ mod tests {
             card(Some(true)),
             user("b"),
         ];
-        layout.prepare(
-            &blocks,
-            [1, 2, 3, 4, 5],
-            ungrouped,
-            40,
-            fold(),
-            &mut |_, _, _| lines(1),
-        );
+        let transcript = fixture(&blocks, [1, 2, 3, 4, 5], ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |_, _, _| lines(1));
         let window: Vec<String> = layout
             .visible(0, layout.total_rows())
             .iter()
@@ -1140,14 +1102,13 @@ mod tests {
     fn settling_a_batch_matches_fresh_layout_when_zero_height_blocks_change() {
         let blocks = (0..400).map(|_| user("body")).collect::<Vec<_>>();
         let mut layout = Layout::<()>::default();
-        layout.prepare(&blocks, 0..400, ungrouped, 80, fold(), &mut |_, i, _| {
-            lines(i % 4)
-        });
+        let transcript = fixture(&blocks, 0..400, ungrouped);
+        layout.prepare(&transcript, 80, fold(), &mut |_, i, _| lines(i % 4));
         let mut render = |_: &mut (), i, _: &Block| lines((i + 1) % 3);
-        layout.prepare(&blocks, 0..400, ungrouped, 40, fold(), &mut render);
-        while layout.settle(&blocks, 0, 1000, &mut render) {}
+        layout.prepare(&transcript, 40, fold(), &mut render);
+        while layout.settle(&transcript, 0, 1000, &mut render) {}
         let mut fresh = Layout::<()>::default();
-        fresh.prepare(&blocks, 0..400, ungrouped, 40, fold(), &mut render);
+        fresh.prepare(&transcript, 40, fold(), &mut render);
         assert_eq!(layout.prefix, fresh.prefix);
         assert_eq!(layout.visible(0, 1000), fresh.visible(0, 1000));
         for row in 0..layout.total_rows() {
@@ -1161,36 +1122,23 @@ mod tests {
         let mut layout = Layout::<usize>::default();
         let blocks = [user("a")];
         let revisions = [1];
-        layout.prepare(
-            &blocks,
-            revisions,
-            ungrouped,
-            40,
-            fold(),
-            &mut |state, _, _| {
-                *state += 1;
-                lines(1)
-            },
-        );
+        let transcript = fixture(&blocks, revisions, ungrouped);
+        layout.prepare(&transcript, 40, fold(), &mut |state, _, _| {
+            *state += 1;
+            lines(1)
+        });
         assert_eq!(layout.state, 1);
-        layout.prepare(
-            &blocks,
-            revisions,
-            ungrouped,
-            40,
-            fold(),
-            &mut |state, _, _| {
-                *state += 1;
-                lines(1)
-            },
-        );
+        layout.prepare(&transcript, 40, fold(), &mut |state, _, _| {
+            *state += 1;
+            lines(1)
+        });
         assert_eq!(layout.state, 1, "an unchanged block is not re-rendered");
         let mut render = |state: &mut usize, _: usize, _: &Block| {
             *state += 1;
             lines(1)
         };
-        layout.prepare(&blocks, revisions, ungrouped, 44, fold(), &mut render);
-        layout.settle(&blocks, 0, 10, &mut render);
+        layout.prepare(&transcript, 44, fold(), &mut render);
+        layout.settle(&transcript, 0, 10, &mut render);
         assert_eq!(layout.state, 2);
     }
 }

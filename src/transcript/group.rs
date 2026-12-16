@@ -7,7 +7,7 @@ use minicore_host_runtime::model::WebSearchPhase;
 
 use super::{
     Block, GroupSummary, Grouping, RequestKey, RunUsage, StepKind, ToolCall, ToolState, Transcript,
-    UserKind, next_revision,
+    UserKind,
 };
 
 fn failed(call: &ToolCall) -> bool {
@@ -72,7 +72,9 @@ fn latest(transcript: &Transcript, index: usize) -> Option<(StepKind, String)> {
             let subject = first(&step.header_subject());
             Some((kind, format!("search {subject}").trim_end().to_owned()))
         }
-        Block::AgentMessage { source, text, .. } => {
+        Block::AgentMessage { source, text, .. }
+            if transcript.metadata[index].delegated.is_none() =>
+        {
             let sender = crate::ui::blocks::agent_sender_label(source);
             let preview = first(text);
             let line = if preview.is_empty() {
@@ -82,13 +84,13 @@ fn latest(transcript: &Transcript, index: usize) -> Option<(StepKind, String)> {
             };
             Some((StepKind::Note, line))
         }
-        Block::User {
+        Block::AgentMessage { .. }
+        | Block::User {
             kind: UserKind::Delegated,
             ..
         } => {
             let summary = transcript.delegated_summary(index)?;
             let kind = match summary.outcome {
-                _ if summary.fault.is_some() => StepKind::Failed,
                 "failed" => StepKind::Failed,
                 "cancelled" | "not executed" => StepKind::Stopped,
                 "completed" => StepKind::Done,
@@ -195,7 +197,8 @@ impl Transcript {
         if summary.latest != newest || summary.thinking != thinking {
             summary.latest = newest;
             summary.thinking = thinking;
-            self.bump(head);
+            self.mark_mutated();
+            self.metadata[head].preview_revision = self.mutation_epoch;
         }
         true
     }
@@ -444,15 +447,15 @@ impl Transcript {
 
     /// Clears manual inversions when the global view changes.
     pub fn reset_group_overrides(&mut self) {
-        for meta in &mut self.metadata {
-            match &mut meta.grouping {
+        for index in 0..self.metadata.len() {
+            match &mut self.metadata[index].grouping {
                 Grouping::Head { open, .. }
                 | Grouping::Member { open, .. }
                 | Grouping::Tail { open, .. }
                     if *open =>
                 {
                     *open = false;
-                    meta.revision = next_revision();
+                    self.bump(index);
                 }
                 _ => {}
             }
@@ -484,7 +487,7 @@ impl Transcript {
                     | Grouping::Tail { open, .. } => *open = !*open,
                     Grouping::None => {}
                 }
-                self.metadata[at].revision = next_revision();
+                self.bump(at);
             }
         }
         true

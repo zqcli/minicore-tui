@@ -1,12 +1,14 @@
 //! Decode private Host result envelopes only for presentation and legacy messages.
 use crate::wrap;
-use minicore_host_protocol::{AgentMessageKind, DelegationAssociation, MessageSource, SessionRef};
+use minicore_host_protocol::{
+    AgentMessageKind, DelegationAssociation, MessageSource, SessionRef, TurnOutcome,
+};
 use std::borrow::Cow;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Provenance {
     pub sender: MessageSource,
-    pub delegations: Vec<DelegationAssociation>,
+    pub association: Option<DelegationAssociation>,
 }
 
 impl Provenance {
@@ -16,12 +18,24 @@ impl Provenance {
         };
         source
     }
+}
 
-    pub fn association(&self) -> Option<&DelegationAssociation> {
-        self.delegations
-            .iter()
-            .find(|association| &association.child == self.child())
-    }
+pub(crate) fn result_association<'a>(
+    sender: &MessageSource,
+    delegations: &'a [DelegationAssociation],
+    parent: Option<&SessionRef>,
+) -> Option<&'a DelegationAssociation> {
+    let MessageSource::Agent {
+        source,
+        message_kind: Some(AgentMessageKind::Result) | None,
+        ..
+    } = sender
+    else {
+        return None;
+    };
+    delegations
+        .iter()
+        .find(|d| &d.child == source && parent.is_none_or(|p| &d.parent == p))
 }
 
 pub(crate) fn result_source(sender: &MessageSource, text: &str) -> bool {
@@ -34,7 +48,11 @@ pub(crate) fn result_source(sender: &MessageSource, text: &str) -> bool {
     }
 }
 
-pub(crate) fn sourced_summary<'a>(text: &'a str, sender: &'a MessageSource) -> Option<Summary<'a>> {
+pub(crate) fn sourced_summary<'a>(
+    text: &'a str,
+    sender: &'a MessageSource,
+    association: Option<&'a DelegationAssociation>,
+) -> Option<Summary<'a>> {
     let MessageSource::Agent {
         source,
         member,
@@ -44,13 +62,31 @@ pub(crate) fn sourced_summary<'a>(text: &'a str, sender: &'a MessageSource) -> O
     else {
         return None;
     };
-    decode(text, Some(source.session_id.as_str()), member.as_deref())
+    let session_id = source.session_id.as_str();
+    let Some(task) = association else {
+        return decode(text, Some(session_id), member.as_deref());
+    };
+    let (fault, answer) = envelope(text)
+        .map(|(_, body)| parse_meta_and_body(body))
+        .unwrap_or((None, Some(text)));
+    Some(Summary {
+        member: task.name.as_deref().or(member.as_deref()),
+        session_id,
+        outcome: match task.outcome {
+            Some(TurnOutcome::Completed) => "completed",
+            Some(TurnOutcome::Failed) => "failed",
+            Some(TurnOutcome::Cancelled) => "cancelled",
+            None => "not executed",
+        },
+        fault,
+        answer,
+    })
 }
 
 const XML_OPEN_PREFIX: &str = "<delegation-result ";
 const XML_CLOSE_TAG: &str = "</delegation-result>";
 
-/// What a result notification says, borrowed from Host's XML payload.
+/// Result identity and status from Host, with body and fault from the payload.
 pub struct Summary<'a> {
     pub member: Option<&'a str>,
     pub session_id: &'a str,
@@ -65,11 +101,7 @@ pub fn summary(text: &str) -> Option<Summary<'_>> {
     decode(text, None, None)
 }
 
-fn decode<'a>(
-    text: &'a str,
-    session: Option<&'a str>,
-    sender: Option<&'a str>,
-) -> Option<Summary<'a>> {
+fn envelope(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim_end();
     let without_close = trimmed.strip_suffix(XML_CLOSE_TAG)?;
     let (first_line, rest_raw) = match without_close.split_once('\n') {
@@ -79,10 +111,23 @@ fn decode<'a>(
             "",
         ),
     };
-    let mut cursor = first_line
+    let header = first_line
         .strip_prefix(XML_OPEN_PREFIX)?
         .strip_suffix('>')?
         .trim();
+    let inner = rest_raw
+        .strip_suffix("\r\n")
+        .or_else(|| rest_raw.strip_suffix('\n'))
+        .unwrap_or(rest_raw);
+    Some((header, inner))
+}
+
+fn decode<'a>(
+    text: &'a str,
+    session: Option<&'a str>,
+    sender: Option<&'a str>,
+) -> Option<Summary<'a>> {
+    let (mut cursor, inner) = envelope(text)?;
     let mut member = None;
     let mut outcome = None;
     let mut session_id = None;
@@ -104,10 +149,6 @@ fn decode<'a>(
     }
     let session_id = session.or(session_id)?;
     let outcome = outcome?;
-    let inner = rest_raw
-        .strip_suffix("\r\n")
-        .or_else(|| rest_raw.strip_suffix('\n'))
-        .unwrap_or(rest_raw);
     let (fault, answer) = parse_meta_and_body(inner);
     Some(Summary {
         member: sender.or(member),
@@ -213,7 +254,7 @@ mod tests {
             role: None,
         };
         let text = "<delegation-result session=\"wrong\" member=\"other\" outcome=\"failed\">\nfault: unavailable\n\npartial response\n</delegation-result>";
-        let result = sourced_summary(text, &sender).unwrap();
+        let result = sourced_summary(text, &sender, None).unwrap();
         assert_eq!(result.session_id, "00000000000000000002");
         assert_eq!(result.member, Some("worker"));
         assert_eq!(result.fault, Some("unavailable"));

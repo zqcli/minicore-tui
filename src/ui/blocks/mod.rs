@@ -52,15 +52,28 @@ pub fn render_with(
     width: u16,
     fold: Fold,
 ) -> Vec<Line<'static>> {
+    render_grouped(block, grouping, styles, width, fold, |width| {
+        render_block(block, styles, width, fold)
+    })
+}
+
+pub(super) fn render_grouped(
+    block: &Block,
+    grouping: &Grouping,
+    styles: Styles,
+    width: u16,
+    fold: Fold,
+    body: impl FnOnce(u16) -> Vec<Line<'static>>,
+) -> Vec<Line<'static>> {
     match grouping {
-        Grouping::None => render_block(block, styles, width, fold),
+        Grouping::None => body(width),
         Grouping::Member { open, .. } if !(*open ^ fold.groups_expanded) => Vec::new(),
-        Grouping::Member { .. } => group::member(block, styles, width, fold),
+        Grouping::Member { .. } => group::member(width, body),
         Grouping::Head { summary, open, .. } => {
             let open = *open ^ fold.groups_expanded;
             let mut rows = vec![group_row(summary, open, styles, width.into())];
             if open {
-                let own = group::member(block, styles, width, fold);
+                let own = group::member(width, body);
                 if !own.is_empty() {
                     rows.push(chrome(Line::default()));
                 }
