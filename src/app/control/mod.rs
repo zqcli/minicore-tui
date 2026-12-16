@@ -3,6 +3,7 @@
 mod catalog;
 mod events;
 mod output;
+pub(super) use output::OutputChannel;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -28,14 +29,14 @@ pub(super) fn session_snapshot(source: SessionIdentity, data: SessionStateData) 
     }
 }
 
-fn tool_ref(source: &ToolCallIdentity) -> ToolCallRef {
+pub(super) fn tool_ref(source: &ToolCallIdentity) -> ToolCallRef {
     ToolCallRef {
         turn_id: source.turn.turn_id.clone(),
         tool_call_id: source.tool_call_id.clone(),
     }
 }
 
-fn output_turn(source: &OutputSource) -> &TurnIdentity {
+pub(super) fn output_turn(source: &OutputSource) -> &TurnIdentity {
     match source {
         OutputSource::Model { source } => &source.turn,
         OutputSource::Toolcall { source } => &source.turn,

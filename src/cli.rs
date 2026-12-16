@@ -103,7 +103,8 @@ impl Args {
                 "--model" => args.model = Some(value("--model")?),
                 "--reasoning" => {
                     let level = value("--reasoning")?;
-                    args.reasoning = Some(reasoning(&level).ok_or(ArgsError::Reasoning(level))?);
+                    args.reasoning =
+                        Some(parse_reasoning(&level).ok_or(ArgsError::Reasoning(level))?);
                 }
                 "--theme" => {
                     let theme = value("--theme")?;
@@ -134,7 +135,7 @@ impl Args {
     }
 }
 
-fn reasoning(value: &str) -> Option<ReasoningPreference> {
+pub fn parse_reasoning(value: &str) -> Option<ReasoningPreference> {
     Some(match value {
         "auto" => ReasoningPreference::Auto,
         "disabled" => ReasoningPreference::Disabled,

@@ -1,10 +1,10 @@
 //! Bounded output pumping and streaming preview helpers for delegated agent cards.
 
-use minicore_host::OutputBuffer;
+pub(super) use crate::app::control::{output_turn, tool_ref};
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 
-use super::{Observer, Output, Read};
+use super::{Observer, OutputChannel, Read};
 use crate::app::{App, Msg, tasks};
 use crate::transcript::agent_card::{self, AgentCard, DelegationKey, PREVIEW_BYTES};
 use crate::transcript::{Block, RequestKey, ToolCall};
@@ -27,12 +27,12 @@ impl App {
             {
                 continue;
             }
-            let start = output.buffer.end() - output.buffer.text().len() as u64;
+            let start = output.buffer.start();
             if output.rendered < start {
                 output.rendered = start;
                 card.truncated = true;
             }
-            let delta = &output.buffer.text()[(output.rendered - start) as usize..];
+            let delta = output.unread_delta();
             if !delta.is_empty() {
                 match source {
                     OutputSource::Model { source } => {
@@ -60,11 +60,7 @@ impl App {
                 output.rendered = output.buffer.end();
             }
             output.buffer.retain_tail(PREVIEW_BYTES);
-            if !output.reading
-                && !output.failed
-                && let Some(request) = output.buffer.next_read(OUTPUT_PAGE_BYTES)
-            {
-                output.reading = true;
+            if let Some(request) = output.next_read(OUTPUT_PAGE_BYTES) {
                 let source = output.buffer.source().clone();
                 let client = self.host.client.session(key.child.clone());
                 let key = key.clone();
@@ -133,16 +129,9 @@ pub(super) fn reset_model_output(
     output_source: &OutputSource,
     channel: &str,
 ) {
-    if !observer.outputs.iter().any(|output| {
-        output.buffer.source() == output_source
-            && output.channel == channel
-            && (output.rendered > 0 || !output.buffer.text().is_empty())
-    }) {
+    if !OutputChannel::restart(&mut observer.outputs, output_source, channel) {
         return;
     }
-    observer
-        .outputs
-        .retain(|output| !(output.buffer.source() == output_source && output.channel == channel));
     observer
         .closed
         .retain(|(closed, name)| !(closed == output_source && name == channel));
@@ -245,21 +234,8 @@ pub(super) fn output<'a>(
     observer: &'a mut Observer,
     source: &OutputSource,
     channel: &str,
-) -> &'a mut Output {
-    let at = observer
-        .outputs
-        .iter()
-        .position(|output| output.buffer.source() == source && output.channel == channel)
-        .unwrap_or_else(|| {
-            observer.outputs.push(Output {
-                buffer: OutputBuffer::new(source.clone(), channel.into()),
-                channel: channel.into(),
-                rendered: 0,
-                reading: false,
-                failed: false,
-            });
-            observer.outputs.len() - 1
-        });
+) -> &'a mut OutputChannel {
+    let at = OutputChannel::get_or_insert(&mut observer.outputs, source, channel);
     &mut observer.outputs[at]
 }
 
@@ -277,9 +253,8 @@ pub(super) fn observe_output(
     if output.failed {
         return;
     }
-    if let Err(error) = output.buffer.event(event) {
-        output.failed = true;
-        card.observation_error = Some(error.to_string());
+    if let Err(error) = output.apply_event(event) {
+        card.observation_error = Some(error);
     }
 }
 
@@ -308,19 +283,5 @@ pub(super) fn canonical(card: &AgentCard, source: &OutputSource) -> bool {
             .transcript
             .find_tool(&tool_ref(source))
             .is_some_and(ToolCall::has_result),
-    }
-}
-
-pub(super) fn output_turn(source: &OutputSource) -> &TurnIdentity {
-    match source {
-        OutputSource::Model { source } => &source.turn,
-        OutputSource::Toolcall { source } => &source.turn,
-    }
-}
-
-pub(super) fn tool_ref(source: &ToolCallIdentity) -> ToolCallRef {
-    ToolCallRef {
-        turn_id: source.turn.turn_id.clone(),
-        tool_call_id: source.tool_call_id.clone(),
     }
 }

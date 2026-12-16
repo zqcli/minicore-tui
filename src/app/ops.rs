@@ -15,12 +15,17 @@ pub(super) fn compaction_key(source: &CompactionSource) -> String {
     }
 }
 
-fn is_memory_reclaimed_error(session: &Session, error: &str) -> bool {
-    session.is_closing_or_closed_memory()
-        && (error.contains("AGENT_SESSION_NOT_FOUND") || error.contains("HOST_AGENT_NOT_FOUND"))
+fn invalid_cursor(error: &crate::history::HistoryError) -> bool {
+    matches!(error, crate::history::HistoryError::Host(CallError::Business(fault)) if fault.kind() == Some(FaultKind::SessionHistoryCursorInvalid))
 }
 
 impl App {
+    fn report_read_error(&mut self, epoch: u64, error: &CallError) {
+        if let Some(error) = self.session_mut(epoch).read_error(error) {
+            self.error(error);
+        }
+    }
+
     pub(super) fn adopt(&mut self, opened: tasks::Opened) {
         self.install_opened(opened, true);
     }
@@ -104,6 +109,7 @@ impl App {
                         self.refresh_history(epoch);
                     }
                     Err(error) => {
+                        let error = crate::fault::call_error_details(&error);
                         self.session_mut(epoch).observation_error = Some(error.clone());
                         self.error(error);
                     }
@@ -117,6 +123,7 @@ impl App {
                 if self.session_mut(epoch).subscription_generation != generation {
                     return;
                 }
+                let error = error.as_ref().map(crate::fault::call_error_details);
                 self.session_mut(epoch).observation_error = error.clone().or_else(|| {
                     Some("Observation ended; open /session and press r to refresh".into())
                 });
@@ -128,11 +135,7 @@ impl App {
             }
             SessionOp::State(result) => match result {
                 Ok(state) => self.apply_snapshot(epoch, state),
-                Err(error) => {
-                    if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
-                        self.error(error);
-                    }
-                }
+                Err(error) => self.report_read_error(epoch, &error),
             },
             SessionOp::Info(result) => match result {
                 Ok(info) => {
@@ -168,11 +171,7 @@ impl App {
                         }
                     }
                 }
-                Err(error) => {
-                    if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
-                        self.error(error);
-                    }
-                }
+                Err(error) => self.report_read_error(epoch, &error),
             },
             SessionOp::Inputs(result) => {
                 let session = self.session_mut(epoch);
@@ -191,11 +190,7 @@ impl App {
                             self.reconcile_inbox_confirmation();
                         }
                     }
-                    Err(error) => {
-                        if !is_memory_reclaimed_error(session, &error) {
-                            self.error(error);
-                        }
-                    }
+                    Err(error) => self.report_read_error(epoch, &error),
                 }
                 if std::mem::take(&mut self.session_mut(epoch).inputs_due)
                     && !self.session_mut(epoch).is_reclaimed_memory()
@@ -257,11 +252,7 @@ impl App {
                             }
                         }
                     }
-                    Err(error) => {
-                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
-                            self.error(error);
-                        }
-                    }
+                    Err(error) => self.report_read_error(epoch, &error),
                 }
                 if std::mem::take(&mut self.session_mut(epoch).context_due)
                     && !self.session_mut(epoch).is_reclaimed_memory()
@@ -287,9 +278,7 @@ impl App {
                         }
                     }
                     Err(error) if revision == self.session_mut(epoch).info.config_revision => {
-                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
-                            self.error(error);
-                        }
+                        self.report_read_error(epoch, &error);
                     }
                     Err(_) => {}
                 }
@@ -343,10 +332,10 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        if error.contains("SESSION_HISTORY_CURSOR_INVALID") {
+                        if invalid_cursor(&error) {
                             self.reopen_history(epoch);
                             return;
-                        } else if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                        } else if let Some(error) = self.session_mut(epoch).history_error(&error) {
                             self.session_mut(epoch).observation_error = Some(error.clone());
                             self.error(error);
                         }
@@ -403,9 +392,9 @@ impl App {
                     Err(error) => {
                         self.session_mut(epoch).jump_to_top = false;
                         self.agent_cards.location = None;
-                        if error.contains("SESSION_HISTORY_CURSOR_INVALID") {
+                        if invalid_cursor(&error) {
                             self.reopen_history(epoch);
-                        } else if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                        } else if let Some(error) = self.session_mut(epoch).history_error(&error) {
                             self.error(error);
                         }
                     }
@@ -433,7 +422,7 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                        if let Some(error) = self.session_mut(epoch).read_error(&error) {
                             let error = format!("Turn {turn} result: {error}");
                             self.session_mut(epoch)
                                 .failed_turn_reads
@@ -467,7 +456,7 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        if !is_memory_reclaimed_error(self.session_mut(epoch), &error) {
+                        if let Some(error) = self.session_mut(epoch).read_error(&error) {
                             let error = format!(
                                 "Tool {} in Turn {}: {error}",
                                 tool.tool_call_id, tool.turn_id

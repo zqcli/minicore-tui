@@ -4,6 +4,7 @@ pub mod app;
 pub mod cli;
 pub mod clipboard;
 pub mod config;
+mod delegated;
 pub mod editor;
 pub mod fault;
 pub mod history;

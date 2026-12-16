@@ -284,25 +284,29 @@ impl NativeHost {
     }
 
     pub async fn finish(self) {
-        let control = self.host.process_control();
-        control
-            .shutdown(HostShutdownRequest {
-                operation_id: OperationId::new().unwrap(),
-                strategy: HostShutdownStrategy::Graceful,
-            })
-            .unwrap();
-        real_bounded(async {
-            let mut snapshot = control.snapshot().unwrap();
-            while snapshot.lifecycle != HostLifecycle::Stopped {
-                assert!(
-                    snapshot.shutdown_fault.is_none(),
-                    "{:?}",
-                    snapshot.shutdown_fault
-                );
-                snapshot = control.changed(&snapshot).await.unwrap();
-            }
-        })
-        .await;
-        self.client.close();
+        finish_host(&self.host, &self.client).await;
     }
+}
+
+pub(crate) async fn finish_host(host: &Arc<Host>, client: &HostClient) {
+    let control = host.process_control();
+    control
+        .shutdown(HostShutdownRequest {
+            operation_id: OperationId::new().unwrap(),
+            strategy: HostShutdownStrategy::Graceful,
+        })
+        .unwrap();
+    real_bounded(async {
+        let mut snapshot = control.snapshot().unwrap();
+        while snapshot.lifecycle != HostLifecycle::Stopped {
+            assert!(
+                snapshot.shutdown_fault.is_none(),
+                "{:?}",
+                snapshot.shutdown_fault
+            );
+            snapshot = control.changed(&snapshot).await.unwrap();
+        }
+    })
+    .await;
+    client.close();
 }

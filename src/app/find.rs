@@ -40,13 +40,17 @@ impl FindMatch {
 }
 
 /// The texts of a block that find reads, in the order the block shows them.
-fn searchable(block: &Block, show_reasoning: bool) -> Vec<(Field, Cow<'_, str>)> {
-    match block {
+fn searchable(
+    transcript: &Transcript,
+    index: usize,
+    show_reasoning: bool,
+) -> Vec<(Field, Cow<'_, str>)> {
+    match &transcript.blocks()[index] {
         Block::User {
             text,
             kind: UserKind::Delegated,
             ..
-        } => match crate::ui::delegated::summary(text) {
+        } => match transcript.delegated_summary(index) {
             Some(summary) => {
                 let short: String = summary.session_id.chars().take(6).collect();
                 let mut text = match summary.member {
@@ -130,12 +134,12 @@ pub fn find_matches(transcript: &Transcript, query: &str, show_reasoning: bool) 
         return Vec::new();
     }
     let mut found = Vec::new();
-    for (block, content) in transcript.blocks().iter().enumerate() {
+    for block in 0..transcript.len() {
         if transcript.absorbed(block) {
             continue;
         }
         let first = found.len();
-        let mut fields = searchable(content, show_reasoning)
+        let mut fields = searchable(transcript, block, show_reasoning)
             .into_iter()
             .filter(|(_, text)| !text.is_empty());
         let Some((field, text)) = fields.next() else {

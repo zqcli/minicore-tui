@@ -2,14 +2,14 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use minicore_host_core::{ContextOccupancySource, ProviderApi, SessionInfo};
+use minicore_host_core::{ContextOccupancySource, ProviderApi, SessionInfo, UsageQueryResult};
 use minicore_host_protocol::{ApprovalMode, WebSearchMode};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use super::{SessionTreeState, UsageQueryState, UsageQuotaState, UsageSessionTarget};
-use crate::app::{App, Overlay, Session};
+use crate::app::{App, Overlay};
 use crate::ui::theme::Styles;
 use crate::ui::views::usage::{
     OverallRender, UsageChrome, UsageLayoutKey, body_metrics, build_overall_layout,
@@ -17,8 +17,24 @@ use crate::ui::views::usage::{
 };
 use crate::usage::{
     ContextUsage, OverallStats, SessionFeatures, SessionStats, UsageMetric, UsageTab,
-    overall_stats_from_host, session_stats_from_host,
+    overall_stats_from_host, session_stats_with_context,
 };
+
+// Layout invalidation and rendering consume the same snapshot of local facts.
+struct SessionProjection<'a> {
+    result: &'a UsageQueryResult,
+    context: ContextUsage,
+    features: Option<SessionFeatures>,
+    resident: Option<(u64, i128)>,
+}
+
+impl SessionProjection<'_> {
+    fn into_stats(self) -> SessionStats {
+        let mut stats = session_stats_with_context(self.result, self.context);
+        stats.features = self.features;
+        stats
+    }
+}
 
 impl App {
     pub fn draw_usage_view(&mut self, frame: &mut Frame, area: Rect, styles: Styles) {
@@ -109,11 +125,20 @@ impl App {
             return;
         };
 
+        let projection = (tab == UsageTab::Session)
+            .then(|| self.session_projection(&active_target))
+            .flatten();
         let (cache_revision, data_fingerprint) = if tab == UsageTab::Session {
-            (
-                self.usage_cache.revision,
-                self.session_usage_fingerprint(&active_target),
-            )
+            let mut h = DefaultHasher::new();
+            active_target.hash(&mut h);
+            if let Some(data) = &projection {
+                data.resident.hash(&mut h);
+                data.context.used.hash(&mut h);
+                data.context.limit.hash(&mut h);
+                std::mem::discriminant(&data.context.source).hash(&mut h);
+                data.features.hash(&mut h);
+            }
+            (self.usage_cache.revision, h.finish())
         } else {
             // Only the matching Host snapshot invalidates the Overall body.
             (0, 0)
@@ -140,7 +165,7 @@ impl App {
             let mut can_copy = false;
             let (lines, clamped_selected) = match tab {
                 UsageTab::Session => {
-                    if let Some(stats) = self.compute_session_target_stats(&active_target) {
+                    if let Some(stats) = projection.map(SessionProjection::into_stats) {
                         can_copy = true;
                         let combined = matches!(active_target, UsageSessionTarget::Combined { .. });
                         let context_label = match (combined, stats.context.source) {
@@ -259,56 +284,6 @@ impl App {
         }
     }
 
-    fn session_usage_fingerprint(&self, active_target: &UsageSessionTarget) -> u64 {
-        let mut h = DefaultHasher::new();
-        active_target.hash(&mut h);
-        match active_target {
-            UsageSessionTarget::Main => {
-                if let Some(session) = self.resident.current() {
-                    self.hash_session_usage_facts(&mut h, session, true);
-                }
-            }
-            UsageSessionTarget::Subagent { target, .. } => {
-                if let Some(session) = self.resident.find(target) {
-                    self.hash_session_usage_facts(&mut h, session, false);
-                } else if let Some(meta) = self.usage_cache.subagent_meta.get(target) {
-                    meta.info
-                        .as_ref()
-                        .map(|info| self.session_features_for(info, false))
-                        .hash(&mut h);
-                    let declared_window = meta.info.as_ref().and_then(|info| {
-                        self.declared_window_for_model(info.config.model.as_str())
-                    });
-                    let ctx = ContextUsage::from_context(meta.context.as_ref(), declared_window);
-                    ctx.used.hash(&mut h);
-                    ctx.limit.hash(&mut h);
-                    std::mem::discriminant(&ctx.source).hash(&mut h);
-                }
-            }
-            UsageSessionTarget::Combined { subagents } => {
-                subagents.hash(&mut h);
-                if let Some(session) = self.resident.current() {
-                    self.hash_session_usage_facts(&mut h, session, true);
-                }
-            }
-        }
-        h.finish()
-    }
-
-    fn hash_session_usage_facts(&self, h: &mut DefaultHasher, session: &Session, is_main: bool) {
-        session.epoch.hash(h);
-        crate::usage::host_timestamp_to_jiff(session.info.last_activity_at)
-            .as_nanosecond()
-            .hash(h);
-        let declared_window = self.declared_context_window(session);
-        let ctx = ContextUsage::from_context(session.context.as_ref(), declared_window)
-            .with_live(session.live.as_ref(), declared_window);
-        ctx.used.hash(h);
-        ctx.limit.hash(h);
-        std::mem::discriminant(&ctx.source).hash(h);
-        self.session_features_for(&session.info, is_main).hash(h);
-    }
-
     fn session_usage_message(
         &self,
         target: &UsageSessionTarget,
@@ -340,56 +315,61 @@ impl App {
         &self,
         target: &UsageSessionTarget,
     ) -> Option<SessionStats> {
-        let (result, info, context, live, is_main) = match target {
+        self.session_projection(target)
+            .map(SessionProjection::into_stats)
+    }
+
+    fn session_projection(&self, target: &UsageSessionTarget) -> Option<SessionProjection<'_>> {
+        let (result, session, metadata) = match target {
             UsageSessionTarget::Main => {
                 let session = self.resident.current()?;
                 (
                     self.session_usage_result(&session.address())?,
-                    Some(&session.info),
-                    session.context.as_ref(),
-                    session.live.as_ref(),
-                    true,
+                    Some(session),
+                    None,
                 )
             }
             UsageSessionTarget::Subagent { target, .. } => {
-                let result = self.session_usage_result(target)?;
-                let (info, context, live) = if let Some(session) = self.resident.find(target) {
-                    (
-                        Some(&session.info),
-                        session.context.as_ref(),
-                        session.live.as_ref(),
-                    )
+                let session = self.resident.find(target);
+                let metadata = if session.is_none() {
+                    self.usage_cache.subagent_meta.get(target)
                 } else {
-                    let metadata = self.usage_cache.subagent_meta.get(target);
-                    (
-                        metadata.and_then(|m| m.info.as_ref()),
-                        metadata.and_then(|m| m.context.as_ref()),
-                        None,
-                    )
+                    None
                 };
-                (result, info, context, live, false)
+                (self.session_usage_result(target)?, session, metadata)
             }
             UsageSessionTarget::Combined { .. } => {
-                let session = self.resident.current()?;
                 let query = self.session_tree_usage()?;
                 if !matches!(query.state, SessionTreeState::Ready) {
                     return None;
                 }
                 (
                     query.snapshot.as_deref()?,
-                    Some(&session.info),
-                    session.context.as_ref(),
-                    session.live.as_ref(),
-                    true,
+                    Some(self.resident.current()?),
+                    None,
                 )
             }
         };
+        let info = session.map(|s| &s.info).or_else(|| metadata?.info.as_ref());
+        let context = session
+            .and_then(|s| s.context.as_ref())
+            .or_else(|| metadata?.context.as_ref());
+        let live = session.and_then(|s| s.live.as_ref());
+        let is_main = !matches!(target, UsageSessionTarget::Subagent { .. });
         let declared_window =
             info.and_then(|info| self.declared_window_for_model(info.config.model.as_str()));
-        let mut stats = session_stats_from_host(result, context, declared_window);
-        stats.context = stats.context.with_live(live, declared_window);
-        stats.features = info.map(|info| self.session_features_for(info, is_main));
-        Some(stats)
+        Some(SessionProjection {
+            result,
+            context: ContextUsage::from_context(context, declared_window)
+                .with_live(live, declared_window),
+            features: info.map(|info| self.session_features_for(info, is_main)),
+            resident: session.map(|s| {
+                (
+                    s.epoch,
+                    crate::usage::host_timestamp_to_jiff(s.info.last_activity_at).as_nanosecond(),
+                )
+            }),
+        })
     }
 
     fn declared_window_for_model(&self, model_id: &str) -> Option<u64> {

@@ -49,6 +49,28 @@ async fn app() -> App {
     app
 }
 
+#[tokio::test]
+async fn reclaimed_memory_only_suppresses_typed_lookup_failures() {
+    let mut app = app().await;
+    let session = app.session_mut(1);
+    let missing = CallError::Business(Fault::new(FaultKind::AgentSessionNotFound, "gone"));
+    assert!(session.read_error(&missing).is_some());
+    session.state.data.lifecycle = SessionLifecycle::Closed;
+    assert!(session.read_error(&missing).is_none());
+    let unrelated = CallError::Business(
+        Fault::new(FaultKind::SessionResourceMissing, "AGENT_SESSION_NOT_FOUND")
+            .with_diagnostic_id("d_read"),
+    );
+    assert!(session.read_error(&unrelated).unwrap().contains("d_read"));
+    assert!(
+        session
+            .history_error(&crate::history::HistoryError::Invalid(
+                "HOST_AGENT_NOT_FOUND".into()
+            ))
+            .is_some()
+    );
+}
+
 fn source(app: &App) -> ModelOutputIdentity {
     let session = app.resident.current().unwrap();
     ModelOutputIdentity {
@@ -611,7 +633,9 @@ async fn explicit_recovery_retries_a_failed_read_of_an_already_finished_native_t
                             1,
                             super::super::SessionOp::Turn(
                                 known,
-                                Err("injected read failure".into()),
+                                Err(CallError::Connection {
+                                    message: "injected read failure".into(),
+                                }),
                             ),
                         );
                         break;

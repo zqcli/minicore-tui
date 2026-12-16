@@ -14,7 +14,7 @@ use crate::app::picker::fuzzy_match;
 pub enum AsyncTaskItem<'a> {
     Agent(&'a crate::transcript::agent_card::AgentCard),
     StandaloneDelegated {
-        summary: crate::ui::delegated::Summary<'a>,
+        summary: crate::delegated::Summary<'a>,
     },
 }
 
@@ -391,7 +391,7 @@ impl<'a> AsyncTaskItem<'a> {
     pub fn copy_text(&self) -> String {
         match self {
             Self::Agent(card) => crate::ui::agent_cards::copy_text(card),
-            Self::StandaloneDelegated { summary, .. } => crate::ui::delegated::copy_text(summary),
+            Self::StandaloneDelegated { summary, .. } => crate::delegated::copy_text(summary),
         }
     }
 

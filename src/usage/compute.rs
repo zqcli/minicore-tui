@@ -9,7 +9,7 @@ use minicore_host_core::{SessionContextSnapshot, UsageQueryResult};
 
 use super::{
     ActiveHours, ContextUsage, HeatmapCell, HeatmapGrid, KeyRow, ModelRow, OverallStats,
-    RateSummary, SessionStats, TokenSummary, ToolRow, TopSessionRow, UsageMetric,
+    SessionStats, ToolRow, TopSessionRow, UsageMetric,
 };
 
 /// Projects exact/root-scoped Host facts into the Session layout.
@@ -18,7 +18,13 @@ pub fn session_stats_from_host(
     context: Option<&SessionContextSnapshot>,
     declared_window: Option<u64>,
 ) -> SessionStats {
-    let (tokens, rates) = host_token_rates(result);
+    session_stats_with_context(result, ContextUsage::from_context(context, declared_window))
+}
+
+pub(crate) fn session_stats_with_context(
+    result: &UsageQueryResult,
+    context: ContextUsage,
+) -> SessionStats {
     let models = host_model_rows(result, 4);
 
     let tools = result
@@ -41,15 +47,10 @@ pub fn session_stats_from_host(
         .collect();
 
     SessionStats {
-        tokens,
-        rates,
-        context: ContextUsage::from_context(context, declared_window),
-        messages: super::MessageCounts {
-            user: result.messages.user,
-            assistant: result.messages.assistant,
-            tool: result.messages.tool,
-            err: result.messages.err,
-        },
+        tokens: result.tokens,
+        rates: result.rates,
+        context,
+        messages: result.messages,
         models,
         tools,
         features: None,
@@ -70,8 +71,6 @@ pub fn overall_stats_from_host(
         .today_date
         .parse::<Date>()
         .unwrap_or_else(|_| now.to_zoned(tz.clone()).date());
-
-    let (tokens, rates) = host_token_rates(result);
 
     let mut heatmap_values: HashMap<Date, u64> = HashMap::new();
     for day in &result.daily {
@@ -165,8 +164,8 @@ pub fn overall_stats_from_host(
     };
 
     OverallStats {
-        tokens,
-        rates,
+        tokens: result.tokens,
+        rates: result.rates,
         sessions_count: result.sessions_total,
         main_sessions: result.main_sessions,
         delegated_sessions: result.delegated_sessions,
@@ -179,27 +178,6 @@ pub fn overall_stats_from_host(
         partial_usage: result.partial_usage,
         compaction_usage: result.compaction_usage,
     }
-}
-
-fn host_token_rates(result: &UsageQueryResult) -> (TokenSummary, RateSummary) {
-    let tokens = TokenSummary {
-        total: result.tokens.total,
-        input: result.tokens.input,
-        output: result.tokens.generated_output,
-        cache_read: result.tokens.cache_read,
-        cache_write: result.tokens.cache_write,
-        total_coverage: result.tokens.total_coverage,
-        cache_hit_pct: result.tokens.cache_hit_pct,
-    };
-    let rates = RateSummary {
-        active_rpm: result.rates.active_rpm,
-        peak_rpm: result.rates.peak_rpm,
-        active_tpm: result.rates.active_tpm,
-        peak_tpm: result.rates.peak_tpm,
-        avg_ttft_ms: result.rates.avg_ttft_ms,
-        speed_tok_s: result.rates.speed_tok_s,
-    };
-    (tokens, rates)
 }
 
 fn host_model_rows(result: &UsageQueryResult, top_n: usize) -> Vec<ModelRow> {

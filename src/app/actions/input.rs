@@ -6,9 +6,40 @@ use minicore_host_protocol::*;
 use super::Answer;
 use crate::app::workspace::WorkspaceLaunch;
 use crate::app::{
-    App, LaunchSettings, Msg, NoticeLevel, Overlay, PendingCreation, Scroll, SessionOp, composer,
-    tasks, unconfirmed,
+    App, LaunchSettings, Msg, NoticeLevel, Overlay, PendingCreation, Scroll, SessionOp,
+    commands::{ParsedInput, Submission},
+    composer, tasks, unconfirmed,
 };
+
+pub(in crate::app) struct PreparedSubmission {
+    unescape: bool,
+}
+
+impl PreparedSubmission {
+    pub(in crate::app) fn take(self, composer: &mut composer::Composer) -> composer::Entry {
+        if self.unescape {
+            let literal = composer.text()[1..].to_owned();
+            composer.set_text(&literal);
+        }
+        composer.take_submission()
+    }
+}
+
+/// Plan edits without mutating the draft before control, budget and ID checks.
+impl Submission {
+    pub(in crate::app) fn prepare_submission(self, text: &str) -> Option<PreparedSubmission> {
+        if ParsedInput::new(text).extension.is_some() {
+            return None;
+        }
+        let unescape = text.starts_with("//")
+            && match self {
+                Submission::Enter => true,
+                Submission::Literal => false,
+                Submission::EditedRetry => ParsedInput::new(&text[1..]).extension.is_some(),
+            };
+        Some(PreparedSubmission { unescape })
+    }
+}
 
 impl App {
     pub(in crate::app) fn notice_reserved_extension(&mut self) {
@@ -30,10 +61,15 @@ impl App {
         }
         // Also guard direct Submit intents and expanded templates. Preserve the
         // escape in the draft until submission has passed the admission checks.
-        if crate::app::commands::extension(self.composer.text()).is_some() {
+        let mode = if follow || self.dock.inbox_edit.is_some() {
+            Submission::Literal
+        } else {
+            Submission::Enter
+        };
+        let Some(prepared) = mode.prepare_submission(self.composer.text()) else {
             self.notice_reserved_extension();
             return;
-        }
+        };
         if !self.feedback.ready || self.nav.loading_session || !self.require_control() {
             return;
         }
@@ -51,11 +87,7 @@ impl App {
                 );
                 return;
             }
-            if !follow && self.composer.text().starts_with("//") {
-                let literal = self.composer.text()[1..].to_owned();
-                self.composer.set_text(&literal);
-            }
-            let entry = self.composer.take_submission();
+            let entry = prepared.take(&mut self.composer);
             self.submit_entry(entry, follow, None);
         }
     }

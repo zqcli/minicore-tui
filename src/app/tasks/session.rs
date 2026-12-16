@@ -194,7 +194,7 @@ impl App {
                                 epoch,
                                 Box::new(SessionOp::ObservationEnded {
                                     generation,
-                                    error: Some(crate::fault::details(&required.fault)),
+                                    error: Some(CallError::Business(required.fault)),
                                     resync: true,
                                 }),
                             ))
@@ -215,7 +215,7 @@ impl App {
                         );
                         SessionOp::ObservationEnded {
                             generation,
-                            error: Some(crate::fault::call_error_details(&error)),
+                            error: Some(error),
                             resync: false,
                         }
                     }
@@ -238,7 +238,7 @@ impl App {
         let target = session.address();
         let client = self.host.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Subscribe(subscribe_session(&client, target).await)
+            SessionOp::Subscribe(native_session_subscription(&client, target).await)
         });
     }
     pub(in crate::app) fn refresh_control_for(&self, epoch: u64) {
@@ -249,12 +249,7 @@ impl App {
             .client
             .clone();
         self.spawn_for(epoch, async move {
-            SessionOp::State(
-                client
-                    .state(options())
-                    .await
-                    .map_err(|e| crate::fault::call_error_details(&e)),
-            )
+            SessionOp::State(client.state(options()).await)
         });
     }
     pub(in crate::app) fn refresh_inputs(&mut self, epoch: u64) {
@@ -266,12 +261,7 @@ impl App {
         session.inputs_loading = true;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Inputs(
-                client
-                    .inputs(options())
-                    .await
-                    .map_err(|e| crate::fault::call_error_details(&e)),
-            )
+            SessionOp::Inputs(client.inputs(options()).await)
         });
     }
     pub fn refresh_context(&mut self) {
@@ -288,12 +278,7 @@ impl App {
         session.context_loading = true;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Context(
-                client
-                    .context(options())
-                    .await
-                    .map_err(|e| crate::fault::call_error_details(&e)),
-            )
+            SessionOp::Context(client.context(options()).await)
         });
     }
     pub(in crate::app) fn refresh_session_details_for(&mut self, epoch: u64) {
@@ -303,12 +288,7 @@ impl App {
     pub(in crate::app) fn refresh_session_info_for(&mut self, epoch: u64) {
         let client = self.session_mut(epoch).client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Info(
-                client
-                    .info(options())
-                    .await
-                    .map_err(|e| crate::fault::call_error_details(&e)),
-            )
+            SessionOp::Info(client.info(options()).await)
         });
     }
     pub(in crate::app) fn refresh_workspace_for(&mut self, epoch: u64) {
@@ -329,10 +309,7 @@ impl App {
         self.spawn_for(epoch, async move {
             SessionOp::Workspace {
                 revision,
-                result: client
-                    .workspace_status(options())
-                    .await
-                    .map_err(|e| crate::fault::call_error_details(&e)),
+                result: client.workspace_status(options()).await,
             }
         });
     }
@@ -366,10 +343,7 @@ impl App {
         }
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            let result = client
-                .turn_result(turn_id.clone(), options())
-                .await
-                .map_err(|e| crate::fault::call_error_details(&e));
+            let result = client.turn_result(turn_id.clone(), options()).await;
             SessionOp::Turn(turn_id, result)
         });
     }
@@ -380,10 +354,7 @@ impl App {
         }
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            let result = client
-                .toolcall(tool.clone(), options())
-                .await
-                .map_err(|e| crate::fault::call_error_details(&e));
+            let result = client.toolcall(tool.clone(), options()).await;
             SessionOp::Tool(tool, result)
         });
     }
@@ -415,7 +386,7 @@ pub(in crate::app) async fn output(
     client: &SessionClient,
     source: &OutputSource,
     request: TextReadRequest,
-) -> Result<OutputRead, String> {
+) -> Result<OutputRead, CallError> {
     match source {
         OutputSource::Model { source } => client
             .turn_output(
@@ -438,5 +409,4 @@ pub(in crate::app) async fn output(
             .await
             .map(OutputRead::Tool),
     }
-    .map_err(|error| crate::fault::call_error_details(&error))
 }

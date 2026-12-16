@@ -5,10 +5,89 @@ use minicore_host_core::*;
 use minicore_host_protocol::*;
 
 use super::{output_turn, tool_ref};
-use crate::app::{App, NoticeLevel, session::Output, tasks::OutputRead};
+use crate::app::{App, NoticeLevel, tasks::OutputRead};
 use crate::transcript::{Block, RequestKey};
 
 const OUTPUT_PAGE_BYTES: u64 = 64 * 1024;
+
+pub(in crate::app) struct OutputChannel {
+    pub buffer: OutputBuffer,
+    pub channel: String,
+    pub rendered: u64,
+    pub reading: bool,
+    pub failed: bool,
+    pub fixed_final: bool,
+}
+
+impl OutputChannel {
+    pub fn get_or_insert(outputs: &mut Vec<Self>, source: &OutputSource, channel: &str) -> usize {
+        if let Some(at) = outputs
+            .iter()
+            .position(|output| output.matches(source, channel))
+        {
+            return at;
+        }
+        outputs.push(Self {
+            buffer: OutputBuffer::new(source.clone(), channel.to_owned()),
+            channel: channel.to_owned(),
+            rendered: 0,
+            reading: false,
+            failed: false,
+            fixed_final: false,
+        });
+        outputs.len() - 1
+    }
+
+    pub fn matches(&self, source: &OutputSource, channel: &str) -> bool {
+        self.buffer.source() == source && self.channel == channel
+    }
+
+    pub fn restart(outputs: &mut Vec<Self>, source: &OutputSource, channel: &str) -> bool {
+        let Some(at) = outputs.iter().position(|output| {
+            output.matches(source, channel)
+                && (output.rendered > 0 || !output.buffer.text().is_empty())
+        }) else {
+            return false;
+        };
+        outputs.remove(at);
+        true
+    }
+
+    pub fn apply_event(&mut self, event: &ObservationEvent) -> Result<(), String> {
+        self.buffer.event(event).map(drop).map_err(|error| {
+            self.failed = true;
+            error.to_string()
+        })
+    }
+
+    pub fn finish_read(&mut self, result: Result<OutputRead, CallError>) -> Result<(), String> {
+        self.reading = false;
+        result
+            .map_err(|error| crate::fault::call_error_details(&error))
+            .and_then(|read| {
+                match read {
+                    OutputRead::Model(read) => self.buffer.model_read(&read),
+                    OutputRead::Tool(read) => self.buffer.tool_read(&read),
+                }
+                .map_err(|error| error.to_string())
+            })
+            .inspect_err(|_| self.failed = true)
+    }
+
+    pub fn next_read(&mut self, bytes: u64) -> Option<TextReadRequest> {
+        if self.reading || self.failed {
+            return None;
+        }
+        let request = self.buffer.next_read(bytes)?;
+        self.reading = true;
+        Some(request)
+    }
+
+    // Both the retained preview and the full transcript track absolute offsets.
+    pub fn unread_delta(&self) -> &str {
+        &self.buffer.text()[self.rendered.saturating_sub(self.buffer.start()) as usize..]
+    }
+}
 
 impl App {
     pub(super) fn output_source_matches(&self, epoch: u64, source: &OutputSource) -> bool {
@@ -23,23 +102,7 @@ impl App {
         source: &OutputSource,
         channel: &str,
     ) -> usize {
-        let session = self.session_mut(epoch);
-        if let Some(at) = session
-            .outputs
-            .iter()
-            .position(|output| output.buffer.source() == source && output.channel == channel)
-        {
-            return at;
-        }
-        session.outputs.push(Output {
-            buffer: OutputBuffer::new(source.clone(), channel.to_owned()),
-            channel: channel.to_owned(),
-            rendered: 0,
-            reading: false,
-            failed: false,
-            fixed_final: false,
-        });
-        session.outputs.len() - 1
+        OutputChannel::get_or_insert(&mut self.session_mut(epoch).outputs, source, channel)
     }
 
     pub(super) fn observe_output(&mut self, epoch: u64, event: &ObservationEvent) -> bool {
@@ -86,15 +149,7 @@ impl App {
             && data.start == 0
         {
             let session = self.session_mut(epoch);
-            let restarted = session.outputs.iter().any(|output| {
-                output.buffer.source() == &source
-                    && output.channel == data.channel
-                    && (output.rendered > 0 || !output.buffer.text().is_empty())
-            });
-            if restarted {
-                session.outputs.retain(|output| {
-                    !(output.buffer.source() == &source && output.channel == data.channel)
-                });
+            if OutputChannel::restart(&mut session.outputs, &source, &data.channel) {
                 session
                     .closed_outputs
                     .retain(|closed| !(closed.source == source && closed.channel == data.channel));
@@ -124,9 +179,8 @@ impl App {
             }
             let index = self.output_index(epoch, &source, &channel);
             let output = &mut self.session_mut(epoch).outputs[index];
-            if let Err(error) = output.buffer.event(event) {
-                output.failed = true;
-                self.session_mut(epoch).observation_error = Some(error.to_string());
+            if let Err(error) = output.apply_event(event) {
+                self.session_mut(epoch).observation_error = Some(error.clone());
                 self.error(error);
             }
         }
@@ -138,7 +192,7 @@ impl App {
         epoch: u64,
         source: OutputSource,
         channel: String,
-        result: Result<OutputRead, String>,
+        result: Result<OutputRead, CallError>,
     ) {
         if !self.output_source_matches(epoch, &source) {
             return;
@@ -147,21 +201,12 @@ impl App {
             .session_mut(epoch)
             .outputs
             .iter()
-            .position(|output| output.buffer.source() == &source && output.channel == channel)
+            .position(|output| output.matches(&source, &channel))
         else {
             return;
         };
         let output = &mut self.session_mut(epoch).outputs[at];
-        output.reading = false;
-        let result = result.and_then(|read| {
-            match read {
-                OutputRead::Model(read) => output.buffer.model_read(&read),
-                OutputRead::Tool(read) => output.buffer.tool_read(&read),
-            }
-            .map_err(|error| error.to_string())
-        });
-        if let Err(error) = result {
-            output.failed = true;
+        if let Err(error) = output.finish_read(result) {
             self.session_mut(epoch).observation_error = Some(error.clone());
             self.notice(NoticeLevel::Error, error);
         }
@@ -179,9 +224,8 @@ impl App {
         let mut reads = Vec::new();
         for output in &mut session.outputs {
             let source = output.buffer.source();
-            let text = output.buffer.text();
-            if output.rendered < text.len() {
-                let delta = &text[output.rendered..];
+            let delta = output.unread_delta();
+            if !delta.is_empty() {
                 match source {
                     OutputSource::Model { source } => {
                         let key = RequestKey::response(
@@ -201,22 +245,18 @@ impl App {
                                 regroup.insert(source.turn.turn_id.clone());
                             }
                         }
-                        output.rendered = output.buffer.text().len();
+                        output.rendered = output.buffer.end();
                     }
                     OutputSource::Toolcall { source } => {
                         if let Some(call) = session.transcript.find_tool_mut(&tool_ref(source)) {
                             call.push_output(delta);
-                            output.rendered = output.buffer.text().len();
+                            output.rendered = output.buffer.end();
                         }
                     }
                 }
             }
-            if !output.reading
-                && !output.failed
-                && let Some(request) = output.buffer.next_read(OUTPUT_PAGE_BYTES)
-            {
-                output.reading = true;
-                reads.push((source.clone(), request));
+            if let Some(request) = output.next_read(OUTPUT_PAGE_BYTES) {
+                reads.push((output.buffer.source().clone(), request));
             }
         }
         session.transcript.regroup_turns(regroup);
@@ -225,8 +265,8 @@ impl App {
             let canonical_model = matches!(output.buffer.source(), OutputSource::Model { source } if session.transcript.has_canonical_response(&RequestKey::response(source.turn.turn_id.clone(), source.response_index)));
             let complete = (output.fixed_final || output.buffer.is_complete() || canonical_model)
                 && !output.reading && output.buffer.next_read(OUTPUT_PAGE_BYTES).is_none();
-            if complete && output.rendered == output.buffer.text().len() {
-                closed.push(OutputPosition { source: output.buffer.source().clone(), channel: output.channel.clone(), end: output.buffer.text().len() as u64 });
+            if complete && output.rendered == output.buffer.end() {
+                closed.push(OutputPosition { source: output.buffer.source().clone(), channel: output.channel.clone(), end: output.buffer.end() });
                 false
             } else { true }
         });

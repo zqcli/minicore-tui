@@ -4,8 +4,8 @@
 mod actions;
 
 use minicore_host_protocol::{
-    AgentMessageKind, InputChannel, InputList, InputQueue, MessageId, MessageMode, MessageSource,
-    QueuedInputRecord, SessionRef,
+    InputChannel, InputList, InputQueue, MessageId, MessageMode, MessageSource, QueuedInputRecord,
+    SessionRef,
 };
 
 use super::overlay::{AsyncTaskItem, Overlay, async_tasks, short_session_id};
@@ -73,24 +73,12 @@ impl InboxItem<'_> {
     }
 
     pub fn is_result_notification(&self) -> bool {
-        match &self.record.source {
-            MessageSource::Agent { message_kind, .. } => {
-                *message_kind == Some(AgentMessageKind::Result)
-                    || (message_kind.is_none()
-                        && crate::ui::delegated::is_result(&self.record.input.text))
-            }
-            MessageSource::User => false,
-        }
+        crate::delegated::result_source(&self.record.source, &self.record.input.text)
     }
 
     pub fn preview(&self) -> String {
-        if matches!(
-            &self.record.source,
-            MessageSource::Agent {
-                message_kind: Some(AgentMessageKind::Result) | None,
-                ..
-            }
-        ) && let Some(summary) = crate::ui::delegated::summary(&self.record.input.text)
+        if let Some(summary) =
+            crate::delegated::sourced_summary(&self.record.input.text, &self.record.source)
         {
             let who = summary
                 .member

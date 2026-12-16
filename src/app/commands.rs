@@ -2,8 +2,9 @@
 
 use super::Action;
 use super::templates::Template;
+pub use crate::cli::parse_reasoning;
 use minicore_host_core::ModelDescription;
-use minicore_host_protocol::{ApprovalMode, ReasoningPreference, WebSearchMode};
+use minicore_host_protocol::{ApprovalMode, WebSearchMode};
 
 /// One palette entry: the command name, its argument hint and a one-line description.
 #[derive(Clone, Copy)]
@@ -238,34 +239,60 @@ impl super::App {
     }
 }
 
+pub(in crate::app) enum Submission {
+    Enter,
+    Literal,
+    EditedRetry,
+}
+
+/// One borrowed classification shared by completion, dispatch and submission.
+#[derive(Clone, Copy)]
+pub(super) struct ParsedInput<'a> {
+    pub command: Option<(&'a str, &'a str)>,
+    pub extension: Option<(&'a str, &'a str, &'a str)>,
+}
+
+impl<'a> ParsedInput<'a> {
+    pub fn new(text: &'a str) -> Self {
+        let command = text.trim().strip_prefix('/').map(|rest| {
+            let (name, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            (name, arg.trim())
+        });
+        // Reserve the namespace before validating either identifier.
+        let extension = command.and_then(|(name, args)| {
+            if name.starts_with('/') {
+                return None;
+            }
+            let (id, command) = name.split_once(':')?;
+            Some((id, command, args))
+        });
+        Self { command, extension }
+    }
+
+    pub fn args(self) -> &'a str {
+        self.command.map_or("", |(_, args)| args)
+    }
+}
+
 /// A bare unknown command or a likely misspelling followed by arguments.
 pub fn possible_typo(text: &str) -> Option<&str> {
     bare_word(text).or_else(|| {
-        let word = command_word(text)?;
-        closest(word, COMMANDS.iter().map(|command| command.name)).map(|_| word)
+        let name = command_word(text)?;
+        closest(name, COMMANDS.iter().map(|command| command.name)).map(|_| name)
     })
 }
 
-/// Splits `/name arg`; `None` when the input is not a command line.
-pub fn parse(input: &str) -> Option<(&str, &str)> {
-    let input = input.trim();
-    let rest = input.strip_prefix('/')?;
-    let (name, arg) = match rest.split_once(char::is_whitespace) {
-        Some((name, arg)) => (name, arg.trim()),
-        None => (rest, ""),
-    };
-    Some((name, arg))
+fn command_word(text: &str) -> Option<&str> {
+    let (name, arg) = parse(text)?;
+    (!arg.is_empty() && !text.contains('\n') && is_command_identifier(name)).then_some(name)
 }
 
-/// Reserve the namespace before validating either identifier. Even malformed
-/// or not-yet-discovered commands must never become model input.
+pub fn parse(input: &str) -> Option<(&str, &str)> {
+    ParsedInput::new(input).command
+}
+
 pub fn extension(input: &str) -> Option<(&str, &str, &str)> {
-    let (name, args) = parse(input)?;
-    if name.starts_with('/') {
-        return None;
-    }
-    let (id, command) = name.split_once(':')?;
-    Some((id, command, args))
+    ParsedInput::new(input).extension
 }
 
 /// Resolves one command line to an action or a panel.
@@ -380,20 +407,6 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
     })
 }
 
-pub fn parse_reasoning(value: &str) -> Option<ReasoningPreference> {
-    Some(match value {
-        "auto" => ReasoningPreference::Auto,
-        "disabled" => ReasoningPreference::Disabled,
-        "low" => ReasoningPreference::Low,
-        "medium" => ReasoningPreference::Medium,
-        "high" => ReasoningPreference::High,
-        "xhigh" => ReasoningPreference::XHigh,
-        "max" => ReasoningPreference::Max,
-        "ultra" => ReasoningPreference::Ultra,
-        _ => return None,
-    })
-}
-
 /// Commands and templates matching a palette filter: an exact name, then name
 /// prefixes, then other fuzzy matches, each in table order.
 pub fn filter<'a>(input: &str, templates: &'a [Template]) -> Vec<Command<'a>> {
@@ -432,19 +445,6 @@ pub fn template_filter<'a>(templates: &'a [Template], input: &str) -> Vec<Comman
 pub fn bare_word(text: &str) -> Option<&str> {
     let name = text.trim().strip_prefix('/')?;
     is_command_identifier(name).then_some(name)
-}
-
-/// The leading `/name` of a single-line `/name arg…` draft when `name` looks
-/// like a command identifier (not a path like `/usr/bin/env foo`).
-fn command_word(text: &str) -> Option<&str> {
-    if text.contains('\n') {
-        return None;
-    }
-    let (name, rest) = text
-        .trim()
-        .strip_prefix('/')?
-        .split_once(char::is_whitespace)?;
-    (!rest.trim().is_empty() && is_command_identifier(name)).then_some(name)
 }
 
 fn is_command_identifier(name: &str) -> bool {

@@ -9,7 +9,7 @@ fn host_usage_projection_preserves_unknown_zero_and_partial_totals() {
         format_usage_total(missing.tokens.total, missing.tokens.total_coverage),
         "—"
     );
-    assert_eq!(missing.tokens.output, None);
+    assert_eq!(missing.tokens.generated_output, None);
     result.tokens.total = Some(0);
     result.tokens.generated_output = Some(0);
     let zero = session_stats_from_host(&result, None, None);
@@ -17,7 +17,7 @@ fn host_usage_projection_preserves_unknown_zero_and_partial_totals() {
         format_usage_total(zero.tokens.total, zero.tokens.total_coverage),
         "0"
     );
-    assert_eq!(zero.tokens.output, Some(0));
+    assert_eq!(zero.tokens.generated_output, Some(0));
     result.tokens.total = Some(4_200);
     result.tokens.total_coverage = Some(UsageTotalCoverage::Partial);
     result.tokens.output = Some(12);
@@ -30,7 +30,7 @@ fn host_usage_projection_preserves_unknown_zero_and_partial_totals() {
         "4.2k+"
     );
     assert_eq!(
-        partial.tokens.output, None,
+        partial.tokens.generated_output, None,
         "do not infer complete generated count from incomplete parts"
     );
     assert_eq!(

@@ -27,20 +27,20 @@ pub(super) fn append_record(
             source: sender,
             ..
         } => {
-            let is_delegated_result = match sender {
-                Some(MessageSource::Agent { message_kind, .. }) => {
-                    *message_kind == Some(minicore_host_protocol::AgentMessageKind::Result)
-                        || (message_kind.is_none() && crate::ui::delegated::is_result(text))
-                }
-                _ => false,
-            };
-            let at = if is_delegated_result {
-                transcript.push(Block::User {
+            let at = if let Some(sender) = sender
+                && crate::delegated::result_source(sender, text)
+            {
+                let at = transcript.push(Block::User {
                     text: text.clone(),
                     kind: UserKind::Delegated,
                     at: Some(received_at.unwrap_or(record.recorded_at)),
                     expanded: None,
-                })
+                });
+                transcript.metadata[at].delegated = Some(Box::new(crate::delegated::Provenance {
+                    sender: sender.clone(),
+                    delegations: record.delegations.clone(),
+                }));
+                at
             } else if let Some(sender @ MessageSource::Agent { .. }) = sender {
                 transcript.push(Block::AgentMessage {
                     text: text.clone(),

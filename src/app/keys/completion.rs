@@ -3,7 +3,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::commands::{self, Executed};
+use crate::app::commands::{self, Executed, ParsedInput};
 use crate::app::{Action, App, NoticeLevel, Overlay};
 
 impl App {
@@ -61,7 +61,9 @@ impl App {
             KeyCode::PageDown if plain && rows > 0 => self.overlay_move(8),
             KeyCode::Tab if plain && rows > 0 => self.apply_completion(),
             // A fuzzy match must not silently execute a different extension command.
-            KeyCode::Enter if plain && commands::extension(self.composer.text()).is_some() => {
+            KeyCode::Enter
+                if plain && ParsedInput::new(self.composer.text()).extension.is_some() =>
+            {
                 self.overlay = Overlay::None;
                 return self.submit_or_command();
             }
@@ -118,7 +120,7 @@ impl App {
         let args = if querying {
             ""
         } else {
-            commands::parse(self.composer.text()).map_or("", |(_, args)| args)
+            ParsedInput::new(self.composer.text()).args()
         };
         if !querying && choice == "command" {
             self.composer.restore_text(&format!("/cmd {args}"));
@@ -156,7 +158,7 @@ impl App {
         let (name, arg) = match self.palette_arg() {
             Some((command, _)) => (command.to_owned(), choice),
             None => {
-                let typed = commands::parse(self.composer.text()).map_or("", |(_, arg)| arg);
+                let typed = ParsedInput::new(self.composer.text()).args();
                 (choice, typed.to_owned())
             }
         };

@@ -7,7 +7,7 @@ use ratatui::layout::Position;
 use super::UsageSessionTarget;
 use crate::app::{App, NoticeLevel, Overlay};
 use crate::usage::{
-    OverallPane, UsageRange, UsageTab, format_overall_summary_text_scoped,
+    OverallPane, RangeDisplay, UsageRange, UsageTab, format_overall_summary_text_scoped,
     format_session_summary_text_scoped,
 };
 
@@ -53,42 +53,24 @@ impl App {
                     u.metric = u.metric.next();
                 }
             }
-            KeyCode::Char('t') if plain => {
-                let changed = if let Overlay::Usage(u) = &mut self.overlay
+            KeyCode::Char(ch @ ('t' | '1'..='5')) if plain => {
+                if let Overlay::Usage(u) = &mut self.overlay
                     && u.tab == UsageTab::Overall
                 {
-                    u.range = u.range.next();
-                    u.selected_session = 0;
-                    u.reveal_session = true;
-                    true
-                } else {
-                    false
-                };
-                if changed {
-                    self.start_overall_usage_scan(false);
-                }
-            }
-            KeyCode::Char(ch @ '1'..='5') if plain => {
-                let target_range = match ch {
-                    '1' => UsageRange::Days7,
-                    '2' => UsageRange::Days30,
-                    '3' => UsageRange::Days90,
-                    '4' => UsageRange::Year1,
-                    _ => UsageRange::AllTime,
-                };
-                let changed = if let Overlay::Usage(u) = &mut self.overlay
-                    && u.tab == UsageTab::Overall
-                    && u.range != target_range
-                {
-                    u.range = target_range;
-                    u.selected_session = 0;
-                    u.reveal_session = true;
-                    true
-                } else {
-                    false
-                };
-                if changed {
-                    self.start_overall_usage_scan(false);
+                    let range = match ch {
+                        '1' => UsageRange::Days7,
+                        '2' => UsageRange::Days30,
+                        '3' => UsageRange::Days90,
+                        '4' => UsageRange::Year1,
+                        '5' => UsageRange::AllTime,
+                        _ => u.range.next(),
+                    };
+                    if u.range != range {
+                        u.range = range;
+                        u.selected_session = 0;
+                        u.reveal_session = true;
+                        self.start_overall_usage_scan(false);
+                    }
                 }
             }
             KeyCode::Char('k') if plain => {

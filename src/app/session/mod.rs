@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use minicore_host::{OutputBuffer, SessionClient};
+use minicore_host::SessionClient;
 use minicore_host_core::{
     InteractionRequestData, PendingInteractionData, SessionContextSnapshot, SessionInfo,
     SessionSnapshot, TurnStateData,
@@ -50,7 +50,7 @@ pub struct Session {
     pub(super) subscription_loading: bool,
     pub(super) subscription_task: Option<tokio::task::AbortHandle>,
     pub(super) tasks: Tasks,
-    pub(super) outputs: Vec<Output>,
+    pub(super) outputs: Vec<super::control::OutputChannel>,
     pub(super) closed_outputs: Vec<OutputPosition>,
     pub(super) completed: HashSet<TurnId>,
     pub(super) turn_reads: HashSet<TurnId>,
@@ -61,13 +61,29 @@ pub struct Session {
     pub(super) tool_revisions: HashMap<ToolCallRef, (Option<LoadId>, u64)>,
 }
 
-pub struct Output {
-    pub buffer: OutputBuffer,
-    pub channel: String,
-    pub rendered: usize,
-    pub reading: bool,
-    pub failed: bool,
-    pub fixed_final: bool,
+pub(super) fn is_session_unavailable(error: &CallError) -> bool {
+    matches!(
+        error,
+        CallError::Business(fault)
+            if matches!(
+                fault.kind(),
+                Some(FaultKind::AgentSessionNotFound | FaultKind::HostAgentNotFound)
+            )
+    )
+}
+
+impl Session {
+    pub(super) fn read_error(&self, error: &CallError) -> Option<String> {
+        (!(self.is_closing_or_closed_memory() && is_session_unavailable(error)))
+            .then(|| crate::fault::call_error_details(error))
+    }
+
+    pub(super) fn history_error(&self, error: &crate::history::HistoryError) -> Option<String> {
+        match error {
+            crate::history::HistoryError::Host(call) => self.read_error(call),
+            _ => Some(crate::fault::history_error_details(error)),
+        }
+    }
 }
 
 pub struct LiveTurn {

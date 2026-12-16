@@ -3,7 +3,7 @@
 use minicore_host_core::{ContextOccupancySource, UsageScope};
 use minicore_host_runtime::model::Usage;
 
-use super::{OverallStats, RateSummary, SessionStats, UsageMetric, UsageRange};
+use super::{OverallStats, RangeDisplay, RateSummary, SessionStats, UsageMetric, UsageRange};
 
 pub fn usage_scope_label(scope: UsageScope) -> &'static str {
     match scope {
@@ -274,7 +274,7 @@ pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) 
             "Tokens: total {} | input {} | output {} | cache read {} | cache write {}",
             format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
             format_compact_tokens(stats.tokens.input),
-            format_compact_tokens(stats.tokens.output),
+            format_compact_tokens(stats.tokens.generated_output),
             format_compact_tokens(stats.tokens.cache_read),
             format_compact_tokens(stats.tokens.cache_write),
         ),
@@ -289,7 +289,7 @@ pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) 
         format!("{context_title}: {context_value}"),
         format!(
             "Messages: {} total (Inputs {}, Assistant {}, Tool {}, Err {})",
-            stats.messages.total(),
+            super::message_total(stats.messages),
             stats.messages.user,
             stats.messages.assistant,
             stats.messages.tool,
@@ -375,7 +375,7 @@ pub(crate) fn format_overall_summary_text_scoped(
             "Tokens: total {} | input {} | output {} | cache read {} | cache write {}",
             format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
             format_compact_tokens(stats.tokens.input),
-            format_compact_tokens(stats.tokens.output),
+            format_compact_tokens(stats.tokens.generated_output),
             format_compact_tokens(stats.tokens.cache_read),
             format_compact_tokens(stats.tokens.cache_write),
         ),

@@ -5,13 +5,14 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::theme::Styles;
 use crate::usage::{
-    ContextUsage, MessageCounts, SessionFeatures, SessionStats, format_compact_tokens, format_pct,
-    format_session_rpm, format_session_tpm, format_speed, format_ttft, format_usage_total,
-    segment_widths, usage_notes,
+    ContextUsage, MessageCounts, SessionFeatures, SessionStats, UsageTab, format_compact_tokens,
+    message_counts, message_total, segment_widths,
 };
 
 use super::panes::{LeftPane, RightPane, push_bottom_columns, push_columns};
-use super::{line_display_width, pad_right_trunc, push_kpi_card, truncate_plain, two_sided_header};
+use super::{
+    line_display_width, pad_right_trunc, push_usage_kpis, truncate_plain, two_sided_header,
+};
 
 pub fn build_session_lines(
     has_session: bool,
@@ -47,53 +48,15 @@ pub fn build_session_lines_scoped(
         return lines;
     }
 
-    let stacked_kpi = width < 64;
-    let compact_kpi = !stacked_kpi && width < 76;
-    let row1 = [
-        (
-            "TOTAL TOK",
-            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
-        ),
-        ("INPUT", format_compact_tokens(stats.tokens.input)),
-        ("OUTPUT", format_compact_tokens(stats.tokens.output)),
-        (
-            if compact_kpi {
-                "CACHE RD"
-            } else {
-                "CACHE READ"
-            },
-            format_compact_tokens(stats.tokens.cache_read),
-        ),
-        (
-            if compact_kpi {
-                "CACHE WR"
-            } else {
-                "CACHE WRITE"
-            },
-            format_compact_tokens(stats.tokens.cache_write),
-        ),
-    ];
-    let row2 = [
-        ("RPM (A/P)", format_session_rpm(stats.rates)),
-        ("TPM (A/P)", format_session_tpm(stats.rates)),
-        ("AVG TTFT", format_ttft(stats.rates.avg_ttft_ms)),
-        ("SPEED", format_speed(stats.rates.speed_tok_s)),
-        ("CACHE HIT", format_pct(stats.tokens.cache_hit_pct)),
-    ];
-
-    push_kpi_card(&mut lines, &row1, &row2, width, stacked_kpi, styles);
-    for note in usage_notes(
-        stats.tokens.total_coverage,
-        stats.partial_usage,
-        stats.compaction_usage,
-    ) {
-        lines.extend(
-            crate::wrap::wrap(&note, width)
-                .into_iter()
-                .map(|row| Line::styled(row, styles.dim())),
-        );
-    }
-    lines.push(Line::default());
+    push_usage_kpis(
+        &mut lines,
+        UsageTab::Session,
+        stats.tokens,
+        stats.rates,
+        (stats.partial_usage, stats.compaction_usage),
+        width,
+        styles,
+    );
 
     // Section 2: CONTEXT WINDOW (LAST REQ) + MESSAGES
     push_context_section(&mut lines, context_label, stats.context, width, styles);
@@ -343,7 +306,7 @@ fn push_messages_section(
     width: usize,
     styles: Styles,
 ) {
-    let total = msgs.total();
+    let total = message_total(msgs);
     let right = format!("{total} total");
     lines.push(two_sided_header(
         "MESSAGES",
@@ -353,7 +316,7 @@ fn push_messages_section(
         styles.text(),
     ));
 
-    let counts = msgs.as_array();
+    let counts = message_counts(msgs);
     if total == 0 {
         lines.push(Line::from(Span::styled("░".repeat(width), styles.faint())));
     } else {

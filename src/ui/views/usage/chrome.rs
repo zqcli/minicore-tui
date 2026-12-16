@@ -1,5 +1,6 @@
 //! Top tab bar, subagent switcher strip, and scrollable frame chrome for `/usage`.
 
+use crate::usage::RangeDisplay;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};

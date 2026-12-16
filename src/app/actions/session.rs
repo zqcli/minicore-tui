@@ -412,10 +412,7 @@ impl App {
         session.transcript.bump_first();
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            let result = window
-                .older(&client, 60)
-                .await
-                .map_err(|e| crate::fault::history_error_details(&e));
+            let result = window.older(&client, 60).await;
             SessionOp::Older { window, result }
         });
     }

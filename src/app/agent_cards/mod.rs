@@ -6,12 +6,12 @@ mod output;
 
 use std::collections::{HashMap, VecDeque};
 
-use minicore_host::OutputBuffer;
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 
 use super::{
     App, Msg,
+    control::OutputChannel,
     resident::Sessions,
     tasks::{self, OutputRead},
 };
@@ -64,7 +64,7 @@ pub(super) struct Observer {
     pub(super) activity: CardActivity,
     pub(super) location: Option<(u64, ToolCallRef)>,
     pub(super) card: Option<Box<AgentCard>>,
-    pub(super) outputs: Vec<Output>,
+    pub(super) outputs: Vec<OutputChannel>,
     pub(super) closed: Vec<(OutputSource, String)>,
     pub(super) history_reading: bool,
     pub(super) history_loaded: bool,
@@ -114,14 +114,6 @@ pub(super) struct CardActivity {
     pub(super) unavailable: bool,
 }
 
-pub(super) struct Output {
-    pub(super) buffer: OutputBuffer,
-    pub(super) channel: String,
-    pub(super) rendered: u64,
-    pub(super) reading: bool,
-    pub(super) failed: bool,
-}
-
 pub enum Read {
     Baseline(u64, Result<SubscribeResult<StateEvent>, CallError>),
     History {
@@ -131,7 +123,7 @@ pub enum Read {
     Output {
         source: OutputSource,
         channel: String,
-        result: Box<Result<OutputRead, String>>,
+        result: Box<Result<OutputRead, CallError>>,
     },
 }
 

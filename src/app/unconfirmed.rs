@@ -2,6 +2,7 @@
 
 use super::{
     App, Msg, NoticeLevel, Overlay,
+    commands::Submission,
     composer::{Composer, Entry},
     resident::Target,
 };
@@ -357,16 +358,16 @@ impl App {
             );
             return;
         }
-        let (text, bytes) = if edited {
+        let (text, bytes, prepared) = if edited {
             let editor = &self.dock.unconfirmed_editor;
-            if super::commands::extension(editor.text()).is_some() {
+            let Some(prepared) = Submission::EditedRetry.prepare_submission(editor.text()) else {
                 self.set_review_mode(ReviewMode::Edit(retry_of));
                 self.notice_reserved_extension();
                 return;
-            }
-            (editor.text(), editor.submission_bytes())
+            };
+            (editor.text(), editor.submission_bytes(), Some(prepared))
         } else {
-            (input.entry.text(), input.entry.retained_bytes())
+            (input.entry.text(), input.entry.retained_bytes(), None)
         };
         if text.trim_end().is_empty() {
             if edited {
@@ -392,15 +393,8 @@ impl App {
                 return;
             }
         };
-        let entry = if edited {
-            let editor = &mut self.dock.unconfirmed_editor;
-            if editor.text().starts_with("//")
-                && super::commands::extension(&editor.text()[1..]).is_some()
-            {
-                let literal = editor.text()[1..].to_owned();
-                editor.set_text(&literal);
-            }
-            editor.take_submission()
+        let entry = if let Some(prepared) = prepared {
+            prepared.take(&mut self.dock.unconfirmed_editor)
         } else {
             input.entry.clone()
         };

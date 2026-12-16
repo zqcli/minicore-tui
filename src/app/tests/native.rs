@@ -98,19 +98,7 @@ async fn compaction_failure_is_visible_once_without_moving_the_reading_anchor() 
     assert_eq!(h.notices(), [expected.as_str()]);
     assert_eq!(h.app.view.scroll, anchor);
     assert!(matches!(h.app.overlay, crate::app::Overlay::None));
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 30)).unwrap();
-    terminal
-        .draw(|frame| {
-            crate::ui::draw(frame, &mut h.app);
-        })
-        .unwrap();
-    let screen: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let screen = h.render_text(180, 30);
     assert!(
         screen.contains(&expected),
         "ordinary conversation must show the native fault"
@@ -1303,19 +1291,7 @@ async fn overall_usage_renders_quota_while_overall_query_is_loading_or_failed() 
     );
 
     // Even before overall `usage.query` settles (Loading), the quota section must render.
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
-    terminal
-        .draw(|frame| {
-            crate::ui::draw(frame, &mut h.app);
-        })
-        .unwrap();
-    let screen: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let screen = h.render_text(110, 30);
     assert!(
         screen.contains("EXTERNAL AGENT QUOTA"),
         "quota section must show while overall usage is loading:\n{screen}"
@@ -1406,19 +1382,7 @@ async fn working_row_shows_step_zero_usage_as_soon_as_first_tool_runs() {
         })
     })
     .await;
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 24)).unwrap();
-    terminal
-        .draw(|frame| {
-            crate::ui::draw(frame, &mut h.app);
-        })
-        .unwrap();
-    let screen: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let screen = h.render_text(110, 24);
     assert!(
         screen.contains("Working")
             && screen.contains("↑20k ↓300")
@@ -1511,8 +1475,7 @@ async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
         ResourceFuture, ResourceResolver,
     };
     use minicore_host_protocol::{
-        AgentConfig, Fault, FaultKind, HostLifecycle, HostShutdownRequest, HostShutdownStrategy,
-        ReasoningPreference, SessionConfig, SessionLifecycle,
+        AgentConfig, Fault, FaultKind, ReasoningPreference, SessionConfig, SessionLifecycle,
     };
     use tokio::sync::mpsc;
 
@@ -1694,24 +1657,7 @@ async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
         app.feedback.last_error
     );
 
-    messages.close();
-    app.host.local_files.finish().await;
-    drop(app);
-    let control = host.process_control();
-    control
-        .shutdown(HostShutdownRequest {
-            operation_id: OperationId::new().unwrap(),
-            strategy: HostShutdownStrategy::Graceful,
-        })
-        .unwrap();
-    real_bounded(async {
-        let mut state = control.snapshot().unwrap();
-        while state.lifecycle != HostLifecycle::Stopped {
-            state = control.changed(&state).await.unwrap();
-        }
-    })
-    .await;
-    client.close();
+    super::management::finish_host(app, messages, host, client).await;
 }
 
 #[tokio::test(start_paused = true)]

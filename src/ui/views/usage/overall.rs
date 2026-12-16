@@ -6,13 +6,11 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::theme::Styles;
 use crate::usage::{
-    HeatmapCell, OverallPane, OverallStats, UsageMetric, UsageRange, format_compact_tokens,
-    format_overall_peak_rpm, format_overall_peak_tpm, format_pct, format_speed, format_ttft,
-    format_usage_total, usage_notes,
+    HeatmapCell, OverallPane, OverallStats, RangeDisplay, UsageMetric, UsageRange, UsageTab,
 };
 
 use super::panes::{LeftPane, RightPane, push_bottom_columns};
-use super::{OverallRender, pad_right_trunc, push_kpi_card, two_sided_header};
+use super::{OverallRender, pad_right_trunc, push_usage_kpis, two_sided_header};
 
 pub fn build_overall_lines(
     view: &OverallRender<'_>,
@@ -41,53 +39,15 @@ pub(crate) fn build_overall_layout(
     } = *view;
     let mut lines = Vec::with_capacity(28);
 
-    let stacked_kpi = width < 64;
-    let compact_kpi = !stacked_kpi && width < 76;
-    let row1 = [
-        (
-            "TOTAL TOK",
-            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
-        ),
-        ("INPUT", format_compact_tokens(stats.tokens.input)),
-        ("OUTPUT", format_compact_tokens(stats.tokens.output)),
-        (
-            if compact_kpi {
-                "CACHE RD"
-            } else {
-                "CACHE READ"
-            },
-            format_compact_tokens(stats.tokens.cache_read),
-        ),
-        (
-            if compact_kpi {
-                "CACHE WR"
-            } else {
-                "CACHE WRITE"
-            },
-            format_compact_tokens(stats.tokens.cache_write),
-        ),
-    ];
-    let row2 = [
-        ("PEAK RPM", format_overall_peak_rpm(stats.rates.peak_rpm)),
-        ("PEAK TPM", format_overall_peak_tpm(stats.rates.peak_tpm)),
-        ("AVG TTFT", format_ttft(stats.rates.avg_ttft_ms)),
-        ("SPEED", format_speed(stats.rates.speed_tok_s)),
-        ("CACHE HIT", format_pct(stats.tokens.cache_hit_pct)),
-    ];
-
-    push_kpi_card(&mut lines, &row1, &row2, width, stacked_kpi, styles);
-    for note in usage_notes(
-        stats.tokens.total_coverage,
-        stats.partial_usage,
-        stats.compaction_usage,
-    ) {
-        lines.extend(
-            crate::wrap::wrap(&note, width)
-                .into_iter()
-                .map(|row| Line::styled(row, styles.dim())),
-        );
-    }
-    lines.push(Line::default());
+    push_usage_kpis(
+        &mut lines,
+        UsageTab::Overall,
+        stats.tokens,
+        stats.rates,
+        (stats.partial_usage, stats.compaction_usage),
+        width,
+        styles,
+    );
 
     // Section 2: ACTIVITY HEATMAP (solid square tiles, zero blank holes!)
     push_heatmap_section(&mut lines, stats, metric, range, width, styles);

@@ -72,6 +72,7 @@ struct BlockMeta {
     revision: u64,
     history: Vec<HistorySource>,
     user: Option<UserIdentity>,
+    delegated: Option<Box<crate::delegated::Provenance>>,
     grouping: Grouping,
     /// Drawn inside an Agent card: a later send into its child or its result.
     absorbed: bool,
@@ -85,6 +86,7 @@ impl Default for BlockMeta {
             revision: next_revision(),
             history: Vec::new(),
             user: None,
+            delegated: None,
             grouping: Grouping::None,
             absorbed: false,
             usage: None,
@@ -339,6 +341,30 @@ impl Transcript {
             members,
             started_at,
         })
+    }
+
+    pub(crate) fn delegated_summary(&self, index: usize) -> Option<crate::delegated::Summary<'_>> {
+        let Block::User {
+            text,
+            kind: UserKind::Delegated,
+            ..
+        } = self.blocks.get(index)?
+        else {
+            return None;
+        };
+        match &self.metadata[index].delegated {
+            Some(facts) => crate::delegated::sourced_summary(text, &facts.sender),
+            None => crate::delegated::summary(text),
+        }
+    }
+
+    pub(crate) fn delegated_session(&self, index: usize) -> Option<&str> {
+        match &self.metadata.get(index)?.delegated {
+            Some(facts) => Some(facts.child().session_id.as_str()),
+            None => self
+                .delegated_summary(index)
+                .map(|summary| summary.session_id),
+        }
     }
 
     pub fn user_identity(&self, index: usize) -> Option<&UserIdentity> {

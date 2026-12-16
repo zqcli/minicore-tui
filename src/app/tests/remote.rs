@@ -1,31 +1,8 @@
 use crossterm::event::KeyCode;
 use minicore_host_core::NetworkStatus;
-use ratatui::{Terminal, backend::TestBackend};
 
 use super::harness::Harness;
 use crate::app::{Action, Msg, Overlay, actions::RemoteStartup};
-
-fn render_screen(harness: &mut Harness, width: u16, height: u16) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal
-        .draw(|frame| {
-            crate::ui::draw(frame, &mut harness.app);
-        })
-        .unwrap();
-    let buffer = terminal.backend().buffer().clone();
-    buffer
-        .content()
-        .chunks(width as usize)
-        .map(|row| {
-            row.iter()
-                .map(|cell| cell.symbol())
-                .collect::<String>()
-                .trim_end()
-                .to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 #[tokio::test]
 async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
@@ -47,14 +24,14 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
     assert_eq!(key1.len(), 24);
 
     // Overlay renders the address, listening mode, and plaintext access key.
-    let screen = render_screen(&mut harness, 100, 28);
+    let screen = harness.render_text(100, 28);
     assert!(screen.contains("Remote WS · waiting for web"), "{screen}");
     assert!(screen.contains(&key1), "{screen}");
     assert!(screen.contains("reverse proxy / CF -> WSS"), "{screen}");
 
     // Press 's' to hide the key.
     harness.press(KeyCode::Char('s'));
-    let masked = render_screen(&mut harness, 100, 28);
+    let masked = harness.render_text(100, 28);
     assert!(!masked.contains(&key1), "{masked}");
     assert!(masked.contains("••••"), "{masked}");
 
@@ -73,7 +50,7 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
             })
         })
         .await;
-    let active = render_screen(&mut harness, 100, 28);
+    let active = harness.render_text(100, 28);
     assert!(active.contains("Remote WS · web operating"), "{active}");
 
     // Press 'r' to rotate key: generates a fresh key and kicks the old network peer.
@@ -103,11 +80,11 @@ async fn fixed_remote_key_survives_restart_and_cannot_be_rotated_in_memory() {
         h.type_text("/remote 127.0.0.1:0");
         h.press(KeyCode::Enter);
         h.until(|app| app.host.remote.is_some()).await;
-        let screen = render_screen(&mut h, 100, 28);
+        let screen = h.render_text(100, 28);
         assert!(screen.contains("•••••••• (fixed)"));
         assert!(!screen.contains(&key) && !screen.contains("rotate key"));
         h.press(KeyCode::Char('s'));
-        assert!(render_screen(&mut h, 100, 28).contains(&key));
+        assert!(h.render_text(100, 28).contains(&key));
 
         assert!(host.connect_network("wrong").is_err());
         let peer = host.connect_network(&key).unwrap();
@@ -280,7 +257,7 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
         assert_ne!(remote.access_key, first_key);
         remote.access_key.clone()
     };
-    let screen_v4 = render_screen(&mut harness, 100, 30);
+    let screen_v4 = harness.render_text(100, 30);
     assert!(screen_v4.contains("external · all IPv4"), "{screen_v4}");
     assert!(
         screen_v4.contains("Exposed on non-loopback interface over plain WS"),
@@ -455,7 +432,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
             harness.app.feedback.last_error
         );
     }
-    let screen = render_screen(&mut harness, 100, 28);
+    let screen = harness.render_text(100, 28);
     assert!(screen.contains("remote reply one"), "{screen}");
     assert!(!screen.contains("remote prompt two"), "{screen}");
     assert!(!screen.contains("remote reply two"), "{screen}");

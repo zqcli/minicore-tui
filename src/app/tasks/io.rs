@@ -51,10 +51,8 @@ pub async fn update(
 pub(super) async fn catch_up_history(
     client: &SessionClient,
     previous_upper: u64,
-) -> Result<HistoryWindow, String> {
-    let mut tail = HistoryWindow::tail(client, PAGE)
-        .await
-        .map_err(|e| crate::fault::history_error_details(&e))?;
+) -> Result<HistoryWindow, crate::history::HistoryError> {
+    let mut tail = HistoryWindow::tail(client, PAGE).await?;
     if tail.upper_bound < previous_upper {
         return Ok(tail);
     }
@@ -62,11 +60,7 @@ pub(super) async fn catch_up_history(
     let mut records = std::mem::take(&mut tail.items);
     let mut latest_tail = tail.clone();
     while tail.lower_bound > floor && tail.next_cursor.is_some() {
-        records.extend(
-            tail.older(client, PAGE)
-                .await
-                .map_err(|e| crate::fault::history_error_details(&e))?,
-        );
+        records.extend(tail.older(client, PAGE).await?);
     }
     let retain_floor = floor.min(latest_tail.lower_bound);
     records.retain(|record| record.position >= retain_floor);

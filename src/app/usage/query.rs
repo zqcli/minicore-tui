@@ -408,7 +408,7 @@ impl App {
         let scope = state.overall_scope();
         self.abort_usage_scan();
         let request = UsageQueryRequest {
-            range: scope.range.to_host_kind(),
+            range: scope.range,
             model: None,
             key_profile: None,
             include_delegated: scope.include_delegated,

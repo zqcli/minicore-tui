@@ -432,21 +432,7 @@ pub(super) async fn finish_host(
     messages.close();
     app.host.local_files.finish().await;
     drop(app);
-    let control = host.process_control();
-    control
-        .shutdown(HostShutdownRequest {
-            operation_id: OperationId::new().unwrap(),
-            strategy: HostShutdownStrategy::Graceful,
-        })
-        .unwrap();
-    real_bounded(async {
-        let mut state = control.snapshot().unwrap();
-        while state.lifecycle != HostLifecycle::Stopped {
-            state = control.changed(&state).await.unwrap();
-        }
-    })
-    .await;
-    client.close();
+    crate::testing::finish_host(&host, &client).await;
 }
 
 #[tokio::test(start_paused = true)]

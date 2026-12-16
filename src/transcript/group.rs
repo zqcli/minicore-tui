@@ -31,8 +31,9 @@ fn readable(line: &str) -> Option<String> {
 
 /// The newest step as one line: its kind and `name subject`, a heading or the
 /// newest readable line of a note.
-fn latest(block: &Block) -> Option<(StepKind, String)> {
+fn latest(transcript: &Transcript, index: usize) -> Option<(StepKind, String)> {
     let first = |text: &str| text.lines().find_map(readable).unwrap_or_default();
+    let block = &transcript.blocks[index];
     match block {
         Block::Tool(call) if call.agent_card.is_some() => {
             let card = call.agent_card.as_deref().expect("checked");
@@ -83,10 +84,9 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
         }
         Block::User {
             kind: UserKind::Delegated,
-            text,
             ..
         } => {
-            let summary = crate::ui::delegated::summary(text)?;
+            let summary = transcript.delegated_summary(index)?;
             let kind = match summary.outcome {
                 _ if summary.fault.is_some() => StepKind::Failed,
                 "failed" => StepKind::Failed,
@@ -96,7 +96,7 @@ fn latest(block: &Block) -> Option<(StepKind, String)> {
             };
             Some((
                 kind,
-                format!("agent {}", crate::ui::delegated::step_subject(&summary)),
+                format!("agent {}", crate::delegated::step_subject(&summary)),
             ))
         }
         Block::Assistant {
@@ -187,7 +187,7 @@ impl Transcript {
         }) else {
             return false;
         };
-        let newest = latest(block);
+        let newest = latest(self, self.len() - 1);
         let thinking = block.is_thinking();
         let Grouping::Head { summary, .. } = &mut self.metadata[head].grouping else {
             unreachable!("matched live group head");
@@ -393,16 +393,16 @@ impl Transcript {
                     }
                     _ => None,
                 };
-                let newest = steps.last().filter(|_| live).map(|&i| &self.blocks[i]);
+                let newest = steps.last().filter(|_| live).copied();
                 Box::new(GroupSummary {
                     live,
-                    thinking: newest.is_some_and(Block::is_thinking),
+                    thinking: newest.is_some_and(|index| self.blocks[index].is_thinking()),
                     started_at,
                     duration,
                     tools,
                     searches,
                     changes: end.filter(|_| final_run).and_then(|(_, changes)| changes),
-                    latest: newest.and_then(latest),
+                    latest: newest.and_then(|index| latest(self, index)),
                     run_usage: blocks
                         .iter()
                         .filter_map(|&index| self.metadata[index].usage)

@@ -16,6 +16,7 @@ impl Transcript {
     /// is loaded. Otherwise they keep their own blocks.
     pub fn link_delegations(&mut self) {
         let mut by_session: HashMap<&str, usize> = HashMap::new();
+        let mut by_task = HashMap::new();
         let mut by_member: HashMap<&str, usize> = HashMap::new();
         let mut by_turn: HashMap<TurnId, Vec<usize>> = HashMap::new();
         let mut settled: HashSet<usize> = HashSet::new();
@@ -27,6 +28,7 @@ impl Transcript {
                 Block::Tool(call) if call.agent_card.is_some() => {
                     let card = call.agent_card.as_deref().expect("checked");
                     by_session.insert(card.key.child.session_id.as_str(), index);
+                    by_task.insert((&card.key.child, &card.key.task_message_id), index);
                     if let Some(member) = card
                         .association
                         .name
@@ -144,16 +146,20 @@ impl Transcript {
                 }
                 Block::User {
                     kind: UserKind::Delegated,
-                    text,
                     ..
                 } => {
-                    // Delegated child final results render inline as tool-style steps
-                    // inside the parent's Working/Worked tool list so users can observe
-                    // them directly, while also attaching to their AgentCard for Ctrl+B.
-                    let Some(summary) = crate::ui::delegated::summary(text) else {
-                        continue;
+                    // Match the full native child and task when present. Older records
+                    // without provenance can still link via the envelope session.
+                    let card = match self.metadata[index].delegated.as_deref() {
+                        Some(facts) => match facts.association() {
+                            Some(task) => by_task.get(&(&task.child, &task.task_message_id)),
+                            None => by_session.get(facts.child().session_id.as_str()).filter(|&&at| {
+                                matches!(&self.blocks[at], Block::Tool(call) if call.agent_card.as_ref().is_some_and(|card| &card.key.child == facts.child()))
+                            }),
+                        },
+                        None => self.delegated_session(index).and_then(|id| by_session.get(id)),
                     };
-                    if let Some(&card) = by_session.get(summary.session_id) {
+                    if let Some(&card) = card {
                         settled.insert(card);
                         results.insert(card, index);
                     }

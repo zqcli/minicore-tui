@@ -191,6 +191,78 @@ pub fn heatmap_weeks_for_width(content_w: usize) -> usize {
     }
 }
 
+fn push_usage_kpis(
+    lines: &mut Vec<Line<'static>>,
+    tab: UsageTab,
+    tokens: crate::usage::TokenSummary,
+    rates: crate::usage::RateSummary,
+    notes: (
+        Option<minicore_host_core::UsageAmount>,
+        Option<minicore_host_core::UsageAmount>,
+    ),
+    width: usize,
+    styles: Styles,
+) {
+    use crate::usage::{
+        format_compact_tokens, format_overall_peak_rpm, format_overall_peak_tpm, format_pct,
+        format_session_rpm, format_session_tpm, format_speed, format_ttft, format_usage_total,
+        usage_notes,
+    };
+    let stacked_kpi = width < 64;
+    let compact_kpi = !stacked_kpi && width < 76;
+    let row1 = [
+        (
+            "TOTAL TOK",
+            format_usage_total(tokens.total, tokens.total_coverage),
+        ),
+        ("INPUT", format_compact_tokens(tokens.input)),
+        ("OUTPUT", format_compact_tokens(tokens.generated_output)),
+        (
+            if compact_kpi {
+                "CACHE RD"
+            } else {
+                "CACHE READ"
+            },
+            format_compact_tokens(tokens.cache_read),
+        ),
+        (
+            if compact_kpi {
+                "CACHE WR"
+            } else {
+                "CACHE WRITE"
+            },
+            format_compact_tokens(tokens.cache_write),
+        ),
+    ];
+    let [rpm, tpm] = match tab {
+        UsageTab::Session => [
+            ("RPM (A/P)", format_session_rpm(rates)),
+            ("TPM (A/P)", format_session_tpm(rates)),
+        ],
+        UsageTab::Overall => [
+            ("PEAK RPM", format_overall_peak_rpm(rates.peak_rpm)),
+            ("PEAK TPM", format_overall_peak_tpm(rates.peak_tpm)),
+        ],
+    };
+    let row2 = [
+        rpm,
+        tpm,
+        ("AVG TTFT", format_ttft(rates.avg_ttft_ms)),
+        ("SPEED", format_speed(rates.speed_tok_s)),
+        ("CACHE HIT", format_pct(tokens.cache_hit_pct)),
+    ];
+
+    push_kpi_card(lines, &row1, &row2, width, stacked_kpi, styles);
+    for note in usage_notes(tokens.total_coverage, notes.0, notes.1) {
+        lines.extend(
+            crate::wrap::wrap(&note, width)
+                .into_iter()
+                .map(|row| Line::styled(row, styles.dim())),
+        );
+    }
+    lines.push(Line::default());
+}
+
 /// Renders the 2×6 (or 4×3 narrow) KPI matrix on a quiet `card` surface with
 /// left `▎` rail, matching minicore-tui's card aesthetic.
 fn push_kpi_card(

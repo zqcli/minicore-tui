@@ -3,7 +3,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::commands::{self, Executed};
+use crate::app::commands::{self, Executed, ParsedInput};
 use crate::app::{Action, App, NoticeLevel, Panel, Scroll};
 use crate::transcript::Block;
 use minicore_host_protocol::ReasoningPreference;
@@ -244,35 +244,35 @@ impl App {
     /// Prompt templates expand for either queue; other slash text keeps the
     /// follow-up shortcut's existing literal-input behavior.
     fn submit_follow_up(&mut self) -> Option<Action> {
-        if commands::extension(self.composer.text()).is_some() {
-            return self.submit_or_command();
-        }
-        if commands::parse(self.composer.text()).is_some_and(|(name, _)| name == "cmd") {
-            self.submit_or_command()?;
-        }
-        Some(Action::Submit { follow: true })
+        self.submit_draft(true)
     }
 
-    /// A draft is a command only when its first word names one; anything else
-    /// starting with `/` (a path, say) is a prompt.
     pub(super) fn submit_or_command(&mut self) -> Option<Action> {
-        let text = self.composer.text().to_owned();
-        if let Some((id, command, args)) = commands::extension(&text) {
+        self.submit_draft(false)
+    }
+
+    fn submit_draft(&mut self, follow: bool) -> Option<Action> {
+        let text = self.composer.text();
+        let parsed = ParsedInput::new(text);
+        if let Some((id, command, args)) = parsed.extension {
             if self.dock.inbox_edit.is_some() {
                 self.notice(
                     NoticeLevel::Usage,
                     "Finish editing the queued message before running an extension",
                 );
-            } else if let Err(error) = self.open_extension(id, command, args) {
-                self.notice(NoticeLevel::Usage, error);
+            } else {
+                let (id, command, args) = (id.to_owned(), command.to_owned(), args.to_owned());
+                if let Err(error) = self.open_extension(&id, &command, &args) {
+                    self.notice(NoticeLevel::Usage, error);
+                }
             }
             return None;
         }
         // An Inbox edit is queued message text, including any leading slash.
         if self.dock.inbox_edit.is_some() {
-            return Some(Action::Submit { follow: false });
+            return Some(Action::Submit { follow });
         }
-        if let Some(("cmd", argument)) = commands::parse(&text) {
+        if let Some(("cmd", argument)) = parsed.command {
             let (name, args) = argument
                 .split_once(char::is_whitespace)
                 .unwrap_or((argument, ""));
@@ -282,7 +282,7 @@ impl App {
             }
             if let Some(expanded) = self.expand_template(name, args.trim()) {
                 self.composer.set_text(&expanded);
-                return Some(Action::Submit { follow: false });
+                return Some(Action::Submit { follow });
             }
             self.notice(
                 NoticeLevel::Usage,
@@ -290,8 +290,12 @@ impl App {
             );
             return None;
         }
-        let executed =
-            commands::parse(&text).and_then(|(name, argument)| commands::execute(name, argument));
+        if follow {
+            return Some(Action::Submit { follow });
+        }
+        let executed = parsed
+            .command
+            .and_then(|(name, argument)| commands::execute(name, argument));
         if let Some(problem) = executed
             .as_ref()
             .and_then(|executed| self.invalid_argument(executed))
@@ -329,11 +333,11 @@ impl App {
                 None
             }
             Some(Executed::Noop) => {
-                let name = commands::parse(self.composer.text()).map_or("", |(name, _)| name);
+                let name = parsed.command.map_or("", |(name, _)| name);
                 self.notice(NoticeLevel::Usage, commands::needs_argument(name));
                 None
             }
-            None => self.submit_line(&text),
+            None => self.submit_line(),
         }
     }
 
@@ -366,7 +370,8 @@ impl App {
 
     /// A draft no built-in command claims: a typo that Enter warns
     /// about once, or a prompt. `//` escapes a leading slash.
-    fn submit_line(&mut self, text: &str) -> Option<Action> {
+    fn submit_line(&mut self) -> Option<Action> {
+        let text = self.composer.text();
         if let Some(name) = commands::possible_typo(text)
             && self.dock.armed_unknown.as_deref() != Some(text.trim())
         {

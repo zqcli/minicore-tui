@@ -10,11 +10,11 @@ mod tests;
 
 use jiff::Timestamp as JiffTimestamp;
 use minicore_host_core::{
-    ContextOccupancySource, SessionContextSnapshot, UsageAmount, UsageRangeKind, UsageScope,
-    UsageTotalCoverage,
+    ContextOccupancySource, SessionContextSnapshot, UsageAmount, UsageScope, UsageTotalCoverage,
 };
 use minicore_host_protocol::Timestamp;
 
+pub(crate) use compute::session_stats_with_context;
 pub use compute::{overall_stats_from_host, quantile_thresholds, session_stats_from_host};
 pub(crate) use format::format_overall_summary_text_scoped;
 pub use format::{
@@ -65,19 +65,18 @@ impl UsageMetric {
     }
 }
 
-/// Time range filter on the `Overall` tab.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum UsageRange {
-    #[default]
-    AllTime,
-    Year1,
-    Days90,
-    Days30,
-    Days7,
+pub use minicore_host_protocol::{
+    UsageMessageTotals as MessageCounts, UsageRangeKind as UsageRange,
+    UsageRateTotals as RateSummary, UsageTokenTotals as TokenSummary,
+};
+
+pub(crate) trait RangeDisplay {
+    fn next(self) -> Self;
+    fn label(self) -> &'static str;
 }
 
-impl UsageRange {
-    pub fn next(self) -> Self {
+impl RangeDisplay for UsageRange {
+    fn next(self) -> Self {
         match self {
             Self::AllTime => Self::Days90,
             Self::Days90 => Self::Days30,
@@ -87,23 +86,13 @@ impl UsageRange {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::AllTime => "All-Time",
             Self::Year1 => "1y",
             Self::Days90 => "90d",
             Self::Days30 => "30d",
             Self::Days7 => "7d",
-        }
-    }
-
-    pub fn to_host_kind(self) -> UsageRangeKind {
-        match self {
-            Self::AllTime => UsageRangeKind::AllTime,
-            Self::Year1 => UsageRangeKind::Year1,
-            Self::Days90 => UsageRangeKind::Days90,
-            Self::Days30 => UsageRangeKind::Days30,
-            Self::Days7 => UsageRangeKind::Days7,
         }
     }
 }
@@ -135,49 +124,14 @@ impl OverallPane {
     }
 }
 
-/// Four-category message breakdown for the `dsh`-style segmented bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MessageCounts {
-    pub user: u64,
-    pub assistant: u64,
-    pub tool: u64,
-    pub err: u64,
+pub(crate) fn message_counts(counts: MessageCounts) -> [u64; 4] {
+    [counts.user, counts.assistant, counts.tool, counts.err]
 }
 
-impl MessageCounts {
-    pub fn total(self) -> u64 {
-        self.user
-            .saturating_add(self.assistant)
-            .saturating_add(self.tool)
-            .saturating_add(self.err)
-    }
-
-    pub fn as_array(self) -> [u64; 4] {
-        [self.user, self.assistant, self.tool, self.err]
-    }
-}
-
-/// Host token counters and completeness. Missing differs from reported zero.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct TokenSummary {
-    pub total: Option<u64>,
-    pub input: Option<u64>,
-    pub output: Option<u64>,
-    pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
-    pub total_coverage: Option<UsageTotalCoverage>,
-    pub cache_hit_pct: Option<f64>,
-}
-
-/// Throughput, latency and reliability KPIs.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RateSummary {
-    pub active_rpm: Option<f64>,
-    pub peak_rpm: Option<u64>,
-    pub active_tpm: Option<f64>,
-    pub peak_tpm: Option<u64>,
-    pub avg_ttft_ms: Option<f64>,
-    pub speed_tok_s: Option<f64>,
+pub(crate) fn message_total(counts: MessageCounts) -> u64 {
+    message_counts(counts)
+        .into_iter()
+        .fold(0, u64::saturating_add)
 }
 
 /// Context window occupancy and the source of the used token count.

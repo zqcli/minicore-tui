@@ -6,7 +6,7 @@ use minicore_host_protocol::*;
 
 use super::output::{advance_model_floor, canonical, closed, live_positions, output, output_turn};
 use super::{Observer, Read};
-use crate::app::{App, Msg, tasks::OutputRead};
+use crate::app::{App, Msg, session::is_session_unavailable};
 use crate::history::{HistoryError, HistoryWindow};
 use crate::transcript::agent_card::{self, AgentCard, DelegationKey};
 
@@ -111,21 +111,13 @@ impl App {
                     channel,
                     result,
                 } => {
-                    if let Some(output) = observer.outputs.iter_mut().find(|output| {
-                        output.buffer.source() == &source && output.channel == channel
-                    }) {
-                        output.reading = false;
-                        let result = (*result).and_then(|read| {
-                            match read {
-                                OutputRead::Model(read) => output.buffer.model_read(&read),
-                                OutputRead::Tool(read) => output.buffer.tool_read(&read),
-                            }
-                            .map_err(|error| error.to_string())
-                        });
-                        if let Err(error) = result {
-                            output.failed = true;
-                            card.observation_error = Some(error);
-                        }
+                    if let Some(output) = observer
+                        .outputs
+                        .iter_mut()
+                        .find(|output| output.matches(&source, &channel))
+                        && let Err(error) = output.finish_read(*result)
+                    {
+                        card.observation_error = Some(error);
                     }
                 }
             }
@@ -176,17 +168,6 @@ impl App {
             app.sync_agent_card(&key, observer, card, false);
         });
     }
-}
-
-fn is_session_unavailable(error: &CallError) -> bool {
-    matches!(
-        error,
-        CallError::Business(fault)
-            if matches!(
-                fault.kind(),
-                Some(FaultKind::AgentSessionNotFound | FaultKind::HostAgentNotFound)
-            )
-    )
 }
 
 pub(in crate::app) async fn preview_history(

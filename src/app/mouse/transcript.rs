@@ -107,9 +107,8 @@ impl App {
                 }
                 Block::User {
                     kind: crate::transcript::UserKind::Delegated,
-                    text,
                     ..
-                } => crate::ui::delegated::summary(text).map(|summary| summary.session_id),
+                } => session.transcript.delegated_session(index),
                 Block::AgentMessage {
                     source:
                         minicore_host_protocol::MessageSource::Agent {
