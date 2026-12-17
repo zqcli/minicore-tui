@@ -1,10 +1,12 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.23.1` · **Updated**: `2026-12-17`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.23.1] - 2026-12-17
 
 - Replaced `Ctrl+Esc` interruption with `Alt+X`, retaining `/stop` and queued inputs.
 - Restricted conversation `Ctrl+↑/↓` navigation to real user messages, including sidebar conversation focus, while preserving the existing Jump to latest behavior.
