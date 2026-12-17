@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::app::commands::{self, Executed, ExtensionInput, ParsedInput};
 use crate::app::{Action, App, NoticeLevel, Panel, Scroll};
-use crate::transcript::Block;
+use crate::transcript::{Block, UserKind};
 use minicore_host_protocol::ReasoningPreference;
 
 /// A second Ctrl+C within this long of the first quits.
@@ -170,8 +170,7 @@ impl App {
             // Arrows move inside a multi-line draft and only browse history at
             // its first and last line.
             KeyCode::Up if alt => return Some(Action::RecallQueued),
-            KeyCode::Up if ctrl => self.jump_to_user_message(false),
-            KeyCode::Down if ctrl => self.jump_to_user_message(true),
+            KeyCode::Up | KeyCode::Down if ctrl => self.jump_to_user_message(key),
             KeyCode::Up => {
                 if !self.composer.move_up() {
                     self.composer.history_prev();
@@ -188,11 +187,8 @@ impl App {
                 self.jump_to_top();
             }
             KeyCode::End => {
-                if let Some(session) = self.resident.current_mut() {
-                    session.jump_to_top = false;
-                }
                 self.composer.move_end();
-                self.view.scroll = Scroll::Follow;
+                self.set_keyboard_scroll(Scroll::Follow);
             }
             KeyCode::Home => self.composer.move_home(),
             // Four rows of the previous page stay in view.
@@ -401,9 +397,21 @@ impl App {
         self.viewport_rows().saturating_sub(4).max(1) as isize
     }
 
+    /// A pending Home must not reset a newer reading position when older pages arrive.
+    fn set_keyboard_scroll(&mut self, scroll: Scroll) {
+        if let Some(session) = self.resident.current_mut() {
+            session.jump_to_top = false;
+        }
+        self.view.scroll = scroll;
+    }
+
     /// Ctrl+↑/↓: puts the previous or next user message at the top. Past the
     /// last one the view follows the tail again.
-    fn jump_to_user_message(&mut self, forward: bool) {
+    pub(super) fn jump_to_user_message(&mut self, key: KeyEvent) {
+        if key.modifiers != KeyModifiers::CONTROL {
+            return;
+        }
+        let forward = key.code == KeyCode::Down;
         let blocks = self.transcript_blocks();
         let layout = &self.view.layout;
         let (top, offset) = match self.view.scroll {
@@ -414,8 +422,15 @@ impl App {
                 layout.anchor(max_top)
             }
         };
-        let is_user =
-            |block: &Block| matches!(block, Block::User { .. } | Block::AgentMessage { .. });
+        let is_user = |block: &Block| {
+            matches!(
+                block,
+                Block::User {
+                    kind: UserKind::Prompt | UserKind::Steering | UserKind::FollowUp,
+                    ..
+                }
+            )
+        };
         // Block zero may start with the banner or paging hint, before the message.
         let start = |block| layout.state.header_rows_for(block) as u16;
         let target = if forward {
@@ -429,14 +444,15 @@ impl App {
             let end = top + usize::from(offset > start(top));
             blocks[..end.min(blocks.len())].iter().rposition(is_user)
         };
-        self.view.scroll = match target {
+        let scroll = match target {
             Some(block) => Scroll::Anchor {
                 block,
                 offset: start(block),
             },
             None if forward => Scroll::Follow,
-            None => self.view.scroll,
+            None => return,
         };
+        self.set_keyboard_scroll(scroll);
     }
 
     /// Shift+Tab: the next supported reasoning level.

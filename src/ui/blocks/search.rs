@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 
 use super::tool::{one_line, row_spans};
 use super::{INSET, MIN_WIDTH, format_duration, padded, plural, text_width};
+use crate::transcript::layout::Link;
 use crate::transcript::{EXPANDED_ROWS, WebSearchStep};
 use crate::ui::rails::{chrome, chrome_span, indent, surface_row};
 use crate::ui::theme::Styles;
@@ -20,6 +21,7 @@ pub(in crate::ui) fn web_search(
     styles: Styles,
     width: usize,
     expanded: bool,
+    links: &mut Vec<Link>,
 ) -> Vec<Line<'static>> {
     let header = search_header_row(step, styles, width);
     if !expanded {
@@ -41,6 +43,20 @@ pub(in crate::ui) fn web_search(
         |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
     let spacer = || chrome(row(Vec::new()));
     let inner = text_width(card_width);
+    let mut url_rows = |lines: &mut Vec<Line<'static>>, url: &str, labels: Vec<String>| {
+        let href = crate::ui::markdown::is_web_link(url).then(|| std::sync::Arc::<str>::from(url));
+        for label in labels {
+            if let Some(href) = &href {
+                let left = INSET + INSET;
+                links.push(Link {
+                    row: lines.len(),
+                    columns: left..left + wrap::width(&label),
+                    href: href.clone(),
+                });
+            }
+            lines.push(row(padded(vec![Span::styled(label, styles.tool_output())])));
+        }
+    };
     lines.push(spacer());
 
     let (glyph, glyph_style) = search_glyph(step.phase, styles);
@@ -134,7 +150,7 @@ pub(in crate::ui) fn web_search(
                 )]))));
                 for source in sources.iter().take(EXPANDED_ROWS) {
                     let url = wrap::truncate(&wrap::sanitize(source.url()), inner);
-                    lines.push(row(padded(vec![Span::styled(url, styles.tool_output())])));
+                    url_rows(&mut lines, source.url(), vec![url]);
                 }
                 if sources.len() > EXPANDED_ROWS {
                     lines.push(chrome(row(padded(vec![Span::styled(
@@ -154,9 +170,11 @@ pub(in crate::ui) fn web_search(
                     "URL",
                     styles.meta(),
                 )]))));
-                for line in wrap::wrap_line(&wrap::sanitize(url), inner) {
-                    lines.push(row(padded(vec![Span::styled(line, styles.tool_output())])));
-                }
+                url_rows(
+                    &mut lines,
+                    url,
+                    wrap::wrap_line(&wrap::sanitize(url), inner),
+                );
             }
         }
         Some(WebSearchAction::FindInPage { pattern, url }) => {
@@ -174,9 +192,11 @@ pub(in crate::ui) fn web_search(
                     "URL",
                     styles.meta(),
                 )]))));
-                for line in wrap::wrap_line(&wrap::sanitize(url), inner) {
-                    lines.push(row(padded(vec![Span::styled(line, styles.tool_output())])));
-                }
+                url_rows(
+                    &mut lines,
+                    url,
+                    wrap::wrap_line(&wrap::sanitize(url), inner),
+                );
             }
         }
     }

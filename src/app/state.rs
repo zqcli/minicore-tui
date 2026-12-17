@@ -82,6 +82,7 @@ pub enum Scroll {
 
 #[derive(Clone, Debug)]
 pub struct Press {
+    pub link: Option<Arc<str>>,
     pub cell: (u16, u16),
     pub point: selection::Point,
     pub at: tokio::time::Instant,

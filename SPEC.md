@@ -301,7 +301,7 @@ One row when populated. Keep the [editor gap](#vertical-rhythm) in every convers
   editor accepts them. In order:
   `↰ esc tasks` or `↰ esc back` when a return destination is
   available; `/continue resumes`, `enter sends` or `enter steer · alt+enter follow-up`
-  when applicable; `ctrl+esc interrupt` while working or compacting; clickable
+  when applicable; `alt+x interrupt` while working or compacting; clickable
   Agent inbox badge (`N⇥ M↳ · /inbox`, when Agent-origin
   messages wait across the collaboration scope, clicking opens `/inbox` on `Agent`);
   async task status (`⚠ N needs input · M running` or `N running`).
@@ -510,7 +510,7 @@ buried in earlier collapsed runs when the user steers or starts later turns:
     Session ID and status (`Ctrl+U` clears); `↑↓` selects a task; `→`/`Tab`
     focuses the right conversation pane; `Enter` focuses the right-column
     composer for that child; `Ctrl+E` closes the sidebar on the selected child
-    Session (`Esc` returns to Tasks); `Ctrl+Esc` interrupts the selected
+    Session (`Esc` returns to Tasks); `Alt+X` interrupts the selected
     child’s active Turn or compaction. In list/detail, `Ctrl+G` jumps to the
     origin dispatch, `Ctrl+Y` copies task text and `Ctrl+I` opens its Inbox.
   - **Right pane (Detail & Composer focus):** for any live or retained child
@@ -776,9 +776,9 @@ and Deny rows stay available.
 - **Esc** closes the innermost popup or view, clears selection, returns to the
   originating workspace or conversation, or clears an idle draft (`Ctrl+Z`
   restores it). An active tool approval retains its own Esc action.
-- **Ctrl+Esc** interrupts the active or inspected session’s Turn or compaction
-  while keeping the queue. It requires CSI u keyboard enhancement; older
-  terminals can use `/stop`.
+- **Alt+X** interrupts the active or inspected session’s Turn or compaction
+  while keeping the queue. `/stop` performs the same action. Local PTY panels
+  retain their existing input routing priority.
 - **Enter** in the editor steers (blank Enter never auto-resumes a paused Session;
   use `/continue`); **Alt+Enter** and **Ctrl+Enter** send `FollowUp`.
   Use `//` to send a literal leading slash, including built-in command names.
@@ -795,6 +795,13 @@ and Deny rows stay available.
 - **Click** toggles what it hits: a step row or card, a thinking row, a group
   row, a failure. It folds in place: the row clicked stays where it is.
   Dragging always selects instead of toggling.
+- **Ctrl+Left click** opens a conversation link with the system default handler.
+  Only a click on the same link at press and release opens it; dragging does not.
+  No preview, confirmation dialog or separate link list is shown.
+- **Ctrl+↑/↓** in the conversation navigates the previous/next real user
+  message in loaded history, excluding delegated tasks and Agent messages.
+  Navigation keeps the draft intact; moving past the last user message resumes
+  following. Sidebar lists and local PTY panels retain their own key handling.
 - **Reading position.** Manually opening live Working pins the view. End or
   the Jump label resumes following. The entire Jump row shields underlying
   content from clicks and selection. Find opens the containing folds and

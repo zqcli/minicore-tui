@@ -202,24 +202,37 @@ impl Builder<'_> {
         for (index, part) in cleaned.split('\n').enumerate() {
             if index > 0 {
                 if self.cell {
-                    self.spans.push(Span::styled(" ", style));
+                    self.inline.push(Span::styled(" ", style));
                 } else {
                     self.flush();
                 }
             }
             if !part.is_empty() {
-                self.spans.push(Span::styled(part.to_owned(), style));
+                self.inline.push(Span::styled(part.to_owned(), style));
             }
         }
     }
 
     /// Wraps and emits the pending inline run.
     pub(super) fn flush(&mut self) {
-        if self.spans.is_empty() {
+        if self.inline.spans.is_empty() {
             return;
         }
-        let spans = std::mem::take(&mut self.spans);
-        let lines = wrap::wrap_spans(&spans, self.inner_width());
+        let mut inline = std::mem::take(&mut self.inline);
+        for open in &mut self.open {
+            if let Open::Link { url, start, byte } = open {
+                inline.targets.push((*byte..inline.bytes, url.clone()));
+                *start = 0;
+                *byte = 0;
+            }
+        }
+        let margin = spans_width(&self.margin().1);
+        let lines = inline.wrap(
+            self.width.saturating_sub(margin).max(1),
+            self.links,
+            self.out.len(),
+            margin,
+        );
         self.emit(lines);
     }
 }

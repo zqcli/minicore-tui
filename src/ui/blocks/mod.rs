@@ -13,7 +13,7 @@ use super::markdown;
 use super::rails::{chrome, indent};
 use super::theme::Styles;
 use crate::transcript::UserKind;
-use crate::transcript::layout::Fold;
+use crate::transcript::layout::{Fold, Link, Rows};
 use crate::transcript::{Block, Grouping, StepKind};
 use crate::wrap;
 
@@ -52,9 +52,37 @@ pub fn render_with(
     width: u16,
     fold: Fold,
 ) -> Vec<Line<'static>> {
-    render_grouped(block, grouping, styles, width, fold, |width| {
-        render_block(block, styles, width, fold)
-    })
+    render_grouped(
+        block,
+        grouping,
+        styles,
+        width,
+        fold,
+        &mut Vec::new(),
+        |width, links| render_block(block, styles, width, fold, links),
+    )
+}
+
+pub(super) fn render_rows(
+    block: &Block,
+    grouping: &Grouping,
+    styles: Styles,
+    width: u16,
+    fold: Fold,
+) -> Rows {
+    let mut links = Vec::new();
+    let mut rows: Rows = render_grouped(
+        block,
+        grouping,
+        styles,
+        width,
+        fold,
+        &mut links,
+        |width, links| render_block(block, styles, width, fold, links),
+    )
+    .into();
+    rows.links = links;
+    rows
 }
 
 pub(super) fn render_grouped(
@@ -63,17 +91,18 @@ pub(super) fn render_grouped(
     styles: Styles,
     width: u16,
     fold: Fold,
-    body: impl FnOnce(u16) -> Vec<Line<'static>>,
+    links: &mut Vec<Link>,
+    body: impl FnOnce(u16, &mut Vec<Link>) -> Vec<Line<'static>>,
 ) -> Vec<Line<'static>> {
     match grouping {
-        Grouping::None => body(width),
+        Grouping::None => body(width, links),
         Grouping::Member { open, .. } if !(*open ^ fold.groups_expanded) => Vec::new(),
-        Grouping::Member { .. } => group::member(width, body),
+        Grouping::Member { .. } => group::member(width, links, 0, body),
         Grouping::Head { summary, open, .. } => {
             let open = *open ^ fold.groups_expanded;
             let mut rows = vec![group_row(summary, open, styles, width.into())];
             if open {
-                let own = group::member(width, body);
+                let own = group::member(width, links, 2, body);
                 if !own.is_empty() {
                     rows.push(chrome(Line::default()));
                 }
@@ -97,11 +126,18 @@ pub(super) fn render_grouped(
             styles,
             width,
             fold,
+            links,
         ),
     }
 }
 
-fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Line<'static>> {
+fn render_block(
+    block: &Block,
+    styles: Styles,
+    width: u16,
+    fold: Fold,
+    links: &mut Vec<Link>,
+) -> Vec<Line<'static>> {
     if matches!(block, Block::Assistant { reasoning, text, partial: false, .. }
         if reasoning.trim().is_empty() && text.trim().is_empty())
     {
@@ -129,6 +165,7 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
                     styles,
                     width,
                     expanded.unwrap_or(fold.expanded),
+                    links,
                 )
             }),
         Block::User {
@@ -143,6 +180,7 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             styles,
             width,
             expanded.unwrap_or(fold.expanded),
+            links,
         ),
         Block::AgentMessage {
             text,
@@ -166,7 +204,6 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
             partial,
             ..
         } => {
-            let reply = markdown::render_reply(text, text_width(width), &styles, styles.text());
             let mut rows = assistant::render_thinking(
                 reasoning,
                 *expanded,
@@ -175,12 +212,7 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
                 styles,
                 width,
             );
-            if !reply.is_empty() {
-                if !rows.is_empty() {
-                    rows.push(Line::default());
-                }
-                rows.extend(reply.into_iter().map(|line| indent(line, INSET)));
-            }
+            markdown::append_reply(&mut rows, links, text, text_width(width), &styles);
             if *partial {
                 rows.push(chrome(indent(
                     Line::styled(
@@ -197,7 +229,7 @@ fn render_block(block: &Block, styles: Styles, width: u16, fold: Fold) -> Vec<Li
         }
         Block::Tool(call) => tool(call, styles, width, call.is_expanded(fold.expanded)),
         Block::WebSearch(step) => {
-            search::web_search(step, styles, width, step.is_expanded(fold.expanded))
+            search::web_search(step, styles, width, step.is_expanded(fold.expanded), links)
         }
         Block::TurnEnd { .. } => turn_end::render_turn_end(block, styles, width, fold.expanded),
         Block::Summary { text } => {

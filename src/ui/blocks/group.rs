@@ -7,7 +7,7 @@ use super::assistant::{render_thinking, thinking_style};
 use super::{
     INSET, MIN_WIDTH, clock_label, format_duration, local_zone, plural, render_block, text_width,
 };
-use crate::transcript::layout::Fold;
+use crate::transcript::layout::{Fold, Link};
 use crate::transcript::{Block, GroupSummary, StepKind};
 use crate::ui::markdown;
 use crate::ui::rails::{chrome, chrome_span, indent};
@@ -29,6 +29,7 @@ pub(super) fn render_tail(
     styles: Styles,
     width: u16,
     fold: Fold,
+    links: &mut Vec<Link>,
 ) -> Vec<Line<'static>> {
     let Block::Assistant {
         reasoning,
@@ -38,10 +39,10 @@ pub(super) fn render_tail(
         ..
     } = block
     else {
-        return render_block(block, styles, width, fold);
+        return render_block(block, styles, width, fold, links);
     };
     if (width as usize) < MIN_WIDTH {
-        return render_block(block, styles, width, fold);
+        return render_block(block, styles, width, fold, links);
     }
     let width = width as usize;
     let mut rows = Vec::new();
@@ -65,13 +66,7 @@ pub(super) fn render_tail(
             rows.extend(thinking.into_iter().map(|line| indent(line, GROUP_INDENT)));
         }
     }
-    let reply = markdown::render_reply(text, text_width(width), &styles, styles.text());
-    if !reply.is_empty() {
-        if !rows.is_empty() {
-            rows.push(Line::default());
-        }
-        rows.extend(reply.iter().map(|line| indent(line.clone(), INSET)));
-    }
+    markdown::append_reply(&mut rows, links, text, text_width(width), &styles);
     if *partial {
         rows.push(chrome(indent(
             Line::styled(
@@ -87,10 +82,16 @@ pub(super) fn render_tail(
 /// A step of an open group, one level in under its summary row.
 pub(super) fn member(
     width: u16,
-    body: impl FnOnce(u16) -> Vec<Line<'static>>,
+    links: &mut Vec<Link>,
+    row: usize,
+    body: impl FnOnce(u16, &mut Vec<Link>) -> Vec<Line<'static>>,
 ) -> Vec<Line<'static>> {
     let inner = width.saturating_sub(GROUP_INDENT as u16);
-    body(inner)
+    let lines = body(inner, links);
+    for link in links {
+        link.shift(row, GROUP_INDENT);
+    }
+    lines
         .into_iter()
         .map(|line| indent(line, GROUP_INDENT))
         .collect()

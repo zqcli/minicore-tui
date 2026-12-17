@@ -43,13 +43,23 @@ impl App {
 
     /// Toggles cards and thinking, follows the tail, or opens the Git diff.
     /// Returns whether the click was handled by an interactive target.
-    pub(super) fn click_transcript(&mut self, (column, row): (u16, u16)) -> bool {
+    pub(super) fn click_transcript(
+        &mut self,
+        (column, row): (u16, u16),
+        link: Option<std::sync::Arc<str>>,
+    ) -> bool {
         if !self.overlay.is_none() {
             return false;
         }
         if let Some(label) = self.jump_label_at_row(row) {
             if label.contains(&column) {
                 self.scroll_to(usize::MAX);
+            }
+            return true;
+        }
+        if let Some(href) = link {
+            if self.view.layout.link_at(column, row) == Some(&href) {
+                self.on_action(crate::app::Action::OpenLink(href));
             }
             return true;
         }

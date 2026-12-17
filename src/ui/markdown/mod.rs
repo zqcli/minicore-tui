@@ -3,13 +3,17 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 
 use super::theme::Styles;
+use crate::transcript::layout::Link;
 use crate::wrap;
+use links::Inline;
+pub(crate) use links::{is_web_link, plain_links};
 
 mod blocks;
 mod inline;
+mod links;
 mod stream;
 
 #[cfg(test)]
@@ -24,11 +28,35 @@ fn options() -> Options {
 /// Renders `text` into lines no wider than `width`. Blocks are separated by one
 /// blank line; nothing separates the items of a tight list.
 pub fn render(text: &str, width: usize, styles: &Styles, base: Style) -> Vec<Line<'static>> {
-    render_inner(text, width, styles, base, false, false)
+    render_inner(text, width, styles, base, false, false, &mut Vec::new())
 }
 
 pub fn render_reply(text: &str, width: usize, styles: &Styles, base: Style) -> Vec<Line<'static>> {
-    render_inner(text, width, styles, base, false, true)
+    render_inner(text, width, styles, base, false, true, &mut Vec::new())
+}
+
+pub(super) fn append_reply(
+    rows: &mut Vec<Line<'static>>,
+    links: &mut Vec<Link>,
+    text: &str,
+    width: usize,
+    styles: &Styles,
+) {
+    let reply = render_inner(text, width, styles, styles.text(), false, true, links);
+    if reply.is_empty() {
+        return;
+    }
+    if !rows.is_empty() {
+        rows.push(Line::default());
+    }
+    for link in links {
+        link.shift(rows.len(), super::blocks::INSET);
+    }
+    rows.extend(
+        reply
+            .into_iter()
+            .map(|line| super::rails::indent(line, super::blocks::INSET)),
+    );
 }
 
 fn render_inner(
@@ -38,6 +66,7 @@ fn render_inner(
     base: Style,
     streaming: bool,
     previews: bool,
+    links: &mut Vec<Link>,
 ) -> Vec<Line<'static>> {
     let source = wrap::sanitize(text);
     if width < 4 {
@@ -51,7 +80,8 @@ fn render_inner(
         strip_sentinel,
         out: Vec::new(),
         separated: true,
-        spans: Vec::new(),
+        inline: Inline::default(),
+        links,
         open: Vec::new(),
         heading: None,
         code: None,
@@ -162,8 +192,9 @@ enum Open {
     Strike,
     /// `start` indexes the first label span, so the url can be compared to it.
     Link {
-        url: String,
+        url: std::sync::Arc<str>,
         start: usize,
+        byte: usize,
     },
 }
 
@@ -200,7 +231,7 @@ impl ListState {
 }
 
 struct Table {
-    rows: Vec<Vec<Vec<Span<'static>>>>,
+    rows: Vec<Vec<Inline>>,
     /// The first row is a header and draws bold.
     header: bool,
 }
@@ -214,7 +245,8 @@ struct Builder<'a> {
     /// Nothing or a separator was pushed last, so no further blank is due.
     separated: bool,
     /// Pending inline run of the current paragraph, heading or table cell.
-    spans: Vec<Span<'static>>,
+    inline: Inline,
+    links: &'a mut Vec<Link>,
     open: Vec<Open>,
     heading: Option<HeadingLevel>,
     code: Option<CodeBuf>,

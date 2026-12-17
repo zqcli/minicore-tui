@@ -25,6 +25,7 @@ pub(super) fn user(
     styles: Styles,
     width: usize,
     expanded: bool,
+    links: &mut Vec<crate::transcript::layout::Link>,
 ) -> Vec<Line<'static>> {
     let row = |spans: Vec<Span<'static>>| {
         surface_row(styles.user_rail(), styles.composer(), spans, width)
@@ -32,10 +33,18 @@ pub(super) fn user(
     let mut lines = vec![chrome(row(Vec::new()))];
     // What the user typed is shown as typed: line breaks and indentation are
     // content, not Markdown soft breaks.
-    let mut body = wrap::wrapped(&wrap::sanitize(text), text_width(width), styles.text());
+    let mut body = wrap::wrapped_mapped(
+        &wrap::sanitize(text),
+        text_width(width),
+        styles.text(),
+        |text, ranges, row| {
+            crate::ui::markdown::plain_links(text, ranges, links, lines.len() + row, INSET);
+        },
+    );
     let hidden = body.len().saturating_sub(USER_ROWS);
     if !expanded && hidden > 0 {
         body.truncate(USER_ROWS - 1);
+        links.retain(|link| link.row < lines.len() + body.len());
     }
     let mut meta = Vec::new();
     meta.extend(at.map(|at| stamp_label(at, local_zone())));

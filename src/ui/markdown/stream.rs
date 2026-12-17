@@ -22,6 +22,9 @@ pub struct StreamRenderer {
     /// Final rows: one chunk per commit and the tail last, so a delta copies
     /// none of the committed rows.
     chunks: Vec<Arc<[Line<'static>]>>,
+    pub(crate) links: Vec<super::Link>,
+    stable_links: usize,
+    stable_rows: usize,
     /// Whether the last chunk is the tail, which every delta replaces.
     has_tail: bool,
     /// Whether `chunks` shows the current text.
@@ -38,6 +41,9 @@ impl StreamRenderer {
             previews: false,
             scan: Scan::default(),
             chunks: Vec::new(),
+            links: Vec::new(),
+            stable_links: 0,
+            stable_rows: 0,
             has_tail: false,
             rendered: false,
         }
@@ -90,12 +96,16 @@ impl StreamRenderer {
         }
         if self.has_tail {
             self.chunks.pop();
+            self.links.truncate(self.stable_links);
             self.has_tail = false;
         }
         let stable = self.scan.advance(&self.text);
         if stable > self.scan.cached {
-            let fresh = self.render_range(self.scan.cached..stable, styles);
-            self.chunks.extend(fresh);
+            if let Some(fresh) = self.render_range(self.scan.cached..stable, styles) {
+                self.stable_rows += fresh.len();
+                self.stable_links = self.links.len();
+                self.chunks.push(fresh);
+            }
             self.scan.cached = stable;
         }
         if let Some(tail) = self.render_range(self.scan.cached.., styles) {
@@ -108,7 +118,7 @@ impl StreamRenderer {
 
     /// One chunk for `range` of the text, behind a blank row unless it is the first.
     fn render_range(
-        &self,
+        &mut self,
         range: impl std::slice::SliceIndex<str, Output = str>,
         styles: &Styles,
     ) -> Option<Arc<[Line<'static>]>> {
@@ -119,11 +129,15 @@ impl StreamRenderer {
             self.base,
             true,
             self.previews,
+            &mut self.links,
         );
         if rows.is_empty() {
             return None;
         }
         let blank = (!self.chunks.is_empty()).then(Line::default);
+        for link in &mut self.links[self.stable_links..] {
+            link.shift(self.stable_rows + usize::from(blank.is_some()), self.inset);
+        }
         let rows = blank.into_iter().chain(rows);
         Some(match self.inset {
             0 => rows.collect(),

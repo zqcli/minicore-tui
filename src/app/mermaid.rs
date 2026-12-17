@@ -229,8 +229,8 @@ mod tests {
         assert!(matches!(&app.overlay, Overlay::Mermaid(view) if view.x > 0));
         app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
         assert!(matches!(&app.overlay, Overlay::Mermaid(view) if view.x == 0));
-        // Ctrl+Esc globally interrupts the active session instead of closing the viewer.
-        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::CONTROL));
+        // Alt+X globally interrupts the active session instead of closing the viewer.
+        app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
         assert!(matches!(&app.overlay, Overlay::Mermaid(_)));
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.overlay.is_none());

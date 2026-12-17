@@ -82,6 +82,11 @@ impl App {
                     self.close_sidebar();
                 }
             }
+            KeyCode::Up | KeyCode::Down
+                if focus == TaskFocus::Detail && ctrl && !self.sidebar_fallback_active() =>
+            {
+                self.jump_to_user_message(key);
+            }
             KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j')
                 if focus == TaskFocus::Detail && plain =>
             {

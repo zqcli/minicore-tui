@@ -51,7 +51,7 @@ impl App {
         }
         if matches!(self.overlay, Overlay::PanelSwitcher(_)) {
             match key.code {
-                KeyCode::Esc => self.leave_panel(),
+                KeyCode::Esc if is_plain(key) => self.leave_panel(),
                 KeyCode::Up => self.overlay_move(-1),
                 KeyCode::Down => self.overlay_move(1),
                 KeyCode::Enter if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {

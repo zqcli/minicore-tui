@@ -7,16 +7,38 @@ mod sheet;
 mod sidebar;
 mod transcript;
 
+#[cfg(test)]
+mod links;
+
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::overlay::TaskFocus;
-use super::{App, Overlay, Scroll};
+use super::{App, Overlay, Press, Scroll};
+
+impl Press {
+    /// A drag, a different button or a changed modifier cancels the gesture.
+    fn release_link(&mut self, mouse: MouseEvent) -> Option<std::sync::Arc<str>> {
+        if mouse.kind == MouseEventKind::Moved {
+            return None;
+        }
+        let href = self.link.take()?;
+        (mouse.kind == MouseEventKind::Up(MouseButton::Left)
+            && mouse.modifiers == KeyModifiers::CONTROL
+            && self.cell == (mouse.column, mouse.row))
+            .then_some(href)
+    }
+}
 
 impl App {
     /// Mouse: wheel scrolling, the scrollbar, click-to-open, and drag, word or
     /// line selection that copies on release. Returns whether the screen may
     /// have changed; plain pointer motion elsewhere does not.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let link = self
+            .view
+            .press
+            .as_mut()
+            .and_then(|press| press.release_link(mouse));
         if let Some(id) = self.focused_panel() {
             return self.on_panel_mouse(id, mouse);
         }
@@ -506,6 +528,13 @@ impl App {
                     self.drag_scrollbar(cell.1, grab);
                 } else {
                     self.press_at(cell);
+                    if mouse.modifiers == KeyModifiers::CONTROL
+                        && self.jump_label_at_row(cell.1).is_none()
+                        && let Some(press) = &mut self.view.press
+                        && press.clicks == 1
+                    {
+                        press.link = self.view.layout.link_at(cell.0, cell.1).cloned();
+                    }
                 }
                 true
             }
@@ -532,7 +561,7 @@ impl App {
                     .press
                     .as_ref()
                     .is_some_and(|press| press.clicks == 1 && press.cell == cell)
-                    && self.click_transcript(cell)
+                    && self.click_transcript(cell, link)
                 {
                     // A click that toggled or followed a transcript control does
                     // not start a double-click word selection.

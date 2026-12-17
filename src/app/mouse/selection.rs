@@ -90,6 +90,7 @@ impl App {
                     },
                 });
         self.view.press = Some(Press {
+            link: None,
             cell,
             point,
             at: now,

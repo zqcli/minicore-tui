@@ -44,8 +44,8 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Conversation & Queue",
-        keys: "ctrl+esc",
-        action: "interrupt the active or inspected session’s turn or compaction (keeps queue); requires CSI u keyboard enhancement; use /stop on older terminals",
+        keys: "alt+x",
+        action: "interrupt the active or inspected session’s turn or compaction (keeps queue); also available as /stop",
     },
     KeyRow {
         category: "Conversation & Queue",
@@ -200,7 +200,12 @@ const KEYS: &[KeyRow] = &[
     KeyRow {
         category: "Navigation & Views",
         keys: "ctrl+↑ ↓",
-        action: "jump between user messages",
+        action: "conversation: previous/next user message; skip Agent messages and delegated tasks",
+    },
+    KeyRow {
+        category: "Navigation & Views",
+        keys: "ctrl+left click",
+        action: "open a conversation link with the system default handler",
     },
     KeyRow {
         category: "Navigation & Views",
@@ -329,7 +334,7 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Sessions, Agents & Tasks",
-        keys: "tasks: ctrl+esc / ctrl+t",
+        keys: "tasks: alt+x / ctrl+t",
         action: "interrupt the selected child’s turn (keeps queue) / toggle thinking visibility in list or detail",
     },
     KeyRow {

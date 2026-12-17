@@ -104,7 +104,7 @@ pub(super) fn right_keys(
     if session.interaction.is_some() {
         return keys;
     }
-    // Only draft actions require editor focus. Ctrl+Esc and the session's
+    // Only draft actions require editor focus. Alt+X and the session's
     // activity, task counts and inbox are shared by all three panes.
     let drafting = !app.composer.is_empty()
         && app
@@ -124,7 +124,7 @@ pub(super) fn right_keys(
     } else if drafting && (session.is_busy() || session.compacting()) {
         keys.push(plain("enter steer · alt+enter follow-up".into()));
     } else if session.is_busy() || session.compacting() {
-        keys.push(plain("ctrl+esc interrupt".into()));
+        keys.push(plain("alt+x interrupt".into()));
     }
     if !app.is_tasks_sidebar_visible() {
         let tasks = crate::app::overlay::task_items(app);

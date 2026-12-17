@@ -52,6 +52,7 @@ pub enum Action {
     Compact,
     InterruptActive,
     CopyLastAnswer,
+    OpenLink(std::sync::Arc<str>),
     Export(Option<String>),
     EditDraft,
     Answer(Answer),
@@ -124,6 +125,25 @@ impl App {
             Action::Compact => self.compact(),
             Action::InterruptActive => self.interrupt_active(),
             Action::CopyLastAnswer => self.copy_last_answer(),
+            Action::OpenLink(href) => {
+                if !crate::ui::markdown::is_web_link(&href) {
+                    return;
+                }
+                let tx = self.host.tx.clone();
+                self.host.tasks.spawn(async move {
+                    let opened =
+                        tokio::task::spawn_blocking(move || open::that_detached(href.as_ref()))
+                            .await;
+                    if !matches!(opened, Ok(Ok(()))) {
+                        let _ = tx
+                            .send(Msg::Notice(
+                                NoticeLevel::Error,
+                                "Could not open link".into(),
+                            ))
+                            .await;
+                    }
+                });
+            }
             Action::Export(path) => {
                 if let Some(session) = self.resident.current() {
                     self.spawn_msg(tasks::export(session.client.clone(), path));

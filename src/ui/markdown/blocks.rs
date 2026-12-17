@@ -17,12 +17,12 @@ impl Builder<'_> {
             Event::Text(text) => self.text(&text),
             Event::Code(text) => {
                 let style = self.inline_style().patch(self.styles.code());
-                self.spans.push(Span::styled(text.into_string(), style));
+                self.inline.push(Span::styled(text.into_string(), style));
             }
-            Event::SoftBreak => self.spans.push(Span::styled(" ", self.inline_style())),
+            Event::SoftBreak => self.inline.push(Span::styled(" ", self.inline_style())),
             Event::HardBreak => {
                 if self.cell {
-                    self.spans.push(Span::styled(" ", self.inline_style()));
+                    self.inline.push(Span::styled(" ", self.inline_style()));
                 } else {
                     self.flush();
                 }
@@ -130,10 +130,10 @@ impl Builder<'_> {
             Tag::Strong => self.open.push(Open::Bold),
             Tag::Strikethrough => self.open.push(Open::Strike),
             Tag::Link { dest_url, .. } => {
-                let url = dest_url.strip_prefix("mailto:").unwrap_or(&dest_url);
                 self.open.push(Open::Link {
-                    url: url.to_owned(),
-                    start: self.spans.len(),
+                    url: (&*dest_url).into(),
+                    start: self.inline.spans.len(),
+                    byte: self.inline.bytes,
                 });
             }
             _ => {}
@@ -171,7 +171,7 @@ impl Builder<'_> {
             }
             TagEnd::TableCell => {
                 self.cell = false;
-                let spans = std::mem::take(&mut self.spans);
+                let spans = std::mem::take(&mut self.inline);
                 if let Some(row) = self.table.as_mut().and_then(|table| table.rows.last_mut()) {
                     row.push(spans);
                 }
@@ -191,18 +191,24 @@ impl Builder<'_> {
                 self.close(|open| matches!(open, Open::Strike));
             }
             TagEnd::Link => {
-                if let Some(Open::Link { url, start }) =
+                if let Some(Open::Link { url, start, byte }) =
                     self.close(|open| matches!(open, Open::Link { .. }))
                 {
-                    let start = start.min(self.spans.len());
-                    let label: String = self.spans[start..]
+                    let href = url;
+                    let url = href.strip_prefix("mailto:").unwrap_or(&href);
+                    self.inline
+                        .targets
+                        .push((byte..self.inline.bytes, href.clone()));
+                    let label: String = self.inline.spans[start..]
                         .iter()
                         .map(|span| span.content.as_ref())
                         .collect();
                     let label = label.trim();
                     if !label.is_empty() && label != url {
                         let suffix = format!(" ({url})");
-                        self.spans.push(Span::styled(suffix, self.styles.dim()));
+                        let at = self.inline.bytes + 2;
+                        self.inline.targets.push((at..at + url.len(), href));
+                        self.inline.push(Span::styled(suffix, self.styles.dim()));
                     }
                 }
             }
@@ -212,7 +218,7 @@ impl Builder<'_> {
 
     /// The quote borders and list indentation in front of a block's first line
     /// (with the item marker) and of every later line.
-    fn margin(&self) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    pub(super) fn margin(&self) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
         let mut rest = Vec::new();
         for _ in 0..self.quote {
             rest.push(Span::styled("│ ", self.styles.faint()));
@@ -319,6 +325,7 @@ impl Builder<'_> {
             self.emit(lines);
             return;
         }
+        let col = spans_width(&self.margin().1) + 2;
         for line in text.split('\n') {
             if line.is_empty() {
                 lines.push(if top_level {
@@ -328,7 +335,9 @@ impl Builder<'_> {
                 });
                 continue;
             }
-            for chunk in wrap::char_breaks(line, width.saturating_sub(2)) {
+            let chunks = wrap::char_breaks(line, room);
+            super::plain_links(line, &chunks, self.links, self.out.len() + lines.len(), col);
+            for chunk in chunks {
                 lines.push(Line::from(vec![
                     rail(),
                     Span::styled(line[chunk].to_owned(), body),
@@ -351,7 +360,7 @@ impl Builder<'_> {
         let mut widths = vec![1; columns];
         for row in &table.rows {
             for (column, cell) in row.iter().enumerate() {
-                widths[column] = widths[column].max(spans_width(cell));
+                widths[column] = widths[column].max(spans_width(&cell.spans));
             }
         }
         // Shrinking the widest column first keeps short columns unwrapped.
@@ -369,16 +378,26 @@ impl Builder<'_> {
                 border,
             ))
         };
+        let mut cell_links = Vec::new();
+        let margin = spans_width(&self.margin().1);
         let rows: Vec<Vec<Vec<Line<'static>>>> = table
             .rows
             .iter()
             .map(|row| {
-                (0..columns)
+                let mut col = margin + 2;
+                let mut links = Vec::new();
+                let cells = (0..columns)
                     .map(|column| {
-                        let spans = row.get(column).map(Vec::as_slice).unwrap_or_default();
-                        wrap::wrap_spans(spans, widths[column])
+                        let lines = row.get(column).map_or_else(
+                            || wrap::wrap_spans(&[], widths[column]),
+                            |cell| cell.wrap(widths[column], &mut links, 0, col),
+                        );
+                        col += widths[column] + 3;
+                        lines
                     })
-                    .collect()
+                    .collect();
+                cell_links.push(links);
+                cells
             })
             .collect();
         let height = |cells: &[Vec<Line<'static>>]| cells.iter().map(Vec::len).max().unwrap_or(1);
@@ -387,7 +406,11 @@ impl Builder<'_> {
         let body_start = usize::from(table.header);
         let ruled = rows.iter().skip(body_start).any(|cells| height(cells) > 1);
         let mut lines = vec![rule("┌", "┬", "┐")];
-        for (index, cells) in rows.iter().enumerate() {
+        for (index, (cells, links)) in rows.iter().zip(cell_links).enumerate() {
+            for mut link in links {
+                link.shift(self.out.len() + lines.len(), 0);
+                self.links.push(link);
+            }
             let bold = index == 0 && table.header;
             let height = height(cells);
             for line_index in 0..height {
@@ -423,9 +446,15 @@ impl Builder<'_> {
     /// Columns too narrow for a grid: one labelled value per line.
     fn table_stacked(&mut self, table: &Table, columns: usize) {
         let width = self.inner_width();
-        let text_of = |row: &[Vec<Span<'static>>], column: usize| -> String {
+        let margin = spans_width(&self.margin().1);
+        let text_of = |row: &[super::Inline], column: usize| -> String {
             row.get(column)
-                .map(|spans| spans.iter().map(|span| span.content.as_ref()).collect())
+                .map(|cell| {
+                    cell.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let header: Vec<String> = (0..columns)
@@ -438,18 +467,31 @@ impl Builder<'_> {
             let mut lines = Vec::new();
             for (column, label) in header.iter().enumerate() {
                 let value = text_of(row, column);
-                let text = if index == 0 || label.is_empty() || *label == value {
-                    value
-                } else {
-                    format!("{label}: {value}")
-                };
-                for (line_index, line) in wrap::wrap(&text, width).into_iter().enumerate() {
+                let mut inline = super::Inline::default();
+                if index != 0 && !label.is_empty() && *label != value {
+                    inline.targets.clone_from(&table.rows[0][column].targets);
+                    inline.push(Span::raw(format!("{label}: ")));
+                }
+                if let Some(cell) = row.get(column) {
+                    let offset = inline.bytes;
+                    inline
+                        .targets
+                        .extend(cell.targets.iter().map(|(range, href)| {
+                            (range.start + offset..range.end + offset, href.clone())
+                        }));
+                }
+                inline.push(Span::raw(value));
+                for (line_index, line) in inline
+                    .wrap(width, self.links, self.out.len() + lines.len(), margin)
+                    .into_iter()
+                    .enumerate()
+                {
                     let style = if line_index == 0 {
                         self.base.add_modifier(Modifier::BOLD)
                     } else {
                         self.base
                     };
-                    lines.push(Line::from(Span::styled(line, style)));
+                    lines.push(Line::from(Span::styled(line.to_string(), style)));
                 }
             }
             self.emit(lines);

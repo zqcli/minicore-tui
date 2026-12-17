@@ -92,7 +92,7 @@ async fn inbox_child_navigation_suspends_and_restores_the_sessions_sidebar() {
     assert!(!h.render_text(110, 24).contains("Conversation unavailable"));
     assert_eq!(h.app.return_target(), Some(&parent_target));
 
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     h.until(|app| !app.resident.current().unwrap().is_busy())
         .await;
     assert!(child.context.cancellation.is_cancelled());
@@ -1326,6 +1326,10 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
         edit_screen.contains("Second queued item · click / alt+↑ edit"),
         "removed item must disappear immediately from the user queue bar:\n{edit_screen}"
     );
+
+    h.ctrl(KeyCode::Esc);
+    assert!(h.app.dock.inbox_edit.is_some());
+    assert_eq!(h.app.composer.text(), "First queued item");
 
     // Esc saves the edited input outside the composer without sending it.
     h.press(KeyCode::Esc);

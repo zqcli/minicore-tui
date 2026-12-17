@@ -975,7 +975,7 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     );
 
     h.app.open_panel(crate::app::Panel::Help);
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     assert!(!parent.context.cancellation.is_cancelled());
     assert!(!working_b.context.cancellation.is_cancelled());
     h.app.overlay = crate::app::Overlay::None;
@@ -1726,7 +1726,7 @@ async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
             "{screen}"
         );
     }
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     h.until(|app| {
         card(app, "stop-child").and_then(AgentCard::outcome) == Some(TurnOutcome::Cancelled)
     })
@@ -3010,7 +3010,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
 }
 
 #[tokio::test]
-async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interrupts() {
+async fn alt_x_and_stop_interrupt_active_session_while_plain_esc_never_interrupts() {
     use crate::app::{Overlay, Panel};
     use crossterm::event::KeyCode;
 
@@ -3021,20 +3021,31 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
             .is_some_and(|s| s.state.data.active_turn_id.is_some())
     };
 
-    // 1. Main view: plain Esc does not interrupt; Ctrl+Esc interrupts immediately.
+    // 1. Main view: plain Esc does not interrupt; Alt+X interrupts immediately.
     h.app.composer.set_text("Long task one");
     h.app.on_action(Action::Submit { follow: false });
     let first = h.next_call().await;
     h.until(active_turn).await;
     h.press(KeyCode::Esc);
+    h.app.composer.set_text("Preserve this draft");
+    let senders = h.app.host.tx.strong_count();
+    h.ctrl(KeyCode::Esc);
+    assert_eq!(h.app.composer.text(), "Preserve this draft");
+    h.key(KeyCode::Esc, KeyModifiers::ALT);
+    assert_eq!(h.app.composer.text(), "Preserve this draft");
+    h.key(
+        KeyCode::Char('x'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    assert_eq!(h.app.host.tx.strong_count(), senders);
     assert!(!first.context.cancellation.is_cancelled());
     assert!(h.app.is_busy());
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('X'), KeyModifiers::ALT);
     h.until(|app| !app.is_busy()).await;
     assert!(first.context.cancellation.is_cancelled());
     drop(first);
 
-    // 2. Main view: `/stop` interrupts immediately (fallback for terminals without CSI u).
+    // 2. Main view: `/stop` interrupts immediately.
     h.app.composer.set_text("Long task two");
     h.app.on_action(Action::Submit { follow: false });
     let second = h.next_call().await;
@@ -3045,7 +3056,7 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
     assert!(second.context.cancellation.is_cancelled());
     drop(second);
 
-    // 3. Inside /sessions: plain Esc exits the workspace without interrupting; Ctrl+Esc interrupts.
+    // 3. Inside /sessions: plain Esc exits the workspace without interrupting; Alt+X interrupts.
     h.app.composer.set_text("Long task three");
     h.app.on_action(Action::Submit { follow: false });
     let third = h.next_call().await;
@@ -3058,7 +3069,7 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
     assert!(!third.context.cancellation.is_cancelled());
 
     h.app.open_panel(Panel::Sessions);
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     h.until(|app| !app.is_busy()).await;
     assert!(third.context.cancellation.is_cancelled());
     drop(third);
@@ -3071,7 +3082,7 @@ async fn ctrl_esc_and_stop_interrupt_active_session_while_plain_esc_never_interr
 }
 
 #[tokio::test]
-async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
+async fn nested_inbox_alt_x_narrow_click_and_fresh_rows_on_restore() {
     use crate::app::{Overlay, overlay::TaskFocus};
     use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 
@@ -3104,7 +3115,7 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
     h.until(|app| app.sessions().any(|s| s.id == session_b.session_id))
         .await;
 
-    // Inspect B in /sessions, open B's Inbox, then press Ctrl+Esc:
+    // Inspect B in /sessions, open B's Inbox, then press Alt+X:
     // must interrupt B (the selected session), never A!
     h.ctrl(KeyCode::Char('r'));
     h.type_text(session_b.session_id.as_str());
@@ -3129,13 +3140,13 @@ async fn nested_inbox_ctrl_esc_narrow_click_and_fresh_rows_on_restore() {
     h.until(|app| app.sessions().any(|s| s.id == session_c.session_id))
         .await;
 
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     h.until(|app| app.resident.find(&session_b).is_some_and(|s| !s.is_busy()))
         .await;
     assert!(call_b.context.cancellation.is_cancelled());
     assert!(
         !call_a.context.cancellation.is_cancelled(),
-        "Ctrl+Esc inside B's Inbox must not cancel session A"
+        "Alt+X inside B's Inbox must not cancel session A"
     );
     drop(call_b);
 

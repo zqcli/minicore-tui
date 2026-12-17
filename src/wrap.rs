@@ -206,10 +206,20 @@ pub fn wrap_prefix(text: &str, cell_limit: usize, rows: usize) -> Vec<String> {
 /// Wraps styled spans into lines no wider than `width`, trimming the
 /// whitespace at each break and merging spans that share a style.
 pub fn wrap_spans(spans: &[Span<'static>], cell_limit: usize) -> Vec<Line<'static>> {
+    wrap_spans_mapped(spans, cell_limit, |_, _| {})
+}
+
+pub(crate) fn wrap_spans_mapped(
+    spans: &[Span<'static>],
+    cell_limit: usize,
+    map: impl FnOnce(&str, &[Range<usize>]),
+) -> Vec<Line<'static>> {
     let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
     let mut remaining = spans;
     let mut offset = 0;
-    breaks(&text, cell_limit)
+    let ranges = breaks(&text, cell_limit);
+    map(&text, &ranges);
+    ranges
         .into_iter()
         .map(|range| {
             while let Some(span) = remaining.first() {
@@ -227,9 +237,22 @@ pub fn wrap_spans(spans: &[Span<'static>], cell_limit: usize) -> Vec<Line<'stati
 
 /// Wraps plain text into styled lines.
 pub fn wrapped(text: &str, cell_limit: usize, style: Style) -> Vec<Line<'static>> {
+    wrapped_mapped(text, cell_limit, style, |_, _, _| {})
+}
+
+pub(crate) fn wrapped_mapped(
+    text: &str,
+    cell_limit: usize,
+    style: Style,
+    mut map: impl FnMut(&str, &[Range<usize>], usize),
+) -> Vec<Line<'static>> {
+    let mut row = 0;
     text.split('\n')
         .flat_map(|line| {
-            breaks(line, cell_limit).into_iter().map(move |range| {
+            let ranges = breaks(line, cell_limit);
+            map(line, &ranges, row);
+            row += ranges.len();
+            ranges.into_iter().map(move |range| {
                 Line::from(Span::styled(line[range].trim_end().to_owned(), style))
             })
         })

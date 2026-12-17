@@ -47,17 +47,20 @@ impl App {
         self.hits.composer_dragging = false;
         self.hits.sheet_click = None;
         if self.feedback.fatal.is_some() {
-            return (key.code == KeyCode::Esc
-                || (is_plain(key) && ascii_key(key.code) == KeyCode::Char('q')))
+            return (is_plain(key)
+                && matches!(ascii_key(key.code), KeyCode::Esc | KeyCode::Char('q')))
             .then_some(Action::Quit);
         }
         if self.route_panel_key(key) {
             return None;
         }
+        if key.code == KeyCode::Esc && !is_plain(key) {
+            return None;
+        }
         if key.code == KeyCode::F(4) && is_plain(key) {
             return Some(Action::ToggleTheme);
         }
-        if key.code == KeyCode::Esc && is_ctrl(key) {
+        if ascii_key(key.code) == KeyCode::Char('x') && key.modifiers == KeyModifiers::ALT {
             self.interrupt_active();
             return None;
         }
@@ -116,7 +119,10 @@ impl App {
             }
             KeyCode::Esc => Answer::Deny,
             // Reading the transcript before answering.
-            KeyCode::Up | KeyCode::Down if ctrl => return self.on_composer_key(key),
+            KeyCode::Up | KeyCode::Down if ctrl => {
+                self.jump_to_user_message(key);
+                return None;
+            }
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::End if key.modifiers.is_empty() => {
                 return self.on_composer_key(key);
             }

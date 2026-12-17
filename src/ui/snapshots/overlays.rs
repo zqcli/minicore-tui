@@ -510,7 +510,7 @@ fn busy_child_session_shows_cancel_hint_alongside_esc_back() {
         .find(|line| line.contains("Working 0m"))
         .unwrap_or_default();
     assert!(activity.contains("↰ esc tasks"), "{activity}");
-    assert!(activity.contains("ctrl+esc interrupt"), "{activity}");
+    assert!(activity.contains("alt+x interrupt"), "{activity}");
 }
 
 #[test]

@@ -65,11 +65,28 @@ impl Uses {
     }
 }
 
+/// One visible piece of a link, in block-relative terminal cells.
+#[derive(Clone, Debug)]
+pub(crate) struct Link {
+    pub row: usize,
+    pub columns: std::ops::Range<usize>,
+    pub href: Arc<str>,
+}
+
+impl Link {
+    pub fn shift(&mut self, rows: usize, columns: usize) {
+        self.row += rows;
+        self.columns.start += columns;
+        self.columns.end += columns;
+    }
+}
+
 /// One block's rows in shared chunks, so a streaming answer's committed rows
 /// are handed to the cache every frame without being copied.
 #[derive(Clone, Debug, Default)]
 pub struct Rows {
     chunks: Vec<Arc<[Line<'static>]>>,
+    pub(crate) links: Vec<Link>,
     len: usize,
 }
 
@@ -90,11 +107,14 @@ impl Rows {
     }
 
     pub fn prepend(&mut self, lines: Vec<Line<'static>>) {
+        for link in &mut self.links {
+            link.shift(lines.len(), 0);
+        }
         self.len += lines.len();
         self.chunks.insert(0, lines.into());
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.len
     }
 
@@ -453,6 +473,20 @@ impl<S> Layout<S> {
         let (block, offset) = self.line_at(self.row_at(column, row)?)?;
         let line = offset.checked_sub(usize::from(self.cached[block].separated))?;
         Some((block, line))
+    }
+
+    pub(crate) fn link_at(&self, column: u16, row: u16) -> Option<&Arc<str>> {
+        let (block, line) = self.hit(column, row)?;
+        let col = column - self.viewport.origin.0;
+        if col >= self.viewport.width {
+            return None;
+        }
+        self.cached[block]
+            .rows
+            .links
+            .iter()
+            .find(|link| link.row == line && link.columns.contains(&usize::from(col)))
+            .map(|link| &link.href)
     }
 
     /// The row the last frame drew at screen row `row`.

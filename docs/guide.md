@@ -257,7 +257,7 @@ dark/light theme from any view.
 | `Alt+Enter`, `Ctrl+Enter` | Send `FollowUp` (`next-turn`) |
 | `Shift+Enter`, `Ctrl+J` | Insert newline |
 | `Esc` | Close the innermost popup or view → clear selection → return to the originating workspace or conversation → clear an idle draft (`Ctrl+Z` restores) |
-| `Ctrl+Esc` | Interrupt the active or inspected session’s Turn or compaction, keeping the queue. Requires CSI u keyboard enhancement; use `/stop` on older terminals. |
+| `Alt+X` | Interrupt the active or inspected session’s Turn or compaction, keeping the queue. `/stop` performs the same action. |
 | `Ctrl+C` | Copy editor selection, otherwise clear draft; press twice within 500 ms to quit |
 | `Ctrl+D` | Quit when empty, otherwise delete forward |
 | `↑`, `↓` | Move across draft lines, then browse accepted prompt history |
@@ -287,7 +287,7 @@ dark/light theme from any view.
 |---|---|
 | `PageUp`/`PageDown`, Wheel (`Alt+Wheel` 5×) | Scroll transcript (upward scroll anchors reading position; click `Jump to latest message · End` or press `End` to follow) |
 | `Ctrl+Home` / empty-draft `Home` | Jump to top and request an older history page |
-| `Ctrl+↑`, `Ctrl+↓` | Jump between user messages |
+| `Ctrl+↑`, `Ctrl+↓` | In the conversation, jump to the previous/next user message in loaded history, skipping delegated tasks and Agent messages; after the last message, resume following |
 | `Ctrl+O` | Collapsed → All expanded → Work groups only → Collapsed; resets group overrides |
 | `Ctrl+T` | Hide or show thinking. Folded thinking follows the newest line while streaming and returns to the first line when the reply starts or the stream ends. |
 | `Ctrl+F` | Search loaded history and reveal matches in folded messages (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` previous). Open a child Session to search its own history. |
@@ -295,6 +295,7 @@ dark/light theme from any view.
 | `F6` | Open the [local panel switcher](#local-pty-panels) or return to the Agent |
 | `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
 | Click tool / `∴` thinking / `▸ Worked` / `Context compacted` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content across screens with accelerating edge auto-scroll (chrome excluded) |
+| `Ctrl+Left click` on a link | Open the link with the system default handler; ordinary clicks and text selection retain their existing behavior |
 | Click failed Turn / Turn-end with changes | Open full `/error` view or live `/diff` workspace |
 
 **Mermaid:** click `↗ Mermaid preview` in the main transcript to open the
@@ -373,7 +374,7 @@ not trigger `c` or `s`.
   `/inbox`, `/pause`, `/continue`, `/stop`, `/compact`, `/close`, and `F8`;
   `Esc` returns from sub-views to Tasks), while reclaimed ephemeral `memory`
   children render in a read-only preview fallback. `Ctrl+R ↔ Ctrl+B` switch
-  globally at any time; `Ctrl+Esc` interrupts the selected child. In list/detail, `Ctrl+T`
+  globally at any time; `Alt+X` interrupts the selected child. In list/detail, `Ctrl+T`
   toggles thinking, `Ctrl+I` opens that task's Inbox, `Ctrl+E` closes the
   sidebar on the selected child (`Esc` returns to Tasks), `Ctrl+G` jumps to
   origin, and `Ctrl+Y` copies task text. In the composer, `Ctrl+G` edits
@@ -461,7 +462,7 @@ the same keys to switch between list and detail.
 | Composer | All `Ctrl+E` keys & `/` commands | Full `Ctrl+E` parity (`/usage`, `/model`, `/context`, `/diff`, `/tree`, `@` files, `Ctrl+L`/`P`/`F`/`G`, `Shift+Tab`, `Alt+↑`, `↑/↓` history) |
 | Composer | `Esc`, `Tab` with an empty draft | Close any open sheet/popup first, then return focus to the left list |
 | Detail or list | `←`/`Esc` in detail; `Esc` in list | Return to list or close the sidebar staying on the selected session |
-| Any | `Ctrl+Esc` | Interrupt the active session’s Turn or compaction; use `/stop` on terminals without CSI u |
+| Any | `Alt+X` | Interrupt the active session’s Turn or compaction; `/stop` performs the same action |
 
 ## Slash commands
 
@@ -495,7 +496,7 @@ complete on Host.
 | `/tasks` (`Ctrl+B`) | Open the unified Async Tasks sidebar (2-line cards, full `Ctrl+E` child conversation engine, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
-| `/stop` | Interrupt the active Turn or compaction while keeping queued inputs (terminal-independent alternative to `Ctrl+Esc`) |
+| `/stop` | Interrupt the active Turn or compaction while keeping queued inputs (terminal-independent alternative to `Alt+X`) |
 | `/close` | Request confirmation to close the current open Session, including but not limited to delegated children |
 | `/model [ref]`, `/reasoning [level]` | Switch Session model (applying target `default_reasoning`) or reasoning preference (omit arg for picker) |
 | `/network [name\|direct\|default]` | Open the filterable outbound network picker (`direct` + configured `network` profiles with descriptions & live availability), switch the active provider to a profile or `direct`, or clear override with `default` |

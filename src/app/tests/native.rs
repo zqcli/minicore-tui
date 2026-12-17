@@ -227,14 +227,14 @@ async fn compaction_unchanged_cancelled_and_compacted_do_not_report_failure() {
     request_compaction(&mut h, &target).await;
     let cancelled = h.next_call().await;
     h.until(App::compacting).await;
-    // Plain Esc never interrupts compaction; Ctrl+Esc cancels immediately.
+    // Plain Esc never interrupts compaction; Alt+X cancels immediately.
     h.press(KeyCode::Esc);
     assert!(
         !h.render_text(90, 18)
             .contains("Press Esc again to cancel compaction")
     );
     assert!(!cancelled.context.cancellation.is_cancelled());
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     h.until(|app| {
         matches!(
             compaction_result(app, &target),
@@ -491,6 +491,19 @@ async fn approval_only_plain_enter_activates_the_armed_selection() {
         }
     }
     assert_eq!(provider.executions(), 0);
+    assert!(
+        h.app
+            .on_key(KeyEvent::new(
+                KeyCode::Up,
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ))
+            .is_none()
+    );
+    assert!(
+        h.app
+            .on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::CONTROL))
+            .is_none()
+    );
     for (code, expected) in [
         (KeyCode::Char('y'), Answer::Allow),
         (KeyCode::Char('n'), Answer::Deny),
@@ -1044,12 +1057,12 @@ async fn cancellation_keeps_its_original_turn_and_preserves_accepted_follow_up()
         .clone()
         .unwrap();
     h.open(&original).await;
-    // Plain Esc never interrupts an active Turn; Ctrl+Esc interrupts only the
+    // Plain Esc never interrupts an active Turn; Alt+X interrupts only the
     // foreground session while leaving background sessions running.
     h.press(KeyCode::Esc);
     assert!(!original_call.context.cancellation.is_cancelled());
-    assert!(h.render_text(90, 18).contains("ctrl+esc interrupt"));
-    h.ctrl(KeyCode::Esc);
+    assert!(h.render_text(90, 18).contains("alt+x interrupt"));
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     h.open(&other).await;
     let successor = h.next_call().await;
     assert_users(&successor, &["cancel this turn", "accepted successor"]);
@@ -1257,10 +1270,10 @@ async fn escape_cancel_arm_does_not_leak_across_turn_boundary() {
         .expect("turn two active");
     assert_ne!(turn_one, turn_two);
 
-    // Plain Esc still never interrupts turn two; Ctrl+Esc interrupts it immediately.
+    // Plain Esc still never interrupts turn two; Alt+X interrupts it immediately.
     h.app.escape();
     assert!(!call_two.context.cancellation.is_cancelled());
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     h.until(|app| {
         app.resident
             .current()
@@ -1704,6 +1717,79 @@ async fn sessions_unavailable_and_blocked_tasks_preserve_target_and_idle_invaria
     h.finish().await;
 }
 
+#[tokio::test]
+async fn ctrl_arrows_navigate_only_human_messages_in_the_focused_conversation() {
+    use crate::app::Scroll;
+    use crate::transcript::UserKind;
+
+    let mut h = Harness::opened().await;
+    let transcript = &mut h.app.resident.current_mut().unwrap().transcript;
+    let user = |kind| Block::User {
+        text: format!("{kind:?}"),
+        kind,
+        at: None,
+        expanded: None,
+    };
+    let first = transcript.push(user(UserKind::Prompt));
+    transcript.push(Block::AgentMessage {
+        source: minicore_host_protocol::MessageSource::Agent {
+            source: h.native.target.clone(),
+            member: None,
+            message_kind: None,
+            agent_name: None,
+            relation: None,
+            role: None,
+        },
+        text: "agent input".into(),
+        mode: None,
+        at: None,
+        expanded: None,
+    });
+    transcript.push(user(UserKind::Delegated));
+    let steer = transcript.push(user(UserKind::Steering));
+    let last = transcript.push(user(UserKind::FollowUp));
+    h.render_text(120, 24);
+    let anchor = |app: &App, block| Scroll::Anchor {
+        block,
+        offset: app.view.layout.state.header_rows_for(block) as u16,
+    };
+    h.app.view.scroll = anchor(&h.app, steer);
+    h.app.composer.set_text("first line\nsecond line");
+    h.press(KeyCode::Up);
+    h.app.resident.current_mut().unwrap().jump_to_top = true;
+    h.key(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    assert_eq!(h.app.view.scroll, anchor(&h.app, steer));
+    assert!(h.app.resident.current().unwrap().jump_to_top);
+    h.ctrl(KeyCode::Up);
+    assert_eq!(h.app.view.scroll, anchor(&h.app, first));
+    assert!(!h.app.resident.current().unwrap().jump_to_top);
+    h.app.resident.current_mut().unwrap().jump_to_top = true;
+    h.ctrl(KeyCode::Up);
+    assert!(h.app.resident.current().unwrap().jump_to_top);
+    h.ctrl(KeyCode::Down);
+    assert_eq!(h.app.view.scroll, anchor(&h.app, steer));
+    assert!(!h.app.resident.current().unwrap().jump_to_top);
+    assert_eq!(h.app.composer.text(), "first line\nsecond line");
+
+    h.app.open_sessions_sidebar();
+    h.render_text(120, 24);
+    h.app.view.scroll = anchor(&h.app, steer);
+    h.ctrl(KeyCode::Up);
+    assert_eq!(h.app.view.scroll, anchor(&h.app, steer));
+    h.press(KeyCode::Right);
+    h.ctrl(KeyCode::Up);
+    assert_eq!(h.app.view.scroll, anchor(&h.app, first));
+    h.ctrl(KeyCode::Down);
+    assert_eq!(h.app.view.scroll, anchor(&h.app, steer));
+    h.ctrl(KeyCode::Down);
+    assert_eq!(h.app.view.scroll, anchor(&h.app, last));
+    h.app.resident.current_mut().unwrap().jump_to_top = true;
+    h.ctrl(KeyCode::Down);
+    assert_eq!(h.app.view.scroll, Scroll::Follow);
+    assert!(!h.app.resident.current().unwrap().jump_to_top);
+    h.finish().await;
+}
+
 async fn assert_sessions_interrupt_matches_selection(open_failed: bool) {
     let mut h = Harness::opened().await;
     let first = h.native.target.clone();
@@ -1741,7 +1827,7 @@ async fn assert_sessions_interrupt_matches_selection(open_failed: bool) {
         if hidden {
             h.app.open_panel(crate::app::Panel::Help);
         }
-        h.ctrl(KeyCode::Esc);
+        h.key(KeyCode::Char('x'), KeyModifiers::ALT);
         assert!(
             !h.app
                 .resident
@@ -1758,7 +1844,7 @@ async fn assert_sessions_interrupt_matches_selection(open_failed: bool) {
     h.app.overlay = crate::app::Overlay::None;
     h.app.sessions_sidebar_mut().unwrap().list.filter = "no matching session".into();
     assert!(h.app.selected_session().is_none());
-    h.ctrl(KeyCode::Esc);
+    h.key(KeyCode::Char('x'), KeyModifiers::ALT);
     assert!(
         !h.app
             .resident
@@ -1776,11 +1862,11 @@ async fn assert_sessions_interrupt_matches_selection(open_failed: bool) {
 }
 
 #[tokio::test]
-async fn sidebar_sessions_unavailable_ctrl_esc_must_not_cancel_previous_session() {
+async fn sidebar_sessions_unavailable_alt_x_must_not_cancel_previous_session() {
     assert_sessions_interrupt_matches_selection(true).await;
 }
 
 #[tokio::test]
-async fn sidebar_sessions_loading_ctrl_esc_must_not_cancel_previous_session() {
+async fn sidebar_sessions_loading_alt_x_must_not_cancel_previous_session() {
     assert_sessions_interrupt_matches_selection(false).await;
 }

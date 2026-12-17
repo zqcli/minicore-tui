@@ -992,7 +992,7 @@ fn hint_row(rendered: &str) -> Option<&str> {
                 "steer ·",
                 "queued ·",
                 "⏸ Paused",
-                "ctrl+esc interrupt",
+                "alt+x interrupt",
                 "/inbox",
             ]
             .iter()
@@ -1246,12 +1246,12 @@ fn the_dock_hint_follows_what_the_keys_can_do() {
         running.starts_with("⠋ Working 0m · running bash"),
         "{running}"
     );
-    assert!(running.ends_with("  ctrl+esc interrupt"), "{running}");
+    assert!(running.ends_with("  alt+x interrupt"), "{running}");
 
     // Plain Esc never interrupts or arms cancellation in the main conversation.
     app.escape();
     let after_esc = hints(&mut app).unwrap();
-    assert!(after_esc.ends_with("  ctrl+esc interrupt"), "{after_esc}");
+    assert!(after_esc.ends_with("  alt+x interrupt"), "{after_esc}");
 
     app.composer.set_text("draft");
     let drafting = hints(&mut app).unwrap();
@@ -1289,7 +1289,7 @@ fn the_dock_hint_follows_what_the_keys_can_do() {
     app.composer.clear();
     let waiting = hints(&mut app).unwrap();
     assert!(
-        waiting.ends_with("  ctrl+esc interrupt  1⇥ · /inbox"),
+        waiting.ends_with("  alt+x interrupt  1⇥ · /inbox"),
         "{waiting}"
     );
 
@@ -2171,7 +2171,7 @@ fn sidebar_focus_preserves_running_status_and_only_offers_draft_actions_when_edi
                 .nth(usize::from(app.hits.composer_area.y - 2))
                 .unwrap();
             assert!(
-                row.contains("Working 0m · running bash") && row.ends_with("ctrl+esc interrupt"),
+                row.contains("Working 0m · running bash") && row.ends_with("alt+x interrupt"),
                 "{screen}"
             );
         }
@@ -2183,7 +2183,7 @@ fn sidebar_focus_preserves_running_status_and_only_offers_draft_actions_when_edi
     assert_eq!(app.active_split_focus(), Some(TaskFocus::Detail));
     let screen = render(app, 120, 28);
     assert!(
-        screen.contains("ctrl+esc interrupt") && !screen.contains("enter steer"),
+        screen.contains("alt+x interrupt") && !screen.contains("enter steer"),
         "{screen}"
     );
 }
@@ -2221,7 +2221,7 @@ fn waiting_on_tasks_separates_main_and_tasks_status() {
         "expected LiveWaiting composer placeholder:\n{screen}"
     );
     assert!(
-        screen.contains("ctrl+esc interrupt"),
+        screen.contains("alt+x interrupt"),
         "expected interrupt hint on right:\n{screen}"
     );
     assert!(

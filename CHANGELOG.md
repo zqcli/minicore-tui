@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+- Replaced `Ctrl+Esc` interruption with `Alt+X`, retaining `/stop` and queued inputs.
+- Restricted conversation `Ctrl+↑/↓` navigation to real user messages, including sidebar conversation focus, while preserving the existing Jump to latest behavior.
+- Added `Ctrl+Left click` to open conversation links with the system default handler without changing normal clicks or text selection.
+
 ## [0.23.0] - 2026-12-17
 
 - `/usage` now reports only local Session and historical statistics. Removed Host `usage.quota` calls and external quota tables. A separately installed AGY program can show quota in a local `/agy:ui:quota` modal.

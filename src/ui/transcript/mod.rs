@@ -95,15 +95,23 @@ impl RenderState {
         if let Block::User { at, expanded, .. } | Block::AgentMessage { at, expanded, .. } = block
             && let Some(summary) = transcript.delegated_summary(index)
         {
-            return blocks::render_grouped(block, grouping, styles, width, fold, |width| {
-                super::delegated::render_summary(
-                    summary,
-                    *at,
-                    styles,
-                    width.into(),
-                    expanded.unwrap_or(fold.expanded),
-                )
-            })
+            return blocks::render_grouped(
+                block,
+                grouping,
+                styles,
+                width,
+                fold,
+                &mut Vec::new(),
+                |width, _| {
+                    super::delegated::render_summary(
+                        summary,
+                        *at,
+                        styles,
+                        width.into(),
+                        expanded.unwrap_or(fold.expanded),
+                    )
+                },
+            )
             .into();
         }
         self.render(block, grouping, key)
@@ -122,7 +130,7 @@ impl RenderState {
             {
                 blocks::GROUP_INDENT
             }
-            _ => return blocks::render_with(block, grouping, styles, width, fold).into(),
+            _ => return blocks::render_rows(block, grouping, styles, width, fold),
         };
         let inner = width.saturating_sub(inset as u16);
         let Block::Assistant {
@@ -135,10 +143,10 @@ impl RenderState {
             ..
         } = block
         else {
-            return blocks::render_with(block, grouping, styles, width, fold).into();
+            return blocks::render_rows(block, grouping, styles, width, fold);
         };
         if (inner as usize) < blocks::MIN_WIDTH || *partial {
-            return blocks::render_with(block, grouping, styles, width, fold).into();
+            return blocks::render_rows(block, grouping, styles, width, fold);
         }
         let stream = self
             .streams
@@ -198,8 +206,13 @@ impl RenderState {
         if rows.iter_from(0).next().is_some() && !reply.is_empty() {
             rows.push(vec![indented(Line::default())].into());
         }
+        let reply_start = rows.len();
         for chunk in reply {
             rows.push(chunk.clone());
+        }
+        for mut link in stream.text.links.iter().cloned() {
+            link.shift(reply_start, 0);
+            rows.links.push(link);
         }
         if let Grouping::Head { summary, .. } = grouping {
             let mut header = vec![blocks::group_row(summary, true, styles, width.into())];
