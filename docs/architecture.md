@@ -7,7 +7,7 @@
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`), pinned to Host 0.23.0 (`fce6229`) in `Cargo.toml`
+dev `minicore-host-provider`), pinned to Host 0.23.0 (`444df82`) in `Cargo.toml`
 and `Cargo.lock`.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no

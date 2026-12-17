@@ -632,6 +632,9 @@ signal.pause()
         }
         nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGKILL).unwrap();
         assert!(exited);
+        // Linux keeps the master open while a detached descendant holds the
+        // slave; macOS delivers master EOF as soon as the session leader exits.
+        #[cfg(target_os = "linux")]
         assert!(!*session.reclaimed().borrow());
     }
 
@@ -642,6 +645,14 @@ signal.pause()
         cwd.close().unwrap();
         let pair = native_pty_system().openpty(size(8, 80)).unwrap();
         let mut child = pair.slave.spawn_command(cmd).unwrap();
+        // On macOS, a session leader exiting with unread PTY output blocks in
+        // ttywait until the master drains or closes.
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut output = Vec::new();
+        let _ = reader.read_to_end(&mut output);
+        drop(reader);
+        drop(pair.master);
         assert_eq!(child.wait().unwrap().exit_code(), 126);
     }
 
