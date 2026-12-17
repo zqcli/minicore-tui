@@ -1,6 +1,6 @@
 [package]
 name = "minicore-tui"
-version = "0.22.1"
+version = "0.23.0"
 edition = "2024"
 description = "A pi-style coding agent TUI with an embedded MiniCore Host"
 license = "MIT OR Apache-2.0"
@@ -13,10 +13,10 @@ arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 base64 = "0.22"
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-minicore-host = { git = "https://github.com/zqcli/minicore-host", rev = "6c6d867b21286208322867bf28127ad5ae4c9041", version = "0.17.10" }
-minicore-host-core = { git = "https://github.com/zqcli/minicore-host", rev = "6c6d867b21286208322867bf28127ad5ae4c9041", version = "0.17.10" }
-minicore-host-protocol = { git = "https://github.com/zqcli/minicore-host", rev = "6c6d867b21286208322867bf28127ad5ae4c9041", version = "0.17.10" }
-minicore-host-runtime = { git = "https://github.com/zqcli/minicore-host", rev = "6c6d867b21286208322867bf28127ad5ae4c9041", version = "0.17.10" }
+minicore-host = { git = "https://github.com/zqcli/minicore-host", rev = "fce622973dcbf5380d4207c96756982d00f8c785", version = "0.23.0" }
+minicore-host-core = { git = "https://github.com/zqcli/minicore-host", rev = "fce622973dcbf5380d4207c96756982d00f8c785", version = "0.23.0" }
+minicore-host-protocol = { git = "https://github.com/zqcli/minicore-host", rev = "fce622973dcbf5380d4207c96756982d00f8c785", version = "0.23.0" }
+minicore-host-runtime = { git = "https://github.com/zqcli/minicore-host", rev = "fce622973dcbf5380d4207c96756982d00f8c785", version = "0.23.0" }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform"] }
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -29,12 +29,17 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tracing = "0.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
+vt100 = { version = "0.18.1", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["signal"] }
+portable-pty = "0.9.0"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
 
 [dev-dependencies]
-minicore-host-provider = { git = "https://github.com/zqcli/minicore-host", rev = "6c6d867b21286208322867bf28127ad5ae4c9041", version = "0.17.10" }
+minicore-host-provider = { git = "https://github.com/zqcli/minicore-host", rev = "fce622973dcbf5380d4207c96756982d00f8c785", version = "0.23.0" }
 tokio = { version = "1", features = ["test-util"] }
 
 [profile.dev]

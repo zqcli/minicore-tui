@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -39,13 +39,12 @@ Each item states the observed behavior and the required outcome. See the [combin
 
 ### P1 — Target Ownership & Draft Safety
 
-- [ ] **`T25` [P1] Remove Host `usage.quota` consumption from `/usage` (defer AGY quota to AGY plugin modal)**
-  - **Location**: `src/app/usage/`, `src/ui/views/usage/`, `src/usage/` (coordinated with `../minicore-host/docs/requirements.md` `H20`)
-  - **Decision**: Once Host removes `QuotaProvider` and `usage.quota`, remove external quota fetching and display from TUI `/usage`; AGY quota inspection will later be provided via AGY's own self-rendered plugin modal panel (`modal` PTY panel).
+- [x] **`T25` [P1] Remove Host `usage.quota` consumption from `/usage` (Host H20)**
+  - **Resolution**: `src/app/usage/` and `src/ui/views/usage/` retain local Session and historical statistics only. AGY quota can use a [separately installed modal](guide.md#local-pty-panels).
 
-- [ ] **`T26` [P1] Host/TUI extension separation (`extensions.json`) & embedded PTY self-rendered panels (`workspace` + `modal`)**
-  - **Location**: `src/config/`, `src/app/{mod,commands,overlay,actions/extension,keys}/`, `src/ui/` (coordinated with `../minicore-host/docs/requirements.md` `H21`)
-  - **Plan**: Remove old L1 `ExtensionView` (fall back to bounded JSON viewer for backend `/<ext>:<cmd>`); load local `enabled` + `ui.tui` from `<config-dir>/extensions.json`; add `/<ext>:ui:<panel_id>` slash commands, single `PanelSupervisor`, background VT worker + immutable visible snapshots, `F6` host escape key, approval-routing isolation, `/remote` reclaim gate, and P1 Unix/Windows PTY safety verification (`workspace` + `modal` slots first).
+- [x] **`T26` [P1] Separate Host commands from local PTY panels (Host H21)**
+  - **Resolution**: Scoped backend commands show bounded JSON. `src/config/extensions.rs` validates local `extensions.json` including `depends_on`; `PanelSupervisor` checks transitive dependencies against Host readiness. Unix `workspace` and `modal` panels use immutable VT snapshots, reserved slash commands, `F6`, approval isolation, independent reload and a `/remote` reclamation gate.
+  - **Platform boundary**: Windows reports PTY panels unavailable. ConPTY lifecycle and input safety still need independent validation before enablement.
 
 - [x] **`T1` [P1] Tasks list live reordering can send a child draft to the wrong child Session**
   - **Resolution**: Sessions and Tasks share `SidebarShell` (`src/app/overlay/sidebar.rs`). `TaskSelection` distinguishes `Unanchored`, `Session(SessionRef)` and `History` rows. Live selection activates the addressed child with its own draft; history-only previews stay read-only. Eviction verification is tracked under T2.

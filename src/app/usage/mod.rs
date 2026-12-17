@@ -20,7 +20,7 @@ use minicore_host_protocol::CallOptions;
 
 pub use cache::UsageCache;
 use cache::{SessionTreeState, SessionTreeUsage};
-pub(crate) use cache::{SessionUsage, UsageQueryState, UsageQuotaState};
+pub(crate) use cache::{SessionUsage, UsageQueryState};
 
 /// Selectable target inside the `/usage` `Session` tab when delegated subagents exist.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -116,6 +116,12 @@ impl App {
                 ));
             }
         }
+        rows.extend(
+            self.panels
+                .choices(query)
+                .into_iter()
+                .map(|(key, label)| (key.slash_command()[1..].to_owned(), "", label)),
+        );
         rows.sort_by_key(|(name, ..)| (name != query, !name.starts_with(query)));
         rows
     }

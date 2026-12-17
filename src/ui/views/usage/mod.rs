@@ -19,7 +19,7 @@ use crate::usage::{OverallPane, OverallStats, UsageMetric, UsageRange, UsageTab}
 
 pub use chrome::render_lines;
 pub(crate) use overall::build_overall_layout;
-pub use overall::{append_quota_section, build_overall_lines};
+pub use overall::build_overall_lines;
 pub use session::{build_session_lines, build_session_lines_scoped};
 
 /// Click hit-test targets for the full-screen `/usage` view.
@@ -54,9 +54,6 @@ pub struct OverallRender<'a> {
     pub range: UsageRange,
     pub pane: OverallPane,
     pub selected_session: usize,
-    pub quota: Option<&'a minicore_host_core::UsageQuotaResult>,
-    pub quota_loading: bool,
-    pub quota_error: Option<&'a str>,
 }
 
 /// Cache key for laid-out `/usage` body lines.
@@ -147,12 +144,7 @@ impl UsageLayout {
 
 /// Returns `(content_w, compact_v)` for the scrollable body of `/usage`, or
 /// `None` when the viewport is too small to show any body rows.
-pub fn body_metrics(
-    area: Rect,
-    tab: UsageTab,
-    has_target_bar: bool,
-    has_quota: bool,
-) -> Option<(usize, bool)> {
+pub fn body_metrics(area: Rect, tab: UsageTab, has_target_bar: bool) -> Option<(usize, bool)> {
     if area.width < 12 || area.height < 4 {
         return None;
     }
@@ -165,13 +157,12 @@ pub fn body_metrics(
     if body_h == 0 {
         return None;
     }
-    // External profiles add an unbounded number of rows. Reserve the same two
-    // columns as the scrollable surface, including while the query is pending.
+    // Reserve scrollbar columns in narrow or short viewports.
     let min_no_scroll_h = match tab {
         UsageTab::Session => 24,
         UsageTab::Overall => 25,
     };
-    let reserve = if area.width < 68 || body_h < min_no_scroll_h || has_quota {
+    let reserve = if area.width < 68 || body_h < min_no_scroll_h {
         2
     } else {
         0

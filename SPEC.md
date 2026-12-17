@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -205,12 +205,8 @@ in-flight requests without polling. Background query failures mark only the
 affected statistic and retain details in `/error`, without a footer notice.
 User-initiated failures also show a footer error and offer `r` to retry.
 In Overall, the tab identifies the view; the title retains range and scope.
-`EXTERNAL AGENT QUOTA` shows each `source · profile` with its own status and
-message. Keep identical profile names from different plugins separate. With
-multiple sources, wrap the pair to keep both names visible.
-A source error leaves the other profiles' tables intact. Group windows by
-model group. Align the window, remaining bar and percentage, and local reset time (`MM-DD HH:MM`, `—`
-if unavailable). Keep the percentage when the bar or reset column cannot fit.
+Keep both tabs limited to local Session and historical usage. External quota
+belongs in a separately configured panel such as `/agy:ui:quota`.
 Entering Top Sessions or moving its selection reveals the row. Scroll freely
 to read other sections. Enter locates an offscreen selection before opening it.
 
@@ -226,7 +222,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.22.1
+██▄  ▄██  MiniCore  v0.23.0
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -724,16 +720,18 @@ with `← Title`: the arrow says Esc goes back.
   `/session` surfaces
   Host's authoritative `status` (paired with orthogonal `last turn` outcome)
   at the top of Runtime State.
-- **Extension views** (`Overlay::ExtensionView`) render generic L1 lists and
-  details on the shared scrollable page with a single-line title
-  and summary, searchable list rows or ordered detail sections. Tables align
-  and truncate by display width. Missing presentations show formatted JSON;
-  a rejected presentation adds a warning above the data. The bottom bar names
-  the selected action and offers pagination only with a continuation cursor.
-  For a shared action ID, prefer the selected item, then the view, then the
-  global action. Block actions missing a required revision token.
-  Confirmation sheets return to the same panel. Closing a pending view reports
-  that sent operations can still complete.
+- **Backend results** use a read-only scrollable JSON page. Mark truncation
+  at depth 32, 2,000 lines or 128 KiB and indicate when another page exists.
+  `Esc`/`q` closes the page; pending operations may still complete on Host.
+- **Local PTY panels** render the program's terminal cells below TUI-owned
+  chrome. A `workspace` fills the screen; a centered `modal` defaults to 75%
+  width and 70% height. Show the title, pending Agent approval and a clickable
+  `[Agent F6]` or `[× F6]` return target. Leaving hides a workspace and stops
+  a modal. Keep failures and exit status visible with `r` to restart.
+  Plain `F6` opens the switcher or returns to the Agent. Ignore repeats and
+  require a 180 ms quiet gap between presses. Panel input cannot answer an
+  approval; on return, clear stale click targets, rearm the 250 ms guard and
+  require a fresh key press.
 - **Remote** shows a newly generated access key on entry, but masks a configured
   key and labels it fixed. Both can be revealed or copied explicitly; only
   generated keys offer in-place rotation. A configured key variable is excluded
@@ -785,7 +783,10 @@ and Deny rows stay available.
   use `/continue`); **Alt+Enter** and **Ctrl+Enter** send `FollowUp`.
   Use `//` to send a literal leading slash, including built-in command names.
 - The palette lists commands from enabled, ready packages in `host.extensions`.
-  Reserve `/<extension>:<command> [args]` even during discovery or on failure.
+  Add eligible `/<ext>:ui:<panel_id>` entries from local `extensions.json`
+  after `enabled`, `depends_on` and backend readiness checks. Fuzzy Enter
+  completes the name; a second Enter runs it. Reserve both syntaxes and
+  malformed qualified names even during discovery or on failure.
   There is no standalone `/ext` command. If the command
   cannot run, keep the draft and explain why. Repeated Enter and follow-up
   shortcuts must never send it as a prompt. In `F8`, return a reserved edit

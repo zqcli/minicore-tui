@@ -1,16 +1,15 @@
-//! `/usage` target discovery and native Host `usage.query` / `usage.quota` RPC tasks.
+//! `/usage` target discovery and native Host `usage.query` RPC tasks.
 
 use std::collections::{HashMap, HashSet};
 
 use minicore_host_core::{
-    SessionContextSnapshot, SessionInfo, UsageQueryRequest, UsageQueryResult, UsageQuotaRequest,
-    UsageQuotaResult,
+    SessionContextSnapshot, SessionInfo, UsageQueryRequest, UsageQueryResult,
 };
 use minicore_host_protocol::{CallOptions, SessionRef};
 
 use super::{
     SessionTreeState, SessionTreeUsage, SessionUsage, SubagentUsageMeta, UsageOverlay,
-    UsageQueryState, UsageQuotaState, UsageSessionTarget, UsageTargetKey,
+    UsageQueryState, UsageSessionTarget, UsageTargetKey,
 };
 use crate::app::{App, Msg, NoticeLevel, Overlay};
 use crate::usage::UsageTab;
@@ -44,7 +43,7 @@ impl App {
         self.refresh_context();
         match tab {
             UsageTab::Session => self.start_session_usage_scan(),
-            UsageTab::Overall => self.start_overall_usage_scan(false),
+            UsageTab::Overall => self.start_overall_usage_scan(),
         }
     }
 
@@ -401,7 +400,7 @@ impl App {
         }
     }
 
-    pub(super) fn start_overall_usage_scan(&mut self, force_quota: bool) {
+    pub(super) fn start_overall_usage_scan(&mut self) {
         let Overlay::Usage(state) = &self.overlay else {
             return;
         };
@@ -436,49 +435,6 @@ impl App {
         })
         .abort_handle();
         self.usage_cache.scan_task = Some(handle);
-        self.start_usage_quota_scan(generation, force_quota);
-    }
-
-    fn start_usage_quota_scan(&mut self, generation: u64, force: bool) {
-        if !self.has_quota_capable_external_agents() {
-            self.usage_cache.quota = None;
-            return;
-        }
-        self.usage_cache.quota = Some(UsageQuotaState::Loading);
-        let client = self.host.client.clone();
-        let tx = self.host.tx.clone();
-        let handle = tokio::spawn(async move {
-            let result = client
-                .usage_quota(
-                    UsageQuotaRequest {
-                        force,
-                        profile: None,
-                    },
-                    CallOptions::default(),
-                )
-                .await
-                .map(Box::new)
-                .map_err(|error| crate::fault::call_error_details(&error));
-            let _ = tx.send(Msg::UsageQuotaLoaded { generation, result }).await;
-        })
-        .abort_handle();
-        self.usage_cache.quota_task = Some(handle);
-    }
-
-    pub(in crate::app) fn on_usage_quota_loaded(
-        &mut self,
-        generation: u64,
-        result: Result<Box<UsageQuotaResult>, String>,
-    ) {
-        if generation != self.usage_cache.generation {
-            return;
-        }
-        self.usage_cache.quota_task = None;
-        self.usage_cache.quota = Some(match result {
-            Ok(snapshot) => UsageQuotaState::Ready(snapshot),
-            Err(error) => UsageQuotaState::Failed(error),
-        });
-        self.usage_cache.layout.clear();
     }
 
     pub(in crate::app) fn on_usage_overall_loaded(

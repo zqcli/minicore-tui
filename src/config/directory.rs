@@ -30,6 +30,10 @@ impl ConfigDirectory {
         self.directory.join("tui.json")
     }
 
+    pub fn extensions_file(&self) -> PathBuf {
+        self.dir().join("extensions.json")
+    }
+
     pub fn commands_dir(&self) -> PathBuf {
         self.directory.join("commands")
     }

@@ -18,6 +18,7 @@ impl RowInput {
     fn on_sheet(self, sheet: &mut Overlay, app: &App) -> bool {
         match sheet {
             Overlay::Palette { selected } => self.index(selected, || app.palette_rows().len()),
+            Overlay::PanelSwitcher(state) => self.apply(&mut state.list, |_| state.rows.len()),
             Overlay::Reasoning { selected } => {
                 self.index(selected, || app.reasoning_levels().len())
             }
@@ -219,6 +220,8 @@ impl App {
                 None
             }
             review @ (Overlay::Unconfirmed { .. }
+            | Overlay::PtyModal(_)
+            | Overlay::PtyPasteConfirm { .. }
             | Overlay::AgentDelete { .. }
             | Overlay::Confirm { .. }) => {
                 self.overlay = review;
@@ -227,6 +230,16 @@ impl App {
             find @ Overlay::Find { .. } => {
                 self.overlay = find;
                 self.find_step(true);
+                None
+            }
+            Overlay::PanelSwitcher(state) => {
+                let selected = state
+                    .rows
+                    .get(state.list.selected)
+                    .map(|(key, _)| key.clone());
+                // Keep ownership of input until launch checks succeed and focus moves.
+                self.overlay = Overlay::PanelSwitcher(state);
+                self.open_pty_panel(selected?, String::new(), false);
                 None
             }
             Overlay::Models(list) => {

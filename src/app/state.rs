@@ -153,7 +153,7 @@ pub enum ExtensionsState {
 }
 
 impl ExtensionsState {
-    fn ready(package: &ExtensionPackageDescription) -> bool {
+    pub(super) fn ready(package: &ExtensionPackageDescription) -> bool {
         package.enabled && package.health == ExtensionHealthState::Ready
     }
 
@@ -423,6 +423,8 @@ impl ViewState {
 
 /// Frame-recorded hit geometry and pointer drag state for dock, sheets, and views.
 pub struct UiHits {
+    pub pty_exit_rect: Rect,
+    pub pty_viewport: Option<(crate::pty::PanelInstanceId, Rect)>,
     pub composer_area: Rect,
     pub composer_max_rows: usize,
     pub composer_dragging: bool,
@@ -442,6 +444,8 @@ impl Default for UiHits {
     fn default() -> Self {
         Self {
             composer_area: Rect::default(),
+            pty_exit_rect: Rect::default(),
+            pty_viewport: None,
             composer_max_rows: crate::ui::composer::MIN_ROWS,
             composer_dragging: false,
             sheet_hit: SheetHitArea::default(),
@@ -459,6 +463,8 @@ impl Default for UiHits {
 impl UiHits {
     /// Clears per-frame rendered hit areas at the start of [`crate::ui::draw`].
     pub fn reset_frame(&mut self) {
+        self.pty_exit_rect = Rect::default();
+        self.pty_viewport = None;
         self.composer_area = Rect::default();
         self.sheet_hit = SheetHitArea::default();
         self.user_queue_hit = Rect::default();

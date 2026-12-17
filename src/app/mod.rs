@@ -20,6 +20,7 @@ mod msg;
 mod notify;
 mod ops;
 pub mod overlay;
+pub mod panels;
 pub mod paste;
 pub mod picker;
 pub(crate) mod resident;
@@ -52,6 +53,7 @@ pub use filter_list::{FilterList, ListNavOutcome};
 pub use live::{ReturnEntry, ReturnOverlay};
 pub use msg::{Msg, NetworkSelected, Ready, Reloaded};
 pub use overlay::{Overlay, Panel, Sidebar, TaskFocus};
+pub use panels::ActiveWorkspace;
 pub use session::{LiveStatus, LiveTurn, PendingInteraction, Session};
 use state::PendingCreation;
 pub use state::{
@@ -61,6 +63,8 @@ pub use state::{
 pub use tasks::{MESSAGE_CAPACITY, SessionOp, Tx, bootstrap};
 
 pub struct App {
+    pub workspace: ActiveWorkspace,
+    pub panels: panels::PanelSupervisor,
     pub host: HostRuntime,
     pub resident: resident::Sessions,
     pub catalog: CatalogState,
@@ -79,6 +83,8 @@ pub struct App {
 impl App {
     pub fn new(client: HostClient, tx: Tx, workspace: PathBuf) -> Self {
         Self {
+            workspace: ActiveWorkspace::Agent,
+            panels: panels::PanelSupervisor::default(),
             host: HostRuntime::new(client, tx),
             resident: resident::Sessions::default(),
             catalog: CatalogState::default(),
@@ -108,7 +114,9 @@ impl App {
     }
 
     pub fn animating(&self) -> bool {
-        self.resident.current().is_some_and(Session::animating) || overlay::has_running_tasks(self)
+        self.workspace == ActiveWorkspace::Agent
+            && (self.resident.current().is_some_and(Session::animating)
+                || overlay::has_running_tasks(self))
     }
 
     pub fn next_expiry(&self) -> Option<tokio::time::Instant> {

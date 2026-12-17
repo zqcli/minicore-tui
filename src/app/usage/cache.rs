@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use minicore_host_core::{ActivityEvent, ObservationEvent, UsageQueryResult, UsageQuotaResult};
+use minicore_host_core::{ActivityEvent, ObservationEvent, UsageQueryResult};
 use minicore_host_protocol::{SessionIdentity, SessionRef};
 
 use super::{OverallScope, SubagentUsageMeta, UsageSessionTarget, UsageTargetKey};
@@ -14,12 +14,6 @@ pub(crate) enum UsageQueryState {
     Loading,
     Ready(Box<UsageQueryResult>),
     Failed,
-}
-
-pub(crate) enum UsageQuotaState {
-    Loading,
-    Ready(Box<UsageQuotaResult>),
-    Failed(String),
 }
 
 pub(crate) struct SessionUsage {
@@ -47,7 +41,6 @@ pub(super) struct SessionTreeUsage {
 pub struct UsageCache {
     pub(crate) sessions: HashMap<SessionRef, SessionUsage>,
     pub(super) overall: Option<(OverallScope, UsageQueryState)>,
-    pub(super) quota: Option<UsageQuotaState>,
     pub(super) session_tree: Option<SessionTreeUsage>,
     pub subagent_meta: HashMap<SessionRef, SubagentUsageMeta>,
     pub generation: u64,
@@ -59,7 +52,6 @@ pub struct UsageCache {
     pub(super) target_hits: Vec<UsageTargetKey>,
     pub layout: UsageLayout,
     pub scan_task: Option<tokio::task::AbortHandle>,
-    pub quota_task: Option<tokio::task::AbortHandle>,
     #[cfg(test)]
     pub clock_override: Option<(jiff::Timestamp, jiff::tz::TimeZone)>,
 }
@@ -78,9 +70,6 @@ impl Drop for UsageCache {
         if let Some(task) = self.scan_task.take() {
             task.abort();
         }
-        if let Some(task) = self.quota_task.take() {
-            task.abort();
-        }
     }
 }
 
@@ -92,11 +81,7 @@ impl App {
         if let Some(task) = self.usage_cache.scan_task.take() {
             task.abort();
         }
-        if let Some(task) = self.usage_cache.quota_task.take() {
-            task.abort();
-        }
         self.usage_cache.overall = None;
-        self.usage_cache.quota = None;
         self.usage_cache.scan_dirty = false;
     }
 
@@ -244,7 +229,7 @@ impl App {
 
     pub(super) fn refresh_usage_scope(&mut self) {
         match &self.overlay {
-            Overlay::Usage(u) if u.tab == UsageTab::Overall => self.start_overall_usage_scan(false),
+            Overlay::Usage(u) if u.tab == UsageTab::Overall => self.start_overall_usage_scan(),
             Overlay::Usage(u)
                 if matches!(
                     u.selected_target,

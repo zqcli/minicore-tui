@@ -299,11 +299,6 @@ impl LaidOutLines {
         let copy_text = lines.iter().map(ToString::to_string).collect();
         Self { lines, copy_text }
     }
-
-    pub fn replace(&mut self, row: usize, line: Line<'static>) {
-        Arc::make_mut(&mut self.copy_text)[row] = line.to_string();
-        self.lines[row] = line;
-    }
 }
 
 impl<'a> From<&'a LaidOutLines> for ScrollLines<'a> {

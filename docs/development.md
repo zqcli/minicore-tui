@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -17,9 +17,6 @@
 > All engineering, benchmarking, UI unification, [simplification & performance](rules.md#simplification-and-performance-rules), testing, Git, and documentation rules are consolidated in **[docs/rules.md](rules.md)**. This guide covers commands, Visual QA workflow, CI, and release procedures only.
 
 ## Verification commands & test notes
-
-The 0.22.0 source targets Host 0.22.0. The manifest and lockfile still pin
-Host 0.17.10 (`6c6d867`); locked verification requires the paired update below.
 
 The repository selects stable Rust in `rust-toolchain.toml`. Run
 `rustup update stable` to pick up a new stable release. Always use `--locked`:
@@ -41,8 +38,11 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
   `src/testing/`, `src/app/tests/`, and `tests/built_in_host.rs` using real in-process `Host`
   instances; renderer fixtures cover CJK/multiline paste, keyboard, selection,
   scroll, and performance regressions.
-- **Focused tests**: `src/app/tests/extensions.rs` covers command routing and L1
-  views; `src/app/tests/native.rs` includes mixed-source quota and partial errors.
+- **Focused tests**: `src/app/tests/extensions.rs` covers command scopes and JSON
+  results; `src/app/tests/panels.rs` exercises focus, reload and remote handoff.
+  Check `src/config/extensions.rs` for catalog validation and `src/pty/` for VT
+  and Unix shutdown tests. Windows reports PTYs unavailable; ConPTY needs
+  independent validation before enablement.
   See `src/app/usage_tests.rs` for Usage state and `tests/local_timezone.rs` for
   timezone behavior.
 - **Local cross-repo verification**: When testing against uncommitted local
@@ -66,10 +66,10 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
   equivalent TestBackend buffer dumps), render dark & light PNGs at standard
   (`120×34`) and wide/narrow (`180×42`, `80×28`, `64×28`) viewports, and
   visually inspect alignment, spacing, contrast, wrapping and overflow before
-  considering UI work complete. Separately inspect Extension View list selection,
-  filtering, details, pagination, confirmation and JSON fallback. Check Overall
-  with duplicate profile names across sources and one failed quota result:
-  source labels, successful tables and scoped errors must remain distinguishable.
+  considering UI work complete. Inspect JSON truncation and further-page hints.
+  On Unix, check workspace and modal resizing, clickable return targets, `F6`
+  focus changes, pending approvals and exit/restart messages. Confirm Overall
+  shows only local history and retains scoped query errors.
 - **Performance checks**:
   ```bash
   cargo test --locked --lib perf_tests -- --ignored --nocapture

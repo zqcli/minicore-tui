@@ -1,14 +1,15 @@
 # TUI Configuration, Keys & Commands Guide
 
-> - **Purpose**: User and operator manual for CLI options, `tui.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
-> - **Update when**: Any CLI flag, `tui.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
+> - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
+> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
+> - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
 
 - [CLI options & startup](#cli-options--startup)
 - [Configuration directory & `tui.json`](#configuration-directory--tuijson)
 - [Host resources, Roles, Agents & Reload](#host-resources-roles-agents--reload)
+- [Local PTY panels](#local-pty-panels)
 - [Prompt templates](#prompt-templates)
 - [macOS terminal setup (Option+Return)](#macos-terminal-setup-optionreturn)
 - [Composer & editing shortcuts](#composer--editing-shortcuts)
@@ -106,7 +107,7 @@ root at a time.
   Fixed keys start masked. Press `s` to reveal or hide and `c` to copy.
   Only generated keys rotate with `r` or `/remote key`. To replace a fixed key,
   stop remote access, change the setting or environment and restart the TUI;
-  `/reload` applies Host configuration only.
+  `/reload` does not reread `tui.json`.
 
 ## Host resources, Roles, Agents & Reload
 
@@ -119,7 +120,7 @@ Full Host schema, 3-level `default_model` fallback, externalized Host prompt
 files (`host.json` `prompts` block and `<config-dir>`-relative Role/Agent
 `instructions_file`), storage format v3 and tool approval details live in
 the [Host guide](../../minicore-host/docs/guide.md). See [extension features](../../minicore-host/docs/guide.md#extension-features)
-for `extensions` configuration and package capabilities.
+for `extensions.json` configuration and package capabilities.
 
 Key embedded-Host rules for TUI users:
 - Prefer `"api_key": "$VARIABLE_NAME"` in `host.json` providers.
@@ -151,6 +152,63 @@ Key embedded-Host rules for TUI users:
   leaves restart-only changes (logging, listener) untouched until restart.
   If the Host publishes configuration but a Session migration fails, TUI
   refreshes the applied catalogs and displays the migration error.
+
+## Local PTY panels
+
+Create `<config-dir>/extensions.json` beside `host.json`. Move extension
+declarations out of `host.json`. For a build with the AGY backend, this example
+adds `/agy:ui:quota` and a workspace that depends on AGY. Replace both paths
+with trusted programs you install locally; neither executable ships with the
+TUI. Panels run with your OS permissions. Windows reports PTY panels unavailable.
+
+```json
+{
+  "extensions": {
+    "agy": {
+      "enabled": true,
+      "backend": {},
+      "ui": { "tui": { "panels": [
+        { "id": "quota", "title": "AGY quota", "slot": "modal",
+          "command": "/opt/minicore/agy-quota" }
+      ] } }
+    },
+    "dashboard": {
+      "depends_on": ["agy"],
+      "ui": { "tui": { "panels": [
+        { "id": "status", "title": "Status", "slot": "workspace",
+          "command": "/opt/minicore/status" }
+      ] } }
+    }
+  }
+}
+```
+
+- `enabled` defaults to `true`. Use unique keys and named objects, including
+  each item in `ui.tui.panels`. Panel IDs must be unique within a package;
+  start with an ASCII letter or digit and use only those characters, `_` or `-`.
+  The panel reader ignores `ui.web` and `backend` contents. Host owns backend setup.
+- `depends_on` lists distinct extension IDs. Self-dependencies and cycles are
+  invalid. Every local dependency must be enabled. Dependencies with a `backend`
+  declaration or no local entry must also be ready on Host, including indirect
+  dependencies. Set `requires_backend: true` on a panel to require its own
+  backend too (default `false`).
+- `command` names an executable. Optional `args` is a string array; `cwd` must
+  be an existing directory. Only `modal` accepts `width_percent` and
+  `height_percent` (10–100, defaults 75 and 70). The child receives a limited
+  environment; configured credential variables are excluded.
+- Run `/reload` after edits. Local panels refresh even if Host reload fails.
+  A missing file means no local panels. Invalid configuration reports an error;
+  changed or unavailable panels stop. `/remote` waits for panel cleanup before
+  handing off control.
+
+Press `F6` in the composer, select with `↑`/`↓` and press `Enter`, or type
+`/<ext>:ui:<panel_id> [argument]`. The optional trailing text becomes one extra
+argument (up to 4,096 bytes, no NUL). Fuzzy Enter fills the command first;
+press Enter again to run it. A running panel receives normal keys including
+`Esc`. Use `F6` or click the return button to hide a full-screen workspace or
+close a centered modal. Reopen a workspace to resume it; supplying an argument
+asks to restart it. After exit or failure, `r` restarts. Returning to the Agent
+rearms the 250 ms approval guard; held keys cannot confirm an approval.
 
 ## Prompt templates
 
@@ -234,6 +292,7 @@ dark/light theme from any view.
 | `Ctrl+T` | Hide or show thinking. Folded thinking follows the newest line while streaming and returns to the first line when the reply starts or the stream ends. |
 | `Ctrl+F` | Search loaded history and reveal matches in folded messages (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` previous). Open a child Session to search its own history. |
 | `Ctrl+R`, `Ctrl+L`, `Ctrl+P`/`Shift+Ctrl+P`, `Shift+Tab` | Sessions workspace, model picker, cycle model, cycle reasoning |
+| `F6` | Open the [local panel switcher](#local-pty-panels) or return to the Agent |
 | `Ctrl+B`, `F1`, `F4`, `F8` | Async Tasks workspace, Help, toggle theme, Local input confirmations |
 | Click tool / `∴` thinking / `▸ Worked` / `Context compacted` row | Toggle fold in place; drag / double-click / triple-click selects and copies pure content across screens with accelerating edge auto-scroll (chrome excluded) |
 | Click failed Turn / Turn-end with changes | Open full `/error` view or live `/diff` workspace |
@@ -342,11 +401,8 @@ not trigger `c` or `s`.
   `t` cycles the range, `d` toggles delegated
   usage and `k` cycles models, keys/providers and Top Sessions. Use `↑`/`↓` to select a row;
   `Enter` opens it, or locates it first if you scrolled it out of view.
-  `EXTERNAL AGENT QUOTA` shows each `source · profile` separately, even when
-  plugins reuse a profile name. An error for one pair leaves the other tables
-  visible. Each table shows remaining capacity by model group and window,
-  with local reset times when available. `r` refreshes the selected Session
-  target or refreshes Overall with a forced quota refresh.
+  `r` refreshes the selected Session target or Overall history. Both tabs
+  report local usage only. For AGY quota, configure the [local modal](#local-pty-panels).
   Background Session statistics failures fill `/error` only when empty,
   preserving existing foreground diagnostics and scroll position. A failed
   foreground query shows a footer error and a retry hint (`r`).
@@ -419,15 +475,16 @@ In `F8`, an edit beginning with a reserved command returns to the editor.
 Escape it as `//<extension>:<command>` to send literal text, or retry the
 original literal unchanged with confirmation.
 
-In extension views, use `/` to filter a list, `Enter` or `Esc` to finish
-filtering, `↑`/`↓` to select or scroll, `Home`/`End` for edges and `PgUp`/`PgDn` to page. Details
-also support `j`/`k`. Select an action with `←`/`→` or `Tab`/`Shift+Tab`, run it with
-plain `Enter`, and confirm with `y` when prompted. `n` requests the next result
-page when available. Outside filtering, `Esc`/`q` closes the panel and stops local waiting; sent
-operations may still complete on the Host.
+Host commands run without Session context; Session commands require a loaded
+Session. Fuzzy Enter completes a name before a second Enter runs it. Scroll
+read-only JSON with `↑`/`↓`, `j`/`k`, `Home`/`End` or `PgUp`/`PgDn`. The viewer
+marks truncation at depth 32, 2,000 lines or 128 KiB and flags further pages
+without fetching them. `Esc`/`q` stops local waiting; sent operations may still
+complete on Host.
 
 | Command | Effect |
 |---|---|
+| `/<ext>:ui:<panel_id> [argument]` | Open a [local PTY panel](#local-pty-panels) |
 | `/<extension>:<command> [args]` | Run a qualified extension command; there is no standalone `/ext` |
 | `//` | Escape any leading slash, e.g. `//stop` sends `/stop` as text |
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
@@ -446,9 +503,9 @@ operations may still complete on the Host.
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
 | `/compact`, `/context` | Trigger manual compaction through the Session's backend, or inspect context occupancy, latest response usage scope, and compaction status (`external` when the external agent manages it) |
-| `/usage [overall\|session]` | Open Session (default) or Overall telemetry, heatmap and external quota. See [view controls](#pickers-views--interactions). |
+| `/usage [overall\|session]` | Open Session (default) or Overall telemetry and activity heatmap. See [view controls](#pickers-views--interactions). |
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |
-| `/theme [dark\|light]`, `/reload` | Switch/save theme (`F4`) or reload bound Host config directory |
+| `/theme [dark\|light]`, `/reload` | Switch/save theme (`F4`) or reload Host config, templates and local panels |
 | `/remote [on\|off\|key] [ws(s)://ip:port]` | Expose embedded Host over WSS/WS (IPv4/IPv6, overrides `tui.json` `remote.listen`; `c`, `u`, `s`, `r`, `Esc`/`q`) |
 | `/unconfirmed` (`F8`), `/error`, `/help` (`F1`), `/quit` | Review uncertain sends, full last error, help, or graceful shutdown |

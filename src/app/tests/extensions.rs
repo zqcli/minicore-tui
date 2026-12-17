@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use minicore_host_protocol::*;
 use serde_json::json;
 
@@ -33,7 +33,7 @@ async fn discovered_command_round_trips_through_host_without_session() {
             vec![ExtensionCommandDescription {
                 name: "show".into(),
                 description: "Show fixture".into(),
-                requires_session: false,
+                scope: ExtensionCommandScope::Host,
             }]
         }
         fn call(
@@ -45,8 +45,6 @@ async fn discovered_command_round_trips_through_host_without_session() {
                     data: json!({"args":ctx.args, "cursor":ctx.cursor, "session":ctx.session}),
                     next_cursor: Some("two".into()),
                     revision_token: None,
-                    actions: vec![],
-                    raw_view: None,
                 })
             })
         }
@@ -65,34 +63,35 @@ async fn discovered_command_round_trips_through_host_without_session() {
     tasks::bootstrap(client.clone(), tx, None).await;
     until(&mut app, &mut messages, |app| app.feedback.ready).await;
     app.composer.set_text(r#"/fixture:show {"count":4}"#);
-    let mut previous = None;
-    for (key, cursor) in [(KeyCode::Enter, None), (KeyCode::Char('n'), Some("two"))] {
-        assert!(app.on_key(key.into()).is_none());
-        assert!(matches!(&app.overlay, Overlay::ExtensionView(panel) if panel.loading));
-        until(
-            &mut app,
-            &mut messages,
-            |app| matches!(&app.overlay, Overlay::ExtensionView(panel) if !panel.loading),
-        )
-        .await;
-        let Overlay::ExtensionView(panel) = &app.overlay else {
-            panic!()
-        };
-        let result = panel
-            .result
-            .as_ref()
-            .unwrap_or_else(|| panic!("{:?}", panel.error));
-        assert_eq!(
-            result.data,
-            json!({"args":{"count":4}, "cursor":cursor, "session":null})
-        );
-        assert_ne!(previous.as_ref(), Some(&result.operation_id));
-        previous = Some(result.operation_id.clone());
-    }
+    assert!(app.on_key(KeyCode::Enter.into()).is_none());
+    assert!(matches!(&app.overlay, Overlay::ExtensionView(panel) if panel.loading()));
+    until(
+        &mut app,
+        &mut messages,
+        |app| matches!(&app.overlay, Overlay::ExtensionView(panel) if !panel.loading()),
+    )
+    .await;
+    let Overlay::ExtensionView(panel) = &app.overlay else {
+        panic!()
+    };
+    let json = panel.result.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(json).unwrap(),
+        json!({"args":{"count":4}, "cursor":null, "session":null})
+    );
+    assert!(panel.has_next_page);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            crate::ui::draw(frame, &mut app);
+        })
+        .unwrap();
+    let screen = terminal.backend().to_string();
+    assert!(screen.contains("More results available"));
     finish_host(app, messages, host, client).await;
 }
 
-fn catalog(h: &Harness, enabled: bool) -> ExtensionsState {
+pub(super) fn catalog(h: &Harness, enabled: bool) -> ExtensionsState {
     ExtensionsState::Ready(HostExtensionsSnapshot {
         host_incarnation: h.native.client.initial_info().host_incarnation.clone(),
         config_revision: ConfigRevision::default(),
@@ -108,14 +107,30 @@ fn catalog(h: &Harness, enabled: bool) -> ExtensionsState {
             tools: vec![],
             hook_points: vec![],
             external_agent: None,
-            quota: false,
             commands: vec![ExtensionCommandDescription {
                 name: "show".into(),
                 description: "Show fixture".into(),
-                requires_session: true,
+                scope: ExtensionCommandScope::Session,
             }],
         }],
     })
+}
+
+#[tokio::test(start_paused = true)]
+async fn fuzzy_backend_command_requires_explicit_second_enter() {
+    let mut h = Harness::opened().await;
+    h.app.catalog.extensions = catalog(&h, true);
+    h.type_text("/fixtureshow");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.composer.text().trim(), "/fixture:show");
+    assert!(h.app.overlay.is_none());
+    let mut repeat = KeyEvent::from(KeyCode::Enter);
+    repeat.kind = KeyEventKind::Repeat;
+    assert!(h.app.on_key(repeat).is_none());
+    assert!(h.app.overlay.is_none());
+    h.press(KeyCode::Enter);
+    assert!(matches!(h.app.overlay, Overlay::ExtensionView(_)));
+    h.finish().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -226,69 +241,65 @@ async fn f8_blocks_reserved_edits_but_can_retry_the_original_literal() {
     h.finish().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn global_action_cannot_bypass_view_or_item_safeguards() {
-    let mut h = Harness::opened().await;
-    h.app.catalog.extensions = catalog(&h, true);
-    h.type_text("/fixture:show");
-    h.press(KeyCode::Enter);
+fn pending(h: &Harness) -> (u64, u64, ExtensionCallResult) {
     let Overlay::ExtensionView(panel) = &h.app.overlay else {
         panic!()
     };
-    let guarded =
-        json!({"id":"change","label":"Change","confirm":"Proceed?","requires_revision_token":true});
-    let result = ExtensionCallResult {
-        host_incarnation: panel.host_incarnation.clone(),
-        config_revision: panel.config_revision,
-        operation_id: OperationId::new().unwrap(),
-        extension_id: panel.extension_id.clone(),
-        command: panel.command.clone(),
-        data: json!(null),
-        revision_token: None,
-        next_cursor: None,
-        actions: serde_json::from_value(json!([
-            {"id":"change","label":"Change","requires_revision_token":false}
-        ]))
-        .unwrap(),
-        view_warning: None,
-        view: Some(
-            serde_json::from_value(json!({
-                "kind":"list", "title":"Rows", "actions":[guarded], "items":[
-                    {"id":"1","title":"First"},
-                    {"id":"2","title":"Second","actions":[guarded]}
-                ]
-            }))
-            .unwrap(),
-        ),
-    };
-    let reply = Msg::ExtensionCalled(
+    assert!(panel.loading());
+    (
         panel.panel_instance_id,
         panel.request_seq,
-        Ok(Box::new(result)),
+        ExtensionCallResult {
+            host_incarnation: panel.host_incarnation.clone(),
+            config_revision: panel.config_revision,
+            operation_id: panel.operation_id.clone(),
+            extension_id: panel.extension_id.clone(),
+            command: panel.command.clone(),
+            data: json!({"count":123, "rows":vec![0; 3000]}),
+            revision_token: None,
+            next_cursor: None,
+        },
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn host_scope_ignores_selected_session_and_navigation() {
+    let mut h = Harness::opened().await;
+    let ExtensionsState::Ready(mut snapshot) = catalog(&h, true) else {
+        panic!()
+    };
+    snapshot.packages[0].commands[0].scope = ExtensionCommandScope::Host;
+    h.app.catalog.extensions = ExtensionsState::Ready(snapshot);
+    assert!(h.app.resident.current().is_some());
+    h.app.open_extension("fixture", "show", "").unwrap();
+    let Overlay::ExtensionView(panel) = &h.app.overlay else {
+        panic!()
+    };
+    assert!(panel.session_ref.is_none() && panel.session_revision.is_none());
+    let (instance, seq, result) = pending(&h);
+    h.app.resident.select(None);
+    assert!(
+        h.app
+            .on_msg(Msg::ExtensionCalled(instance, seq, Ok(Box::new(result))))
     );
-    assert!(h.app.on_msg(reply));
-    for item in [None, Some("2")] {
-        let Overlay::ExtensionView(panel) = &h.app.overlay else {
-            panic!()
-        };
-        let actions = panel.actions();
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].0, item);
-        assert_eq!(actions[0].1.confirm.as_deref(), Some("Proceed?"));
-        assert!(actions[0].1.requires_revision_token);
-        h.press(KeyCode::Enter);
-        assert!(
-            h.notices()
-                .iter()
-                .any(|n| n.contains("requires a revision token"))
-        );
-        h.press(KeyCode::Down);
-    }
+    let screen = h.render_text(100, 24);
+    assert!(screen.contains("\"count\": 123"));
+    assert!(!screen.contains("More results available"));
+    h.press(KeyCode::Char('q'));
+    h.app.open_extension("fixture", "show", "").unwrap();
+    let (instance, seq, result) = pending(&h);
+    h.press(KeyCode::Esc);
+    assert!(h.notices().iter().any(|n| n.contains("not cancelled")));
+    assert!(
+        !h.app
+            .on_msg(Msg::ExtensionCalled(instance, seq, Ok(Box::new(result))))
+    );
+    assert!(h.app.overlay.is_none());
     h.finish().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn panel_correlates_replies_filters_confirms_and_closes_without_reopening() {
+async fn session_view_only_shows_current_bounded_json_and_consumes_paste() {
     let mut h = Harness::opened().await;
     h.app.catalog.extensions = catalog(&h, true);
     h.type_text("/fixture:sh");
@@ -297,100 +308,43 @@ async fn panel_correlates_replies_filters_confirms_and_closes_without_reopening(
     h.press(KeyCode::Tab);
     h.type_text("two words");
     h.press(KeyCode::Enter);
-    assert!(h.app.overlay.is_view());
     let Overlay::ExtensionView(panel) = &h.app.overlay else {
         panic!()
     };
-    assert_eq!(panel.args, Some(json!("two words")));
     assert_eq!(panel.session_ref.as_ref(), Some(&h.native.target));
-    let instance = panel.panel_instance_id;
-    let seq = panel.request_seq;
-    let mut result = ExtensionCallResult {
-        host_incarnation: panel.host_incarnation.clone(), config_revision: panel.config_revision,
-        operation_id: OperationId::new().unwrap(), extension_id: panel.extension_id.clone(), command: panel.command.clone(),
-        data: json!({"fallback":123}), revision_token: Some("v1".into()), next_cursor: Some("page2".into()), actions: vec![], view_warning: None,
-        view: Some(serde_json::from_value(json!({"kind":"list", "title":"Rows\n\u{1b}[31mTest", "summary":"Overview", "items":[
-            {"id":"1","title":"First"}, {"id":"2","title":"Second","subtitle":"Details","badge":"active", "actions":[{"id":"change","label":"Change","confirm":"Proceed?","requires_revision_token":true}]}
-        ]})).unwrap()),
-    };
-    let reply = |seq, result: &ExtensionCallResult| {
-        Msg::ExtensionCalled(instance, seq, Ok(Box::new(result.clone())))
-    };
-    assert!(!h.app.on_msg(reply(seq - 1, &result)));
+    assert_eq!(
+        panel.session_revision,
+        Some(h.app.resident.current().unwrap().info.config_revision)
+    );
+    let (instance, seq, result) = pending(&h);
+    let reply = |seq| Msg::ExtensionCalled(instance, seq, Ok(Box::new(result.clone())));
+    assert!(!h.app.on_msg(reply(seq - 1)));
     assert!(h.render_text(100, 24).contains("Loading"));
-    assert!(h.app.on_msg(reply(seq, &result)));
-    h.press(KeyCode::Down);
-    let text = h.render_text(100, 24);
-    for value in [
-        "Rows Test",
-        "Overview",
-        "Second",
-        "Details",
-        "active",
-        "Change",
-        "next page",
-    ] {
-        assert!(text.contains(value), "{value}: {text}");
-    }
-    assert!(!text.contains('\u{1b}'));
-    h.type_text("/sec");
-    h.press(KeyCode::Enter);
-    assert!(!h.render_text(100, 24).contains("First"));
-    h.press(KeyCode::Enter);
-    let Overlay::Confirm {
-        action: Action::ExtensionAction { input, .. },
-        return_to: Some(parent),
-        ..
-    } = &h.app.overlay
-    else {
-        panic!()
-    };
-    assert_eq!(input.item_id.as_deref(), Some("2"));
-    assert_eq!(input.revision_token.as_deref(), Some("v1"));
-    assert!(
-        matches!(parent.as_ref(), Overlay::ExtensionView(p) if p.request_seq == seq && !p.loading)
-    );
+    assert!(h.app.on_msg(reply(seq)));
+    assert!(!h.app.on_msg(reply(seq)));
+    h.app.on_paste("ignored");
+    assert_eq!(h.app.composer.text(), "");
+    assert!(h.render_text(100, 24).contains("\"count\": 123"));
+    h.press(KeyCode::End);
+    assert!(h.render_text(100, 24).contains("JSON truncated"));
     h.press(KeyCode::Esc);
-    h.press(KeyCode::Enter);
-    h.press(KeyCode::Char('y'));
+    h.app.open_extension("fixture", "show", "").unwrap();
+    assert!(!h.app.on_msg(reply(seq)));
+    let (next, seq, mut result) = pending(&h);
+    result.operation_id = OperationId::new().unwrap();
     assert!(
-        matches!(&h.app.overlay, Overlay::ExtensionView(p) if p.loading && p.request_seq == seq + 1)
+        h.app
+            .on_msg(Msg::ExtensionCalled(next, seq, Ok(Box::new(result))))
     );
-    assert!(!h.app.on_msg(reply(seq, &result)));
-    result.view = Some(
-        serde_json::from_value(json!({"kind":"detail", "title":"Report", "sections":[
-            {"kind":"key_values","items":[{"key":"Count","value":"42"}]},
-            {"kind":"markdown","content":"**Summary**"},
-            {"kind":"table","table":{"columns":["Name","Code"],"rows":[["Alice","B"]]}}
-        ]}))
-        .unwrap(),
-    );
-    assert!(h.app.on_msg(reply(seq + 1, &result)));
-    let text = h.render_text(100, 24);
-    for value in ["Report", "Count", "42", "Summary", "Name", "Alice"] {
-        assert!(text.contains(value), "{text}");
-    }
-    assert!(!text.contains("**Summary**"));
-    h.press(KeyCode::Char('n'));
-    result.view = None;
-    result.view_warning = Some("Invalid view".into());
-    assert!(h.app.on_msg(reply(seq + 2, &result)));
-    let text = h.render_text(100, 24);
-    assert!(
-        text.contains("Invalid view") && text.contains("\"fallback\": 123"),
-        "{text}"
-    );
-    h.press(KeyCode::Char('n'));
+    assert!(h.render_text(100, 24).contains("context mismatch"));
     h.press(KeyCode::Esc);
+    h.app.open_extension("fixture", "show", "").unwrap();
+    let (next, seq, result) = pending(&h);
+    h.app.resident.select(None);
+    assert!(
+        h.app
+            .on_msg(Msg::ExtensionCalled(next, seq, Ok(Box::new(result))))
+    );
     assert!(h.app.overlay.is_none());
-    assert!(h.notices().iter().any(|n| n.contains("not cancelled")));
-    assert!(!h.app.on_msg(reply(seq + 3, &result)));
-    h.app.composer.set_text("/fixture:show");
-    h.press(KeyCode::Enter);
-    assert!(!h.app.on_msg(reply(seq, &result)));
-    assert!(
-        matches!(&h.app.overlay, Overlay::ExtensionView(p) if p.loading && p.panel_instance_id != instance)
-    );
-    h.press(KeyCode::Esc);
     h.finish().await;
 }

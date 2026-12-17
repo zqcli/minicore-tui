@@ -10,6 +10,7 @@ use crate::clipboard::PastePayload;
 #[derive(Debug, PartialEq, Eq)]
 pub enum PasteTarget {
     Composer {
+        focus_epoch: u64,
         session: Option<SessionRef>,
         version: u64,
         cursor: usize,
@@ -29,7 +30,8 @@ impl App {
     pub(super) fn clipboard_target(&self) -> Option<PasteTarget> {
         match &self.overlay {
             Overlay::None | Overlay::Palette { .. }
-                if !self.has_interaction()
+                if self.focused_panel().is_none()
+                    && !self.has_interaction()
                     && !self.sidebar_fallback_active()
                     && self
                         .sidebar
@@ -41,6 +43,7 @@ impl App {
                     && self.feedback.fatal.is_none() =>
             {
                 Some(PasteTarget::Composer {
+                    focus_epoch: self.panels.focus_epoch,
                     session: self.reference_session(),
                     version: self.composer.version(),
                     cursor: self.composer.cursor(),

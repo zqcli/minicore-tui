@@ -1,6 +1,7 @@
 //! Local terminal preferences and shared Host configuration paths.
 
 mod directory;
+pub mod extensions;
 mod scaffold;
 mod settings;
 

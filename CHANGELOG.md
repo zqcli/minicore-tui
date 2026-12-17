@@ -1,10 +1,19 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.23.0] - 2026-12-17
+
+- `/usage` now reports only local Session and historical statistics. Removed Host `usage.quota` calls and external quota tables. A separately installed AGY program can show quota in a local `/agy:ui:quota` modal.
+- Replaced L1 `ExtensionView` lists, details and actions with a read-only JSON viewer for `/<ext>:<cmd>`. It respects `ExtensionCommandScope::{Host, Session}`, marks truncation at depth 32, 2,000 lines or 128 KiB and indicates further pages.
+- Added a local `<config-dir>/extensions.json` catalog. The TUI validates `enabled`, `depends_on` and `ui.tui.panels`, checks transitive backend dependencies against Host readiness, ignores `backend` contents and `ui.web`, and rejects duplicate IDs, duplicate recognized fields and positional arrays in place of objects.
+- Added embedded PTYs in `src/pty/`. `vt100` runs without `vte/std` to bound unterminated OSC input. Unix launches use an environment allowlist and check `cwd` again in the child before exec. Shutdown revokes chunked writes and reaps the process group before releasing the writer so its `\n`/VEOF cannot submit input. Windows reports panels unavailable pending ConPTY validation.
+- Added full-screen `workspace` and centered `modal` panels. Qualified input distinguishes backend commands, `/<ext>:ui:<panel_id>` and invalid reserved names. Fuzzy completion needs a second Enter. Debounced `F6` and clickable return buttons restore Agent focus, rearming the 250 ms approval guard and blocking repeat-key decisions.
+- `/reload` publishes the local catalog independently of Host reload success. `/remote` waits for active and closing panels to be reclaimed before handing off control. Pinned all five Host dependencies and `Cargo.lock` to Host 0.23.0 (`fce6229`).
 
 ## [0.22.1] - 2026-12-16
 

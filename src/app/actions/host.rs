@@ -3,6 +3,7 @@
 use minicore_host_protocol::*;
 
 use super::RemoteStartup;
+use crate::app::panels::PanelSupervisor;
 use crate::app::{App, Msg, NoticeLevel, Overlay, Reloaded, tasks, templates};
 
 impl App {
@@ -59,10 +60,14 @@ impl App {
             return;
         }
         self.host.remote_start = RemoteStartup::Pending;
+        let receivers = self.suspend_panels();
         let config = self.host.remote_config.clone();
         let client = self.host.client.clone();
         let tx = self.host.tx.clone();
         self.spawn_msg(async move {
+            if let Err(error) = PanelSupervisor::wait_for_stop(receivers, 5).await {
+                return Msg::RemoteStarted(Err(error));
+            }
             let workspace_roots_empty = client
                 .workspace_roots(tasks::options())
                 .await
@@ -85,6 +90,7 @@ impl App {
         &mut self,
         result: Result<Box<crate::host::RemoteServer>, String>,
     ) {
+        self.panels.local_ui_allowed = self.host.remote.is_none();
         if std::mem::replace(&mut self.host.remote_start, RemoteStartup::Idle)
             != RemoteStartup::Pending
         {
@@ -103,6 +109,7 @@ impl App {
                     scroll: 0,
                 };
                 self.host.remote = Some(*server);
+                self.panels.local_ui_allowed = false;
             }
             Err(error) => self.notice(NoticeLevel::Error, error),
         }
@@ -113,6 +120,8 @@ impl App {
             remote.stop();
         }
         let reclaim_err = self.host.client.reclaim_operator().err();
+        self.panels.local_ui_allowed =
+            reclaim_err.is_none() && self.host.remote_start == RemoteStartup::Idle;
         if matches!(self.overlay, Overlay::Remote { .. }) {
             self.overlay = Overlay::None;
         }
@@ -140,6 +149,7 @@ impl App {
         };
         remote.stop();
         let reclaim = self.host.client.reclaim_operator();
+        self.panels.local_ui_allowed = reclaim.is_ok();
         if matches!(self.overlay, Overlay::Remote { .. }) {
             self.overlay = Overlay::None;
         }
@@ -168,6 +178,7 @@ impl App {
     }
 
     fn refresh_after_remote(&mut self) {
+        self.reload_panels();
         self.refresh_configuration_catalogs();
         if let Some(cur) = self.resident.current().map(|s| s.address()) {
             self.evict_idle_sessions(&[&cur], 1);

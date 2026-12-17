@@ -9,6 +9,7 @@ pub(crate) mod extension_view;
 pub mod help;
 mod mermaid;
 pub mod page;
+pub(super) mod pty_panel;
 pub mod remote;
 pub mod sessions;
 mod sidebar_list;

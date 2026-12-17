@@ -165,6 +165,20 @@ pub fn sheet(app: &App, styles: Styles, width: u16, room: u16) -> Option<Sheet> 
                 .current()
                 .and_then(|session| approval::interaction_sheet_for(session, styles, width, room));
         }
+        Overlay::PanelSwitcher(state) => Sheet::new("Local panels")
+            .rows(
+                state
+                    .rows
+                    .iter()
+                    .map(|(key, label)| Row::new(key.slash_command(), label))
+                    .collect(),
+            )
+            .selected(Some(state.list.selected))
+            .footer(vec![
+                FooterItem::key("↑↓", "select"),
+                FooterItem::key("enter", "open"),
+                FooterItem::key("esc/F6", "close"),
+            ]),
         Overlay::Models(list) => pickers::models_sheet(app, &list.filter, list.selected, styles),
         Overlay::Network(list) => pickers::network_sheet(app, &list.filter, list.selected, styles),
         Overlay::Agents(list) => pickers::agents_sheet(app, &list.filter, list.selected, styles),
@@ -245,6 +259,8 @@ pub fn sheet(app: &App, styles: Styles, width: u16, room: u16) -> Option<Sheet> 
         | Overlay::SessionInfo { .. }
         | Overlay::Help(_)
         | Overlay::ExtensionView(_)
+        | Overlay::PtyModal(_)
+        | Overlay::PtyPasteConfirm { .. }
         | Overlay::Error { .. }
         | Overlay::Remote { .. }
         | Overlay::Diff(_)

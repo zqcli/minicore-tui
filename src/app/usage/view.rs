@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::{SessionTreeState, UsageQueryState, UsageQuotaState, UsageSessionTarget};
+use super::{SessionTreeState, UsageQueryState, UsageSessionTarget};
 use crate::app::{App, Overlay};
 use crate::ui::theme::Styles;
 use crate::ui::views::usage::{
@@ -113,9 +113,7 @@ impl App {
             can_copy: false,
         };
 
-        let has_quota = tab == UsageTab::Overall && self.usage_cache.quota.is_some();
-        let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar, has_quota)
-        else {
+        let Some((content_w, compact_v)) = body_metrics(area, tab, has_target_bar) else {
             let (hit, clamped, surface) = render_lines(frame, area, styles, &chrome, &[], None);
             self.hits.usage_hit = hit;
             self.view.view_surface = Some(surface);
@@ -203,15 +201,6 @@ impl App {
                     }
                 }
                 UsageTab::Overall => {
-                    let (quota, quota_loading, quota_error) = match self.usage_cache.quota.as_ref()
-                    {
-                        Some(UsageQuotaState::Ready(snapshot)) => {
-                            (Some(snapshot.as_ref()), false, None)
-                        }
-                        Some(UsageQuotaState::Loading) => (None, true, None),
-                        Some(UsageQuotaState::Failed(err)) => (None, false, Some(err.as_str())),
-                        None => (None, false, None),
-                    };
                     if let Some(stats) = self
                         .compute_current_overall_stats(metric, heatmap_weeks_for_width(content_w))
                     {
@@ -225,9 +214,6 @@ impl App {
                                 range,
                                 pane,
                                 selected_session: clamped_selected,
-                                quota,
-                                quota_loading,
-                                quota_error,
                             },
                             content_w,
                             compact_v,
@@ -243,17 +229,7 @@ impl App {
                             } else {
                                 Line::styled("Usage unavailable · r retry", styles.failure())
                             };
-                        let mut lines = vec![line];
-                        crate::ui::views::usage::append_quota_section(
-                            &mut lines,
-                            quota,
-                            quota_loading,
-                            quota_error,
-                            content_w,
-                            compact_v,
-                            styles,
-                        );
-                        (lines, 0)
+                        (vec![line], 0)
                     }
                 }
             };

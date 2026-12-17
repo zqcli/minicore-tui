@@ -31,9 +31,22 @@ pub(super) use tasks::has_running_tasks;
 pub(crate) use tasks::{TaskCounts, task_card_for, task_counts, task_items};
 pub use tasks::{async_tasks, async_tasks_for};
 
+/// Rendering and acceptance share the same rows even during Host rediscovery.
+#[derive(Debug)]
+pub struct PanelSwitcherState {
+    pub list: FilterList,
+    pub rows: Vec<(crate::pty::PanelKey, String)>,
+}
+
 #[derive(Debug)]
 pub enum Overlay {
     None,
+    PtyModal(crate::pty::PanelInstanceId),
+    PanelSwitcher(PanelSwitcherState),
+    PtyPasteConfirm {
+        instance_id: crate::pty::PanelInstanceId,
+        text: String,
+    },
     /// An irreversible action, stated with what it affects; only `y` runs it.
     Confirm {
         title: String,

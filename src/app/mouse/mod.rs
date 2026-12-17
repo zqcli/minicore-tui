@@ -1,6 +1,7 @@
 //! Mouse: wheel scrolling, the scrollbar, click-to-open, and drag, word or
 //! line selection that copies on release.
 
+mod panels;
 mod selection;
 mod sheet;
 mod sidebar;
@@ -16,6 +17,9 @@ impl App {
     /// line selection that copies on release. Returns whether the screen may
     /// have changed; plain pointer motion elsewhere does not.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if let Some(id) = self.focused_panel() {
+            return self.on_panel_mouse(id, mouse);
+        }
         let cell = (mouse.column, mouse.row);
         if matches!(mouse.kind, MouseEventKind::Down(_)) || !self.is_sidebar_visible() {
             self.hits.sidebar_scrollbar_grab = None;

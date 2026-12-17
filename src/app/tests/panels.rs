@@ -1,0 +1,460 @@
+use super::harness::Harness;
+use crate::app::{
+    Overlay,
+    commands::{ExtensionInput, extension},
+};
+use crossterm::event::KeyCode;
+
+#[tokio::test(start_paused = true)]
+async fn reclaim_gate_rejects_disconnected_and_timed_out_workers() {
+    use crate::app::panels::PanelSupervisor;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    assert!(
+        PanelSupervisor::wait_for_stop(vec![rx.clone()], 5)
+            .await
+            .unwrap_err()
+            .contains("timed out")
+    );
+    drop(tx);
+    assert!(
+        PanelSupervisor::wait_for_stop(vec![rx], 5)
+            .await
+            .unwrap_err()
+            .contains("failed")
+    );
+}
+
+#[tokio::test]
+async fn reserved_grammar_never_becomes_a_prompt() {
+    assert_eq!(
+        extension("/agy:show arg"),
+        Some(ExtensionInput::Backend {
+            id: "agy",
+            command: "show",
+            args: "arg"
+        })
+    );
+    assert_eq!(
+        extension("/agy:ui:quota  one two "),
+        Some(ExtensionInput::Panel {
+            id: "agy",
+            panel: "quota",
+            arg: " one two "
+        })
+    );
+    assert_eq!(extension("//agy:ui:quota"), None);
+    let mut h = Harness::opened().await;
+    for text in [
+        "/foo:ui:",
+        "/foo:bar:baz",
+        "/:ui:x",
+        "/foo:",
+        "/foo:ui:x:y",
+        "/agy:ui:-x",
+        "/a:b!",
+    ] {
+        assert_eq!(extension(text), Some(ExtensionInput::InvalidReserved));
+        h.app.composer.set_text(text);
+        h.app.overlay = Overlay::Palette { selected: 0 };
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.composer.text(), text);
+        assert!(h.notices().iter().any(|n| n.contains("Reserved")));
+        assert!(h.app.dock.local_inputs.is_empty());
+    }
+    h.app.composer.set_text("//agy:ui:quota");
+    h.press(KeyCode::Enter);
+    let call = h.next_call().await;
+    assert_eq!(
+        call.users()[0].split_once("\n\n").unwrap().1,
+        "/agy:ui:quota"
+    );
+    call.text("ok");
+    call.finish();
+    h.until(|a| !a.is_busy()).await;
+    h.finish().await;
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use crate::{
+        app::{
+            Action, ActiveWorkspace, Answer, App, Msg,
+            panels::{PanelCatalogState, PanelState},
+        },
+        config::ConfigDirectory,
+        pty::{PanelInstanceId, PanelKey, PtySignal},
+        testing::{production::with_approval_tool, real_bounded},
+    };
+    use crossterm::event::{
+        KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use serde_json::json;
+    use tokio::time::{self, Duration, Instant};
+
+    fn setup(h: &mut Harness) -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = ConfigDirectory::resolve(Some(temp.path()), None).unwrap();
+        let panel = |id: &str, slot: &str, backend: bool| json!({"id":id,"title":id,"slot":slot,"requires_backend":backend,"command":"python3","args":["-u","-c","import sys; print('READY',len(sys.argv),*sys.argv[1:]); sys.stdin.readline(); sys.exit(7)"]});
+        let json = json!({"extensions":{
+            "agy":{"ui":{"tui":{"panels":[panel("desk","workspace",false),panel("quota","modal",false)]}}},
+            "fixture":{"ui":{"tui":{"panels":[panel("backend","workspace",true),panel("local","workspace",false)]}}}
+        }});
+        std::fs::write(dir.extensions_file(), json.to_string()).unwrap();
+        h.app.host.config_directory = Some(dir);
+        h.app.reload_panels();
+        temp
+    }
+    fn run(h: &mut Harness, text: &str) {
+        h.app.composer.set_text(text);
+        h.press(KeyCode::Enter);
+    }
+    async fn fresh_f6(h: &mut Harness) {
+        time::pause();
+        time::advance(Duration::from_millis(200)).await;
+        h.press(KeyCode::F(6));
+        time::resume();
+    }
+    async fn ready(h: &mut Harness) -> PanelInstanceId {
+        h.until(|app| {
+            app.focused_panel().is_some_and(|id| {
+                app.panels.instances[&id]
+                    .snapshot
+                    .cells
+                    .iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+                    .contains("READY 1")
+            })
+        })
+        .await;
+        h.app.focused_panel().unwrap()
+    }
+
+    #[tokio::test]
+    async fn fuzzy_modal_command_requires_explicit_second_enter() {
+        let mut h = Harness::opened().await;
+        let _temp = setup(&mut h);
+        h.type_text("/agyquota");
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.composer.text().trim(), "/agy:ui:quota");
+        assert!(h.app.overlay.is_none());
+        assert!(h.app.panels.instances.is_empty());
+        let mut repeat = KeyEvent::from(KeyCode::Enter);
+        repeat.kind = KeyEventKind::Repeat;
+        assert!(h.app.on_key(repeat).is_none());
+        assert!(h.app.overlay.is_none());
+        assert!(h.app.panels.instances.is_empty());
+        h.press(KeyCode::Enter);
+        assert!(matches!(h.app.overlay, Overlay::PtyModal(_)));
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn stale_switcher_choice_never_opens_its_replacement_or_answers_approval() {
+        let (native, mut provider) = real_bounded(with_approval_tool()).await;
+        let mut h = Harness::from_native(native).await;
+        let _temp = setup(&mut h);
+        run(&mut h, "approval fixture");
+        h.until(App::has_interaction).await;
+        provider.request().await;
+        time::pause();
+        time::advance(crate::app::session::ARM_AFTER).await;
+        assert!(Instant::now() >= h.app.resident.current().unwrap().armed_at);
+        h.app.catalog.extensions = super::super::extensions::catalog(&h, true);
+        h.app.reconcile_panels_with_host();
+        h.press(KeyCode::F(6));
+        for _ in 0..4 {
+            time::advance(Duration::from_millis(100)).await;
+            h.press(KeyCode::F(6));
+            assert!(matches!(h.app.overlay, Overlay::PanelSwitcher(_)));
+        }
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Down);
+        h.app.catalog.extensions = super::super::extensions::catalog(&h, false);
+        h.app.reconcile_panels_with_host();
+        assert_eq!(
+            h.app.panels.choices("")[2].0,
+            PanelKey::new("fixture", "local")
+        );
+        assert!(h.render_text(110, 25).contains("/fixture:ui:backend"));
+        for _ in 0..3 {
+            assert!(h.app.on_key(KeyEvent::from(KeyCode::Enter)).is_none());
+            assert!(matches!(h.app.overlay, Overlay::PanelSwitcher(_)));
+            assert!(
+                h.notices()
+                    .iter()
+                    .any(|n| n.contains("/fixture:ui:backend unavailable"))
+            );
+            assert!(h.app.panels.instances.is_empty());
+        }
+        h.press(KeyCode::Esc);
+        assert!(h.app.overlay.is_none());
+        assert!(h.app.on_key(KeyEvent::from(KeyCode::Enter)).is_none());
+        time::advance(crate::app::session::ARM_AFTER).await;
+        h.press(KeyCode::F(6));
+        assert!(matches!(h.app.overlay, Overlay::PanelSwitcher(_)));
+        time::advance(Duration::from_millis(200)).await;
+        h.press(KeyCode::F(6));
+        assert!(h.app.overlay.is_none());
+        assert!(h.app.on_key(KeyEvent::from(KeyCode::Enter)).is_none());
+        time::resume();
+        assert_eq!(provider.executions(), 0);
+        h.app.on_action(Action::Answer(Answer::Deny));
+        h.until(|a| !a.is_busy() && !a.has_interaction()).await;
+        provider.request().await;
+        h.finish().await;
+        provider.finish().await;
+    }
+
+    #[tokio::test]
+    async fn workspace_modal_completion_and_restart_use_immutable_frames() {
+        let mut h = Harness::opened().await;
+        let _temp = setup(&mut h);
+        h.type_text("/agydesk");
+        assert!(h.render_text(110, 25).contains("[workspace] desk"));
+        h.press(KeyCode::Enter);
+        assert!(h.app.panels.instances.is_empty());
+        assert_eq!(h.app.composer.text().trim(), "/agy:ui:desk");
+        h.press(KeyCode::Enter);
+        let id = ready(&mut h).await;
+        let screen = h.render_text(100, 30);
+        assert!(
+            screen.contains("[Panel] desk · /agy:ui:desk")
+                && screen.contains("READY 1")
+                && screen.contains("[Agent F6]"),
+            "{screen}"
+        );
+        assert_eq!(h.app.panels.instances[&id].snapshot.rows, 24);
+        h.app.sync_pty_viewport();
+        h.until(|a| a.panels.instances[&id].snapshot.rows == 29)
+            .await;
+        let mut repeat = KeyEvent::from(KeyCode::F(6));
+        repeat.kind = KeyEventKind::Repeat;
+        h.app.on_key(repeat);
+        assert_eq!(h.app.focused_panel(), Some(id));
+        h.press(KeyCode::F(6));
+        assert_eq!(h.app.workspace, ActiveWorkspace::Agent);
+        assert!(matches!(
+            h.app.panels.instances[&id].state,
+            PanelState::Running
+        ));
+        fresh_f6(&mut h).await;
+        assert!(matches!(h.app.overlay, Overlay::PanelSwitcher(_)));
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Enter);
+        let modal = ready(&mut h).await;
+        assert!(matches!(h.app.overlay,Overlay::PtyModal(m) if m==modal));
+        let screen = h.render_text(100, 30);
+        assert!(
+            screen.contains("/agy:ui:quota")
+                && screen.contains("READY 1")
+                && screen.contains("[× F6]"),
+            "{screen}"
+        );
+        assert_eq!(h.app.hits.pty_viewport.unwrap().1.width, 73);
+        let mut done = h.app.panels.instances[&modal]
+            .handle
+            .as_ref()
+            .unwrap()
+            .reclaimed();
+        h.app.on_paste("one\ntwo");
+        assert!(matches!(h.app.overlay, Overlay::PtyPasteConfirm { .. }));
+        h.press(KeyCode::Esc);
+        assert!(matches!(h.app.overlay, Overlay::PtyModal(_)));
+        fresh_f6(&mut h).await;
+        real_bounded(async {
+            done.wait_for(|v| *v).await.unwrap();
+        })
+        .await;
+        assert!(!h.app.panels.instances.contains_key(&modal));
+        run(&mut h, "/agy:ui:desk");
+        assert_eq!(h.app.focused_panel(), Some(id));
+        h.screen(80, 24);
+        let exit = h.app.hits.pty_exit_rect;
+        assert!(h.app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: exit.x,
+            row: exit.y,
+            modifiers: KeyModifiers::NONE
+        }));
+        let line = format!("/agy:ui:desk {}", "x".repeat(4097));
+        run(&mut h, &line);
+        assert_eq!(h.app.composer.text(), line);
+        assert!(h.app.overlay.is_none());
+        // Composer normalization strips C0 bytes. Also exercise the launch boundary directly.
+        h.app
+            .open_pty_panel(PanelKey::new("agy", "desk"), "x\0y".into(), true);
+        assert!(h.app.overlay.is_none());
+        assert_eq!(h.app.composer.text(), line);
+        run(&mut h, "/agy:ui:desk one ; two");
+        assert!(matches!(
+            h.app.overlay,
+            Overlay::Confirm {
+                action: Action::RestartPanel { .. },
+                ..
+            }
+        ));
+        h.press(KeyCode::Char('y'));
+        h.until(|a| a.focused_panel().is_some_and(|new| new != id))
+            .await;
+        h.until(|app| {
+            app.focused_panel().is_some_and(|cur| {
+                cur != id
+                    && app.panels.instances[&cur]
+                        .snapshot
+                        .cells
+                        .iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                        .contains("READY 2 one ; two")
+            })
+        })
+        .await;
+        let new = h.app.focused_panel().unwrap();
+        assert!(h.render_text(100, 24).contains("READY 2 one ; two"));
+        for (instance_id, config_epoch) in [
+            (id, h.app.panels.config_epoch),
+            (new, h.app.panels.config_epoch + 1),
+        ] {
+            assert!(!h.app.on_msg(Msg::Pty(PtySignal::Exited {
+                key: PanelKey::new("agy", "desk"),
+                instance_id,
+                config_epoch,
+                code: Some(0),
+                summary: String::new()
+            })));
+            assert!(matches!(
+                h.app.panels.instances[&new].state,
+                PanelState::Running
+            ));
+        }
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn exit_and_focus_return_cannot_answer_hidden_approval() {
+        let (native, mut provider) = real_bounded(with_approval_tool()).await;
+        let mut h = Harness::from_native(native).await;
+        let _temp = setup(&mut h);
+        run(&mut h, "/agy:ui:desk");
+        let id = ready(&mut h).await;
+        h.press(KeyCode::F(6));
+        run(&mut h, "approval fixture");
+        h.until(App::has_interaction).await;
+        provider.request().await;
+        h.app.resident.current_mut().unwrap().armed_at = Instant::now();
+        fresh_f6(&mut h).await;
+        h.press(KeyCode::Enter);
+        assert!(h.render_text(100, 24).contains("Agent approval pending"));
+        for key in [
+            KeyCode::F(8),
+            KeyCode::Esc,
+            KeyCode::Char('y'),
+            KeyCode::Enter,
+        ] {
+            h.press(key);
+        }
+        h.until(|a| {
+            matches!(
+                a.panels.instances[&id].state,
+                PanelState::Exited { code: Some(7), .. }
+            )
+        })
+        .await;
+        assert!(h.render_text(100, 24).contains("Exited (7)"));
+        h.press(KeyCode::Enter);
+        h.press(KeyCode::Char('y'));
+        assert_eq!(h.app.focused_panel(), Some(id));
+        let now = Instant::now();
+        fresh_f6(&mut h).await;
+        assert!(h.app.resident.current().unwrap().armed_at >= now + crate::app::session::ARM_AFTER);
+        for key in [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Esc] {
+            assert!(h.app.on_key(KeyEvent::from(key)).is_none());
+        }
+        assert_eq!(provider.executions(), 0);
+        h.app.on_action(Action::Answer(Answer::Deny));
+        h.until(|a| !a.is_busy() && !a.has_interaction()).await;
+        provider.request().await;
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+        provider.finish().await;
+    }
+
+    #[tokio::test]
+    async fn backend_loss_and_broken_local_reload_revoke_only_panels() {
+        let mut h = Harness::opened().await;
+        let temp = setup(&mut h);
+        h.until(|a| !a.catalog.loading).await;
+        for enabled in [false, true] {
+            h.app.catalog.extensions = super::super::extensions::catalog(&h, true);
+            h.app.reconcile_panels_with_host();
+            run(&mut h, "/fixture:ui:backend");
+            ready(&mut h).await;
+            h.app.catalog.extensions = if enabled {
+                crate::app::state::ExtensionsState::Loading
+            } else {
+                super::super::extensions::catalog(&h, false)
+            };
+            h.app.reconcile_panels_with_host();
+            assert!(h.app.panels.instances.is_empty());
+        }
+        h.app.catalog.extensions = super::super::extensions::catalog(&h, true);
+        h.app.reconcile_panels_with_host();
+        run(&mut h, "/agy:ui:desk");
+        ready(&mut h).await;
+        std::fs::write(
+            temp.path().join("extensions.json"),
+            r#"{"extensions":{"agy":{"ui":{"tui":[]}}}}"#,
+        )
+        .unwrap();
+        h.app
+            .on_msg(Msg::Reloaded(Err("Host reload unavailable".into())));
+        assert!(matches!(h.app.panels.catalog, PanelCatalogState::Failed(_)));
+        assert!(h.app.panels.instances.is_empty());
+        assert_eq!(h.app.workspace, ActiveWorkspace::Agent);
+        assert!(h.app.catalog.extensions.command("fixture", "show").is_ok());
+        run(&mut h, "ordinary message");
+        let call = h.next_call().await;
+        call.text("ok");
+        call.finish();
+        h.until(|a| !a.is_busy()).await;
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn remote_handoff_waits_for_active_and_closing_panels() {
+        let mut h = Harness::opened().await;
+        let _temp = setup(&mut h);
+        run(&mut h, "/agy:ui:desk");
+        ready(&mut h).await;
+        h.press(KeyCode::F(6));
+        run(&mut h, "/agy:ui:quota");
+        ready(&mut h).await;
+        let done: Vec<_> = h
+            .app
+            .panels
+            .instances
+            .values()
+            .map(|p| p.handle.as_ref().unwrap().reclaimed())
+            .collect();
+        assert_eq!(done.len(), 2);
+        h.app
+            .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
+        assert!(h.app.can_operate());
+        assert!(h.app.panels.instances.is_empty());
+        assert!(!h.app.panels.local_ui_allowed);
+        run(&mut h, "/agy:ui:desk");
+        assert!(h.app.panels.instances.is_empty());
+        h.until(|a| a.host.remote.is_some()).await;
+        assert!(done.iter().all(|rx| *rx.borrow()));
+        assert!(!h.app.can_operate());
+        h.app.on_action(Action::RemoteStop);
+        assert!(h.app.panels.local_ui_allowed);
+        assert!(h.app.panels.instances.is_empty());
+        h.finish().await;
+    }
+}

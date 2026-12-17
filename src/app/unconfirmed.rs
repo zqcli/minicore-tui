@@ -360,6 +360,8 @@ impl App {
         }
         let (text, bytes, prepared) = if edited {
             let editor = &self.dock.unconfirmed_editor;
+            // Apply the same reserved backend/panel grammar as Enter. An unchanged
+            // retry below already contains the originally unescaped literal.
             let Some(prepared) = Submission::EditedRetry.prepare_submission(editor.text()) else {
                 self.set_review_mode(ReviewMode::Edit(retry_of));
                 self.notice_reserved_extension();

@@ -7,7 +7,7 @@ use super::Answer;
 use crate::app::workspace::WorkspaceLaunch;
 use crate::app::{
     App, LaunchSettings, Msg, NoticeLevel, Overlay, PendingCreation, Scroll, SessionOp,
-    commands::{ParsedInput, Submission},
+    commands::{Submission, extension},
     composer, tasks, unconfirmed,
 };
 
@@ -28,14 +28,14 @@ impl PreparedSubmission {
 /// Plan edits without mutating the draft before control, budget and ID checks.
 impl Submission {
     pub(in crate::app) fn prepare_submission(self, text: &str) -> Option<PreparedSubmission> {
-        if ParsedInput::new(text).extension.is_some() {
+        if extension(text).is_some() {
             return None;
         }
         let unescape = text.starts_with("//")
             && match self {
                 Submission::Enter => true,
                 Submission::Literal => false,
-                Submission::EditedRetry => ParsedInput::new(&text[1..]).extension.is_some(),
+                Submission::EditedRetry => extension(&text[1..]).is_some(),
             };
         Some(PreparedSubmission { unescape })
     }

@@ -82,6 +82,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             let matched = app.palette_commands(query);
             let total = COMMANDS.len()
                 + app.catalog.extensions.commands().count()
+                + app.panels.choices("").len()
                 + if query.is_empty() {
                     0
                 } else {

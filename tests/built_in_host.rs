@@ -602,6 +602,7 @@ fn host_file(directory: &Path, config: &HostConfig) -> Value {
     let provider = config.provider_for(model).unwrap();
     let mut file = serde_json::to_value(config).unwrap();
     file.as_object_mut().unwrap().remove("prompts");
+    file.as_object_mut().unwrap().remove("extensions");
     let mut prompts = serde_json::Map::new();
     let mut write_prompt = |key: &str, filename: &str, text: &str| {
         let dir = directory.join("prompt");

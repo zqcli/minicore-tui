@@ -1,14 +1,14 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.22.0` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`). Source targets Host 0.22.0; the manifest and lockfile
-still pin 0.17.10 (`6c6d867`) pending the [paired update](development.md#paired-release-with-minicore-host).
+dev `minicore-host-provider`), pinned to Host 0.23.0 (`fce6229`) in `Cargo.toml`
+and `Cargo.lock`.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
@@ -46,7 +46,9 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage/` (`mod.rs`, `cache.rs`, `query.rs`, `input.rs`, `view.rs`), `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall & scoped delegation (`root_session`/`session`) snapshots backed by Host's event-push `UsageLedger`, per-session/subagent rollups and cached `/usage` view |
 | `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `rails.rs`, `panel/`, `sheets/`, `status/`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and `/` & `@` popups) |
 | `src/ui/` (`transcript/`, `blocks/` (`mod.rs`, `user.rs`, `assistant.rs`, `turn_end.rs`, `group.rs`, `search.rs`, `tool/`), `composer.rs`, `markdown/` (`mod.rs`, `blocks.rs`, `inline.rs`, `stream.rs`)) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
-| `src/app/actions/extension.rs`, `src/app/{overlay,keys/overlay}/extension_view.rs`, `src/ui/views/extension_view.rs` | Extension requests, L1 state, key routing and presentation |
+| `src/app/actions/extension.rs`, `src/app/{overlay,keys/overlay}/extension_view.rs`, `src/ui/views/extension_view.rs` | Scoped extension requests, read-only JSON viewer and key routing |
+| `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/panels/`, `src/app/{keys,mouse}/panels.rs` | Local catalog, dependency gating, panel lifecycle and input ownership |
+| `src/pty/`, `src/ui/views/pty_panel.rs` | Unix PTY workers, immutable VT snapshots, Windows unavailable stub and pure rendering |
 | `src/app/mermaid.rs`, `src/ui/views/mermaid.rs` | Diagram preview, source toggle and two-axis navigation |
 | `src/ui/views/tree.rs`, `src/ui/views/sidebar_list.rs`, `src/ui/chrome.rs` | `/tree` bottom sheet, shared Sessions/Tasks rows and `chrome::LaidOutLines` for measured scrollable content |
 | `src/ui/views/` (`help.rs`, `diff.rs`, `context.rs`, `sessions/`, `tasks/`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & unified split sidebar views (`/help`, `/diff`, `/context`, `/sessions`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
@@ -160,20 +162,37 @@ gate, so an in-flight Agent-only read cannot discard a pending model refresh.
 and configuration revision. The palette and `/<ext>:<cmd>` dispatcher share
 the enabled, ready packages. Loading and failed catalogs remain distinct.
 Prompt submission and edited `F8` retries share input parsing and command
-preparation. The matching package declares `quota` independently of its optional
-external driver, which declares compaction. For an external Agent, Overall still
-attempts quota during catalog `Loading` or `Failed`; `Ready` requires a matching
-enabled package with `quota`. Quota rendering preserves each `(source, profile)` row, including
-its status and message, even when another plugin reports an error.
+preparation. Qualified input resolves to a backend command, a local panel or
+invalid reserved syntax. Fuzzy completion requires another Enter to execute.
+`ExtensionCommandScope::Host` omits Session identity; `Session` requires a
+loaded Session and pins its revision. `Overlay::ExtensionView` correlates
+instance, request sequence, operation, Host incarnation, config revision,
+command and current context before displaying read-only JSON. Bound formatting
+before wrapping and caching (depth 32, 2,000 lines, 128 KiB). Indicate truncation
+and `next_cursor` separately. Closing drops the waiter, not admitted work.
+`/usage` uses local Session and historical statistics only.
 
-`Overlay::ExtensionView` owns the generic L1 list/detail state and a local
-`extension.call` waiter. Its `chrome::LaidOutLines` cache tracks request sequence,
-width, styles and filter mode. Reindexing drops the layout; moving the selection
-updates only the affected list rows. Calls pin Host and optional Session revisions. The
-reducer checks the operation, panel instance, request sequence and current
-context before showing results. Confirmations retain the selected action,
-item identity and revision token. Closing the panel drops the local wait
-without assuming cancellation of admitted work.
+`PanelSupervisor` gets executable declarations only from local
+[`extensions.json`](guide.md#local-pty-panels). The reader skips `backend`
+contents and `ui.web`, retaining backend presence for `depends_on` checks.
+Enabled local UI-only dependencies need no Host entry. Backend dependencies
+and IDs absent locally require a ready Host package, transitively. A panel's
+own backend is required only with `requires_backend`. An unavailable catalog
+cannot authorize backend-dependent launches. `/reload` publishes local panel
+state independently of the Host result. Missing files yield an empty catalog;
+invalid files or unverifiable credential exclusions fail closed. Reconciliation
+stops changed, removed or ineligible panels.
+
+On Unix a background VT worker coalesces output into immutable snapshots.
+`vt100` disables default features to keep `vte/std` off and bound unterminated
+OSC input. Launch filters an environment allowlist against credential names
+including the remote key, and checks `cwd` in the child before exec to prevent
+fallback if it disappears. Stop revokes chunked writes and reaps the process
+group before dropping the writer to prevent newline/VEOF injection. `F6`
+returns from a workspace without killing it; leaving a modal retires it.
+`/remote` suspends launches and waits for active and retiring instances;
+timeout or loss of a reclamation signal blocks handoff. Returning to local
+control refreshes both catalogs.
 
 Process plugins can start during the first Host preparation. `Hosted::open`
 passes the `remote.access_key` environment variable name to the builder's
@@ -327,8 +346,8 @@ newline. Terminal profiles must preserve modifiers; no timer or decoder tries
 to reconstruct a modifier from plain CR/LF.
 
 Local query paste belongs to the focused Find, Sessions or Tasks list, Models,
-Network, Agents, Help, Diff list, Files or Workspace filter. Inbox, Tree and
-Extension View accept filter text while filtering. Single-line normalization reuses terminal sanitization, and pasted and
+Network, Agents, Help, Diff list, Files or Workspace filter. Inbox and Tree
+accept filter text while filtering. Single-line normalization reuses terminal sanitization, and pasted and
 typed text share the same query-change path for matching and selection reset.
 Changing a Session filter clears pending deletion. Other editors and native
 interaction answers retain their own paste ownership; a hidden conversation

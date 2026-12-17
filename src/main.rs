@@ -322,6 +322,7 @@ async fn run() -> i32 {
                 failed = Some(format!("draw failed: {error}"));
                 break;
             }
+            app.sync_pty_viewport();
             app.sync_terminal();
             frames.drawn(started.elapsed());
             next_frame = tokio::time::Instant::now() + FRAME;
@@ -337,6 +338,9 @@ async fn run() -> i32 {
     boot.abort();
     let _ = terminal_events.await;
     let _ = boot.await;
+    if let Err(error) = app.shutdown_panels().await {
+        failed.get_or_insert(error);
+    }
     if let Err(error) = guard.restore() {
         minicore_tui::host::diagnostics::terminal_error("restore", error.kind());
         failed = Some(format!("terminal restoration failed: {error}"));

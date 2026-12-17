@@ -42,13 +42,16 @@ pub fn draw_frame<B: Backend>(
     Ok(())
 }
 
-/// Requests disambiguation for modified Enter and other keys. Legacy Alt+Enter
+/// Requests disambiguation and distinct repeat events. Legacy Alt+Enter
 /// also works through ESC-prefixed input. The push is unconditional: terminals
 /// without support ignore it, and probing costs a blocking startup round trip.
 fn push_keyboard_flags<W: Write>(writer: &mut W) -> io::Result<()> {
     execute!(
         writer,
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+        )
     )
 }
 
@@ -429,7 +432,7 @@ mod tests {
             enter_screen(out)
         });
         for sequence in [
-            "\x1b[>1u",    // push keyboard enhancement flags
+            "\x1b[>3u",    // disambiguate escape codes and report event types
             "\x1b[?1049h", // alternate screen
             "\x1b[2 q",    // steady block cursor
             "\x1b[?2004h", // bracketed paste

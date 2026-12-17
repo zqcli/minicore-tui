@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use minicore_host_core::{
     ActivityEvent, AgentSummary, ObservationEvent, SessionContextSnapshot, SessionInfo, StateEvent,
-    UsageQueryResult, UsageQuotaResult,
+    UsageQueryResult,
 };
 use minicore_host_protocol::*;
 
@@ -15,6 +15,8 @@ use super::{
 };
 
 pub enum Msg {
+    Pty(crate::pty::PtySignal),
+    PanelStopped(crate::pty::PanelInstanceId, Result<(), String>),
     ExtensionCalled(u64, u64, Result<Box<ExtensionCallResult>, String>),
     Ready(Result<Ready, String>),
     Catalogs(Result<Ready, String>),
@@ -74,10 +76,6 @@ pub enum Msg {
     UsageOverallLoaded {
         generation: u64,
         result: Result<Box<UsageQueryResult>, String>,
-    },
-    UsageQuotaLoaded {
-        generation: u64,
-        result: Result<Box<UsageQuotaResult>, String>,
     },
     UsageSessionTreeLoaded {
         generation: u64,
@@ -140,7 +138,10 @@ impl App {
         {
             return false;
         }
+        let panel = self.focused_panel();
         match msg {
+            Msg::Pty(signal) => return self.on_pty_signal(signal),
+            Msg::PanelStopped(id, result) => self.panel_stopped(id, result),
             Msg::ExtensionCalled(instance, seq, reply) => {
                 return self.extension_called(instance, seq, reply);
             }
@@ -149,12 +150,14 @@ impl App {
             Msg::Ready(result) => match result {
                 Ok(ready) => {
                     self.install_catalogs(ready);
+                    self.reload_panels();
                     self.catalog.templates = templates::load(self.host.config_directory.as_ref());
                     self.start_host_observation();
                 }
                 Err(reason) => {
                     crate::host::diagnostics::fatal("bootstrap", None);
                     self.catalog.extensions = ExtensionsState::Failed(reason.clone());
+                    self.reconcile_panels_with_host();
                     self.feedback.fatal = Some(Fatal { reason });
                 }
             },
@@ -166,6 +169,7 @@ impl App {
                         self.catalog.pending_activity.clear();
                         if matches!(self.catalog.extensions, ExtensionsState::Loading) {
                             self.catalog.extensions = ExtensionsState::Failed(error.clone());
+                            self.reconcile_panels_with_host();
                         }
                         self.notice(NoticeLevel::Error, error);
                     }
@@ -358,9 +362,6 @@ impl App {
             Msg::UsageOverallLoaded { generation, result } => {
                 self.on_usage_overall_loaded(generation, result)
             }
-            Msg::UsageQuotaLoaded { generation, result } => {
-                self.on_usage_quota_loaded(generation, result)
-            }
             Msg::UsageSessionTreeLoaded {
                 generation,
                 root,
@@ -382,11 +383,20 @@ impl App {
         }
         self.retire_removed_sessions();
         self.resolve_agent_location();
+        // Session navigation can finish in the background and reset its overlay.
+        // A still-live local modal must not disappear or leak input to Agent.
+        if let Some(id) = panel
+            && self.focused_panel() != Some(id)
+            && self.panels.instances.contains_key(&id)
+        {
+            self.focus_panel(id);
+        }
         true
     }
 
     fn on_reloaded(&mut self, result: Result<Box<Reloaded>, String>) {
         self.host.reloading = false;
+        self.reload_panels();
         match result {
             Ok(reloaded) => match reloaded.result {
                 HostReloadResult::Applied {
@@ -479,6 +489,7 @@ impl App {
             Ok(snapshot) => ExtensionsState::Ready(snapshot),
             Err(error) => ExtensionsState::Failed(error),
         };
+        self.reconcile_panels_with_host();
         if let ExtensionsState::Failed(error) = &self.catalog.extensions {
             self.notice(NoticeLevel::Error, format!("Host extensions: {error}"));
         }

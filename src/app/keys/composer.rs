@@ -1,9 +1,9 @@
 //! Keys for the composer: editing, sending, scrolling and the shortcuts that
 //! do not need an overlay.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::app::commands::{self, Executed, ParsedInput};
+use crate::app::commands::{self, Executed, ExtensionInput, ParsedInput};
 use crate::app::{Action, App, NoticeLevel, Panel, Scroll};
 use crate::transcript::Block;
 use minicore_host_protocol::ReasoningPreference;
@@ -78,12 +78,12 @@ impl App {
         }
         match code {
             // Ctrl+Enter is for terminals that cannot deliver Alt+Enter.
-            KeyCode::Enter if alt || ctrl => return self.submit_follow_up(),
+            KeyCode::Enter if alt || ctrl => return self.submit_draft(true, key.kind),
             // Raw-mode crossterm decodes legacy ESC LF as Alt+Ctrl+J.
             #[cfg(unix)]
-            KeyCode::Char('j') if alt && ctrl => return self.submit_follow_up(),
+            KeyCode::Char('j') if alt && ctrl => return self.submit_draft(true, key.kind),
             KeyCode::Enter if shift => self.composer.newline(),
-            KeyCode::Enter => return self.submit_or_command(),
+            KeyCode::Enter => return self.submit_draft(false, key.kind),
             KeyCode::Char('j') if ctrl => self.composer.newline(),
             KeyCode::Esc if self.composer.selection().is_some() => self.composer.clear_selection(),
             KeyCode::Esc if self.dock.inbox_edit.is_some() => {
@@ -207,6 +207,9 @@ impl App {
     /// A terminal paste. The composer decides whether the payload becomes a
     /// single token; a pasted `/name` opens the command list like typing does.
     pub fn on_paste(&mut self, text: &str) {
+        if self.feedback.fatal.is_some() || self.paste_panel(text) {
+            return;
+        }
         if matches!(
             self.overlay,
             crate::app::Overlay::Unconfirmed {
@@ -226,7 +229,7 @@ impl App {
             }
             return;
         }
-        if self.feedback.fatal.is_some() || self.on_overlay_paste(text) {
+        if self.on_overlay_paste(text) {
             return;
         }
         if self.has_interaction()
@@ -241,29 +244,39 @@ impl App {
         self.sync_completion(true, self.dock.inbox_edit.is_none());
     }
 
+    pub(super) fn submit_or_command(&mut self) -> Option<Action> {
+        self.submit_draft(false, KeyEventKind::Press)
+    }
+
     /// Prompt templates expand for either queue; other slash text keeps the
     /// follow-up shortcut's existing literal-input behavior.
-    fn submit_follow_up(&mut self) -> Option<Action> {
-        self.submit_draft(true)
-    }
-
-    pub(super) fn submit_or_command(&mut self) -> Option<Action> {
-        self.submit_draft(false)
-    }
-
-    fn submit_draft(&mut self, follow: bool) -> Option<Action> {
+    pub(super) fn submit_draft(&mut self, follow: bool, kind: KeyEventKind) -> Option<Action> {
         let text = self.composer.text();
         let parsed = ParsedInput::new(text);
-        if let Some((id, command, args)) = parsed.extension {
+        if let Some(input) = parsed.extension {
+            if kind != KeyEventKind::Press {
+                return None;
+            }
             if self.dock.inbox_edit.is_some() {
                 self.notice(
                     NoticeLevel::Usage,
                     "Finish editing the queued message before running an extension",
                 );
             } else {
-                let (id, command, args) = (id.to_owned(), command.to_owned(), args.to_owned());
-                if let Err(error) = self.open_extension(&id, &command, &args) {
-                    self.notice(NoticeLevel::Usage, error);
+                match input {
+                    ExtensionInput::Backend { id, command, args } => {
+                        let (id, command, args) =
+                            (id.to_owned(), command.to_owned(), args.to_owned());
+                        if let Err(error) = self.open_extension(&id, &command, &args) {
+                            self.notice(NoticeLevel::Usage, error);
+                        }
+                    }
+                    ExtensionInput::Panel { id, panel, arg } => self.open_pty_panel(
+                        crate::pty::PanelKey::new(id, panel),
+                        arg.to_owned(),
+                        true,
+                    ),
+                    ExtensionInput::InvalidReserved => self.notice_reserved_extension(),
                 }
             }
             return None;

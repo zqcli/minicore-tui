@@ -245,11 +245,14 @@ pub(in crate::app) enum Submission {
     EditedRetry,
 }
 
+mod extension;
+pub use extension::ExtensionInput;
+
 /// One borrowed classification shared by completion, dispatch and submission.
 #[derive(Clone, Copy)]
 pub(super) struct ParsedInput<'a> {
     pub command: Option<(&'a str, &'a str)>,
-    pub extension: Option<(&'a str, &'a str, &'a str)>,
+    pub extension: Option<ExtensionInput<'a>>,
 }
 
 impl<'a> ParsedInput<'a> {
@@ -259,13 +262,7 @@ impl<'a> ParsedInput<'a> {
             (name, arg.trim())
         });
         // Reserve the namespace before validating either identifier.
-        let extension = command.and_then(|(name, args)| {
-            if name.starts_with('/') {
-                return None;
-            }
-            let (id, command) = name.split_once(':')?;
-            Some((id, command, args))
-        });
+        let extension = command.and_then(|(name, args)| ExtensionInput::parse(name, args, text));
         Self { command, extension }
     }
 
@@ -291,7 +288,7 @@ pub fn parse(input: &str) -> Option<(&str, &str)> {
     ParsedInput::new(input).command
 }
 
-pub fn extension(input: &str) -> Option<(&str, &str, &str)> {
+pub fn extension(input: &str) -> Option<ExtensionInput<'_>> {
     ParsedInput::new(input).extension
 }
 

@@ -10,6 +10,7 @@ pub mod fault;
 pub mod history;
 pub mod host;
 pub mod prompt_history;
+pub mod pty;
 pub mod terminal;
 #[cfg(test)]
 pub mod testing;

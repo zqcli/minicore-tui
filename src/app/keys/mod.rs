@@ -4,8 +4,9 @@
 mod completion;
 mod composer;
 mod overlay;
+mod panels;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::session::ARM_AFTER;
 use super::{Action, Answer, App};
@@ -49,6 +50,9 @@ impl App {
             return (key.code == KeyCode::Esc
                 || (is_plain(key) && ascii_key(key.code) == KeyCode::Char('q')))
             .then_some(Action::Quit);
+        }
+        if self.route_panel_key(key) {
+            return None;
         }
         if key.code == KeyCode::F(4) && is_plain(key) {
             return Some(Action::ToggleTheme);
@@ -110,7 +114,7 @@ impl App {
                     Answer::Deny
                 }
             }
-            KeyCode::Esc => return Some(Action::Answer(Answer::Deny)),
+            KeyCode::Esc => Answer::Deny,
             // Reading the transcript before answering.
             KeyCode::Up | KeyCode::Down if ctrl => return self.on_composer_key(key),
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::End if key.modifiers.is_empty() => {
@@ -146,7 +150,11 @@ impl App {
                 return None;
             }
         };
-        armed.then_some(Action::Answer(answer))
+        if !armed {
+            session.armed_at = now + ARM_AFTER;
+            return None;
+        }
+        (key.kind == KeyEventKind::Press).then_some(Action::Answer(answer))
     }
 }
 

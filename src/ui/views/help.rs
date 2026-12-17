@@ -64,6 +64,11 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Conversation & Queue",
+        keys: "F6 · local panels",
+        action: "/<ext>:ui:<panel_id> [arg] · F6 switches to Agent or closes a modal",
+    },
+    KeyRow {
+        category: "Conversation & Queue",
         keys: "//",
         action: "send a literal leading slash, e.g. //stop sends /stop as text",
     },
@@ -234,13 +239,8 @@ const KEYS: &[KeyRow] = &[
     },
     KeyRow {
         category: "Navigation & Views",
-        keys: "extension view: / · n",
-        action: "filter list (enter/esc finish) · next result page if available · ↑↓, pgup/pgdn, home/end navigate · j/k scroll details · esc/q close without cancelling sent operations",
-    },
-    KeyRow {
-        category: "Navigation & Views",
-        keys: "extension view: ←/→ · tab",
-        action: "choose action (shift+tab reverses) · plain enter runs · y confirms when prompted",
+        keys: "extension view: ↑↓ · j/k",
+        action: "scroll JSON · pgup/pgdn page · home/end jump · esc/q close without cancelling sent operations",
     },
     KeyRow {
         category: "Navigation & Views",
@@ -531,7 +531,7 @@ mod tests {
             ("sidebar:", "ctrl+i"),
             ("250 ms", "approval"),
             ("mermaid", "copy source"),
-            ("extension view", "choose action"),
+            ("extension view", "scroll JSON"),
         ] {
             let rows = capture(
                 |frame| {

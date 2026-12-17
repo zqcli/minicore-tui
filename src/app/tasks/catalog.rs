@@ -187,6 +187,7 @@ impl App {
     }
     pub(in crate::app) fn refresh_configuration_catalogs(&mut self) {
         self.catalog.extensions = ExtensionsState::Loading;
+        self.reconcile_panels_with_host();
         self.catalog.config_due = true;
         self.refresh_catalogs();
     }

@@ -123,6 +123,7 @@ impl App {
             }
             Overlay::Workspace(_) => self.accept_workspace(),
             Overlay::Models(_)
+            | Overlay::PanelSwitcher(_)
             | Overlay::Network(_)
             | Overlay::Agents(_)
             | Overlay::Reasoning { .. } => {

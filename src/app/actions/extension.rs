@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::app::overlay::ExtensionViewState;
 use crate::app::state::ExtensionsState;
-use crate::app::{App, FilterList, Msg, NoticeLevel, Overlay, Session, tasks};
+use crate::app::{App, Msg, NoticeLevel, Overlay, Session, tasks};
 
 impl App {
     pub(in crate::app) fn open_extension(
@@ -14,99 +14,51 @@ impl App {
         args: &str,
     ) -> Result<(), String> {
         let (catalog, package, command) = self.catalog.extensions.command(id, name)?;
-        let session = self.resident.current();
-        if command.requires_session && session.is_none() {
-            return Err("Select a Session before running this extension command".into());
-        }
-        if self.nav.loading_session {
-            return Err("Wait for the Session to finish loading".into());
-        }
-        let panel = ExtensionViewState {
-            host_incarnation: catalog.host_incarnation.clone(),
-            config_revision: catalog.config_revision,
-            session_ref: session.map(Session::address),
-            session_revision: session.map(|s| s.info.config_revision),
-            panel_instance_id: self.host.next_operation(),
-            request_seq: 0,
+        let session = match command.scope {
+            ExtensionCommandScope::Host => None,
+            ExtensionCommandScope::Session => {
+                if self.nav.loading_session {
+                    return Err("Wait for the Session to finish loading".into());
+                }
+                Some(
+                    self.resident
+                        .current()
+                        .ok_or("Select a Session before running this extension command")?,
+                )
+            }
+        };
+        let request = ExtensionCallRequest {
+            operation_id: tasks::operation_id()?,
+            expected_revision: Some(catalog.config_revision),
+            expected_session_revision: session.map(|s| s.info.config_revision),
             extension_id: package.id.clone(),
             command: command.name.clone(),
             args: (!args.is_empty())
                 .then(|| serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.into()))),
-            loading: false,
+            session: session.map(Session::address),
+            revision_token: None,
+            cursor: None,
+        };
+        let mut panel = ExtensionViewState {
+            host_incarnation: catalog.host_incarnation.clone(),
+            config_revision: catalog.config_revision,
+            session_ref: request.session.clone(),
+            session_revision: request.expected_session_revision,
+            operation_id: request.operation_id.clone(),
+            panel_instance_id: self.host.next_operation(),
+            request_seq: 1,
+            extension_id: request.extension_id.clone(),
+            command: request.command.clone(),
             waiter: None,
             result: None,
-            error: None,
-            list: FilterList::new(),
-            filtering: false,
-            matched: Vec::new(),
+            has_next_page: false,
             layout: None,
-            selected_action: 0,
             scroll: 0,
             visible_rows: 1,
         };
         if !self.require_control() {
             return Ok(());
         }
-        self.composer.clear();
-        self.overlay = Overlay::ExtensionView(Box::new(panel));
-        self.call_extension(None, None);
-        Ok(())
-    }
-
-    fn extension_current(&self, panel: &ExtensionViewState) -> bool {
-        let session = self.resident.current();
-        matches!(&self.catalog.extensions, ExtensionsState::Ready(snapshot)
-            if snapshot.host_incarnation == panel.host_incarnation && snapshot.config_revision == panel.config_revision)
-            && !self.nav.loading_session
-            && session.map(Session::address) == panel.session_ref
-            && session.map(|s| s.info.config_revision) == panel.session_revision
-    }
-
-    pub(in crate::app) fn call_extension(
-        &mut self,
-        action: Option<ExtensionCallActionInput>,
-        cursor: Option<String>,
-    ) {
-        let Overlay::ExtensionView(panel) = &self.overlay else {
-            return;
-        };
-        if panel.loading {
-            return;
-        }
-        if !self.extension_current(panel) {
-            self.notice(
-                NoticeLevel::Error,
-                "Extension context changed · reopen the command",
-            );
-            return;
-        }
-        if !self.require_control() {
-            return;
-        }
-        let Overlay::ExtensionView(panel) = &mut self.overlay else {
-            return;
-        };
-        let operation_id = match tasks::operation_id() {
-            Ok(id) => id,
-            Err(error) => {
-                self.notice(NoticeLevel::Error, error);
-                return;
-            }
-        };
-        let request = ExtensionCallRequest {
-            operation_id: operation_id.clone(),
-            expected_revision: Some(panel.config_revision),
-            expected_session_revision: panel.session_revision,
-            extension_id: panel.extension_id.clone(),
-            command: panel.command.clone(),
-            args: panel.args.clone(),
-            session: panel.session_ref.clone(),
-            action,
-            cursor,
-        };
-        panel.loading = true;
-        panel.error = None;
-        panel.request_seq += 1;
         let instance = panel.panel_instance_id;
         let seq = panel.request_seq;
         let client = self.host.client.clone();
@@ -115,16 +67,25 @@ impl App {
             let result = client
                 .extension_call(request)
                 .await
-                .map_err(|e| crate::fault::call_error_details(&e))
-                .and_then(|reply| {
-                    if reply.operation_id == operation_id {
-                        Ok(Box::new(reply))
-                    } else {
-                        Err("Extension operation identity mismatch".into())
-                    }
-                });
+                .map(Box::new)
+                .map_err(|e| crate::fault::call_error_details(&e));
             let _ = tx.send(Msg::ExtensionCalled(instance, seq, result)).await;
         }));
+        self.composer.clear();
+        self.overlay = Overlay::ExtensionView(Box::new(panel));
+        Ok(())
+    }
+
+    fn extension_current(&self, panel: &ExtensionViewState) -> bool {
+        matches!(&self.catalog.extensions, ExtensionsState::Ready(snapshot)
+            if snapshot.host_incarnation == panel.host_incarnation && snapshot.config_revision == panel.config_revision)
+            && panel.session_ref.as_ref().is_none_or(|target| {
+                !self.nav.loading_session
+                    && self.resident.current().is_some_and(|session| {
+                        session.address() == *target
+                            && Some(session.info.config_revision) == panel.session_revision
+                    })
+            })
     }
 
     pub(in crate::app) fn extension_called(
@@ -136,7 +97,7 @@ impl App {
         let Overlay::ExtensionView(panel) = &self.overlay else {
             return false;
         };
-        if !panel.loading || panel.panel_instance_id != instance || panel.request_seq != seq {
+        if !panel.loading() || panel.panel_instance_id != instance || panel.request_seq != seq {
             return false;
         }
         if !self.extension_current(panel) {
@@ -147,26 +108,20 @@ impl App {
         let Overlay::ExtensionView(panel) = &mut self.overlay else {
             return false;
         };
-        panel.loading = false;
         panel.waiter.take();
-        panel.list = FilterList::new();
-        panel.scroll = 0;
-        panel.selected_action = 0;
-        panel.filtering = false;
-        panel.result = None;
-        match reply {
-            Ok(result)
-                if result.host_incarnation == panel.host_incarnation
-                    && result.config_revision == panel.config_revision
-                    && result.extension_id == panel.extension_id
-                    && result.command == panel.command =>
+        panel.layout = None;
+        panel.result = Some(reply.and_then(|result| {
+            if result.operation_id != panel.operation_id
+                || result.host_incarnation != panel.host_incarnation
+                || result.config_revision != panel.config_revision
+                || result.extension_id != panel.extension_id
+                || result.command != panel.command
             {
-                panel.result = Some(*result);
+                return Err("Extension response context mismatch".into());
             }
-            Ok(_) => panel.error = Some("Extension response context mismatch".into()),
-            Err(error) => panel.error = Some(error),
-        }
-        panel.reindex();
+            panel.has_next_page = result.next_cursor.is_some();
+            Ok(crate::ui::views::extension_view::bounded_json(&result.data))
+        }));
         true
     }
 }

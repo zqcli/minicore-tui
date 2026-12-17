@@ -39,20 +39,6 @@ impl App {
             .filter_map(|p| p.external_agent.as_ref())
             .find(|cap| &cap.id == id)
     }
-    /// Whether any configured external Agent supports Host quota queries.
-    pub fn has_quota_capable_external_agents(&self) -> bool {
-        self.catalog.agents.iter().any(|agent| {
-            let AgentSource::External(id) = &agent.source else {
-                return false;
-            };
-            match &self.catalog.extensions {
-                ExtensionsState::Ready(snapshot) => snapshot.packages.iter().any(|package| {
-                    package.enabled && package.quota && package.id.as_str() == id.as_str()
-                }),
-                ExtensionsState::Loading | ExtensionsState::Failed(_) => true,
-            }
-        })
-    }
     /// Models selectable for an Agent/Session with execution backend `source`.
     ///
     /// - `AgentSource::Native` excludes models backed by external agents.
@@ -509,7 +495,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn extension_capabilities_gate_quota_and_compaction_honestly() {
+    async fn extension_capabilities_gate_compaction() {
         let fixture = NativeHost::new().await;
         let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
@@ -529,27 +515,22 @@ mod tests {
                 tools: vec![],
                 hook_points: vec![],
                 commands: vec![],
-                quota: false,
                 external_agent: Some(ExternalAgentCapabilityDescription {
                     id: custom_id,
                     supports_compaction: false,
                 }),
             }],
         });
-        assert!(!app.has_quota_capable_external_agents());
         assert_eq!(
             app.external_agent_capability(&custom_source)
                 .map(|c| c.supports_compaction),
             Some(false)
         );
 
-        // A package can publish quota without a driver.
         let ExtensionsState::Ready(snapshot) = &mut app.catalog.extensions else {
             unreachable!()
         };
         snapshot.packages[0].external_agent = None;
-        snapshot.packages[0].quota = true;
-        assert!(app.has_quota_capable_external_agents());
         assert!(app.external_agent_capability(&custom_source).is_none());
 
         drop(app);

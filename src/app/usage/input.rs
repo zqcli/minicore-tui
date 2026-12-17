@@ -69,7 +69,7 @@ impl App {
                         u.range = range;
                         u.selected_session = 0;
                         u.reveal_session = true;
-                        self.start_overall_usage_scan(false);
+                        self.start_overall_usage_scan();
                     }
                 }
             }
@@ -94,7 +94,7 @@ impl App {
                     false
                 };
                 if changed {
-                    self.start_overall_usage_scan(false);
+                    self.start_overall_usage_scan();
                 }
             }
             KeyCode::Char('r') if plain => {
@@ -105,7 +105,7 @@ impl App {
                 if let Some(tab) = tab {
                     match tab {
                         UsageTab::Session => self.scan_selected_session_target(),
-                        UsageTab::Overall => self.start_overall_usage_scan(true),
+                        UsageTab::Overall => self.start_overall_usage_scan(),
                     }
                 }
             }
@@ -161,7 +161,7 @@ impl App {
         u.reveal_session = true;
         match tab {
             UsageTab::Session => self.scan_selected_session_target(),
-            UsageTab::Overall => self.start_overall_usage_scan(false),
+            UsageTab::Overall => self.start_overall_usage_scan(),
         }
         true
     }

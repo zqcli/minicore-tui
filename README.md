@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.22.1` · **Updated**: `2026-12-16`
+> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -9,10 +9,6 @@
 same executable and calls its typed Rust client through `HostClient::in_process`.
 Host owns Agents, Sessions, execution, tools, credentials, history and
 persistence; the TUI owns terminal interaction and presentation.
-
-**Build status:** The source targets Host 0.22.1. `Cargo.toml` and `Cargo.lock`
-still pin 0.17.10 (`6c6d867`). The [paired update](docs/development.md#paired-release-with-minicore-host)
-and locked checks below await publication of the Host commit.
 
 Run `/remote` inside the TUI to expose the embedded Host over
 WSS or authenticated local WS for `minicore-web`. Each start generates a fresh
@@ -52,9 +48,11 @@ or configuration fail before fullscreen with exit code `2`.
   switcher + Host-backed `Overall` tab), `/remote` listener control, `/context`,
   `/session` and categorized `F1` Help.
 - **Host extensions**: discover `/<ext>:<cmd>` in the [command palette](docs/guide.md#slash-commands),
-  browse searchable lists and details, and run actions with confirmation when
-  requested. Use `//` for a literal leading slash. `/usage overall` reads quota capabilities from each extension package
-  and keeps results and errors separate by source and profile.
+  run Host or Session commands and inspect bounded JSON results. Use `//` for a literal leading slash.
+- **Local panels (Unix)**: configure [`extensions.json` and `depends_on`](docs/guide.md#local-pty-panels),
+  then use `F6` or `/<ext>:ui:<panel_id>` to open a workspace or modal. `F6` returns
+  to the Agent. `/usage` shows only local Session and historical statistics;
+  an optional `/agy:ui:quota` modal runs a separately installed quota program.
 - **Safe native operations**: `Enter` steer vs `Alt+Enter`/`Ctrl+Enter`
   follow-up, `/pause` & `/continue` (cascading to delegated subagents),
   `F8` local queue for uncertain sends (edit, copy, confirm resend or forget;
@@ -67,7 +65,7 @@ or configuration fail before fullscreen with exit code `2`.
 | Document | Purpose |
 |---|---|
 | [docs/rules.md](docs/rules.md) | Authoritative engineering, UI unification, simplification, verification & Git rules |
-| [docs/guide.md](docs/guide.md) | CLI flags, `tui.json` & `host.json` config, shortcuts, commands & macOS terminal setup |
+| [docs/guide.md](docs/guide.md) | CLI flags, `tui.json`, `host.json` & `extensions.json` config, shortcuts, commands & macOS terminal setup |
 | [SPEC.md](SPEC.md) | Normative UI/UX visual, layout, color, glyph & interaction specification |
 | [docs/architecture.md](docs/architecture.md) | Module boundaries, state projection, history, recovery & behavior contracts |
 | [docs/development.md](docs/development.md) | Verification commands, snapshots, Visual QA, CI & paired release workflow |

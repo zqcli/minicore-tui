@@ -44,6 +44,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
         draw_fatal(frame, area, app.view.styles, fatal);
         return None;
     }
+    if let Some(id) = app.focused_panel() {
+        if app.panels.instances[&id].spec.slot == crate::config::extensions::PanelSlot::Modal {
+            draw_agent(frame, app, area);
+        }
+        return views::pty_panel::draw(frame, app, id);
+    }
+    draw_agent(frame, app, area)
+}
+
+fn draw_agent(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Position> {
     let styles = app.view.styles;
     // The transcript keeps a row and the footer its own; the rows above the
     // slot give way first. Read-only full-screen views hide the inactive

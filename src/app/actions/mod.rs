@@ -20,10 +20,9 @@ pub(super) enum RemoteStartup {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    ExtensionAction {
-        instance: u64,
-        seq: u64,
-        input: ExtensionCallActionInput,
+    RestartPanel {
+        key: crate::pty::PanelKey,
+        arg: String,
     },
     Submit {
         follow: bool,
@@ -93,17 +92,7 @@ pub enum Answer {
 impl App {
     pub fn on_action(&mut self, action: Action) {
         match action {
-            Action::ExtensionAction {
-                instance,
-                seq,
-                input,
-            } => {
-                if matches!(&self.overlay, super::Overlay::ExtensionView(panel)
-                    if panel.panel_instance_id == instance && panel.request_seq == seq)
-                {
-                    self.call_extension(Some(input), None);
-                }
-            }
+            Action::RestartPanel { key, arg } => self.restart_panel(key, arg),
             Action::Submit { follow } => self.submit_composer(follow),
             Action::NewSession => self.create_session(),
             Action::NewSessionIn(path) => self.request_workspace_change(path, true),
