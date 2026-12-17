@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -41,8 +41,12 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
 - **Focused tests**: `src/app/tests/extensions.rs` covers command scopes and JSON
   results; `src/app/tests/panels.rs` exercises focus, reload and remote handoff.
   Check `src/config/extensions.rs` for catalog validation and `src/pty/` for VT
-  and Unix shutdown tests. Windows reports PTYs unavailable; ConPTY needs
-  independent validation before enablement.
+  and platform shutdown tests. The real panel suite runs on Unix and Windows.
+  On Windows run `cargo test --locked --lib pty::windows_tests` and
+  `cargo test --locked --lib app::tests::panels` with the system ConPTY API.
+  Exercise PowerShell and MSYS2 Bash under a standard user, including resize,
+  paste, F6, rapid close/reopen, reload and remote handoff. Check for leaked
+  child processes and handles after repeated open/close cycles.
   See `src/app/usage_tests.rs` for Usage state and `tests/local_timezone.rs` for
   timezone behavior.
 - **Local cross-repo verification**: When testing against uncommitted local

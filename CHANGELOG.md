@@ -1,10 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.23.1` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.23.2] - 2026-12-17
+
+- Enabled local workspace and modal panels on Windows using ConPTY and per-instance Job Objects. The terminal keeps reading during close and requires confirmed process-tree and I/O completion before handoff.
+- Encode modified arrow keys as VT cursor sequences in focused terminal panels on Windows and Unix.
 
 ## [0.23.1] - 2026-12-17
 

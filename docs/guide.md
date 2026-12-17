@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.23.1` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -159,7 +159,20 @@ Create `<config-dir>/extensions.json` beside `host.json`. Move extension
 declarations out of `host.json`. For a build with the AGY backend, this example
 adds `/agy:ui:quota` and a workspace that depends on AGY. Replace both paths
 with trusted programs you install locally; neither executable ships with the
-TUI. Panels run with your OS permissions. Windows reports PTY panels unavailable.
+TUI. Panels run with your OS permissions. Windows uses the system ConPTY API
+(Windows 10 version 1809 or newer). For example, a Windows workspace entry is:
+
+```json
+{ "id": "shell", "title": "PowerShell", "slot": "workspace",
+  "command": "powershell.exe", "args": ["-NoLogo", "-NoProfile"] }
+```
+
+Use a trusted `.exe` path, for example `D:/msys64/usr/bin/bash.exe` with
+`["--login", "-i"]`. Bare names resolve against absolute entries of the
+parent PATH. Relative paths with a directory resolve against `cwd` when set.
+The launcher does not implicitly run batch files or insert a shell. Do not
+pass untrusted panel arguments to a shell's command-evaluation option.
+The following complete configuration uses Unix executable paths:
 
 ```json
 {

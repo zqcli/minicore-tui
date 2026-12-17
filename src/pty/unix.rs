@@ -1,4 +1,9 @@
-use super::{PanelInstanceId, PanelKey, PtyLaunch, PtySignal, PtySnapshot};
+#[cfg(test)]
+use super::{PanelInstanceId, PanelKey, PtySession, PtySignal};
+use super::{
+    PtyLaunch,
+    session::{Channels, Event, Input, write_input},
+};
 use nix::{
     errno::Errno,
     sys::signal::{Signal, killpg},
@@ -6,85 +11,15 @@ use nix::{
 };
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     num::NonZeroU16,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::Ordering,
         mpsc::{self, Receiver, Sender},
     },
     thread,
     time::{Duration, Instant},
 };
-use tokio::sync::watch;
-
-#[derive(Default)]
-struct Frames {
-    latest: Mutex<Option<Arc<PtySnapshot>>>,
-    dirty: AtomicBool,
-}
-
-impl Frames {
-    fn publish(&self, screen: &vt100::Screen) -> bool {
-        let frame = Arc::new(PtySnapshot::from(screen));
-        let mut slot = self.latest.lock().unwrap();
-        let previous = slot.replace(frame);
-        let notify = !self.dirty.swap(true, Ordering::AcqRel);
-        drop(slot);
-        drop(previous);
-        notify
-    }
-
-    fn take(&self) -> Option<Arc<PtySnapshot>> {
-        let mut slot = self.latest.lock().unwrap();
-        self.dirty.store(false, Ordering::Release);
-        slot.take()
-    }
-}
-
-enum Event {
-    Data,
-    Eof,
-    Failed(&'static str),
-    Resize(PtySize, u64),
-    Scroll(isize),
-    Stop,
-}
-
-struct Input {
-    open: AtomicBool,
-    sender: Mutex<Option<mpsc::SyncSender<Vec<u8>>>>,
-}
-
-impl Input {
-    fn channel() -> (Self, Receiver<Vec<u8>>) {
-        let (sender, writes) = mpsc::sync_channel::<Vec<u8>>(64);
-        let input = Self {
-            open: AtomicBool::new(true),
-            sender: Mutex::new(Some(sender)),
-        };
-        (input, writes)
-    }
-
-    fn enqueue(&self, bytes: Vec<u8>) {
-        if let Some(sender) = self.sender.lock().unwrap().as_ref() {
-            let _ = sender.try_send(bytes);
-        }
-    }
-
-    fn close(&self) -> bool {
-        let was_open = self.open.swap(false, Ordering::AcqRel);
-        self.sender.lock().unwrap().take();
-        was_open
-    }
-}
-
-pub struct PtySession {
-    frames: Arc<Frames>,
-    input: Arc<Input>,
-    events: Sender<Event>,
-    reclaimed: watch::Receiver<bool>,
-}
 
 fn size(rows: u16, cols: u16) -> PtySize {
     PtySize {
@@ -155,167 +90,75 @@ fn command(launch: &PtyLaunch) -> Result<CommandBuilder, String> {
     Ok(cmd)
 }
 
-impl PtySession {
-    pub fn spawn(
-        key: PanelKey,
-        instance_id: PanelInstanceId,
-        config_epoch: u64,
-        launch: PtyLaunch,
-        notify: impl Fn(PtySignal) + Send + Sync + 'static,
-    ) -> Result<Self, String> {
-        let cmd = command(&launch)?;
-        let initial = size(launch.rows, launch.cols);
-        let pair = native_pty_system()
-            .openpty(initial)
-            .map_err(|_| "Cannot open PTY")?;
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|_| "Cannot open PTY reader")?;
-        let mut writer = pair
-            .master
-            .take_writer()
-            .map_err(|_| "Cannot open PTY writer")?;
-        let (events, rx) = mpsc::channel();
-        let (input, writes) = Input::channel();
-        let (done, reclaimed) = watch::channel(false);
-        let (ready, started) = mpsc::channel();
-        let frames = Arc::new(Frames::default());
-        let input = Arc::new(input);
-        let session = Self {
-            frames: frames.clone(),
-            events: events.clone(),
-            input: input.clone(),
-            reclaimed,
-        };
+pub(super) fn run(
+    launch: PtyLaunch,
+    channels: Channels,
+    publish: impl Fn(&vt100::Screen),
+) -> Result<(Option<i32>, String, bool), String> {
+    let Channels {
+        input,
+        events,
+        rx,
+        writes,
+        ready,
+    } = channels;
+    let cmd = command(&launch)?;
+    let initial = size(launch.rows, launch.cols);
+    let pair = native_pty_system()
+        .openpty(initial)
+        .map_err(|_| "Cannot open PTY")?;
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|_| "Cannot open PTY reader")?;
+    let mut writer = pair
+        .master
+        .take_writer()
+        .map_err(|_| "Cannot open PTY writer")?;
+    let mut master = pair.master;
+    let (data, blocks) = mpsc::sync_channel(1);
+    let (release, waited) = mpsc::channel::<()>();
+    let (finished, io_done) = mpsc::channel();
+    let start = || -> Result<_, String> {
+        let tx = events.clone();
+        let gate = input.clone();
+        let written = finished.clone();
         thread::Builder::new()
             .spawn(move || {
-                let mut master = pair.master;
-                let (data, blocks) = mpsc::sync_channel(1);
-                let (release, waited) = mpsc::channel::<()>();
-                let (finished, io_done) = mpsc::channel();
-                let start = || -> Result<_, String> {
-                    let tx = events.clone();
-                    let gate = input.clone();
-                    let written = finished.clone();
-                    thread::Builder::new()
-                        .spawn(move || {
-                            write_input(&mut writer, writes, &gate.open, tx);
-                            // UnixMasterWriter::drop writes newline + VEOF. Wait for reap.
-                            let _ = waited.recv();
-                            drop(writer);
-                            let _ = written.send(());
-                        })
-                        .map_err(|_| "Cannot start PTY writer")?;
-                    thread::Builder::new()
-                        .spawn(move || {
-                            read_output(&mut reader, data, events);
-                            drop(reader);
-                            let _ = finished.send(());
-                        })
-                        .map_err(|_| "Cannot start PTY reader")?;
-                    pair.slave
-                        .spawn_command(cmd)
-                        .map_err(|_| "Cannot launch PTY command".into())
-                };
-                let child = start();
-                drop(pair.slave);
-                let mut child = match child {
-                    Ok(child) => child,
-                    Err(error) => {
-                        input.close();
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                };
-                let _ = ready.send(Ok(()));
-                let worker = Worker {
-                    initial,
-                    master: &mut *master,
-                    rx,
-                    blocks,
-                    input: &input,
-                    release,
-                    io_done,
-                };
-                let (code, summary, reclaimed) = worker.run(&mut *child, |screen| {
-                    if frames.publish(screen) {
-                        notify(PtySignal::Dirty {
-                            key: key.clone(),
-                            instance_id,
-                            config_epoch,
-                        });
-                    }
-                });
-                drop(master);
-                if reclaimed {
-                    done.send_replace(true);
-                }
-                notify(PtySignal::Exited {
-                    key,
-                    instance_id,
-                    config_epoch,
-                    code,
-                    summary,
-                });
+                write_input(&mut writer, writes, &gate.open, tx);
+                // UnixMasterWriter::drop writes newline + VEOF. Wait for reap.
+                let _ = waited.recv();
+                drop(writer);
+                let _ = written.send(());
             })
-            .map_err(|_| "Cannot start PTY worker")?;
-        started
-            .recv()
-            .map_err(|_| "PTY worker stopped during startup")??;
-        Ok(session)
-    }
-
-    pub fn take_latest_snapshot(&self) -> Option<Arc<PtySnapshot>> {
-        self.frames.take()
-    }
-    pub fn write_bytes(&self, bytes: Vec<u8>) {
-        self.input.enqueue(bytes);
-    }
-    pub fn resize(&self, rows: u16, cols: u16, seq: u64) {
-        let _ = self.events.send(Event::Resize(size(rows, cols), seq));
-    }
-    pub fn scroll(&self, delta: isize) {
-        let _ = self.events.send(Event::Scroll(delta));
-    }
-    pub fn request_stop(&self) {
-        if self.input.close() {
-            let _ = self.events.send(Event::Stop);
-        }
-    }
-    pub fn reclaimed(&self) -> watch::Receiver<bool> {
-        self.reclaimed.clone()
-    }
-}
-
-impl Drop for PtySession {
-    fn drop(&mut self) {
-        self.request_stop();
-    }
-}
-
-fn write_input(
-    writer: &mut dyn Write,
-    writes: Receiver<Vec<u8>>,
-    open: &AtomicBool,
-    events: Sender<Event>,
-) {
-    for bytes in writes {
-        let mut remaining = bytes.as_slice();
-        while !remaining.is_empty() {
-            if !open.load(Ordering::Acquire) {
-                return;
-            }
-            match writer.write(&remaining[..remaining.len().min(256)]) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Ok(0) | Err(_) => {
-                    let _ = events.send(Event::Failed("PTY write failed"));
-                    return;
-                }
-                Ok(n) => remaining = &remaining[n..],
-            }
-        }
-    }
+            .map_err(|_| "Cannot start PTY writer")?;
+        thread::Builder::new()
+            .spawn(move || {
+                read_output(&mut reader, data, events);
+                drop(reader);
+                let _ = finished.send(());
+            })
+            .map_err(|_| "Cannot start PTY reader")?;
+        pair.slave
+            .spawn_command(cmd)
+            .map_err(|_| "Cannot launch PTY command".into())
+    };
+    let child = start();
+    drop(pair.slave);
+    let mut child = child.inspect_err(|_| {
+        input.close();
+    })?;
+    let _ = ready.send(Ok(()));
+    let worker = Worker {
+        initial,
+        master: &mut *master,
+        rx,
+        blocks,
+        input: &input,
+        release,
+        io_done,
+    };
+    Ok(worker.run(&mut *child, publish))
 }
 
 fn read_output(reader: &mut dyn Read, data: mpsc::SyncSender<Vec<u8>>, events: Sender<Event>) {
@@ -371,7 +214,8 @@ impl Worker<'_> {
             }
             match self.rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(Event::Data) => parser.process(&self.blocks.recv().unwrap()),
-                Ok(Event::Resize(size, seq)) => {
+                Ok(Event::Resize(rows, cols, seq)) => {
+                    let size = size(rows, cols);
                     if sequence.is_some_and(|last| seq <= last) {
                         continue;
                     }
@@ -527,21 +371,6 @@ mod tests {
                 break;
             }
         }
-    }
-
-    #[test]
-    fn input_drops_overflow_and_rejects_late_writes() {
-        let (input, writes) = Input::channel();
-        for n in 0..80 {
-            input.enqueue(vec![n]);
-        }
-        for n in 0..64 {
-            assert_eq!(writes.try_recv().unwrap(), [n]);
-        }
-        assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Empty));
-        input.close();
-        input.enqueue(vec![99]);
-        assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
@@ -761,17 +590,5 @@ sys.exit(0 if ok else 1)
             |_| {},
         );
         assert!(matches!(result,Err(message) if message == "Invalid PTY working directory"));
-    }
-
-    #[test]
-    fn frames_coalesce_until_taken() {
-        let frames = Frames::default();
-        let mut parser = vt100::Parser::default();
-        assert!(frames.publish(parser.screen()));
-        parser.process(b"xy");
-        assert!(!frames.publish(parser.screen()));
-        assert_eq!(frames.take().unwrap().cell(0, 1).unwrap().text, "y");
-        assert!(frames.take().is_none());
-        assert!(frames.publish(parser.screen()));
     }
 }

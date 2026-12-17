@@ -74,8 +74,8 @@ async fn reserved_grammar_never_becomes_a_prompt() {
     h.finish().await;
 }
 
-#[cfg(unix)]
-mod unix {
+#[cfg(any(unix, windows))]
+mod real {
     use super::*;
     use crate::{
         app::{
@@ -92,10 +92,34 @@ mod unix {
     use serde_json::json;
     use tokio::time::{self, Duration, Instant};
 
+    const FIXTURE: &str = "app::tests::panels::real::panel_fixture";
+    const MARKER: &str = "minicore-panel-child";
+
+    #[test]
+    #[ignore = "PTY child launched by the panel tests"]
+    fn panel_fixture() {
+        // Extra positional arguments are additional exact libtest filters. Only
+        // the child receives the marker, so `cargo test -- --ignored` won't block.
+        let mut args = std::env::args();
+        if !args.any(|arg| arg == MARKER) {
+            return;
+        }
+        let args: Vec<_> = args.collect();
+        println!("\nREADY {} {}", 1 + args.len(), args.join(" "));
+        assert!(std::io::stdin().read_line(&mut String::new()).unwrap() > 0);
+        std::process::exit(7);
+    }
+
     fn setup(h: &mut Harness) -> tempfile::TempDir {
         let temp = tempfile::tempdir().unwrap();
         let dir = ConfigDirectory::resolve(Some(temp.path()), None).unwrap();
-        let panel = |id: &str, slot: &str, backend: bool| json!({"id":id,"title":id,"slot":slot,"requires_backend":backend,"command":"python3","args":["-u","-c","import sys; print('READY',len(sys.argv),*sys.argv[1:]); sys.stdin.readline(); sys.exit(7)"]});
+        let command = std::env::current_exe().unwrap();
+        let panel = |id: &str, slot: &str, backend: bool| {
+            json!({
+                "id":id, "title":id, "slot":slot, "requires_backend":backend,
+                "command":command, "args":["--ignored", "--nocapture", "--exact", FIXTURE, MARKER]
+            })
+        };
         let json = json!({"extensions":{
             "agy":{"ui":{"tui":{"panels":[panel("desk","workspace",false),panel("quota","modal",false)]}}},
             "fixture":{"ui":{"tui":{"panels":[panel("backend","workspace",true),panel("local","workspace",false)]}}}
@@ -427,10 +451,15 @@ mod unix {
 
     #[tokio::test]
     async fn remote_handoff_waits_for_active_and_closing_panels() {
+        remote_handoff(false).await;
+        remote_handoff(true).await;
+    }
+
+    async fn remote_handoff(close_modal_first: bool) {
         let mut h = Harness::opened().await;
         let _temp = setup(&mut h);
         run(&mut h, "/agy:ui:desk");
-        ready(&mut h).await;
+        let desk = ready(&mut h).await;
         h.press(KeyCode::F(6));
         run(&mut h, "/agy:ui:quota");
         ready(&mut h).await;
@@ -442,6 +471,13 @@ mod unix {
             .map(|p| p.handle.as_ref().unwrap().reclaimed())
             .collect();
         assert_eq!(done.len(), 2);
+        if close_modal_first {
+            // Enter remote mode without waiting for the modal's reclaim event.
+            fresh_f6(&mut h).await;
+            assert!(h.app.overlay.is_none());
+            assert_eq!(h.app.panels.instances.len(), 1);
+            assert!(h.app.panels.instances.contains_key(&desk));
+        }
         h.app
             .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
         assert!(h.app.can_operate());

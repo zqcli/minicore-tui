@@ -9,6 +9,25 @@ pub fn encode_key(key: KeyEvent) -> Option<Vec<u8>> {
         return None;
     }
     let mods = key.modifiers;
+    let arrow = match key.code {
+        Up => Some(b'A'),
+        Down => Some(b'B'),
+        Right => Some(b'C'),
+        Left => Some(b'D'),
+        _ => None,
+    };
+    if let Some(final_byte) = arrow {
+        // Unix xterm and ConPTY both take arrow modifiers in the second CSI parameter.
+        let modifier = 1
+            + u8::from(mods.contains(KeyModifiers::SHIFT))
+            + 2 * u8::from(mods.contains(KeyModifiers::ALT))
+            + 4 * u8::from(mods.contains(KeyModifiers::CONTROL));
+        return Some(if modifier == 1 {
+            vec![0x1b, b'[', final_byte]
+        } else {
+            vec![0x1b, b'[', b'1', b';', b'0' + modifier, final_byte]
+        });
+    }
     let mut bytes = Vec::new();
     if mods.contains(KeyModifiers::ALT) {
         bytes.push(0x1b);
@@ -38,10 +57,6 @@ pub fn encode_key(key: KeyEvent) -> Option<Vec<u8>> {
         Esc => b"\x1b",
         Tab => b"\t",
         BackTab => b"\x1b[Z",
-        Up => b"\x1b[A",
-        Down => b"\x1b[B",
-        Right => b"\x1b[C",
-        Left => b"\x1b[D",
         Home => b"\x1b[H",
         End => b"\x1b[F",
         Insert => b"\x1b[2~",
@@ -164,12 +179,35 @@ mod tests {
         }
         assert_eq!(key(KeyCode::Char('c'), KeyModifiers::CONTROL), b"\x03");
         assert_eq!(key(KeyCode::Char('D'), KeyModifiers::CONTROL), b"\x04");
+        assert_eq!(key(KeyCode::Char('x'), KeyModifiers::ALT), b"\x1bx");
+        assert_eq!(key(KeyCode::F(6), KeyModifiers::NONE), b"\x1b[17~");
         assert_eq!(key(KeyCode::Up, KeyModifiers::NONE), b"\x1b[A");
         assert_eq!(
             encode_paste("a\x1b[201~b\x1b[2\x1b[201~01~", true),
             b"\x1b[200~ab\x1b[201~"
         );
         assert_eq!(encode_paste("raw", false), b"raw");
+    }
+    #[test]
+    fn arrows_encode_modifiers_in_one_csi_sequence() {
+        use KeyCode::{Down, Left, Right, Up};
+        let (shift, alt, ctrl) = (
+            KeyModifiers::SHIFT,
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL,
+        );
+        for (code, mods, expected) in [
+            (Right, shift, b"\x1b[1;2C"),
+            (Left, alt, b"\x1b[1;3D"),
+            (Up, shift | alt, b"\x1b[1;4A"),
+            (Up, ctrl, b"\x1b[1;5A"),
+            (Down, ctrl, b"\x1b[1;5B"),
+            (Down, shift | ctrl, b"\x1b[1;6B"),
+            (Right, alt | ctrl, b"\x1b[1;7C"),
+            (Left, shift | alt | ctrl, b"\x1b[1;8D"),
+        ] {
+            assert_eq!(encode_key(KeyEvent::new(code, mods)).unwrap(), expected);
+        }
     }
     #[test]
     fn mouse_protocols() {

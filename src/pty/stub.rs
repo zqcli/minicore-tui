@@ -12,7 +12,7 @@ impl PtySession {
         _: PtyLaunch,
         _: impl Fn(PtySignal) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        Err("PTY panels are not yet supported on Windows".into())
+        Err("PTY panels are unavailable on this platform".into())
     }
 
     pub fn take_latest_snapshot(&self) -> Option<Arc<PtySnapshot>> {

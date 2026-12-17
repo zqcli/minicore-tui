@@ -1,0 +1,249 @@
+//! Shared PTY control, bounded input and coalesced screen notifications.
+#[cfg(unix)]
+use super::unix as platform;
+#[cfg(windows)]
+use super::windows as platform;
+use super::{PanelInstanceId, PanelKey, PtyLaunch, PtySignal, PtySnapshot};
+use std::{
+    io::{self, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+};
+use tokio::sync::watch;
+
+#[derive(Default)]
+struct Frames {
+    latest: Mutex<Option<Arc<PtySnapshot>>>,
+    dirty: AtomicBool,
+}
+
+impl Frames {
+    fn publish(&self, screen: &vt100::Screen) -> bool {
+        let frame = Arc::new(PtySnapshot::from(screen));
+        let mut slot = self.latest.lock().unwrap();
+        let previous = slot.replace(frame);
+        let notify = !self.dirty.swap(true, Ordering::AcqRel);
+        drop(slot);
+        drop(previous);
+        notify
+    }
+
+    fn take(&self) -> Option<Arc<PtySnapshot>> {
+        let mut slot = self.latest.lock().unwrap();
+        self.dirty.store(false, Ordering::Release);
+        slot.take()
+    }
+}
+
+pub(super) enum Event {
+    #[cfg(unix)]
+    Data,
+    #[cfg(unix)]
+    Eof,
+    Failed(&'static str),
+    Resize(u16, u16, u64),
+    Scroll(isize),
+    Stop,
+}
+
+pub(super) struct Input {
+    pub open: AtomicBool,
+    sender: Mutex<Option<mpsc::SyncSender<Vec<u8>>>>,
+}
+
+impl Input {
+    fn channel() -> (Self, Receiver<Vec<u8>>) {
+        let (sender, writes) = mpsc::sync_channel::<Vec<u8>>(64);
+        let input = Self {
+            open: AtomicBool::new(true),
+            sender: Mutex::new(Some(sender)),
+        };
+        (input, writes)
+    }
+
+    fn enqueue(&self, bytes: Vec<u8>) {
+        if let Some(sender) = self.sender.lock().unwrap().as_ref() {
+            let _ = sender.try_send(bytes);
+        }
+    }
+
+    pub fn close(&self) -> bool {
+        let was_open = self.open.swap(false, Ordering::AcqRel);
+        self.sender.lock().unwrap().take();
+        was_open
+    }
+}
+
+pub struct PtySession {
+    frames: Arc<Frames>,
+    input: Arc<Input>,
+    events: Sender<Event>,
+    reclaimed: watch::Receiver<bool>,
+}
+
+pub(super) struct Channels {
+    pub input: Arc<Input>,
+    pub writes: Receiver<Vec<u8>>,
+    pub events: Sender<Event>,
+    pub rx: Receiver<Event>,
+    pub ready: Sender<Result<(), String>>,
+}
+
+impl PtySession {
+    pub fn spawn(
+        key: PanelKey,
+        instance_id: PanelInstanceId,
+        config_epoch: u64,
+        mut launch: PtyLaunch,
+        notify: impl Fn(PtySignal) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        launch.rows = launch.rows.max(1);
+        launch.cols = launch.cols.max(1);
+        let (events, rx) = mpsc::channel();
+        let (input, writes) = Input::channel();
+        let (done, reclaimed) = watch::channel(false);
+        let (ready, started) = mpsc::channel();
+        let frames = Arc::new(Frames::default());
+        let input = Arc::new(input);
+        let session = Self {
+            frames: frames.clone(),
+            events: events.clone(),
+            input: input.clone(),
+            reclaimed,
+        };
+        thread::Builder::new()
+            .spawn(move || {
+                let channels = Channels {
+                    input,
+                    writes,
+                    events,
+                    rx,
+                    ready: ready.clone(),
+                };
+                let notify = Arc::new(notify);
+                let dirty = notify.clone();
+                let panel = key.clone();
+                let publish = move |screen: &vt100::Screen| {
+                    if frames.publish(screen) {
+                        dirty(PtySignal::Dirty {
+                            key: panel.clone(),
+                            instance_id,
+                            config_epoch,
+                        });
+                    }
+                };
+                let (code, summary, reclaimed) = match platform::run(launch, channels, publish) {
+                    Ok(exit) => exit,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                if reclaimed {
+                    done.send_replace(true);
+                }
+                notify(PtySignal::Exited {
+                    key,
+                    instance_id,
+                    config_epoch,
+                    code,
+                    summary,
+                });
+            })
+            .map_err(|_| "Cannot start PTY worker")?;
+        started
+            .recv()
+            .map_err(|_| "PTY worker stopped during startup")??;
+        Ok(session)
+    }
+
+    pub fn take_latest_snapshot(&self) -> Option<Arc<PtySnapshot>> {
+        self.frames.take()
+    }
+    pub fn write_bytes(&self, bytes: Vec<u8>) {
+        self.input.enqueue(bytes);
+    }
+    pub fn resize(&self, rows: u16, cols: u16, seq: u64) {
+        let _ = self
+            .events
+            .send(Event::Resize(rows.max(1), cols.max(1), seq));
+    }
+    pub fn scroll(&self, delta: isize) {
+        let _ = self.events.send(Event::Scroll(delta));
+    }
+    pub fn request_stop(&self) {
+        if self.input.close() {
+            let _ = self.events.send(Event::Stop);
+        }
+    }
+    pub fn reclaimed(&self) -> watch::Receiver<bool> {
+        self.reclaimed.clone()
+    }
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        self.request_stop();
+    }
+}
+
+pub(super) fn write_input(
+    writer: &mut dyn Write,
+    writes: Receiver<Vec<u8>>,
+    open: &AtomicBool,
+    events: Sender<Event>,
+) {
+    for bytes in writes {
+        let mut remaining = bytes.as_slice();
+        while !remaining.is_empty() {
+            if !open.load(Ordering::Acquire) {
+                return;
+            }
+            match writer.write(&remaining[..remaining.len().min(256)]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Ok(0) | Err(_) => {
+                    if open.load(Ordering::Acquire) {
+                        let _ = events.send(Event::Failed("PTY write failed"));
+                    }
+                    return;
+                }
+                Ok(n) => remaining = &remaining[n..],
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn input_drops_overflow_and_rejects_late_writes() {
+        let (input, writes) = Input::channel();
+        for n in 0..80 {
+            input.enqueue(vec![n]);
+        }
+        for n in 0..64 {
+            assert_eq!(writes.try_recv().unwrap(), [n]);
+        }
+        assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Empty));
+        input.close();
+        input.enqueue(vec![99]);
+        assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn frames_coalesce_until_taken() {
+        let frames = Frames::default();
+        let mut parser = vt100::Parser::default();
+        assert!(frames.publish(parser.screen()));
+        parser.process(b"xy");
+        assert!(!frames.publish(parser.screen()));
+        assert_eq!(frames.take().unwrap().cell(0, 1).unwrap().text, "y");
+        assert!(frames.take().is_none());
+        assert!(frames.publish(parser.screen()));
+    }
+}

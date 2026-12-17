@@ -1,13 +1,13 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`), pinned to Host 0.23.0 (`444df82`) in `Cargo.toml`
+dev `minicore-host-provider`), pinned to Host 0.23.2 (`baf933f`) in `Cargo.toml`
 and `Cargo.lock`.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
@@ -48,7 +48,7 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | `src/ui/` (`transcript/`, `blocks/` (`mod.rs`, `user.rs`, `assistant.rs`, `turn_end.rs`, `group.rs`, `search.rs`, `tool/`), `composer.rs`, `markdown/` (`mod.rs`, `blocks.rs`, `inline.rs`, `stream.rs`)) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
 | `src/app/actions/extension.rs`, `src/app/{overlay,keys/overlay}/extension_view.rs`, `src/ui/views/extension_view.rs` | Scoped extension requests, read-only JSON viewer and key routing |
 | `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/panels/`, `src/app/{keys,mouse}/panels.rs` | Local catalog, dependency gating, panel lifecycle and input ownership |
-| `src/pty/`, `src/ui/views/pty_panel.rs` | Unix PTY workers, immutable VT snapshots, Windows unavailable stub and pure rendering |
+| `src/pty/`, `src/ui/views/pty_panel.rs` | Shared PTY session, Unix PTY / Windows ConPTY workers, immutable VT snapshots and pure rendering |
 | `src/app/mermaid.rs`, `src/ui/views/mermaid.rs` | Diagram preview, source toggle and two-axis navigation |
 | `src/ui/views/tree.rs`, `src/ui/views/sidebar_list.rs`, `src/ui/chrome.rs` | `/tree` bottom sheet, shared Sessions/Tasks rows and `chrome::LaidOutLines` for measured scrollable content |
 | `src/ui/views/` (`help.rs`, `diff.rs`, `context.rs`, `sessions/`, `tasks/`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & unified split sidebar views (`/help`, `/diff`, `/context`, `/sessions`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
@@ -183,9 +183,15 @@ state independently of the Host result. Missing files yield an empty catalog;
 invalid files or unverifiable credential exclusions fail closed. Reconciliation
 stops changed, removed or ineligible panels.
 
-On Unix a background VT worker coalesces output into immutable snapshots.
+`pty/session.rs` owns the input queue, coalesced immutable snapshots, startup
+handshake and reclamation signal. On Windows, `pty/windows.rs` supplies a
+filtered environment and uses `minicore_host_core::windows_pty` for the native
+console and private Job. A dedicated reader parses VT output through resize and
+console close; no pipe operation holds the parser lock. Stop revokes input and
+cancels blocked writes. Reclamation requires a completed Job, root exit and
+both I/O threads. On Unix, `pty/unix.rs` owns the PTY and process group.
 `vt100` disables default features to keep `vte/std` off and bound unterminated
-OSC input. Launch filters an environment allowlist against credential names
+OSC input. Unix launch filters an environment allowlist against credential names
 including the remote key, and checks `cwd` in the child before exec to prevent
 fallback if it disappears. Stop revokes chunked writes and reaps the process
 group before dropping the writer to prevent newline/VEOF injection. `F6`

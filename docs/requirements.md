@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.23.0` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -44,7 +44,7 @@ Each item states the observed behavior and the required outcome. See the [combin
 
 - [x] **`T26` [P1] Separate Host commands from local PTY panels (Host H21)**
   - **Resolution**: Scoped backend commands show bounded JSON. `src/config/extensions.rs` validates local `extensions.json` including `depends_on`; `PanelSupervisor` checks transitive dependencies against Host readiness. Unix `workspace` and `modal` panels use immutable VT snapshots, reserved slash commands, `F6`, approval isolation, independent reload and a `/remote` reclamation gate.
-  - **Platform boundary**: Windows reports PTY panels unavailable. ConPTY lifecycle and input safety still need independent validation before enablement.
+  - **Platform boundary**: Windows panels use ConPTY and private Jobs. Verify native input, process-tree cleanup and handoff on Windows as part of the panel test matrix.
 
 - [x] **`T1` [P1] Tasks list live reordering can send a child draft to the wrong child Session**
   - **Resolution**: Sessions and Tasks share `SidebarShell` (`src/app/overlay/sidebar.rs`). `TaskSelection` distinguishes `Unanchored`, `Session(SessionRef)` and `History` rows. Live selection activates the addressed child with its own draft; history-only previews stay read-only. Eviction verification is tracked under T2.

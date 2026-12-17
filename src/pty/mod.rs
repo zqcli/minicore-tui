@@ -1,16 +1,22 @@
 //! Embedded terminal panels. Only immutable, sanitized cells reach the UI.
 mod input;
-#[cfg(not(unix))]
+#[cfg(any(unix, windows))]
+mod session;
+#[cfg(not(any(unix, windows)))]
 mod stub;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 pub use input::{encode_key, encode_mouse, encode_paste};
 use ratatui::style::Color;
-#[cfg(not(unix))]
+#[cfg(any(unix, windows))]
+pub use session::PtySession;
+#[cfg(not(any(unix, windows)))]
 pub use stub::PtySession;
-#[cfg(unix)]
-pub use unix::PtySession;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct PanelKey {
