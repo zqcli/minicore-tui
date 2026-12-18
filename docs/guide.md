@@ -158,10 +158,11 @@ Key embedded-Host rules for TUI users:
 ## Local PTY panels
 
 Create `<config-dir>/extensions.json` beside `host.json`. Move extension
-declarations out of `host.json`. For a build with the AGY backend, this example
-adds `/agy:ui:quota` and a workspace that depends on AGY. Replace both paths
-with trusted programs you install locally; neither executable ships with the
-TUI. Panels run with your OS permissions. Windows uses the system ConPTY API
+declarations out of `host.json`. The `/agy-quota:ui:quota` modal uses a separate
+UI-only package ID, `agy-quota`, so it works without the AGY backend and cannot
+collide with the `agy` package when compiled in. Install `minicore-ext-agy`
+on PATH separately and replace the sample executable and profile paths.
+Panels run with your OS permissions. Windows uses the system ConPTY API
 (Windows 10 version 1809 or newer). For example, a Windows workspace entry is:
 
 ```json
@@ -179,16 +180,17 @@ The following complete configuration uses Unix executable paths:
 ```json
 {
   "extensions": {
-    "agy": {
+    "agy-quota": {
       "enabled": true,
-      "backend": {},
       "ui": { "tui": { "panels": [
         { "id": "quota", "title": "AGY quota", "slot": "modal",
-          "command": "/opt/minicore/agy-quota" }
+          "command": "minicore-ext-agy",
+          "args": ["quota", "--agy-bin", "/path/to/agy", "--default",
+                   "--profile", "account2=~/.local/share/agy-profiles/account2", "--"] }
       ] } }
     },
     "dashboard": {
-      "depends_on": ["agy"],
+      "depends_on": ["agy-quota"],
       "ui": { "tui": { "panels": [
         { "id": "status", "title": "Status", "slot": "workspace",
           "command": "/opt/minicore/status" }
@@ -197,6 +199,10 @@ The following complete configuration uses Unix executable paths:
   }
 }
 ```
+
+Keep the final `--` in the quota arguments. It ends option parsing before the
+TUI appends the optional slash-command argument. Quota treats that argument as
+one text filter, even if it looks like an option such as `--agy-bin`.
 
 - `enabled` defaults to `true`. Use unique keys and named objects, including
   each item in `ui.tui.panels`. Panel IDs must be unique within a package;

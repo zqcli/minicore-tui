@@ -13,6 +13,7 @@ Host 0.24.0 protocol; the pins still reference Host 0.23.2 (`baf933f`).
 
 ## Commands
 
+- Build: `cargo build --release --locked --no-default-features` (pure TUI); append `--features ext-agy` for AGY (default). Keep `extensions.build.toml` in sync manually.
 - Format: `cargo fmt --all -- --check`
 - Lint: `cargo clippy --locked --all-targets -- -D warnings`
 - Test: `cargo test --locked --all-targets`
@@ -55,7 +56,8 @@ Host 0.24.0 protocol; the pins still reference Host 0.23.2 (`baf933f`).
 
 ## Cross-Repo Navigation
 
-MiniCore is organized into three sibling repositories under the same parent directory:
+MiniCore repositories under the same parent directory:
+- **Extensions (`../minicore-extension`)**: optional AGY backend and standalone quota executable.
 - **Backend (`../minicore-host`)**: execution, protocol, storage, compaction, tools, `usage.query` → `../minicore-host/AGENTS.md` (requirements: `../minicore-host/docs/requirements.md`, error codes: `../minicore-host/docs/error-codes.md`).
 - **Terminal Frontend (`../minicore-tui`)**: this repository.
 - **Web Frontend (`../minicore-web`)**: browser client connecting over WSS/WS → `../minicore-web/AGENTS.md`.

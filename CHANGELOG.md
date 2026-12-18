@@ -6,6 +6,8 @@
 
 ## Unreleased
 
+- Added `extensions.build.toml` for manual build selection. Use `cargo build --release --locked --no-default-features` for a pure TUI or append `--features ext-agy` for the default AGY backend. The standalone `/agy-quota:ui:quota` panel works with either build.
+
 ## [0.24.0] - 2026-12-18
 
 - Adapted the model picker and the `/usage` Session tab to the `minicore-host` 0.24.0 protocol. Both show the extension ID for `ProviderApi::Extension`. Network switching changes are deferred; `/network` behavior is unchanged.

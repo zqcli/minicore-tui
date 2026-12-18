@@ -114,15 +114,26 @@ from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
 
-1. Verify `../minicore-host` first and push only with explicit authorization so the target commit exists
-   on GitHub.
+`extensions.build.toml` is a manual checklist. Editing `enabled` alone has no
+effect on Cargo. After pairing the revisions and refreshing the lockfile, verify
+both builds:
+
+```bash
+cargo build --release --locked --no-default-features # pure TUI
+cargo build --release --locked --no-default-features --features ext-agy # AGY (default)
+```
+
+1. Verify `../minicore-host` first, then `../minicore-extension` against that Host.
+   Push each only with explicit authorization.
 2. Update `version` and every consolidated `minicore-host*` crate (`minicore-host`,
    `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, and
    dev `minicore-host-provider`) `rev` + `version` pin in
    `Cargo.toml` to that exact pushed `minicore-host` commit SHA (never commit
    local `[patch]` path overrides in `.cargo/config.toml`).
+   Pin `minicore-ext-agy` to its pushed version and revision. Record both full
+   40-character SHAs in `Cargo.toml` and `extensions.build.toml`.
 3. Refresh `Cargo.lock` against GitHub. Inspect `git diff Cargo.lock` for the
-   five direct dependencies and transitive `minicore-ext-acp` and `minicore-ext-agy`;
+   five direct Host dependencies and the optional direct `minicore-ext-agy`;
    verify one pushed Host revision and investigate unrelated changes. Update
    `CHANGELOG.md` and version snapshots, run all `--locked` checks and push
    `dev` only with explicit authorization.

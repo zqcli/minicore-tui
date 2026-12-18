@@ -20,9 +20,16 @@ Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.
 
 ```bash
-cargo build --locked --release
+# Pure TUI
+cargo build --release --locked --no-default-features
+# Or include the AGY backend (default)
+cargo build --release --locked --no-default-features --features ext-agy
 target/release/minicore-tui --config-dir ./config --workspace ./project
 ```
+
+[extensions.build.toml](extensions.build.toml) records the manual selection.
+Cargo features control the build. These locked builds await the [paired
+dependency updates](docs/development.md#paired-release-with-minicore-host).
 
 On first run in a fresh configuration directory, the TUI writes starter files
 (`host.json`, `roles/`, `agents/`, `prompts/`, `tui.json`, `commands/`) and exits with code `1` so
