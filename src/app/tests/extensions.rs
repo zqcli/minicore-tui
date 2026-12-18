@@ -106,6 +106,7 @@ pub(super) fn catalog(h: &Harness, enabled: bool) -> ExtensionsState {
             },
             tools: vec![],
             hook_points: vec![],
+            model_provider: false,
             external_agent: None,
             commands: vec![ExtensionCommandDescription {
                 name: "show".into(),

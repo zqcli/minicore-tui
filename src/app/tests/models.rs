@@ -261,6 +261,8 @@ impl ResourceResolver for DelegationResources {
                 runner: self.external_agent.clone(),
                 tools: None,
                 options: ExecutionOptions::default(),
+                dynamic_prompt_fragments: false,
+                resume_domain: minicore_host_core::extensions::ExternalResumeDomain::Unscoped,
             }))
         })
     }

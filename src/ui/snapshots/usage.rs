@@ -390,6 +390,24 @@ fn usage_session_view_120x34() {
 }
 
 #[test]
+fn usage_session_shows_model_provider_extension_id() {
+    let mut app = usage_fixture();
+    let _rt = app._runtime.enter();
+    let provider = app
+        .catalog
+        .providers
+        .iter_mut()
+        .find(|p| p.name == "openai")
+        .unwrap();
+    provider.api = minicore_host_core::ProviderApi::Extension("custom-api".parse().unwrap());
+    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
+        crate::usage::UsageTab::Session,
+    ));
+    let rendered = render(&mut app, 120, 34);
+    assert!(rendered.contains("gpt-6-luna (custom-api)"), "{rendered}");
+}
+
+#[test]
 fn usage_overall_view_120x34() {
     let Fixture { mut app, _runtime } = usage_fixture();
     let _rt = _runtime.enter();

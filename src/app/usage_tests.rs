@@ -341,6 +341,7 @@ mod external_compaction {
         ExternalSessionRef {
             external_agent: AgentSource::External("agy".parse().unwrap()),
             session_id: "fixture-agy-session".into(),
+            resume_domain: None,
         }
     }
 
@@ -389,6 +390,7 @@ mod external_compaction {
                 tools: vec![],
                 hook_points: vec![],
                 commands: vec![],
+                model_provider: false,
                 external_agent: Some(ExternalAgentCapabilityDescription {
                     id: "agy".parse().unwrap(),
                     supports_compaction: true,
@@ -423,6 +425,8 @@ mod external_compaction {
                     runner: self.turn.clone(),
                     tools: None,
                     options: ExecutionOptions::default(),
+                    dynamic_prompt_fragments: false,
+                    resume_domain: minicore_host_core::extensions::ExternalResumeDomain::Unscoped,
                 }))
             })
         }

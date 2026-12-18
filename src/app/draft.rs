@@ -515,6 +515,7 @@ mod tests {
                 tools: vec![],
                 hook_points: vec![],
                 commands: vec![],
+                model_provider: false,
                 external_agent: Some(ExternalAgentCapabilityDescription {
                     id: custom_id,
                     supports_compaction: false,
