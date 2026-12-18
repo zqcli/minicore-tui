@@ -1,10 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## Unreleased
+
+## [0.24.0] - 2026-12-18
+
+- Adapted the model picker and the `/usage` Session tab to the `minicore-host` 0.24.0 protocol. Both show the extension ID for `ProviderApi::Extension`. Network switching changes are deferred; `/network` behavior is unchanged.
+- Updated test fixtures for the `model_provider` discovery field, dynamic prompt fragments and external session resume domains.
 
 ## [0.23.2] - 2026-12-17
 

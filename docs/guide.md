@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -147,6 +147,8 @@ Key embedded-Host rules for TUI users:
   resolved provider's active network. Active non-default networks and provider
   custom header counts appear in `/usage` (`Session` → `ACTIVE FEATURES`) and
   `/session`.
+- For extension-backed model providers, the model picker (`Ctrl+L`) and the
+  `/usage` Session tab show the extension ID as the API label.
 - `/reload` rereads the startup-bound directory without sending a candidate,
   refreshes catalogs, outbound profiles, custom headers and local templates, and
   leaves restart-only changes (logging, listener) untouched until restart.

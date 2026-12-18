@@ -1,14 +1,15 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.23.2` · **Updated**: `2026-12-17`
+> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
 dev `minicore-host-provider`), pinned to Host 0.23.2 (`baf933f`) in `Cargo.toml`
-and `Cargo.lock`.
+and `Cargo.lock`. The model picker and `/usage` target the Host 0.24.0
+`ProviderApi::Extension` variant, pending the [paired release](development.md#paired-release-with-minicore-host).
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
