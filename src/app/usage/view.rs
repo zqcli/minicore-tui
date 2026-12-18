@@ -364,6 +364,7 @@ impl App {
         let model_api = provider_desc.map(|p| match &p.api {
             ProviderApi::Responses => "responses".to_owned(),
             ProviderApi::ChatCompletions => "chat".to_owned(),
+            ProviderApi::Extension(id) => id.as_str().to_owned(),
             ProviderApi::External(id) => id.as_str().to_owned(),
         });
         let (web_search, web_search_active) = if model_desc.is_some_and(|m| !m.supports_web_search)

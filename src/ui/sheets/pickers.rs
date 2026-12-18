@@ -49,6 +49,7 @@ pub(super) fn models_sheet(app: &App, filter: &str, selected: usize, styles: Sty
                 .map(|provider| match &provider.api {
                     ProviderApi::Responses => "responses",
                     ProviderApi::ChatCompletions => "chat",
+                    ProviderApi::Extension(id) => id.as_str(),
                     ProviderApi::External(id) => id.as_str(),
                 });
             let levels: Vec<&str> = model
