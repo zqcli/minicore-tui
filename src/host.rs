@@ -28,6 +28,12 @@ impl Hosted {
     /// Lets Host load its bound directory before preparing production resources.
     pub async fn open(launch: &Launch) -> Result<Self, String> {
         let mut builder = minicore_host::default_host_builder().map_err(startup_fault)?;
+        #[cfg(feature = "ext-agy")]
+        {
+            builder = builder
+                .with_extension(minicore_ext_agy::AgyPackage)
+                .map_err(startup_fault)?;
+        }
         // Plugins can start during prepare. Resolve/report the key only on /remote.
         let remote_env = match launch.remote.access_key_source() {
             Ok(Some(DollarValue::Env(name))) => Some(name),
