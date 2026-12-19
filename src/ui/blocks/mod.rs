@@ -439,6 +439,7 @@ mod user;
 pub use assistant::{
     folded_thinking, hidden_thinking, reasoning_source, thinking_line, thinking_style,
 };
+pub(super) use turn_end::turn_provenance;
 pub use turn_end::{compaction_label, turn_end_line};
 pub use user::agent_sender_label;
 

@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use minicore_host_protocol::{AgentId, AgentSource};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
@@ -32,6 +33,7 @@ use crate::transcript::{Block, Grouping, RequestKey, StepKind, Transcript};
 /// caches its stable prefix, so a delta re-parses only the tail.
 #[derive(Default)]
 pub struct RenderState {
+    binding: Option<(AgentId, AgentSource)>,
     streams: HashMap<RequestKey, Stream>,
     pub(crate) find_projection: Option<(u64, crate::app::find::Projection)>,
     /// What the streams were rendered for; any change restarts them.
@@ -114,7 +116,16 @@ impl RenderState {
             )
             .into();
         }
-        self.render(block, grouping, key)
+        let mut rows = self.render(block, grouping, key);
+        if matches!(block, Block::TurnEnd { .. })
+            && let Some(source) = transcript.history_source(index)
+        {
+            let labels = blocks::turn_provenance(source, self.binding.as_ref(), styles, width);
+            if !labels.is_empty() {
+                rows.prepend(labels);
+            }
+        }
+        rows
     }
 
     fn render(

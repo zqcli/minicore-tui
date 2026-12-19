@@ -157,6 +157,27 @@ impl Sheet {
         self
     }
 
+    /// Window a wrapped, non-selectable review while keeping its actions and
+    /// title fixed. Clamp the caller's offset so Up works immediately after End.
+    pub(crate) fn scroll_body(&mut self, scroll: &mut usize, room: u16) {
+        let total = self.body.len();
+        let chrome = self.base_chrome(self.wants_header_divider()) - total + 2;
+        let visible = usize::from(room).saturating_sub(chrome).max(1);
+        *scroll = (*scroll).min(total.saturating_sub(visible));
+        if total > visible {
+            let start = *scroll;
+            let end = start + visible;
+            self.body.truncate(end);
+            self.body.drain(..start);
+            let mut status = format!("↑↓ {}–{end}/{total}", start + 1);
+            if let Some(scope) = self.status.take() {
+                status.push_str(" · ");
+                status.push_str(&scope);
+            }
+            self.status = Some(status);
+        }
+    }
+
     pub fn notes(mut self, notes: Vec<Line<'static>>) -> Self {
         self.notes = notes;
         self

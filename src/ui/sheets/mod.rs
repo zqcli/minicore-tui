@@ -7,6 +7,7 @@ mod completion;
 mod inbox;
 mod labels;
 mod pickers;
+mod rebind;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -182,6 +183,7 @@ pub fn sheet(app: &App, styles: Styles, width: u16, room: u16) -> Option<Sheet> 
         Overlay::Models(list) => pickers::models_sheet(app, &list.filter, list.selected, styles),
         Overlay::Network(list) => pickers::network_sheet(app, &list.filter, list.selected, styles),
         Overlay::Agents(list) => pickers::agents_sheet(app, &list.filter, list.selected, styles),
+        Overlay::AgentRebind(state) => rebind::sheet(app, state, styles, width),
         Overlay::AgentDelete {
             name,
             agent_id,

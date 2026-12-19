@@ -1,4 +1,4 @@
-use minicore_host_protocol::{InputChannel, InputQueue, SessionRef};
+use minicore_host_protocol::{InputChannel, InputQueue};
 use ratatui::text::{Line, Span};
 
 use super::short_session_id;
@@ -35,7 +35,7 @@ fn compact_inbox_target(app: &App, item: &InboxItem<'_>) -> String {
 pub(super) fn inbox_sheet(
     app: &App,
     tab: &InboxTab,
-    target_scope: Option<&(SessionRef, String)>,
+    target_scope: Option<&inbox::InboxScope>,
     filter: &str,
     filtering: bool,
     selected: usize,
@@ -103,7 +103,13 @@ pub(super) fn inbox_sheet(
     let selected_item = selected_idx.and_then(|idx| shown.get(idx));
     let notes = match selected_item {
         None => vec![Line::styled(
-            if all.is_empty() {
+            if target_scope.is_some_and(|(_, _, revision)| revision.is_none()) {
+                if app.catalog.loading {
+                    "  Loading Session binding…"
+                } else {
+                    "  Session binding unavailable"
+                }
+            } else if all.is_empty() {
                 "  No queued messages"
             } else if !filter.trim().is_empty() {
                 "  No matching queued messages · ctrl+u clears filter"

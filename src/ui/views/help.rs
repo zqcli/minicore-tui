@@ -228,6 +228,10 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "rename inline (enter saves, esc cancels) / review deleting the selected session (y confirms)",
             ),
             (
+                "agents: enter / n",
+                "preview switching this Session to another Agent / start a new session (ctrl+n while filtering)",
+            ),
+            (
                 "agents: ctrl+d / y",
                 "review the selected Agent and its child sessions / delete that captured set",
             ),

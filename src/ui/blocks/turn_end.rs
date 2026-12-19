@@ -3,16 +3,51 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use minicore_host_protocol::{CompactionContextTokens, TurnOutcome};
+use minicore_host_protocol::{
+    AgentId, AgentSource, CompactionContextTokens, RemoteDeliveryState, TurnOutcome,
+};
 use ratatui::text::{Line, Span};
 
 use super::{INSET, clock_label, format_duration, local_zone, padded, plural, text_width};
 use crate::transcript::block::CompactionScope;
-use crate::transcript::{Block, ChangeSummary};
+use crate::transcript::{Block, ChangeSummary, HistorySource};
 use crate::ui::markdown;
 use crate::ui::rails::{chrome, chrome_span, indent, rail_row};
 use crate::ui::theme::Styles;
 use crate::wrap;
+
+pub(in crate::ui) fn turn_provenance(
+    source: &HistorySource,
+    binding: Option<&(AgentId, AgentSource)>,
+    styles: Styles,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let room = text_width(width.into());
+    if let (Some(origin), Some((agent, adapter))) = (&source.execution, binding)
+        && (origin.agent_id != *agent || origin.source != *adapter)
+    {
+        let label = format!(
+            "Agent {} · {}",
+            origin.agent_id.as_str(),
+            origin.source.as_str()
+        );
+        lines.push(chrome(indent(
+            Line::styled(wrap::truncate(&label, room), styles.meta()),
+            INSET,
+        )));
+    }
+    if source.remote_delivery == Some(RemoteDeliveryState::UncertainOrInterrupted) {
+        lines.push(chrome(indent(
+            Line::styled(
+                wrap::truncate("Remote delivery uncertain or interrupted", room),
+                styles.warning(),
+            ),
+            INSET,
+        )));
+    }
+    lines
+}
 
 pub(super) fn render_turn_end(
     block: &Block,

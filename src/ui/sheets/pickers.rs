@@ -2,10 +2,7 @@ use minicore_host_core::{DIRECT_NETWORK, ModelDescription};
 use minicore_host_protocol::{AgentLifecycle, ReasoningPreference};
 use ratatui::text::Line;
 
-use super::{
-    agent_label, reasoning_description, reasoning_label, session_label, short_session_id,
-    storage_label,
-};
+use super::{agent_label, reasoning_description, reasoning_label, short_session_id, storage_label};
 use crate::app::App;
 use crate::app::overlay::{self, matching_models};
 use crate::ui::blocks::plural;
@@ -323,15 +320,6 @@ pub(super) fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Sty
                 facts.push(format!("Role {role}"));
             }
             facts.push(format!("Storage {}", storage_label(agent.mode)));
-            if let Some(def_id) = &agent.default_session_id {
-                let def_label = agent
-                    .sessions
-                    .iter()
-                    .find(|s| &s.id == def_id)
-                    .map(|s| truncate(session_label(s), 28))
-                    .unwrap_or_else(|| short_session_id(def_id.as_str()).to_owned());
-                facts.push(format!("Default {def_label}"));
-            }
             facts.push(format!("id {}", short_session_id(agent.id.as_str())));
 
             let mut notes = vec![Line::styled(
@@ -359,8 +347,16 @@ pub(super) fn agents_sheet(app: &App, filter: &str, selected: usize, styles: Sty
         .unwrap_or_else(|| vec![Line::styled("  No matching agents", styles.dim())]);
 
     let mut footer = Vec::new();
-    if !agents.is_empty() {
-        footer.push(FooterItem::key("enter", "select"));
+    if let Some(index) = clamped {
+        match app.resident.current() {
+            Some(session) if session.info.agent_id != agents[index].id => {
+                footer.push(FooterItem::key("enter", "switch"));
+            }
+            None => footer.push(FooterItem::key("enter", "select")),
+            Some(_) => {}
+        }
+        let new_key = if filter.is_empty() { "n" } else { "ctrl+n" };
+        footer.push(FooterItem::key(new_key, "new session"));
         footer.push(FooterItem::key("ctrl+d", "delete"));
     }
     if !filter.is_empty() {

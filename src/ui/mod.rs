@@ -104,7 +104,10 @@ fn draw_agent(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Position> 
     } else {
         area.height.saturating_sub(2)
     };
-    let sheet = sheets::sheet(app, styles, dock_width, room).filter(|_| !read_only_view);
+    let mut sheet = sheets::sheet(app, styles, dock_width, room).filter(|_| !read_only_view);
+    if let (Overlay::AgentRebind(state), Some(sheet)) = (&mut app.overlay, &mut sheet) {
+        sheet.scroll_body(&mut state.scroll, room);
+    }
     let completion =
         sheets::completion_sheet(app, styles).filter(|_| !read_only_view && !tasks_fallback);
     let show_editor = sheet.is_none()

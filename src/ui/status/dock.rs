@@ -67,6 +67,25 @@ pub fn dock_with_footer(
     );
     // All conversation surfaces use the same transcript and editor spacing.
     let mut above = vec![Line::default()];
+    if let Some(session) = target_session {
+        if session.pending_reconcile.is_some() {
+            above.push(padded(
+                "Session binding uncertain · /reconcile to continue",
+                width,
+                styles.failure(),
+            ));
+        }
+        if matches!(
+            session.last_external_delivery,
+            Some(minicore_host_protocol::RemoteDeliveryState::UncertainOrInterrupted)
+        ) {
+            above.push(padded(
+                "Remote delivery uncertain · check before resending to avoid duplicates",
+                width,
+                styles.warning(),
+            ));
+        }
+    }
     let unresolved = app
         .dock
         .local_inputs

@@ -61,12 +61,7 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         return;
     };
     let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
-    Pane::current(
-        &session.transcript,
-        &mut app.view,
-        app.feedback.started.elapsed(),
-    )
-    .draw(
+    Pane::current(session, &mut app.view, app.feedback.started.elapsed()).draw(
         frame,
         area,
         styles,
@@ -135,12 +130,7 @@ pub fn draw_in_pane(
     }
     let scrollbar_x = area.right().saturating_sub(1);
     let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
-    Pane::current(
-        &session.transcript,
-        &mut app.view,
-        app.feedback.started.elapsed(),
-    )
-    .draw(
+    Pane::current(session, &mut app.view, app.feedback.started.elapsed()).draw(
         frame,
         area,
         styles,
@@ -190,12 +180,26 @@ pub(in crate::ui) struct Pane<'a> {
 
 impl<'a> Pane<'a> {
     fn current(
-        transcript: &'a Transcript,
+        session: &'a Session,
         view: &'a mut ViewState,
         elapsed: std::time::Duration,
     ) -> Self {
+        // A rebind changes which historical turns need attribution even when
+        // their accepted records and block revisions are unchanged.
+        let info = &session.info;
+        if view
+            .layout
+            .state
+            .binding
+            .as_ref()
+            .is_none_or(|(agent, source)| *agent != info.agent_id || *source != info.config.source)
+        {
+            view.layout.clear();
+            view.layout.state.find_projection = None;
+            view.layout.state.binding = Some((info.agent_id.clone(), info.config.source.clone()));
+        }
         Self {
-            transcript,
+            transcript: &session.transcript,
             layout: &mut view.layout,
             scroll: &mut view.scroll,
             selection: &mut view.selection,
