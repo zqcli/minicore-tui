@@ -36,8 +36,6 @@ impl App {
             args: (!args.is_empty())
                 .then(|| serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.into()))),
             session: session.map(Session::address),
-            revision_token: None,
-            cursor: None,
         };
         let mut panel = ExtensionViewState {
             host_incarnation: catalog.host_incarnation.clone(),
@@ -46,12 +44,10 @@ impl App {
             session_revision: request.expected_session_revision,
             operation_id: request.operation_id.clone(),
             panel_instance_id: self.host.next_operation(),
-            request_seq: 1,
             extension_id: request.extension_id.clone(),
             command: request.command.clone(),
             waiter: None,
             result: None,
-            has_next_page: false,
             layout: None,
             scroll: 0,
             visible_rows: 1,
@@ -60,19 +56,18 @@ impl App {
             return Ok(());
         }
         let instance = panel.panel_instance_id;
-        let seq = panel.request_seq;
         let client = self.host.client.clone();
         let tx = self.host.tx.clone();
         panel.waiter = Some(tokio::spawn(async move {
             let result = client
-                .extension_call(request)
+                .extension_call(request, tasks::options())
                 .await
                 .map(Box::new)
                 .map_err(|e| crate::fault::call_error_details(&e));
-            let _ = tx.send(Msg::ExtensionCalled(instance, seq, result)).await;
+            let _ = tx.send(Msg::ExtensionCalled(instance, result)).await;
         }));
         self.composer.clear();
-        self.overlay = Overlay::ExtensionView(Box::new(panel));
+        self.set_overlay(Overlay::ExtensionView(Box::new(panel)));
         Ok(())
     }
 
@@ -91,13 +86,12 @@ impl App {
     pub(in crate::app) fn extension_called(
         &mut self,
         instance: u64,
-        seq: u64,
         reply: Result<Box<ExtensionCallResult>, String>,
     ) -> bool {
         let Overlay::ExtensionView(panel) = &self.overlay else {
             return false;
         };
-        if !panel.loading() || panel.panel_instance_id != instance || panel.request_seq != seq {
+        if !panel.loading() || panel.panel_instance_id != instance {
             return false;
         }
         if !self.extension_current(panel) {
@@ -119,7 +113,6 @@ impl App {
             {
                 return Err("Extension response context mismatch".into());
             }
-            panel.has_next_page = result.next_cursor.is_some();
             Ok(crate::ui::views::extension_view::bounded_json(&result.data))
         }));
         true

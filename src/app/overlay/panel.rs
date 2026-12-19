@@ -10,7 +10,7 @@ use crate::app::{App, NoticeLevel};
 impl App {
     /// Opens a picker or view, seeding it from the current state.
     pub fn open_panel(&mut self, panel: Panel) {
-        self.overlay = match panel {
+        let overlay = match panel {
             Panel::Sessions => return self.open_sessions_sidebar(),
             Panel::Delegations => return self.open_tasks_sidebar(None, None),
             Panel::Unconfirmed => return self.open_unconfirmed(),
@@ -43,7 +43,7 @@ impl App {
                 let selected = self
                     .network_choices()
                     .iter()
-                    .position(|choice| choice.name == active)
+                    .position(|choice| Some(choice.name.as_str()) == active)
                     .unwrap_or(0);
                 Overlay::Network(FilterList::with_selected(selected))
             }
@@ -82,11 +82,7 @@ impl App {
                 current: 0,
             },
         };
-    }
-
-    /// Opens the `Ctrl+B` Async Tasks sidebar focused on the given child Session.
-    pub fn open_delegation_for(&mut self, child_session_id: &str) {
-        self.open_tasks_sidebar(None, Some(child_session_id.to_owned()));
+        self.set_overlay(overlay);
     }
 
     pub(in crate::app) fn confirm_agent_delete(&mut self, agent_id: AgentId) {

@@ -91,8 +91,8 @@ impl App {
             }
             KeyCode::Esc if self.is_sidebar_visible() => {
                 if let Some(sb) = &mut self.sidebar {
-                    sb.set_focus(crate::app::TaskFocus::List);
-                    sb.set_detail_open(false);
+                    sb.focus = crate::app::TaskFocus::List;
+                    sb.detail_open = false;
                 }
             }
             KeyCode::Esc => self.escape(),
@@ -102,8 +102,8 @@ impl App {
                     && key.modifiers.is_empty() =>
             {
                 if let Some(sb) = &mut self.sidebar {
-                    sb.set_focus(crate::app::TaskFocus::List);
-                    sb.set_detail_open(false);
+                    sb.focus = crate::app::TaskFocus::List;
+                    sb.detail_open = false;
                 }
             }
             KeyCode::Char('c') if ctrl && self.composer.selection().is_some() => {
@@ -361,14 +361,9 @@ impl App {
             Executed::Action(Action::SetReasoning(level)) => {
                 let levels = self.reasoning_levels();
                 (!levels.is_empty() && !levels.contains(level)).then(|| {
-                    let names: Vec<String> = levels
+                    let names: Vec<&str> = levels
                         .iter()
-                        .map(|level| {
-                            serde_json::to_value(level)
-                                .ok()
-                                .and_then(|v| v.as_str().map(str::to_owned))
-                                .unwrap_or_default()
-                        })
+                        .map(|level| crate::ui::sheets::reasoning_label(*level))
                         .collect();
                     format!("This model supports reasoning {}", names.join("|"))
                 })

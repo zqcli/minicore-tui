@@ -52,28 +52,50 @@ impl Template {
     }
 }
 
-/// The templates in the configuration directory, by name; unreadable files are skipped.
-pub fn load(home: Option<&crate::config::ConfigDirectory>) -> Vec<Template> {
-    home.map(|home| load_from(&home.commands_dir()))
-        .unwrap_or_default()
+/// The templates in the configuration directory, by name. Only a missing directory
+/// or concurrently removed file counts as empty; other I/O errors are reported.
+pub fn load(home: Option<&crate::config::ConfigDirectory>) -> Result<Vec<Template>, String> {
+    match home {
+        Some(home) => load_from(&home.commands_dir()),
+        None => Ok(Vec::new()),
+    }
 }
 
-fn load_from(dir: &Path) -> Vec<Template> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+fn load_from(dir: &Path) -> Result<Vec<Template>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "Cannot read commands directory {}: {error}",
+                dir.display()
+            ));
+        }
     };
-    let mut templates: Vec<Template> = entries
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
-            let name = path.file_stem()?.to_str()?.to_owned();
-            let usable = path.extension().is_some_and(|ext| ext == "md")
-                && !name.contains(char::is_whitespace);
-            let text = usable.then(|| std::fs::read_to_string(&path).ok())??;
-            Some(Template::parse(name, &text))
-        })
-        .collect();
+    let mut templates = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!("Cannot read commands directory {}: {error}", dir.display())
+        })?;
+        let path = entry.path();
+        let (Some(stem), Some(ext)) = (path.file_stem().and_then(|s| s.to_str()), path.extension())
+        else {
+            continue;
+        };
+        if ext != "md" || stem.contains(char::is_whitespace) {
+            continue;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!("Cannot read template {}: {error}", path.display()));
+            }
+        };
+        templates.push(Template::parse(stem.to_owned(), &text));
+    }
     templates.sort_by(|left, right| left.name.cmp(&right.name));
-    templates
+    Ok(templates)
 }
 
 /// The `---` block at the top of a file, and the text after it.
@@ -235,8 +257,21 @@ mod tests {
         std::fs::write(dir.join("review.md"), "Review $1").unwrap();
         std::fs::write(dir.join("model.md"), "shadow").unwrap();
         std::fs::write(dir.join("notes.txt"), "not markdown").unwrap();
-        let names: Vec<String> = load_from(&dir).into_iter().map(|t| t.name).collect();
+        let names: Vec<String> = load_from(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(names, ["model", "review"]);
+    }
+
+    #[test]
+    fn missing_directory_is_empty_and_non_directory_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(load_from(&temp.path().join("absent")).unwrap().is_empty());
+        let file = temp.path().join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        assert!(load_from(&file).is_err());
     }
 }

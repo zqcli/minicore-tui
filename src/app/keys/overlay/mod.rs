@@ -1,6 +1,5 @@
 //! Keys for pickers, sheets and views.
 
-mod extension_view;
 mod pickers;
 mod sidebar;
 mod views;
@@ -90,7 +89,7 @@ impl App {
             Overlay::Find { .. } => {
                 let clean = sanitize_single_line(text);
                 if !clean.is_empty() {
-                    self.edit_overlay_filter(|query| {
+                    self.edit_find_query(|query| {
                         query.push_str(&clean);
                         true
                     });
@@ -130,65 +129,58 @@ impl App {
         let plain = super::is_plain(key);
         let code = super::ascii_key(key.code);
         // Typing in help narrows it, like every other list that can be searched.
-        if let Overlay::Help(list) = &mut self.overlay {
-            if code == KeyCode::F(1) && plain {
-                self.overlay = Overlay::None;
-                return None;
-            }
-            if list.handle_filter_key(key).is_consumed() {
-                return None;
-            }
-        }
-        if matches!(self.overlay, Overlay::Confirm { .. }) {
-            let confirm = code == KeyCode::Char('y') && plain;
-            let dismiss = matches!(code, KeyCode::Esc | KeyCode::Enter)
-                || (code == KeyCode::Char('n') && plain);
-            if (confirm || dismiss)
-                && let Overlay::Confirm {
-                    action, return_to, ..
-                } = std::mem::replace(&mut self.overlay, Overlay::None)
-            {
-                self.restore_parent_overlay(return_to);
-                return confirm.then_some(action);
-            }
+        if matches!(self.overlay, Overlay::Help(_)) && code == KeyCode::F(1) && plain {
+            self.overlay = Overlay::None;
             return None;
         }
-        if matches!(self.overlay, Overlay::AgentDelete { .. }) {
-            match code {
-                KeyCode::Char('y') if plain => {
-                    if let Overlay::AgentDelete {
+        if let Overlay::Models(list)
+        | Overlay::Network(list)
+        | Overlay::Agents(list)
+        | Overlay::Help(list) = &mut self.overlay
+            && list.apply_filter_key(key).0.is_consumed()
+        {
+            return None;
+        }
+        if matches!(
+            self.overlay,
+            Overlay::Confirm { .. } | Overlay::AgentDelete { .. }
+        ) {
+            let is_confirm = matches!(self.overlay, Overlay::Confirm { .. });
+            let accept = code == KeyCode::Char('y') && plain;
+            let dismiss = code == KeyCode::Esc
+                || (code == KeyCode::Char('n') && plain)
+                || (is_confirm && code == KeyCode::Enter);
+            if accept || dismiss {
+                let (action, return_to) = match std::mem::replace(&mut self.overlay, Overlay::None)
+                {
+                    Overlay::Confirm {
+                        action, return_to, ..
+                    } => (action, return_to),
+                    Overlay::AgentDelete {
                         agent_id,
                         sessions,
                         return_to,
                         ..
-                    } = std::mem::replace(&mut self.overlay, Overlay::None)
-                    {
-                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
-                        return Some(Action::DeleteAgent {
+                    } => (
+                        Action::DeleteAgent {
                             agent_id,
                             session_ids: sessions.into_iter().map(|(id, _)| id).collect(),
-                        });
-                    }
+                        },
+                        return_to,
+                    ),
+                    _ => unreachable!(),
+                };
+                self.restore_parent_overlay(return_to);
+                return accept.then_some(action);
+            }
+            if !is_confirm {
+                match code {
+                    KeyCode::Up => self.overlay_move(-1),
+                    KeyCode::Down => self.overlay_move(1),
+                    KeyCode::PageUp => self.overlay_move(-10),
+                    KeyCode::PageDown => self.overlay_move(10),
+                    _ => {}
                 }
-                KeyCode::Esc => {
-                    if let Overlay::AgentDelete { return_to, .. } =
-                        std::mem::replace(&mut self.overlay, Overlay::None)
-                    {
-                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
-                    }
-                }
-                KeyCode::Char('n') if plain => {
-                    if let Overlay::AgentDelete { return_to, .. } =
-                        std::mem::replace(&mut self.overlay, Overlay::None)
-                    {
-                        self.overlay = return_to.map_or(Overlay::None, |parent| *parent);
-                    }
-                }
-                KeyCode::Up => self.overlay_move(-1),
-                KeyCode::Down => self.overlay_move(1),
-                KeyCode::PageUp => self.overlay_move(-10),
-                KeyCode::PageDown => self.overlay_move(10),
-                _ => {}
             }
             return None;
         }
@@ -212,15 +204,13 @@ impl App {
         if matches!(self.overlay, Overlay::Remote { .. }) {
             return self.on_remote_key(key, ctrl, page);
         }
+        if scrolling && let Some(delta) = views::view_scroll_delta(key, 3, page, true) {
+            self.scroll_view(delta);
+            return None;
+        }
         match code {
             KeyCode::Esc => self.close_overlay(),
             KeyCode::Char('q') if plain && scrolling => self.close_overlay(),
-            KeyCode::Char('k') if plain && scrolling => self.scroll_view(-3),
-            KeyCode::Char('j') if plain && scrolling => self.scroll_view(3),
-            KeyCode::PageUp if scrolling => self.scroll_view(-page),
-            KeyCode::PageDown if scrolling => self.scroll_view(page),
-            KeyCode::Home if scrolling => self.scroll_view(isize::MIN),
-            KeyCode::End if scrolling => self.scroll_view(isize::MAX),
             KeyCode::Char('c')
                 if plain
                     && matches!(
@@ -231,7 +221,7 @@ impl App {
                 self.copy_view();
             }
             KeyCode::Char('u') if ctrl => {
-                self.edit_overlay_filter(|filter| {
+                self.edit_find_query(|filter| {
                     let had = !filter.is_empty();
                     filter.clear();
                     had
@@ -243,7 +233,7 @@ impl App {
             KeyCode::Tab | KeyCode::Down => self.overlay_move(1),
             KeyCode::PageUp => self.overlay_move(-10),
             KeyCode::PageDown => self.overlay_move(10),
-            KeyCode::Backspace => self.overlay_filter_push(None),
+            KeyCode::Backspace => self.edit_find_char(None),
             KeyCode::Char('d') if ctrl => self.delete_confirm(),
             KeyCode::Char('c') if plain && matches!(self.overlay, Overlay::SessionInfo { .. }) => {
                 self.copy_session_id();
@@ -271,7 +261,7 @@ impl App {
             }
             KeyCode::Char(_) if !ctrl => {
                 if let KeyCode::Char(character) = key.code {
-                    self.overlay_filter_push(Some(character));
+                    self.edit_find_char(Some(character));
                 }
             }
             _ => {}

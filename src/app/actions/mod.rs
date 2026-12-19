@@ -14,8 +14,8 @@ use crate::config::ThemeKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RemoteStartup {
     Idle,
-    Pending,
-    Cancelling,
+    Pending(u64),
+    Cancelling(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +43,7 @@ pub enum Action {
     },
     DeleteSession(SessionRef),
     SwitchModel(String),
+    SelectModel(ModelRef),
     CycleModel {
         forward: bool,
     },
@@ -118,6 +119,7 @@ impl App {
                     Err(error) => self.notice(NoticeLevel::Error, error),
                 }
             }
+            Action::SelectModel(model) => self.set_model(model),
             Action::CycleModel { forward } => self.cycle_model(forward),
             Action::SetReasoning(reasoning) => self.set_reasoning(reasoning),
             Action::SetWebSearch(mode) => self.set_web_search(mode),
@@ -227,7 +229,7 @@ impl App {
             .iter()
             .position(|model| Some(model.model.as_str()) == self.model_id());
         let next = at.map_or(0, |at| {
-            super::picker::step(at, if forward { 1 } else { -1 }, models.len())
+            super::filter_list::step(at, if forward { 1 } else { -1 }, models.len())
         });
         self.set_model(models[next].model.clone());
     }

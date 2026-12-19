@@ -16,7 +16,6 @@ pub struct Mermaid {
     pub body: Rect,
     pub track: Rect,
     pub back: Rect,
-    pub width: usize,
     diagram_width: usize,
     source_width: usize,
     pub grab: Option<usize>,
@@ -42,23 +41,27 @@ impl Mermaid {
             body: Rect::default(),
             track: Rect::default(),
             back: Rect::default(),
-            width: if showing_source {
-                source_width
-            } else {
-                diagram_width
-            },
             diagram_width,
             source_width,
             grab: None,
         }
     }
 
-    pub fn rows(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+    pub fn width(&self) -> usize {
         if self.showing_source {
-            Box::new(self.source.lines())
+            self.source_width
         } else {
-            Box::new(self.lines.iter().map(String::as_str))
+            self.diagram_width
         }
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &str> {
+        let (source, lines) = if self.showing_source {
+            (self.source.as_str(), &[][..])
+        } else {
+            ("", self.lines.as_slice())
+        };
+        source.lines().chain(lines.iter().map(String::as_str))
     }
 
     pub fn total_rows(&self) -> usize {
@@ -72,7 +75,7 @@ impl Mermaid {
     pub fn clamp(&mut self) {
         self.x = self
             .x
-            .min(self.width.saturating_sub(usize::from(self.body.width)));
+            .min(self.width().saturating_sub(usize::from(self.body.width)));
         self.y = self.y.min(
             self.total_rows()
                 .saturating_sub(usize::from(self.body.height)),
@@ -81,12 +84,12 @@ impl Mermaid {
 
     fn pan_track(&mut self, column: u16, grab: usize, len: usize) {
         let column = column as isize - self.track.x as isize - grab as isize;
-        self.x = scrollbar::thumb_top(usize::from(self.track.width), self.width, len, column);
+        self.x = scrollbar::thumb_top(usize::from(self.track.width), self.width(), len, column);
     }
 
     fn mouse(&mut self, event: MouseEvent) -> bool {
         let cell = (event.column, event.row).into();
-        let thumb = scrollbar::thumb(usize::from(self.track.width), self.width, self.x);
+        let thumb = scrollbar::thumb(usize::from(self.track.width), self.width(), self.x);
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) if self.track.contains(cell) => {
                 let Some((start, len)) = thumb else {
@@ -141,11 +144,6 @@ impl App {
             }
             KeyCode::Char('s') if plain && !view.lines.is_empty() => {
                 view.showing_source = !view.showing_source;
-                view.width = if view.showing_source {
-                    view.source_width
-                } else {
-                    view.diagram_width
-                };
                 view.x = 0;
                 view.y = 0;
                 view.grab = None;

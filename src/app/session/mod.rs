@@ -16,6 +16,33 @@ use crate::transcript::{Block, Transcript};
 
 pub const ARM_AFTER: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefreshGate {
+    pub loading: bool,
+    pub due: bool,
+}
+
+impl RefreshGate {
+    pub fn begin(&mut self) -> bool {
+        if self.loading {
+            self.due = true;
+            return false;
+        }
+        self.loading = true;
+        self.due = false;
+        true
+    }
+
+    pub fn finish(&mut self) -> bool {
+        self.loading = false;
+        std::mem::take(&mut self.due)
+    }
+
+    pub fn clear(&mut self) {
+        self.due = false;
+    }
+}
+
 pub struct Session {
     pub info: SessionInfo,
     pub epoch: u64,
@@ -26,19 +53,15 @@ pub struct Session {
     pub history_upper_bound: u64,
     pub loading_older: bool,
     pub jump_to_top: bool,
-    pub history_refreshing: bool,
-    pub history_due: bool,
+    pub history_gate: RefreshGate,
     pub live: Option<LiveTurn>,
     pub queue: Option<InputList>,
-    pub inputs_loading: bool,
-    pub inputs_due: bool,
+    pub inputs_gate: RefreshGate,
     pub context: Option<SessionContextSnapshot>,
     pub reported_compaction: Option<String>,
-    pub context_loading: bool,
-    pub(super) context_due: bool,
+    pub context_gate: RefreshGate,
     pub branch: Option<String>,
-    pub(super) workspace_loading: bool,
-    pub(super) workspace_due: bool,
+    pub(super) workspace_gate: RefreshGate,
     pub interaction: Option<PendingInteraction>,
     pub armed_at: tokio::time::Instant,
     pub draft: Entry,
@@ -166,19 +189,15 @@ impl Session {
             history_upper_bound: 0,
             loading_older: false,
             jump_to_top: false,
-            history_refreshing: false,
-            history_due: false,
+            history_gate: RefreshGate::default(),
             live: None,
             queue: None,
-            inputs_loading: false,
-            inputs_due: false,
+            inputs_gate: RefreshGate::default(),
             context: None,
             reported_compaction: None,
-            context_loading: false,
-            context_due: false,
+            context_gate: RefreshGate::default(),
             branch: None,
-            workspace_loading: false,
-            workspace_due: false,
+            workspace_gate: RefreshGate::default(),
             interaction: None,
             armed_at: tokio::time::Instant::now(),
             draft: Entry::default(),

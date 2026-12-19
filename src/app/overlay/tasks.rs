@@ -129,21 +129,9 @@ pub(crate) fn task_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> TaskCounts 
 
 /// All async tasks for `root`, aggregated per unique child Session.
 pub(crate) fn task_items_for<'a>(app: &'a App, root: &SessionRef) -> Vec<AsyncTaskItem<'a>> {
-    let mut items: Vec<_> = agent_tasks_for(app, root)
+    agent_tasks_for(app, root)
         .map(AsyncTaskItem::Agent)
-        .collect();
-    let mut seen_sessions: std::collections::HashSet<_> =
-        items.iter().map(AsyncTaskItem::session_id).collect();
-    if let Some(session) = app.resident.find(root) {
-        for index in (0..session.transcript.blocks().len()).rev() {
-            if let Some(summary) = session.transcript.delegated_summary(index)
-                && seen_sessions.insert(summary.session_id)
-            {
-                items.push(AsyncTaskItem::StandaloneDelegated { summary });
-            }
-        }
-    }
-    items
+        .collect()
 }
 
 /// All async tasks for the active scope (`TasksSidebar.root` when open, else current).
@@ -265,11 +253,6 @@ impl App {
                 matches!(item, AsyncTaskItem::Agent(card) if &card.association.child == target)
             });
         }
-        if let Some(id) = self.tasks_sidebar()?.selected_target.history() {
-            return matched.iter().position(|item| {
-                matches!(item, AsyncTaskItem::StandaloneDelegated { .. }) && item.session_id() == id
-            });
-        }
         (!matched.is_empty()).then(|| selected.min(matched.len() - 1))
     }
 
@@ -288,13 +271,6 @@ impl App {
             )?);
             return matches(&item).then_some(item);
         }
-        if let Some(id) = tb.selected_target.history() {
-            return task_items_for(self, &tb.root).into_iter().find(|item| {
-                matches!(item, AsyncTaskItem::StandaloneDelegated { .. })
-                    && item.session_id() == id
-                    && matches(item)
-            });
-        }
         self.task_sidebar_rows()
             .into_iter()
             .filter(matches)
@@ -303,7 +279,7 @@ impl App {
     }
 
     /// Live/retained child target selected in `Sidebar::Tasks`, if backed by an
-    /// openable Host Session (returns `None` for evicted/standalone/empty/vanished items).
+    /// openable Host Session (returns `None` for evicted/empty/vanished items).
     pub fn tasks_selected_live_target(&self) -> Option<SessionRef> {
         self.tasks_selected_item()?
             .live_target(self.tasks_sidebar()?.fallback.unavailable_target.as_ref())
@@ -311,7 +287,7 @@ impl App {
     }
 
     /// Whether `Sidebar::Tasks` is visible and rendering the read-only fallback
-    /// preview (evicted/reclaimed child, standalone history summary, loading,
+    /// preview (evicted/reclaimed child, loading,
     /// vanished target, or empty task list) instead of a live foreground child.
     pub fn tasks_fallback_active(&self) -> bool {
         if !self.is_tasks_sidebar_visible() {

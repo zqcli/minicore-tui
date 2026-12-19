@@ -82,69 +82,70 @@ impl App {
         });
     }
 
-    pub(super) fn control_agent(&mut self, start: bool) {
+    fn spawn_agent_op<F, Fut>(&mut self, agent_id: AgentId, wait: tasks::AgentWait, op: F)
+    where
+        F: FnOnce(minicore_host::HostClient, AgentRef) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
         if !self.require_control() {
             return;
         }
-        let Some(agent_id) = self.current_agent_id().cloned() else {
-            return;
-        };
         let client = self.host.client.clone();
         let tx = self.host.tx.clone();
         self.spawn_msg(async move {
-            let result: Result<_, String> = async {
-                let target = AgentRef {
-                    host_id: client.initial_info().host_id.clone(),
-                    agent_id: agent_id.clone(),
-                };
-                let operation_id = tasks::operation_id()?;
-                if start {
-                    client
-                        .start_agent(
-                            AgentStartRequest {
-                                target: target.clone(),
-                                operation_id,
-                            },
-                            tasks::options(),
-                        )
-                        .await
-                        .map_err(|e| crate::fault::call_error_details(&e))?;
-                } else {
-                    client
-                        .stop_agent(
-                            AgentStopRequest {
-                                target: target.clone(),
-                                operation_id,
-                            },
-                            tasks::options(),
-                        )
-                        .await
-                        .map_err(|e| crate::fault::call_error_details(&e))?;
-                }
-                Ok(target)
-            }
-            .await;
-            match result {
-                Ok(target) => {
-                    tasks::observe_agent(&client, &tx, target, tasks::AgentWait::Lifecycle).await
-                }
+            let target = AgentRef {
+                host_id: client.initial_info().host_id.clone(),
+                agent_id: agent_id.clone(),
+            };
+            match op(client.clone(), target.clone()).await {
+                Ok(()) => tasks::observe_agent(&client, &tx, target, wait).await,
                 Err(error) => Msg::RefreshCatalogs(Err(format!("Agent: {agent_id}\n\n{error}"))),
             }
         });
     }
 
-    pub(super) fn delete_agent(&mut self, agent_id: AgentId, session_ids: Vec<SessionId>) {
-        if !self.require_control() {
+    pub(super) fn control_agent(&mut self, start: bool) {
+        let Some(agent_id) = self.current_agent_id().cloned() else {
             return;
-        }
-        let client = self.host.client.clone();
-        let tx = self.host.tx.clone();
-        self.spawn_msg(async move {
-            let result: Result<_, String> = async {
-                let target = AgentRef {
-                    host_id: client.initial_info().host_id.clone(),
-                    agent_id: agent_id.clone(),
-                };
+        };
+        self.spawn_agent_op(
+            agent_id,
+            tasks::AgentWait::Lifecycle,
+            move |client, target| async move {
+                let operation_id = tasks::operation_id()?;
+                if start {
+                    client
+                        .start_agent(
+                            AgentStartRequest {
+                                target,
+                                operation_id,
+                            },
+                            tasks::options(),
+                        )
+                        .await
+                        .map(drop)
+                } else {
+                    client
+                        .stop_agent(
+                            AgentStopRequest {
+                                target,
+                                operation_id,
+                            },
+                            tasks::options(),
+                        )
+                        .await
+                        .map(drop)
+                }
+                .map_err(|e| crate::fault::call_error_details(&e))
+            },
+        );
+    }
+
+    pub(super) fn delete_agent(&mut self, agent_id: AgentId, session_ids: Vec<SessionId>) {
+        self.spawn_agent_op(
+            agent_id,
+            tasks::AgentWait::Deletion,
+            move |client, target| async move {
                 let scope = if session_ids.is_empty() {
                     AgentDeleteScope::Empty {}
                 } else {
@@ -156,24 +157,17 @@ impl App {
                 client
                     .delete_agent(
                         AgentDeleteRequest {
-                            target: target.clone(),
+                            target,
                             operation_id: tasks::operation_id()?,
                             scope,
                         },
                         tasks::options(),
                     )
                     .await
-                    .map_err(|e| crate::fault::call_error_details(&e))?;
-                Ok(target)
-            }
-            .await;
-            match result {
-                Ok(target) => {
-                    tasks::observe_agent(&client, &tx, target, tasks::AgentWait::Deletion).await
-                }
-                Err(error) => Msg::RefreshCatalogs(Err(format!("Agent: {agent_id}\n\n{error}"))),
-            }
-        });
+                    .map(drop)
+                    .map_err(|e| crate::fault::call_error_details(&e))
+            },
+        );
     }
 
     pub(super) fn set_default_session(&mut self) {

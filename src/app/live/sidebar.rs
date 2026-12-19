@@ -63,7 +63,7 @@ impl App {
         {
             sb.list.selected = idx;
         }
-        self.load_session_usage(cur, false);
+        self.refresh_visible_sidebar_usage();
     }
 
     pub(crate) fn resolve_tasks_root(&self) -> Option<SessionRef> {
@@ -87,7 +87,11 @@ impl App {
     }
 
     pub(crate) fn open_sessions_sidebar(&mut self) {
+        let was_usage = matches!(self.overlay, Overlay::Usage(_));
         self.overlay = Overlay::None;
+        if was_usage {
+            self.leave_usage();
+        }
         // Swapping from Tasks returns foreground to the anchored root first so
         // /sessions highlights the root session rather than a hidden delegated child.
         if let Some(overlay::Sidebar::Tasks(tb)) = self.sidebar.take() {
@@ -124,7 +128,7 @@ impl App {
                 self.activate_sidebar_session(target);
             } else {
                 self.cancel_navigation();
-                self.load_session_usage(target, false);
+                self.refresh_visible_sidebar_usage();
             }
         }
     }
@@ -145,7 +149,11 @@ impl App {
         root_override: Option<SessionRef>,
         select_child: Option<String>,
     ) {
+        let was_usage = matches!(self.overlay, Overlay::Usage(_));
         self.overlay = Overlay::None;
+        if was_usage {
+            self.leave_usage();
+        }
         let Some(root) = root_override.or_else(|| self.resolve_tasks_root()) else {
             self.notice(NoticeLevel::Info, "No session is open");
             return;
@@ -201,7 +209,7 @@ impl App {
             self.sidebar = None;
             let mut tb = overlay::TasksSidebar::new(root.clone());
             tb.list.selected = selected;
-            tb.selected_target = selected_target.into();
+            tb.selected_target = selected_target;
             tb.detail_open = detail_open;
             self.restore_overlay_at(root, ReturnOverlay::Tasks(Box::new(tb)));
             return;
@@ -212,7 +220,7 @@ impl App {
                 tb.scope = overlay::SessionScope::All;
                 tb.list.filter.clear();
                 tb.list.select(selected);
-                tb.selected_target = selected_target.into();
+                tb.selected_target = selected_target;
                 tb.focus = TaskFocus::List;
                 tb.detail_open = true;
                 if changed {
@@ -223,7 +231,7 @@ impl App {
         } else {
             let mut tb = overlay::TasksSidebar::new(root);
             tb.list.selected = selected;
-            tb.selected_target = selected_target.into();
+            tb.selected_target = selected_target;
             tb.detail_open = detail_open;
             self.clear_return_stack();
             self.sidebar = Some(overlay::Sidebar::Tasks(tb));
@@ -315,7 +323,7 @@ impl App {
 
     /// Activates the currently selected task in `Sidebar::Tasks`: live/retained
     /// children switch into `app.resident.current()` (reusing `Ctrl+E` directly),
-    /// while evicted/standalone/empty selections keep the read-only fallback view.
+    /// while evicted/empty selections keep the read-only fallback view.
     pub(in crate::app) fn activate_tasks_selection(&mut self, filter_changed: bool) {
         let Some(tb) = self.tasks_sidebar() else {
             return;
@@ -334,7 +342,7 @@ impl App {
             .tasks_sidebar_index(&shown, tb.list.selected, tb.selected_target.as_ref())
             .or_else(|| (filter_changed && !shown.is_empty()).then_some(0));
         let picked = index.and_then(|i| shown[i].open_target());
-        let selection = index.map(|i| overlay::TasksSidebar::selection(shown[i]));
+        let selection = picked.as_ref().map(|(target, _)| target.clone());
         let Some(tb) = self.tasks_sidebar_mut() else {
             return;
         };
@@ -343,8 +351,8 @@ impl App {
         }
         tb.list.selected = index.unwrap_or(0);
         if let Some(selection) = selection {
-            tb.anchor(selection);
-        } else if tb.selected_target != Default::default() {
+            tb.anchor(Some(selection));
+        } else if tb.selected_target.is_some() {
             // A hidden or vanished child must never redirect its draft to a neighbour.
             self.cancel_navigation();
             return;
@@ -360,11 +368,12 @@ impl App {
             Some((target, false)) if tb.fallback.unavailable_target.as_ref() != Some(&target) => {
                 if self.current_ref().as_ref() == Some(&target) {
                     self.cancel_navigation();
+                    self.refresh_visible_sidebar_usage();
                     return;
                 }
                 self.open_session_keeping_stack(target.clone());
                 if self.resident.find(&target).is_some() {
-                    self.load_session_usage(target, false);
+                    self.refresh_visible_sidebar_usage();
                 }
             }
             _ => {
@@ -404,12 +413,12 @@ impl App {
         self.clear_return_stack();
         if self.current_ref().as_ref() == Some(&target) {
             self.cancel_navigation();
-            self.load_session_usage(target, false);
+            self.refresh_visible_sidebar_usage();
             return;
         }
         self.open_session_keeping_stack(target.clone());
         if self.resident.find(&target).is_some() {
-            self.load_session_usage(target, false);
+            self.refresh_visible_sidebar_usage();
         }
     }
 

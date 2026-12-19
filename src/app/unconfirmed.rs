@@ -305,11 +305,15 @@ impl App {
     }
 
     pub(super) fn open_unconfirmed(&mut self) {
+        let was_usage = matches!(self.overlay, Overlay::Usage(_));
         self.dock.unconfirmed_editor = Composer::new();
         self.overlay = Overlay::Unconfirmed {
             selected: 0,
             mode: ReviewMode::List,
         };
+        if was_usage {
+            self.leave_usage();
+        }
     }
 
     pub(crate) fn selected_local_input(&self) -> Option<&LocalInput> {
@@ -560,7 +564,7 @@ impl App {
 
     pub fn move_local_input(&mut self, delta: isize) {
         if let Overlay::Unconfirmed { selected, .. } = &mut self.overlay {
-            *selected = super::picker::step(*selected, delta, self.dock.local_inputs.len());
+            *selected = super::filter_list::step(*selected, delta, self.dock.local_inputs.len());
         }
     }
 }
@@ -709,6 +713,7 @@ mod tests {
             fixture.app.host.client.clone(),
             other.clone(),
             Default::default(),
+            None,
         )
         .await
         .unwrap();

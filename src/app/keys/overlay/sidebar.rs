@@ -4,8 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::keys::{ascii_key, is_alt, is_ctrl, is_plain};
 use crate::app::overlay::{SessionScope, Sidebar, TaskFocus, session_target};
-use crate::app::picker;
-use crate::app::{Action, App, Overlay, ReturnEntry, ReturnOverlay};
+use crate::app::{Action, App, Overlay, ReturnEntry, ReturnOverlay, filter_list};
 
 impl App {
     pub(in crate::app::keys) fn on_sidebar_key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -16,10 +15,10 @@ impl App {
             return self.on_rename_key(key);
         }
         let is_tasks = matches!(self.sidebar, Some(Sidebar::Tasks(_)));
-        let focus = self.sidebar.as_ref()?.focus();
+        let focus = self.sidebar.as_ref()?.focus;
         if focus == TaskFocus::Composer {
             if self.sidebar_fallback_active() {
-                self.sidebar.as_mut()?.set_focus(TaskFocus::List);
+                self.sidebar.as_mut()?.focus = TaskFocus::List;
                 return None;
             }
             if self.has_interaction() {
@@ -64,20 +63,20 @@ impl App {
         match code {
             KeyCode::Esc | KeyCode::Left if focus == TaskFocus::Detail && plain => {
                 let sb = self.sidebar.as_mut()?;
-                sb.set_focus(TaskFocus::List);
-                sb.set_detail_open(false);
+                sb.focus = TaskFocus::List;
+                sb.detail_open = false;
             }
             KeyCode::Esc if focus == TaskFocus::List => {
                 let sb = self.sidebar.as_mut()?;
-                let hit = sb.hit();
+                let hit = sb.hit;
                 let width = self.view.layout.viewport.width;
                 let narrow = if hit.list_area.is_empty() && hit.detail_area.is_empty() {
                     width > 0 && width < crate::ui::views::split::MIN_SPLIT_WIDTH
                 } else {
                     hit.list_area.is_empty()
                 };
-                if narrow && sb.detail_open() {
-                    sb.set_detail_open(false);
+                if narrow && sb.detail_open {
+                    sb.detail_open = false;
                 } else {
                     self.close_sidebar();
                 }
@@ -116,21 +115,21 @@ impl App {
             KeyCode::End => self.scroll_by(isize::MAX),
             KeyCode::Enter | KeyCode::Tab if focus == TaskFocus::Detail && !ctrl => {
                 if enter_focus(self) == Some(TaskFocus::Composer) {
-                    self.sidebar.as_mut()?.set_focus(TaskFocus::Composer);
+                    self.sidebar.as_mut()?.focus = TaskFocus::Composer;
                 }
             }
             KeyCode::Right | KeyCode::Tab | KeyCode::Enter if focus == TaskFocus::List && !ctrl => {
                 let focus = enter_focus(self)?;
                 let sb = self.sidebar.as_mut()?;
-                sb.set_focus(if code == KeyCode::Enter {
+                sb.focus = if code == KeyCode::Enter {
                     focus
                 } else {
                     TaskFocus::Detail
-                });
-                sb.set_detail_open(true);
+                };
+                sb.detail_open = true;
             }
             KeyCode::BackTab if focus == TaskFocus::List && !ctrl => {
-                let next = match self.sidebar.as_ref()?.scope() {
+                let next = match self.sidebar.as_ref()?.scope {
                     SessionScope::All => SessionScope::Active,
                     SessionScope::Active => SessionScope::Recently,
                     SessionScope::Recently => SessionScope::All,
@@ -170,7 +169,7 @@ impl App {
             }
             KeyCode::F(1) => self.open_panel(crate::app::Panel::Help),
             _ if focus == TaskFocus::List
-                && self.sidebar.as_mut()?.list_mut().apply_filter_key(key).1 =>
+                && self.sidebar.as_mut()?.list.apply_filter_key(key).1 =>
             {
                 if is_tasks {
                     self.activate_tasks_selection(true);
@@ -193,7 +192,7 @@ impl App {
         }
         let next = self
             .session_sidebar_index(&shown, sb.list.selected, sb.selected_target.as_ref())
-            .map_or(0, |current| picker::step(current, delta, shown.len()));
+            .map_or(0, |current| filter_list::step(current, delta, shown.len()));
         let target = session_target(shown[next]);
         if let Some(sb) = self.sessions_sidebar_mut() {
             sb.list.select(next);
@@ -213,19 +212,21 @@ impl App {
         }
         let next = self
             .tasks_sidebar_index(&matched, tb.list.selected, tb.selected_target.as_ref())
-            .map_or(0, |current| picker::step(current, delta, matched.len()));
+            .map_or(0, |current| {
+                filter_list::step(current, delta, matched.len())
+            });
         let target = matched[next].open_target().map(|(t, _)| t);
         if let Some(tb) = self.tasks_sidebar_mut() {
             tb.list.select(next);
             tb.detail_open = false;
-            tb.selected_target = target.into();
+            tb.selected_target = target;
             tb.fallback.reset();
         }
         self.activate_tasks_selection(false);
     }
 
     pub(crate) fn select_sidebar_scope(&mut self, next: SessionScope) {
-        if self.sidebar.as_ref().is_none_or(|sb| sb.scope() == next) {
+        if self.sidebar.as_ref().is_none_or(|sb| sb.scope == next) {
             return;
         }
         if let Some(tb) = self.tasks_sidebar_mut() {

@@ -2,6 +2,44 @@
 
 use std::ops::Range;
 
+/// Stateless track geometry shared by transcript, fallback, and sidebar scrollbars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollbarGeom {
+    pub origin_y: u16,
+    pub height: usize,
+    pub total: usize,
+    pub top: usize,
+    pub scrollbar_x: u16,
+}
+
+impl ScrollbarGeom {
+    pub fn thumb(self) -> Option<(usize, usize)> {
+        thumb(self.height, self.total, self.top)
+    }
+
+    pub fn hit_thumb(self, (column, row): (u16, u16)) -> Option<(usize, usize)> {
+        let on_bar = column == self.scrollbar_x
+            && row >= self.origin_y
+            && usize::from(row - self.origin_y) < self.height;
+        on_bar.then(|| self.thumb()).flatten()
+    }
+
+    pub fn grab_offset(self, row: u16, start: usize, len: usize) -> usize {
+        let at = row.saturating_sub(self.origin_y) as usize;
+        if (start..start + len).contains(&at) {
+            at - start
+        } else {
+            len / 2
+        }
+    }
+
+    pub fn drag_top(self, row: u16, grab: usize) -> Option<usize> {
+        let (_, len) = self.thumb()?;
+        let first = row as isize - self.origin_y as isize - grab as isize;
+        Some(thumb_top(self.height, self.total, len, first))
+    }
+}
+
 /// Composited on the last row while the view is detached from the tail.
 pub const JUMP_LABEL: &str = " ↓ Jump to latest message · End ";
 

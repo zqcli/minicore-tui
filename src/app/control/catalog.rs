@@ -324,7 +324,11 @@ impl App {
                             ..
                         })
                 ) {
-                    self.overlay = Overlay::None;
+                    if matches!(self.overlay, Overlay::Usage(_)) {
+                        self.close_usage();
+                    } else {
+                        self.overlay = Overlay::None;
+                    }
                 }
             }
             self.project_catalog_state(&snapshot);

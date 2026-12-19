@@ -36,7 +36,7 @@ impl App {
                     && self
                         .sidebar
                         .as_ref()
-                        .is_none_or(|sidebar| sidebar.focus() == TaskFocus::Composer)
+                        .is_none_or(|sidebar| sidebar.focus == TaskFocus::Composer)
                     && self
                         .sessions_sidebar()
                         .is_none_or(|sidebar| sidebar.renaming.is_none())

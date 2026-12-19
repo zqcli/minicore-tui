@@ -4,26 +4,28 @@ use crate::app::{App, Overlay, Panel, mermaid, scrollbar};
 use crate::transcript::{Block, Grouping, Transcript};
 
 impl App {
+    pub(super) fn transcript_scrollbar_geom(&self) -> scrollbar::ScrollbarGeom {
+        let viewport = self.view.layout.viewport;
+        scrollbar::ScrollbarGeom {
+            origin_y: viewport.origin.1,
+            height: viewport.height,
+            total: self.view.layout.total_rows(),
+            top: viewport.top,
+            scrollbar_x: viewport.scrollbar_x,
+        }
+    }
+
     /// The thumb's rows when `cell` is on the transcript's scrollbar column
     /// and there is something to scroll.
-    pub(super) fn scrollbar_thumb(&self, (column, row): (u16, u16)) -> Option<(usize, usize)> {
-        let viewport = self.view.layout.viewport;
-        let area = viewport.area();
-        let on_bar = column == viewport.scrollbar_x && row >= area.y && row < area.bottom();
-        on_bar
-            .then(|| scrollbar::thumb(viewport.height, self.view.layout.total_rows(), viewport.top))
-            .flatten()
+    pub(super) fn scrollbar_thumb(&self, cell: (u16, u16)) -> Option<(usize, usize)> {
+        self.transcript_scrollbar_geom().hit_thumb(cell)
     }
 
     /// Scrolls so the held thumb, `grab` rows below its top, follows the pointer.
     pub(super) fn drag_scrollbar(&mut self, row: u16, grab: usize) {
-        let viewport = self.view.layout.viewport;
-        let total = self.view.layout.total_rows();
-        let Some((_, len)) = scrollbar::thumb(viewport.height, total, viewport.top) else {
-            return;
-        };
-        let first = row as isize - viewport.origin.1 as isize - grab as isize;
-        self.scroll_to(scrollbar::thumb_top(viewport.height, total, len, first));
+        if let Some(top) = self.transcript_scrollbar_geom().drag_top(row, grab) {
+            self.scroll_to(top);
+        }
     }
 
     /// The whole row is cleared; only the centered label is actionable.

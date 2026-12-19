@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host::HostClient;
 use minicore_host_protocol::{
-    DirectoryEntry, DirectoryListRequest, DirectoryListResult, DirectoryMkdirRequest,
-    DirectoryMkdirResult, SessionRef,
+    DirectoryListRequest, DirectoryListResult, DirectoryMkdirRequest, DirectoryMkdirResult,
+    SessionRef,
 };
 
 use super::{WorkspacePicker, WorkspaceRow, looks_like_path, resolve_workspace_path};
@@ -49,47 +49,6 @@ pub(in crate::app) async fn list_entries(
         entries.append(&mut page.entries);
         request.cursor = Some(cursor);
     }
-}
-
-fn local_list_dirs(path: &Path) -> Result<DirectoryListResult, String> {
-    let canonical = std::fs::canonicalize(path)
-        .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
-    if !canonical.is_dir() {
-        return Err(format!("Not a directory: {}", canonical.display()));
-    }
-    let mut entries = Vec::new();
-    let read = std::fs::read_dir(&canonical)
-        .map_err(|error| format!("Cannot read {}: {error}", canonical.display()))?;
-    for entry in read.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let entry_path = entry.path();
-        let is_dir = file_type.is_dir() || (file_type.is_symlink() && entry_path.is_dir());
-        if !is_dir {
-            continue;
-        }
-        entries.push(DirectoryEntry {
-            name,
-            path: entry_path.to_string_lossy().into_owned(),
-            is_file: false,
-        });
-    }
-    let parent = canonical
-        .parent()
-        .filter(|p| *p != canonical.as_path())
-        .map(|p| p.to_string_lossy().into_owned());
-    Ok(DirectoryListResult {
-        path: canonical.to_string_lossy().into_owned(),
-        parent,
-        is_file: false,
-        entries,
-        next_cursor: None,
-    })
 }
 
 impl App {
@@ -142,7 +101,6 @@ impl App {
         picker.pending = Some(request);
         picker.error = None;
         let client = self.host.client.clone();
-        let embedded = client.host().is_some();
         self.spawn_msg(async move {
             let roots: Vec<String> = match client.workspace_roots(tasks::options()).await {
                 Ok(result) => result.roots.into_iter().map(|entry| entry.path).collect(),
@@ -156,13 +114,8 @@ impl App {
             };
             let result = if !roots.is_empty() {
                 list_entries(&client, path, false, None).await
-            } else if embedded {
-                let target = PathBuf::from(&path);
-                tokio::task::spawn_blocking(move || local_list_dirs(&target))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("Directory listing failed: {e}")))
             } else {
-                Err("Host has no configured workspace_roots for remote browsing".into())
+                Err("Host has no configured workspace_roots; configure workspace_roots in host.json to browse directories, or enter a path directly".into())
             };
             Msg::WorkspaceListed {
                 request,
@@ -214,57 +167,45 @@ impl App {
             return;
         }
         let request = self.next_operation();
-        let use_host_rpc = match &mut self.overlay {
+        match &mut self.overlay {
             Overlay::Workspace(picker) => {
                 let Some(roots) = &picker.roots else {
                     picker.error =
                         Some("Cannot create a folder without available workspace roots".into());
                     return;
                 };
-                let use_host_rpc = !roots.is_empty();
+                if roots.is_empty() {
+                    picker.error = Some(
+                        "Host has no configured workspace_roots; configure workspace_roots in host.json to create folders"
+                            .into(),
+                    );
+                    return;
+                }
                 picker.pending = Some(request);
                 picker.error = None;
-                use_host_rpc
             }
             _ => return,
         };
         let client = self.host.client.clone();
-        let embedded = client.host().is_some();
         self.spawn_msg(async move {
-            let result = if use_host_rpc {
-                async {
-                    let receipt = client
-                        .workspace_mkdir(
-                            DirectoryMkdirRequest {
-                                operation_id: tasks::operation_id()?,
-                                parent,
-                                name,
-                            },
-                            tasks::options(),
-                        )
-                        .await
-                        .map_err(|e| crate::fault::call_error(&e))?;
-                    match receipt.result {
-                        DirectoryMkdirResult::Created { path } => Ok(path),
-                        DirectoryMkdirResult::Failed { error } => {
-                            Err(crate::fault::summary(&error))
-                        }
-                    }
+            let result = async {
+                let receipt = client
+                    .workspace_mkdir(
+                        DirectoryMkdirRequest {
+                            operation_id: tasks::operation_id()?,
+                            parent,
+                            name,
+                        },
+                        tasks::options(),
+                    )
+                    .await
+                    .map_err(|e| crate::fault::call_error(&e))?;
+                match receipt.result {
+                    DirectoryMkdirResult::Created { path } => Ok(path),
+                    DirectoryMkdirResult::Failed { error } => Err(crate::fault::summary(&error)),
                 }
-                .await
-            } else if embedded {
-                let target = PathBuf::from(&parent).join(&name);
-                tokio::task::spawn_blocking(move || {
-                    std::fs::create_dir(&target)
-                        .map_err(|e| format!("Cannot create {}: {e}", target.display()))?;
-                    let canonical = std::fs::canonicalize(&target).unwrap_or(target);
-                    Ok(canonical.to_string_lossy().into_owned())
-                })
-                .await
-                .unwrap_or_else(|e| Err(format!("Directory creation failed: {e}")))
-            } else {
-                Err("Host has no configured workspace_roots for remote directory creation".into())
-            };
+            }
+            .await;
             Msg::WorkspaceCreated { request, result }
         });
     }
@@ -411,18 +352,20 @@ impl App {
     }
 
     pub(in crate::app) fn descend_workspace(&mut self) {
-        let target = match &self.overlay {
+        let target = match &mut self.overlay {
             Overlay::Workspace(picker) => {
                 if picker.pending.is_some() {
                     return;
                 }
                 if looks_like_path(&picker.list.filter) {
                     let base = PathBuf::from(&picker.directory);
-                    Some(
-                        resolve_workspace_path(&picker.list.filter, &base)
-                            .to_string_lossy()
-                            .into_owned(),
-                    )
+                    match resolve_workspace_path(&picker.list.filter, &base) {
+                        Ok(resolved) => Some(resolved.to_string_lossy().into_owned()),
+                        Err(error) => {
+                            picker.error = Some(error);
+                            return;
+                        }
+                    }
                 } else {
                     match picker.rows().get(picker.list.selected) {
                         Some(WorkspaceRow::CurrentDir(_)) | None => None,

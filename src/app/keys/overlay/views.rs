@@ -4,20 +4,67 @@ use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_protocol::MessageSource;
 
 use crate::app::keys::{ascii_key, is_ctrl, is_plain};
-use crate::app::{Action, App, Overlay};
+use crate::app::{Action, App, NoticeLevel, Overlay};
+
+pub(super) fn view_scroll_delta(
+    key: KeyEvent,
+    line_step: isize,
+    page: isize,
+    vim_only: bool,
+) -> Option<isize> {
+    let plain = is_plain(key);
+    match ascii_key(key.code) {
+        KeyCode::Char('j') if plain => Some(line_step),
+        KeyCode::Char('k') if plain => Some(-line_step),
+        KeyCode::Down if plain && !vim_only => Some(line_step),
+        KeyCode::Up if plain && !vim_only => Some(-line_step),
+        KeyCode::PageDown => Some(page),
+        KeyCode::PageUp => Some(-page),
+        KeyCode::Home => Some(isize::MIN),
+        KeyCode::End => Some(isize::MAX),
+        _ => None,
+    }
+}
 
 impl App {
     /// Scrolls the active view by `delta` rows, clamping at the ends.
     pub(crate) fn scroll_view(&mut self, delta: isize) {
         match &mut self.overlay {
+            Overlay::ExtensionView(panel) if !panel.loading() => {
+                panel.scroll = panel.scroll.saturating_add_signed(delta);
+            }
             Overlay::Diff(diff) => diff.scroll = diff.scroll.saturating_add_signed(delta),
             Overlay::Help(list) => list.scroll = list.scroll.saturating_add_signed(delta),
             Overlay::Error { scroll, .. }
             | Overlay::Context { scroll }
             | Overlay::SessionInfo { scroll }
             | Overlay::Remote { scroll, .. } => *scroll = scroll.saturating_add_signed(delta),
-            Overlay::Usage(u) => u.scroll = u.scroll.saturating_add_signed(delta),
+            Overlay::Usage(_) => self.scroll_usage(delta),
             _ => {}
+        }
+    }
+
+    pub(super) fn on_extension_key(&mut self, key: KeyEvent) {
+        let Overlay::ExtensionView(panel) = &mut self.overlay else {
+            return;
+        };
+        let code = ascii_key(key.code);
+        if code == KeyCode::Esc || (is_plain(key) && code == KeyCode::Char('q')) {
+            if panel.loading() {
+                self.notice(
+                    NoticeLevel::Info,
+                    "View closed · sent extension operations are not cancelled",
+                );
+            }
+            self.close_overlay();
+            return;
+        }
+        if panel.loading() || !is_plain(key) {
+            return;
+        }
+        let page = panel.visible_rows.max(1) as isize;
+        if let Some(delta) = view_scroll_delta(key, 1, page, false) {
+            self.scroll_view(delta);
         }
     }
 
@@ -56,17 +103,15 @@ impl App {
                         diff.detail_open = false;
                     }
                 }
-                KeyCode::Up | KeyCode::Char('k') if plain => self.scroll_view(-3),
-                KeyCode::Down | KeyCode::Char('j') if plain => self.scroll_view(3),
-                KeyCode::PageUp => self.scroll_view(-page),
-                KeyCode::PageDown => self.scroll_view(page),
-                KeyCode::Home => self.scroll_view(isize::MIN),
-                KeyCode::End => self.scroll_view(isize::MAX),
                 KeyCode::Char('r') if plain => self.refresh_diff(),
                 KeyCode::F(5) => self.refresh_diff(),
                 KeyCode::Char('c') if plain => self.copy_view(),
                 KeyCode::Char('y') if ctrl => self.copy_view(),
-                _ => {}
+                _ => {
+                    if let Some(delta) = view_scroll_delta(key, 3, page, false) {
+                        self.scroll_view(delta);
+                    }
+                }
             },
             PaneFocus::List => match code {
                 KeyCode::Esc => {
@@ -240,6 +285,20 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn select_inbox_tab(&mut self, next: crate::app::inbox::InboxTab) {
+        if let Overlay::Inbox {
+            tab,
+            list,
+            confirm_delete,
+            ..
+        } = &mut self.overlay
+        {
+            *tab = next;
+            list.reset_selection();
+            *confirm_delete = None;
+        }
+    }
+
     fn cycle_inbox_tab(&mut self, forward: bool) {
         let Overlay::Inbox {
             tab, target_scope, ..
@@ -258,17 +317,8 @@ impl App {
         } else {
             (pos + tabs.len() - 1) % tabs.len()
         };
-        if let Overlay::Inbox {
-            tab,
-            list,
-            confirm_delete,
-            ..
-        } = &mut self.overlay
-        {
-            *tab = tabs[next].0.clone();
-            list.reset_selection();
-            *confirm_delete = None;
-        }
+        let next = tabs[next].0.clone();
+        self.select_inbox_tab(next);
     }
 
     pub(crate) fn jump_to_inbox_target(&mut self, target: minicore_host_protocol::SessionRef) {
@@ -305,13 +355,11 @@ impl App {
                 }
             }
             KeyCode::Char('r') if plain => return Some(Action::RemoteRotateKey),
-            KeyCode::Up | KeyCode::Char('k') if plain => self.scroll_view(-1),
-            KeyCode::Down | KeyCode::Char('j') if plain => self.scroll_view(1),
-            KeyCode::PageUp => self.scroll_view(-page),
-            KeyCode::PageDown => self.scroll_view(page),
-            KeyCode::Home => self.scroll_view(isize::MIN),
-            KeyCode::End => self.scroll_view(isize::MAX),
-            _ => {}
+            _ => {
+                if let Some(delta) = view_scroll_delta(key, 1, page, false) {
+                    self.scroll_view(delta);
+                }
+            }
         }
         None
     }

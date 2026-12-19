@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use minicore_host_protocol::{AgentId, DirectoryEntry, MessageMode, SessionRef};
 
-use crate::app::filter_list::FilterList;
-use crate::app::{App, LaunchSettings, Msg, Overlay, picker};
+use crate::app::filter_list::{self, FilterList};
+use crate::app::{App, LaunchSettings, Msg, Overlay};
 
 /// Ownership captured when an asynchronous workspace validation starts.
 pub enum WorkspaceOrigin {
@@ -88,7 +88,7 @@ impl WorkspacePicker {
         use WorkspaceRow::{CurrentDir, Folder, ParentDir, Recent, Root};
 
         let query = self.list.filter.trim();
-        let matches = |s: &str| picker::fuzzy_match(s, query);
+        let matches = |s: &str| filter_list::fuzzy_match(s, query);
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
 
@@ -146,26 +146,26 @@ pub fn looks_like_path(input: &str) -> bool {
 }
 
 /// Expands leading `~` and resolves relative paths against `base`.
-pub fn resolve_workspace_path(raw: &str, base: &Path) -> PathBuf {
+pub fn resolve_workspace_path(raw: &str, base: &Path) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     let expanded = if trimmed == "~" {
-        crate::config::home_dir().unwrap_or_else(|| PathBuf::from(trimmed))
+        crate::config::home_dir()
+            .ok_or_else(|| "Cannot expand '~': home directory could not be resolved".to_owned())?
     } else if let Some(rest) = trimmed
         .strip_prefix("~/")
         .or_else(|| trimmed.strip_prefix("~\\"))
     {
-        match crate::config::home_dir() {
-            Some(home) => home.join(rest),
-            None => PathBuf::from(trimmed),
-        }
+        crate::config::home_dir()
+            .ok_or_else(|| "Cannot expand '~': home directory could not be resolved".to_owned())?
+            .join(rest)
     } else {
         PathBuf::from(trimmed)
     };
-    if expanded.is_absolute() {
+    Ok(if expanded.is_absolute() {
         expanded
     } else {
         base.join(expanded)
-    }
+    })
 }
 
 pub fn display_path(path: &str) -> String {
@@ -283,7 +283,17 @@ impl App {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| self.nav.workspace.clone())
         };
-        let resolved = resolve_workspace_path(&raw, &base);
+        let resolved = match resolve_workspace_path(&raw, &base) {
+            Ok(path) => path,
+            Err(error) => {
+                if let Overlay::Workspace(picker) = &mut self.overlay {
+                    picker.error = Some(error);
+                } else {
+                    self.error(error);
+                }
+                return;
+            }
+        };
         let (request, origin_picker_id) = self.begin_workspace_change();
         let embedded = self.host.client.host().is_some();
         self.spawn_msg(async move {

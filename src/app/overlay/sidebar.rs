@@ -101,7 +101,7 @@ impl SessionsSidebar {
 
 /// Minimal read-only fallback viewer state used only when a selected task's
 /// Host Session was evicted/reclaimed (e.g. a temporary `StorageMode::Memory`
-/// child) or when the selected item is a standalone delegated history summary.
+/// child).
 pub struct EvictedPreviewState {
     pub layout: crate::transcript::layout::Layout<crate::ui::transcript::RenderState>,
     pub scroll: Scroll,
@@ -200,51 +200,12 @@ impl EvictedPreviewState {
     }
 }
 
-/// A standalone history row has no openable session. An unanchored cursor
-/// resolves by index on the next activation.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub enum TaskSelection {
-    #[default]
-    Unanchored,
-    Session(SessionRef),
-    History(String),
-}
-
-impl From<Option<SessionRef>> for TaskSelection {
-    fn from(target: Option<SessionRef>) -> Self {
-        target.map_or(Self::Unanchored, Self::Session)
-    }
-}
-
-impl TaskSelection {
-    pub fn as_ref(&self) -> Option<&SessionRef> {
-        if let Self::Session(target) = self {
-            Some(target)
-        } else {
-            None
-        }
-    }
-
-    #[cfg(test)]
-    pub fn is_none(&self) -> bool {
-        self.as_ref().is_none()
-    }
-
-    pub(super) fn history(&self) -> Option<&str> {
-        if let Self::History(id) = self {
-            Some(id)
-        } else {
-            None
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct TasksSidebar {
     shell: SidebarShell,
     pub root: SessionRef,
     pub(in crate::app) ranks: std::collections::HashMap<String, usize>,
-    pub selected_target: TaskSelection,
+    pub selected_target: Option<SessionRef>,
     pub fallback: Box<EvictedPreviewState>,
 }
 
@@ -254,19 +215,12 @@ impl TasksSidebar {
             shell: SidebarShell::default(),
             root,
             ranks: Default::default(),
-            selected_target: TaskSelection::Unanchored,
+            selected_target: None,
             fallback: Box::default(),
         }
     }
 
-    pub(in crate::app) fn selection(item: &super::AsyncTaskItem<'_>) -> TaskSelection {
-        match item.open_target() {
-            Some((target, _)) => TaskSelection::Session(target),
-            None => TaskSelection::History(item.session_id().to_owned()),
-        }
-    }
-
-    pub(in crate::app) fn anchor(&mut self, next: TaskSelection) {
+    pub(in crate::app) fn anchor(&mut self, next: Option<SessionRef>) {
         if next != self.selected_target {
             self.fallback.reset();
             self.selected_target = next;
@@ -326,34 +280,6 @@ impl std::ops::DerefMut for Sidebar {
 }
 
 impl Sidebar {
-    pub(crate) fn scope(&self) -> SessionScope {
-        self.scope
-    }
-    pub(crate) fn tab_hits(&self) -> &[(ratatui::layout::Rect, SessionScope)] {
-        &self.tab_hits
-    }
-    pub fn focus(&self) -> TaskFocus {
-        self.focus
-    }
-    pub fn set_focus(&mut self, focus: TaskFocus) {
-        self.focus = focus;
-    }
-    pub fn detail_open(&self) -> bool {
-        self.detail_open
-    }
-    pub fn set_detail_open(&mut self, open: bool) {
-        self.detail_open = open;
-    }
-    pub fn list(&self) -> &FilterList {
-        &self.list
-    }
-    pub fn list_mut(&mut self) -> &mut FilterList {
-        &mut self.list
-    }
-    pub fn hit(&self) -> &crate::ui::views::split::SplitHitAreas {
-        &self.hit
-    }
-
     pub fn as_sessions(&self) -> Option<&SessionsSidebar> {
         match self {
             Self::Sessions(sb) => Some(sb),
@@ -406,10 +332,6 @@ impl App {
     }
 
     /// Whether the `/sessions` left sidebar split workspace is currently visible.
-    pub fn sessions_sidebar_visible(&self) -> bool {
-        self.is_sessions_sidebar_visible()
-    }
-
     pub fn is_sessions_sidebar_visible(&self) -> bool {
         self.sessions_sidebar().is_some() && !self.overlay.is_view()
     }
@@ -419,16 +341,11 @@ impl App {
         self.tasks_sidebar().is_some() && !self.overlay.is_view()
     }
 
-    /// Whether either two-pane conversation workspace (`/sessions` or `/tasks`) owns the layout.
-    pub fn is_split_view_visible(&self) -> bool {
-        self.is_sidebar_visible()
-    }
-
     /// Active pane focus when `/sessions` or `/tasks` is visible.
     pub fn active_split_focus(&self) -> Option<TaskFocus> {
         self.sidebar
             .as_ref()
             .filter(|_| self.is_sidebar_visible())
-            .map(Sidebar::focus)
+            .map(|sidebar| sidebar.focus)
     }
 }

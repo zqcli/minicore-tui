@@ -9,7 +9,7 @@ use minicore_host_core::SessionSummary;
 use minicore_host_protocol::{SessionRef, SessionStatus, Timestamp};
 
 use super::{SessionScope, SessionScopeCounts};
-use crate::app::picker::fuzzy_match;
+use crate::app::filter_list::fuzzy_match;
 use crate::app::{Action, App};
 
 pub fn session_title(info: &SessionSummary) -> Option<&str> {

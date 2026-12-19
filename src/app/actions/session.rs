@@ -29,7 +29,7 @@ impl App {
                 .find(|desc| &desc.model == target_model)
                 .cloned()
         });
-        self.spawn_open_with_catalog_model(generation, target, launch, model_info);
+        self.spawn_open(generation, target, launch, model_info);
     }
 
     pub(in crate::app) fn mutate(

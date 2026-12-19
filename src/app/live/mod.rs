@@ -136,7 +136,11 @@ impl App {
         };
         self.composer.restore_submission(draft);
         self.view.reset_for_session();
+        let was_usage = matches!(self.overlay, Overlay::Usage(_));
         self.overlay = Overlay::None;
+        if was_usage {
+            self.leave_usage();
+        }
         self.sync_sidebar_to_current_session();
     }
 
@@ -229,7 +233,11 @@ impl App {
     }
 
     pub(crate) fn apply_return_overlay(&mut self, restore: ReturnOverlay) {
+        let was_usage = matches!(self.overlay, Overlay::Usage(_));
         self.overlay = Overlay::None;
+        if was_usage {
+            self.leave_usage();
+        }
         self.sidebar = match restore {
             ReturnOverlay::Conversation { sidebar } => sidebar.map(|sb| *sb),
             ReturnOverlay::Tasks(tb) => Some(overlay::Sidebar::Tasks(*tb)),

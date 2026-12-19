@@ -1,7 +1,6 @@
 //! The one picker or view that owns input at a time. Its state lives in the
 //! variant, so closing it drops everything it held.
 
-mod extension_view;
 mod panel;
 mod pickers;
 mod sessions;
@@ -9,13 +8,14 @@ mod sidebar;
 mod task_item;
 mod tasks;
 
-use minicore_host_protocol::{AgentId, SessionId, SessionRef};
+use minicore_host_protocol::{
+    AgentId, ConfigRevision, ExtensionId, HostIncarnation, OperationId, SessionId, SessionRef,
+};
 
 use super::diff::DiffState;
 use super::filter_list::FilterList;
 use super::find;
 
-pub use extension_view::ExtensionViewState;
 pub(crate) use pickers::approval_label;
 pub use pickers::{matching_agents, matching_models, matching_networks, network_description};
 pub(crate) use sessions::session_age;
@@ -164,4 +164,36 @@ pub enum Panel {
     Error,
     Diff,
     Find,
+}
+
+/// One command result. Closing the view drops only its local waiter.
+#[derive(Debug)]
+pub struct ExtensionViewState {
+    pub host_incarnation: HostIncarnation,
+    pub config_revision: ConfigRevision,
+    pub session_ref: Option<SessionRef>,
+    pub session_revision: Option<ConfigRevision>,
+    pub operation_id: OperationId,
+    pub panel_instance_id: u64,
+    pub extension_id: ExtensionId,
+    pub command: String,
+    pub result: Option<Result<String, String>>,
+    pub(crate) layout: Option<crate::ui::views::extension_view::Layout>,
+    pub scroll: usize,
+    pub visible_rows: usize,
+    pub(in crate::app) waiter: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ExtensionViewState {
+    pub fn loading(&self) -> bool {
+        self.result.is_none()
+    }
+}
+
+impl Drop for ExtensionViewState {
+    fn drop(&mut self) {
+        if let Some(waiter) = self.waiter.take() {
+            waiter.abort();
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 use minicore_host_core::{AgentSummary, DIRECT_NETWORK, ModelDescription, NetworkDescription};
 
-use crate::app::picker::fuzzy_match;
+use crate::app::filter_list::fuzzy_match;
 use crate::app::{App, commands};
 use crate::ui::sheets;
 
@@ -108,7 +108,7 @@ impl App {
             .collect();
         for (id, command) in self.catalog.extensions.commands() {
             let name = format!("{id}:{}", command.name);
-            if crate::app::picker::fuzzy_match(&name, query) {
+            if fuzzy_match(&name, query) {
                 rows.push((
                     name,
                     "",
@@ -164,24 +164,11 @@ impl App {
             .collect()
     }
 
-    /// Borrow Host profiles; an empty catalog keeps the built-in direct choice.
     pub fn network_choices(&self) -> &[NetworkDescription] {
-        use std::sync::LazyLock;
-
-        static DIRECT: LazyLock<NetworkDescription> = LazyLock::new(|| NetworkDescription {
-            name: DIRECT_NETWORK.to_owned(),
-            description: None,
-            is_default: true,
-            proxy: None,
-            no_proxy: None,
-            has_ca_cert: false,
-            connect_timeout_ms: None,
-            available: true,
-            unavailable_reason: None,
-        });
-        match self.catalog.networks.as_slice() {
-            [] => std::slice::from_ref(&*DIRECT),
-            networks => networks,
+        if self.network_provider().is_ok() {
+            &self.catalog.networks
+        } else {
+            &[]
         }
     }
 
@@ -192,7 +179,7 @@ impl App {
             "reasoning" => self
                 .reasoning()
                 .map(|level| sheets::reasoning_label(level).to_owned()),
-            "network" => Some(self.effective_network().to_owned()),
+            "network" => self.effective_network().map(str::to_owned),
             "approval" => self
                 .resident
                 .current()

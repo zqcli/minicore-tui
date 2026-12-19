@@ -65,7 +65,7 @@ impl InboxItem<'_> {
             return crate::delegated::sender_handle(&summary).into_owned();
         }
         match &self.record.source {
-            MessageSource::User => "[you]".to_owned(),
+            MessageSource::User {} => "[you]".to_owned(),
             source @ MessageSource::Agent { .. } => {
                 let raw = crate::ui::blocks::agent_sender_label(source);
                 raw.strip_prefix("from ").unwrap_or(&raw).to_owned()
@@ -83,15 +83,11 @@ impl InboxItem<'_> {
 
     pub fn is_result_notification(&self) -> bool {
         self.result_association().is_some()
-            || crate::delegated::result_source(&self.record.source, &self.record.input.text)
     }
 
     pub(crate) fn result_summary(&self) -> Option<crate::delegated::Summary<'_>> {
-        crate::delegated::sourced_summary(
-            &self.record.input.text,
-            &self.record.source,
-            self.result_association(),
-        )
+        let association = self.result_association()?;
+        crate::delegated::sourced_summary(&self.record.input.text, &self.record.source, association)
     }
 
     pub fn preview(&self) -> String {
@@ -248,9 +244,8 @@ pub(crate) fn agent_inbox_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> (usi
     let current_addr = current.map(super::Session::address);
     let (mut steer, mut follow) = current.map_or((0, 0), resident_agent_counts);
     for item in items {
-        if let AsyncTaskItem::Agent(card) = item
-            && current_addr.as_ref() != Some(&card.key.child)
-        {
+        let AsyncTaskItem::Agent(card) = item;
+        if current_addr.as_ref() != Some(&card.key.child) {
             let (s, f) = child_agent_inbox_counts(app, &card.key.child, card.state.as_ref());
             steer += s;
             follow += f;

@@ -314,7 +314,7 @@ async fn repeated_bound_messages_are_identified_by_record_position() {
                 recorded_at: Some(if position == 0 { start } else { stamp() }),
                 text: "identical".into(),
                 mode: MessageMode::Steer,
-                source: MessageSource::User,
+                source: MessageSource::User {},
                 queue: InputQueue::NextStep,
                 order: position,
                 in_reply_to: None,
@@ -447,12 +447,12 @@ async fn one_snapshot_refreshes_context_once_and_a_later_snapshot_still_catches_
     });
 
     app.apply_snapshot(1, snapshot.clone());
-    assert!(app.session_mut(1).context_loading);
-    assert!(!app.session_mut(1).context_due);
+    assert!(app.session_mut(1).context_gate.loading);
+    assert!(!app.session_mut(1).context_gate.due);
 
     snapshot.data.controller_revision += 1;
     app.apply_snapshot(1, snapshot);
-    assert!(app.session_mut(1).context_due);
+    assert!(app.session_mut(1).context_gate.due);
 }
 
 #[tokio::test(start_paused = true)]
@@ -462,9 +462,10 @@ async fn catalog_status_follows_the_latest_session_snapshot() {
     app.catalog.agents = app
         .host
         .client
-        .agents(CallOptions::default())
+        .list_agents(AgentListRequest::default(), CallOptions::default())
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     let mut snapshot = app.session_mut(1).state.clone();
 
     snapshot.data.controller_revision += 1;

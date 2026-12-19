@@ -3,8 +3,7 @@
 use std::path::PathBuf;
 
 use minicore_host_core::{
-    ActivityEvent, AgentSummary, ObservationEvent, SessionContextSnapshot, SessionInfo, StateEvent,
-    UsageQueryResult,
+    ActivityEvent, AgentSummary, ObservationEvent, StateEvent, UsageQueryResult,
 };
 use minicore_host_protocol::*;
 
@@ -17,7 +16,7 @@ use super::{
 pub enum Msg {
     Pty(crate::pty::PtySignal),
     PanelStopped(crate::pty::PanelInstanceId, Result<(), String>),
-    ExtensionCalled(u64, u64, Result<Box<ExtensionCallResult>, String>),
+    ExtensionCalled(u64, Result<Box<ExtensionCallResult>, String>),
     Ready(Result<Ready, String>),
     Catalogs(Result<Ready, String>),
     RefreshCatalogs(Result<(), String>),
@@ -70,24 +69,22 @@ pub enum Msg {
     Notice(NoticeLevel, String),
     DraftEdited(String),
     Flash(String),
-    RemoteStarted(Result<Box<crate::host::RemoteServer>, String>),
-    RemoteStatus(minicore_host_core::NetworkStatus),
-    RemoteFailed(String),
-    UsageOverallLoaded {
+    RemoteStarted(u64, Result<Box<crate::host::RemoteServer>, String>),
+    RemotePrepared(
+        u64,
+        Result<Box<crate::host::remote::PreparedRemote>, String>,
+    ),
+    RemoteStatus(u64, minicore_host_core::NetworkStatus),
+    RemoteFailed(u64, String),
+    UsageScanLoaded {
         generation: u64,
-        result: Result<Box<UsageQueryResult>, String>,
-    },
-    UsageSessionTreeLoaded {
-        generation: u64,
-        root: SessionRef,
+        scope: super::usage::ScanScope,
         result: Result<Box<UsageQueryResult>, String>,
     },
     UsageSessionLoaded {
         read: u64,
         result: Result<Box<UsageQueryResult>, String>,
         target: SessionRef,
-        info: Option<Box<SessionInfo>>,
-        context: Option<Box<SessionContextSnapshot>>,
     },
     InboxInputs(SessionRef, Result<InputList, String>),
     InboxRemoved {
@@ -138,12 +135,13 @@ impl App {
         {
             return false;
         }
+        let sync_usage = self.usage_targets_affected(&msg);
         let panel = self.focused_panel();
         match msg {
             Msg::Pty(signal) => return self.on_pty_signal(signal),
             Msg::PanelStopped(id, result) => self.panel_stopped(id, result),
-            Msg::ExtensionCalled(instance, seq, reply) => {
-                return self.extension_called(instance, seq, reply);
+            Msg::ExtensionCalled(instance, reply) => {
+                return self.extension_called(instance, reply);
             }
             Msg::LocalPushed(id, result) => self.on_local_pushed(id, result),
             Msg::Failed(reason) => self.feedback.fatal = Some(Fatal { reason }),
@@ -151,7 +149,10 @@ impl App {
                 Ok(ready) => {
                     self.install_catalogs(ready);
                     self.reload_panels();
-                    self.catalog.templates = templates::load(self.host.config_directory.as_ref());
+                    match templates::load(self.host.config_directory.as_ref()) {
+                        Ok(templates) => self.catalog.templates = templates,
+                        Err(error) => self.notice(NoticeLevel::Error, error),
+                    }
                     self.start_host_observation();
                 }
                 Err(reason) => {
@@ -220,11 +221,9 @@ impl App {
                             Some(overlay::Sidebar::Tasks(tb)) => {
                                 let root = tb.root.clone();
                                 self.evict_idle_sessions(&[&target, &root], 8);
-                                self.load_session_usage(target.clone(), false);
                             }
                             Some(overlay::Sidebar::Sessions(_)) => {
                                 self.evict_idle_sessions(&[&target], 8);
-                                self.load_session_usage(target.clone(), false);
                             }
                             None => {}
                         }
@@ -233,6 +232,7 @@ impl App {
                         {
                             self.apply_return_overlay(restore);
                         }
+                        self.refresh_visible_sidebar_usage();
                     }
                     Err(error) => {
                         if let Some(tb) = self.tasks_sidebar_mut()
@@ -278,7 +278,8 @@ impl App {
                     let client = self.host.client.clone();
                     self.spawn_msg(async move {
                         let result =
-                            tasks::open(client, target.clone(), LaunchSettings::default()).await;
+                            tasks::open(client, target.clone(), LaunchSettings::default(), None)
+                                .await;
                         Msg::CreationOpened(generation, target, result)
                     });
                 }
@@ -352,36 +353,44 @@ impl App {
                 result,
             } => self.on_inbox_removed(target, message_id, edit, result),
             Msg::NetworkSelected(result) => self.on_network_selected(result),
-            Msg::RemoteStarted(result) => self.on_remote_started(result),
-            Msg::RemoteStatus(status) => {
-                if let Some(remote) = &mut self.host.remote {
-                    remote.status = status;
+            Msg::RemotePrepared(generation, result) => {
+                if !self.on_remote_prepared(generation, result) {
+                    return false;
                 }
             }
-            Msg::RemoteFailed(error) => self.on_remote_failed(error),
-            Msg::UsageOverallLoaded { generation, result } => {
-                self.on_usage_overall_loaded(generation, result)
+            Msg::RemoteStarted(generation, result) => {
+                if !self.on_remote_started(generation, result) {
+                    return false;
+                }
             }
-            Msg::UsageSessionTreeLoaded {
+            Msg::RemoteStatus(generation, _) | Msg::RemoteFailed(generation, _)
+                if self
+                    .host
+                    .remote
+                    .as_ref()
+                    .is_none_or(|remote| remote.generation != generation) =>
+            {
+                return false;
+            }
+            Msg::RemoteStatus(_, status) => {
+                self.host.remote.as_mut().expect("matched listener").status = status;
+            }
+            Msg::RemoteFailed(_, error) => self.on_remote_failed(error),
+            Msg::UsageScanLoaded {
                 generation,
-                root,
+                scope,
                 result,
-            } => self.on_usage_session_tree_loaded(generation, root, result),
+            } => self.on_usage_scan_loaded(generation, scope, result),
             Msg::UsageSessionLoaded {
                 read,
                 result,
                 target,
-                info,
-                context,
-            } => self.on_usage_session_loaded(
-                read,
-                target,
-                result,
-                info.map(|v| *v),
-                context.map(|v| *v),
-            ),
+            } => self.on_usage_session_loaded(read, target, result),
         }
         self.retire_removed_sessions();
+        if sync_usage {
+            self.sync_usage_targets();
+        }
         self.resolve_agent_location();
         // Session navigation can finish in the background and reset its overlay.
         // A still-live local modal must not disappear or leak input to Agent.
@@ -514,7 +523,9 @@ impl App {
             self.catalog.selected_agent = ready
                 .selected_agent
                 .filter(|id| self.catalog.agents.iter().any(|agent| &agent.id == id))
-                .or_else(|| self.catalog.agents.first().map(|agent| agent.id.clone()));
+                .or_else(|| {
+                    (self.catalog.agents.len() == 1).then(|| self.catalog.agents[0].id.clone())
+                });
         }
         self.project_catalog_batch();
         self.sync_sessions_catalog();

@@ -1,7 +1,7 @@
 //! Mouse: wheel scrolling, the scrollbar, click-to-open, and drag, word or
 //! line selection that copies on release.
 
-mod panels;
+mod drag;
 mod selection;
 mod sheet;
 mod sidebar;
@@ -13,7 +13,7 @@ mod links;
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::overlay::TaskFocus;
-use super::{App, Overlay, Press, Scroll};
+use super::{App, Overlay, Press};
 
 impl Press {
     /// A drag, a different button or a changed modifier cancels the gesture.
@@ -79,54 +79,7 @@ impl App {
             return self.on_mermaid_mouse(mouse);
         }
         if matches!(self.overlay, Overlay::Usage(_)) {
-            return match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    self.view.drag_scroll = None;
-                    if self.on_usage_mouse(cell, true, 0) {
-                        self.view.press = None;
-                        self.view.selection = None;
-                        true
-                    } else if self
-                        .view
-                        .view_surface
-                        .as_ref()
-                        .is_some_and(|s| s.area.contains(cell.into()))
-                    {
-                        self.press_view_at(cell);
-                        true
-                    } else {
-                        self.view.press = None;
-                        self.view.selection = None;
-                        false
-                    }
-                }
-                MouseEventKind::Drag(MouseButton::Left)
-                    if self.view.press.as_ref().is_some_and(|press| press.is_view) =>
-                {
-                    self.extend_selection(cell);
-                    self.update_drag_scroll(cell);
-                    true
-                }
-                MouseEventKind::Up(MouseButton::Left)
-                    if self.view.press.as_ref().is_some_and(|press| press.is_view) =>
-                {
-                    self.view.drag_scroll = None;
-                    self.extend_selection(cell);
-                    if let Some(drag) = self.view.selection {
-                        self.copy_selection(drag);
-                    }
-                    true
-                }
-                MouseEventKind::ScrollUp => {
-                    self.view.drag_scroll = None;
-                    self.on_usage_mouse(cell, false, -1)
-                }
-                MouseEventKind::ScrollDown => {
-                    self.view.drag_scroll = None;
-                    self.on_usage_mouse(cell, false, 1)
-                }
-                _ => false,
-            };
+            return self.usage_pointer(mouse);
         }
         // Dragging or releasing a sheet's right-edge scrollbar updates selection smoothly.
         if self.hits.sheet_scrollbar_dragging {
@@ -157,8 +110,8 @@ impl App {
                 && !self.sidebar_fallback_active()
                 && let Some(sb) = &mut self.sidebar
             {
-                sb.set_focus(TaskFocus::Composer);
-                sb.set_detail_open(true);
+                sb.focus = TaskFocus::Composer;
+                sb.detail_open = true;
             }
             return self.click_sheet(cell);
         }
@@ -233,8 +186,8 @@ impl App {
                 if self.is_sidebar_visible()
                     && let Some(sb) = &mut self.sidebar
                 {
-                    sb.set_focus(TaskFocus::Composer);
-                    sb.set_detail_open(true);
+                    sb.focus = TaskFocus::Composer;
+                    sb.detail_open = true;
                     self.hits.sheet_click = None;
                 }
                 self.view.press = None;
@@ -296,7 +249,7 @@ impl App {
                             && self
                                 .sidebar
                                 .as_ref()
-                                .is_some_and(|sb| sb.hit().in_list(cell.0, cell.1))
+                                .is_some_and(|sb| sb.hit.in_list(cell.0, cell.1))
                         {
                             self.hits.sheet_click = None;
                             self.scroll_sidebar_list_by(delta);
@@ -327,6 +280,7 @@ impl App {
                         self.move_tree(delta.signum());
                     }
                     Overlay::Error { .. }
+                    | Overlay::ExtensionView(_)
                     | Overlay::Help(_)
                     | Overlay::Context { .. }
                     | Overlay::SessionInfo { .. }
@@ -337,11 +291,7 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if matches!(self.overlay, Overlay::Diff(_)) => {
                 self.view.drag_scroll = None;
-                let in_detail = self
-                    .view
-                    .view_surface
-                    .as_ref()
-                    .is_some_and(|s| s.area.contains(cell.into()));
+                let in_detail = self.in_view_surface(cell);
                 let handled = self.click_diff_view(cell);
                 if in_detail {
                     self.press_view_at(cell);
@@ -352,36 +302,12 @@ impl App {
                     handled
                 }
             }
-            MouseEventKind::Down(MouseButton::Left)
-                if view
-                    && self
-                        .view
-                        .view_surface
-                        .as_ref()
-                        .is_some_and(|s| s.area.contains(cell.into())) =>
-            {
+            MouseEventKind::Down(MouseButton::Left) if view && self.in_view_surface(cell) => {
                 self.view.drag_scroll = None;
                 self.press_view_at(cell);
                 true
             }
-            MouseEventKind::Drag(MouseButton::Left)
-                if view && self.view.press.as_ref().is_some_and(|press| press.is_view) =>
-            {
-                self.extend_selection(cell);
-                self.update_drag_scroll(cell);
-                true
-            }
-            MouseEventKind::Up(MouseButton::Left)
-                if view && self.view.press.as_ref().is_some_and(|press| press.is_view) =>
-            {
-                self.view.drag_scroll = None;
-                self.extend_selection(cell);
-                if let Some(drag) = self.view.selection {
-                    self.copy_selection(drag);
-                }
-                true
-            }
-            _ if view => false,
+            _ if view => self.view_drag(mouse),
             MouseEventKind::Moved if sidebar_fallback => {
                 let on_thumb = self.tasks_fallback_scrollbar_thumb(cell).is_some();
                 if on_thumb {
@@ -390,107 +316,7 @@ impl App {
                 on_thumb
             }
             MouseEventKind::Down(MouseButton::Left) if sidebar_fallback => {
-                self.view.drag_scroll = None;
-                if self.click_sidebar_chrome(cell) {
-                    if let Some(tb) = self.tasks_sidebar_mut() {
-                        tb.fallback.scrollbar_grab = None;
-                    }
-                    self.view.press = None;
-                    self.view.selection = None;
-                    return true;
-                }
-                if let Some((origin_y, start, len)) = self.tasks_fallback_scrollbar_thumb(cell) {
-                    if let Some(tb) = self.tasks_sidebar_mut() {
-                        tb.focus = TaskFocus::Detail;
-                        tb.detail_open = true;
-                        let at = (cell.1 - origin_y) as usize;
-                        let grab = if (start..start + len).contains(&at) {
-                            at - start
-                        } else {
-                            len / 2
-                        };
-                        tb.fallback.scrollbar_grab = Some(grab);
-                        self.view.press = None;
-                        self.view.selection = None;
-                        self.drag_tasks_fallback_scrollbar(cell.1, grab);
-                    }
-                    return true;
-                }
-                if let Some(tb) = self.tasks_sidebar_mut() {
-                    tb.fallback.scrollbar_grab = None;
-                }
-                if self
-                    .view
-                    .view_surface
-                    .as_ref()
-                    .is_some_and(|s| s.area.contains(cell.into()))
-                {
-                    if let Some(tb) = self.tasks_sidebar_mut() {
-                        tb.focus = TaskFocus::Detail;
-                        tb.detail_open = true;
-                    }
-                    self.press_view_at(cell);
-                    true
-                } else if self.tasks_sidebar().is_some_and(|tb| {
-                    tb.hit.in_detail(cell.0, cell.1)
-                        && tb.fallback.layout.viewport.area().contains(cell.into())
-                }) {
-                    if let Some(tb) = self.tasks_sidebar_mut() {
-                        tb.focus = TaskFocus::Detail;
-                        tb.detail_open = true;
-                    }
-                    self.press_at(cell);
-                    true
-                } else {
-                    self.view.press = None;
-                    self.view.selection = None;
-                    if let Some(tb) = self.tasks_sidebar_mut()
-                        && tb.hit.in_detail(cell.0, cell.1)
-                    {
-                        tb.focus = TaskFocus::Detail;
-                        tb.detail_open = true;
-                    }
-                    true
-                }
-            }
-            MouseEventKind::Drag(MouseButton::Left) if sidebar_fallback => {
-                if let Some(grab) = self
-                    .tasks_sidebar()
-                    .and_then(|tb| tb.fallback.scrollbar_grab)
-                {
-                    self.drag_tasks_fallback_scrollbar(cell.1, grab);
-                } else if self.view.press.is_some() {
-                    self.extend_selection(cell);
-                    self.update_drag_scroll(cell);
-                }
-                true
-            }
-            MouseEventKind::Up(MouseButton::Left) if sidebar_fallback => {
-                self.view.drag_scroll = None;
-                if let Some(tb) = self.tasks_sidebar_mut()
-                    && tb.fallback.scrollbar_grab.take().is_some()
-                {
-                    self.view.scrolled_at = Some(tokio::time::Instant::now());
-                    return true;
-                }
-                self.extend_selection(cell);
-                if let Some(drag) = self.view.selection {
-                    self.copy_selection(drag);
-                } else if self
-                    .view
-                    .press
-                    .as_ref()
-                    .is_some_and(|press| !press.is_view && press.clicks == 1 && press.cell == cell)
-                    && self
-                        .jump_label_at_row(cell.1)
-                        .is_some_and(|label| label.contains(&cell.0))
-                {
-                    if let Some(tb) = self.tasks_sidebar_mut() {
-                        tb.fallback.scroll = Scroll::Follow;
-                    }
-                    self.view.press = None;
-                }
-                true
+                self.press_fallback(cell)
             }
             MouseEventKind::Moved => {
                 let on_thumb = self.scrollbar_thumb(cell).is_some();
@@ -510,20 +336,17 @@ impl App {
                     && self
                         .sidebar
                         .as_ref()
-                        .is_some_and(|sb| sb.hit().in_detail(cell.0, cell.1))
+                        .is_some_and(|sb| sb.hit.in_detail(cell.0, cell.1))
                     && let Some(sb) = &mut self.sidebar
                 {
-                    sb.set_focus(TaskFocus::Detail);
-                    sb.set_detail_open(true);
+                    sb.focus = TaskFocus::Detail;
+                    sb.detail_open = true;
                     self.hits.sheet_click = None;
                 }
                 if let Some((start, len)) = self.scrollbar_thumb(cell) {
-                    let at = (cell.1 - self.view.layout.viewport.origin.1) as usize;
-                    // A press on the track jumps the thumb's centre there.
-                    let grab = match (start..start + len).contains(&at) {
-                        true => at - start,
-                        false => len / 2,
-                    };
+                    let grab = self
+                        .transcript_scrollbar_geom()
+                        .grab_offset(cell.1, start, len);
                     self.view.scrollbar_grab = Some(grab);
                     self.drag_scrollbar(cell.1, grab);
                 } else {
@@ -538,39 +361,58 @@ impl App {
                 }
                 true
             }
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(grab) = self.view.scrollbar_grab {
-                    self.drag_scrollbar(cell.1, grab);
-                } else {
-                    self.extend_selection(cell);
-                    self.update_drag_scroll(cell);
-                }
-                true
-            }
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_transcript(cell, sidebar_fallback),
             MouseEventKind::Up(MouseButton::Left) => {
-                self.view.drag_scroll = None;
-                if self.view.scrollbar_grab.take().is_some() {
-                    self.view.scrolled_at = Some(tokio::time::Instant::now());
-                    return true;
-                }
-                self.extend_selection(cell);
-                if let Some(drag) = self.view.selection {
-                    self.copy_selection(drag);
-                } else if self
-                    .view
-                    .press
-                    .as_ref()
-                    .is_some_and(|press| press.clicks == 1 && press.cell == cell)
-                    && self.click_transcript(cell, link)
-                {
-                    // A click that toggled or followed a transcript control does
-                    // not start a double-click word selection.
-                    self.view.press = None;
-                }
-                true
+                self.release_transcript(cell, sidebar_fallback, link)
             }
             _ => false,
         }
+    }
+
+    fn on_panel_mouse(&mut self, id: crate::pty::PanelInstanceId, mouse: MouseEvent) -> bool {
+        let Some((hit, area)) = self.hits.pty_viewport else {
+            return false;
+        };
+        if hit != id || self.feedback.fatal.is_some() {
+            return false;
+        }
+        let pos = (mouse.column, mouse.row).into();
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.hits.pty_exit_rect.contains(pos)
+        {
+            self.leave_panel();
+            return true;
+        }
+        let p = &self.panels.instances[&id];
+        if area.contains(pos)
+            && !matches!(self.overlay, Overlay::PtyPasteConfirm { .. })
+            && matches!(p.state, crate::app::panels::PanelState::Running)
+            && let Some(handle) = &p.handle
+        {
+            let snapshot = &p.snapshot;
+            if snapshot.mouse_mode == crate::pty::MouseMode::None {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => handle.scroll(3),
+                    MouseEventKind::ScrollDown => handle.scroll(-3),
+                    _ => {}
+                }
+            } else if let Some(bytes) = crate::pty::encode_mouse(
+                mouse,
+                pos.x - area.x,
+                pos.y - area.y,
+                snapshot.mouse_mode,
+                snapshot.mouse_encoding,
+            ) {
+                // Motion is lossy; never replay input, including clicks and wheel events.
+                let report_error =
+                    !matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_));
+                if !self.commit_panel_bytes(id, bytes, report_error) && report_error {
+                    return true;
+                }
+            }
+        }
+        // Only a resulting PTY snapshot needs a redraw.
+        false
     }
 
     fn place_composer_cursor(&mut self, cell: (u16, u16), extend: bool) {

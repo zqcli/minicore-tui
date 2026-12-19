@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use minicore_host_protocol::SessionForkPlacement;
 
 use super::{PAGE, PageFocus, RowKind, TreeFilter, TreeMode, TreeState};
-use crate::app::{App, NoticeLevel, Overlay, keys, picker};
+use crate::app::{App, NoticeLevel, Overlay, filter_list, keys};
 
 impl TreeState {
     pub fn set_view_filter(&mut self, filter: TreeFilter) {
@@ -46,7 +46,7 @@ impl TreeState {
                     TreeFilter::User => row.kind != RowKind::Assistant,
                     TreeFilter::Replies => row.kind != RowKind::User,
                 };
-                (kind_ok && picker::fuzzy_match(&row.text, query)).then_some(i)
+                (kind_ok && filter_list::fuzzy_match(&row.text, query)).then_some(i)
             })
             .collect();
         self.list.selected = 0;

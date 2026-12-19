@@ -41,7 +41,7 @@ impl App {
             }
             ObservationEvent::Activity(ActivityEvent::MessageAccepted { source, data, .. }) => {
                 self.refresh_inputs(epoch);
-                if data.source == MessageSource::User
+                if data.source == (MessageSource::User {})
                     && self.sessions().any(|row| {
                         row.agent_id == source.agent_id
                             && row.id == source.session_id

@@ -11,15 +11,17 @@ impl App {
             .or_else(|| self.catalog.launch.model.as_ref().map(ModelRef::as_str))
     }
     /// Execution backend source (`native` or an external agent like `agy`) of
-    /// the current Session or selected Agent.
-    pub fn active_agent_source(&self) -> AgentSource {
+    /// the current Session or selected Agent, when known.
+    pub fn active_agent_source(&self) -> Option<&AgentSource> {
         if let Some(session) = self.resident.current() {
-            return session.info.config.source.clone();
+            return Some(&session.info.config.source);
         }
-        self.current_agent_id()
-            .and_then(|id| self.catalog.agents.iter().find(|agent| &agent.id == id))
-            .map(|agent| agent.source.clone())
-            .unwrap_or(AgentSource::Native)
+        let id = self.current_agent_id()?;
+        self.catalog
+            .agents
+            .iter()
+            .find(|agent| &agent.id == id)
+            .map(|agent| &agent.source)
     }
     /// Capability declaration reported by Host `host.extensions` for `source`, when loaded.
     pub fn external_agent_capability(
@@ -52,24 +54,19 @@ impl App {
             .models
             .iter()
             .filter(|model| {
-                match self
-                    .catalog
-                    .providers
-                    .iter()
-                    .find(|provider| provider.name == model.provider)
-                {
-                    Some(provider) => provider.api.compatible_with_source(source),
-                    // Minimal test fixtures without provider entries remain usable for native sessions.
-                    None => source.is_native(),
-                }
+                self.catalog.providers.iter().any(|provider| {
+                    provider.name == model.provider && provider.api.compatible_with_source(source)
+                })
             })
             .cloned()
             .collect()
     }
     /// Models selectable for the current Agent/Session.
     pub fn selectable_models(&self) -> Vec<minicore_host_core::ModelDescription> {
-        let source = self.active_agent_source();
-        self.selectable_models_for(&source)
+        let Some(source) = self.active_agent_source() else {
+            return Vec::new();
+        };
+        self.selectable_models_for(source)
     }
     pub fn reasoning(&self) -> Option<ReasoningPreference> {
         self.resident
@@ -133,45 +130,53 @@ impl App {
             .iter()
             .find(|provider| provider.name == name)
     }
-    /// Host marks `selected_network` (its configured default) in the network catalog.
-    pub(super) fn host_default_network(&self) -> &str {
-        self.catalog
-            .networks
-            .iter()
-            .find(|network| network.is_default)
-            .map_or(minicore_host_core::DIRECT_NETWORK, |network| {
-                network.name.as_str()
-            })
+    pub(crate) fn network_provider(
+        &self,
+    ) -> Result<&minicore_host_core::ProviderDescription, &'static str> {
+        if !self.feedback.ready {
+            return Err("Host is starting");
+        }
+        if self.nav.loading_session {
+            return Err("Session is loading");
+        }
+        if self.model_id().is_none() {
+            return Err("Select a model before changing its network");
+        }
+        let provider = self.current_provider().ok_or(if self.catalog.loading {
+            "Provider catalog is loading"
+        } else {
+            "Current model provider is missing from the catalog"
+        })?;
+        if !provider.api.uses_http() {
+            return Err("Current provider does not use HTTP networks");
+        }
+        if provider.default_network.is_none() {
+            return Err("Current provider network configuration is unavailable");
+        }
+        Ok(provider)
     }
-    /// Configured default outbound network for the active model's provider.
-    pub fn model_default_network(&self) -> &str {
-        self.current_provider().map_or_else(
-            || self.host_default_network(),
-            |provider| provider.default_network.as_str(),
-        )
+    pub fn model_default_network(&self) -> Option<&str> {
+        self.network_provider().ok()?.default_network.as_deref()
     }
-    /// Currently effective outbound network for the active model's provider
-    /// (`provider runtime override > configured default`).
-    pub fn effective_network(&self) -> &str {
-        self.current_provider().map_or_else(
-            || self.host_default_network(),
-            |provider| provider.active_network.as_str(),
-        )
+    pub fn effective_network(&self) -> Option<&str> {
+        let provider = self.network_provider().ok()?;
+        provider
+            .active_network
+            .as_deref()
+            .or(provider.default_network.as_deref())
     }
-    /// True when the active provider's effective outbound network differs from
-    /// its configured default.
     pub fn has_network_override(&self) -> bool {
-        self.current_provider()
-            .is_some_and(|provider| provider.active_network != provider.default_network)
+        self.network_provider()
+            .is_ok_and(|provider| provider.active_network.is_some())
     }
     pub(super) fn set_network(&mut self, profile: Option<String>) {
-        if !self.feedback.ready {
-            self.notice(super::NoticeLevel::Info, "Host is starting");
-            return;
-        }
-        let provider = self
-            .current_provider()
-            .map(|provider| provider.name.clone());
+        let provider = match self.network_provider() {
+            Ok(provider) => Some(provider.name.clone()),
+            Err(reason) => {
+                self.notice(super::NoticeLevel::Usage, reason);
+                return;
+            }
+        };
         let network = match profile {
             None => None,
             Some(raw) => match super::commands::resolve_network(&self.catalog.networks, &raw) {
@@ -421,8 +426,8 @@ mod tests {
                 api: ProviderApi::Responses,
                 stream: None,
                 request_timeout_ms: None,
-                default_network: minicore_host_core::DIRECT_NETWORK.into(),
-                active_network: minicore_host_core::DIRECT_NETWORK.into(),
+                default_network: Some(minicore_host_core::DIRECT_NETWORK.into()),
+                active_network: None,
                 custom_header_count: 0,
             },
             ProviderDescription {
@@ -430,8 +435,8 @@ mod tests {
                 api: ProviderApi::External("agy".parse().unwrap()),
                 stream: None,
                 request_timeout_ms: None,
-                default_network: minicore_host_core::DIRECT_NETWORK.into(),
-                active_network: minicore_host_core::DIRECT_NETWORK.into(),
+                default_network: None,
+                active_network: None,
                 custom_header_count: 0,
             },
         ];
@@ -460,7 +465,26 @@ mod tests {
             },
         ];
 
+        // Unselected agent does not fabricate a Native source.
+        assert_eq!(app.active_agent_source(), None);
+        assert!(app.selectable_models().is_empty());
+
         // Native agents exclude models backed by external agents (`agy`, etc.).
+        let native_id = AgentId::new().unwrap();
+        app.catalog.agents = vec![AgentSummary {
+            id: native_id.clone(),
+            host_id: HostId::new().unwrap(),
+            name: "native".into(),
+            source: AgentSource::Native,
+            role: String::new(),
+            mode: StorageMode::Memory,
+            lifecycle: AgentLifecycle::Active,
+            config_revision: ConfigRevision::default(),
+            default_session_id: None,
+            deletion: None,
+            sessions: Vec::new(),
+        }];
+        app.catalog.selected_agent = Some(native_id);
         let native_models = app.selectable_models();
         assert_eq!(native_models.len(), 1);
         assert_eq!(native_models[0].model.as_str(), "openai/gpt-6");
@@ -490,6 +514,15 @@ mod tests {
         assert_eq!(child_models.len(), 1);
         assert_eq!(child_models[0].model.as_str(), "openai/gpt-6");
 
+        app.feedback.ready = true;
+        app.catalog.launch.model = Some(filtered[0].model.clone());
+        assert_eq!(app.effective_network(), None);
+        assert!(app.network_provider().unwrap_err().contains("HTTP"));
+        app.catalog.providers.clear();
+        assert!(app.network_provider().unwrap_err().contains("missing"));
+        app.catalog.loading = true;
+        assert!(app.network_provider().unwrap_err().contains("loading"));
+
         drop(app);
         fixture.finish().await;
     }
@@ -501,7 +534,15 @@ mod tests {
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
         let custom_id: ExternalAgentId = "custom-ext".parse().unwrap();
         let custom_source = AgentSource::External(custom_id.clone());
-        app.catalog.agents = fixture.client.agents(Default::default()).await.unwrap();
+        app.catalog.agents = fixture
+            .client
+            .list_agents(
+                minicore_host_core::AgentListRequest::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .items;
         app.catalog.agents[0].source = custom_source.clone();
 
         app.catalog.extensions = ExtensionsState::Ready(HostExtensionsSnapshot {

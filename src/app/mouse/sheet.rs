@@ -61,17 +61,8 @@ impl App {
                     let scope_clone = target_scope.clone();
                     let all = inbox::collect_items(self, scope_clone.as_ref());
                     let tabs = inbox::tabs_for(&all, scope_clone.as_ref());
-                    if let Some((next_tab, _, _)) = tabs.into_iter().nth(tab_id)
-                        && let Overlay::Inbox {
-                            tab,
-                            list,
-                            confirm_delete,
-                            ..
-                        } = &mut self.overlay
-                    {
-                        *tab = next_tab;
-                        list.reset_selection();
-                        *confirm_delete = None;
+                    if let Some((next_tab, _, _)) = tabs.into_iter().nth(tab_id) {
+                        self.select_inbox_tab(next_tab);
                     }
                 }
                 _ => {}

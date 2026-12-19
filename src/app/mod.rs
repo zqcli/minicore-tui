@@ -22,7 +22,6 @@ mod ops;
 pub mod overlay;
 pub mod panels;
 pub mod paste;
-pub mod picker;
 pub(crate) mod resident;
 pub mod scrollbar;
 pub mod selection;
@@ -82,6 +81,9 @@ pub struct App {
 
 impl App {
     pub fn new(client: HostClient, tx: Tx, workspace: PathBuf) -> Self {
+        let mut usage_cache = usage::UsageCache::default();
+        // Prewarm the process local timezone off the draw path so `ui::draw` performs zero I/O.
+        usage_cache.time_zone = Some(crate::ui::blocks::local_zone().clone());
         Self {
             workspace: ActiveWorkspace::Agent,
             panels: panels::PanelSupervisor::default(),
@@ -96,7 +98,7 @@ impl App {
             feedback: FeedbackState::default(),
             overlay: Overlay::None,
             sidebar: None,
-            usage_cache: usage::UsageCache::default(),
+            usage_cache,
             agent_cards: agent_cards::Cards::default(),
         }
     }
@@ -281,14 +283,22 @@ impl App {
         self.restore_parent_overlay(None);
     }
 
+    pub(in crate::app) fn set_overlay(&mut self, next: Overlay) {
+        let was_usage = matches!(self.overlay, Overlay::Usage(_));
+        self.overlay = next;
+        if was_usage && !matches!(self.overlay, Overlay::Usage(_)) {
+            self.leave_usage();
+        }
+    }
+
     pub(super) fn restore_parent_overlay(&mut self, parent: Option<Box<Overlay>>) {
-        self.overlay = parent.map_or(Overlay::None, |parent| *parent);
+        self.set_overlay(parent.map_or(Overlay::None, |parent| *parent));
         if self.overlay.is_none() {
             self.sync_sessions_catalog();
         }
     }
 
-    /// Scrolls the evicted/standalone fallback preview in `Sidebar::Tasks`.
+    /// Scrolls the evicted fallback preview in `Sidebar::Tasks`.
     pub(crate) fn tasks_fallback_scroll_by(&mut self, delta: isize) {
         let Some(tb) = self.tasks_sidebar_mut() else {
             return;
@@ -298,7 +308,7 @@ impl App {
         }
     }
 
-    /// Jumps the evicted/standalone fallback preview in `Sidebar::Tasks` to row `top`.
+    /// Jumps the evicted fallback preview in `Sidebar::Tasks` to row `top`.
     pub(crate) fn tasks_fallback_scroll_to(&mut self, top: usize) {
         if let Some(tb) = self.tasks_sidebar_mut() {
             tb.fallback.scroll_to(top);
@@ -306,7 +316,7 @@ impl App {
         }
     }
 
-    /// Jumps the evicted/standalone fallback preview in `Sidebar::Tasks` to row 0.
+    /// Jumps the evicted fallback preview in `Sidebar::Tasks` to row 0.
     pub(crate) fn tasks_fallback_jump_to_top(&mut self) {
         if let Some(tb) = self.tasks_sidebar_mut() {
             tb.fallback.jump_to_top();
@@ -314,7 +324,7 @@ impl App {
         }
     }
 
-    /// Pins the evicted/standalone fallback preview in place when toggling folds.
+    /// Pins the evicted fallback preview in place when toggling folds.
     pub(crate) fn tasks_fallback_pin_view(&mut self) {
         if let Some(tb) = self.tasks_sidebar_mut() {
             tb.fallback.pin_view();

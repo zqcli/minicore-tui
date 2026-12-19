@@ -1,10 +1,43 @@
 //! Reusable filter, selection, and viewport scroll state for searchable lists,
 //! sidebars, and picker sheets.
 
+use std::ops::Range;
+
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::keys::{ascii_key, is_alt, is_ctrl};
-use super::picker;
+
+/// Case-insensitive subsequence match: every needle character must appear in
+/// the haystack in order, but not necessarily adjacently.
+pub fn fuzzy_match(haystack: &str, needle: &str) -> bool {
+    let mut haystack = haystack.chars().flat_map(char::to_lowercase);
+    needle
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|expected| haystack.any(|actual| actual == expected))
+}
+
+/// The `visible` rows of a `len`-row list drawn around `selected`, which sits
+/// in the middle unless the list ends first.
+pub fn window(selected: usize, len: usize, visible: usize) -> Range<usize> {
+    let start = selected
+        .saturating_sub(visible / 2)
+        .min(len.saturating_sub(visible));
+    start..(start + visible).min(len)
+}
+
+/// `selected` moved by `delta`: single steps wrap around the ends, pages stop at them.
+pub fn step(selected: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let moved = selected as isize + delta;
+    if delta.abs() == 1 {
+        moved.rem_euclid(len as isize) as usize
+    } else {
+        moved.clamp(0, len as isize - 1) as usize
+    }
+}
 
 /// Result of routing a navigation or filter-editing key through [`FilterList`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,13 +76,6 @@ impl FilterList {
         Self::default()
     }
 
-    pub fn with_filter(filter: impl Into<String>) -> Self {
-        Self {
-            filter: filter.into(),
-            ..Self::default()
-        }
-    }
-
     pub fn with_selected(selected: usize) -> Self {
         Self {
             selected,
@@ -61,7 +87,7 @@ impl FilterList {
     /// page steps clamp at the ends. Disables free viewport scrolling.
     pub fn step(&mut self, delta: isize, len: usize) -> bool {
         let prev = self.selected;
-        self.selected = picker::step(self.selected, delta, len);
+        self.selected = step(self.selected, delta, len);
         self.free_scroll = false;
         self.selected != prev
     }
@@ -76,37 +102,6 @@ impl FilterList {
         };
         self.free_scroll = false;
         self.selected != prev
-    }
-
-    pub fn move_up(&mut self, len: usize) -> bool {
-        self.step(-1, len)
-    }
-
-    pub fn move_down(&mut self, len: usize) -> bool {
-        self.step(1, len)
-    }
-
-    pub fn page_up(&mut self, page: usize, len: usize) -> bool {
-        self.step(-(page.max(1) as isize), len)
-    }
-
-    pub fn page_down(&mut self, page: usize, len: usize) -> bool {
-        self.step(page.max(1) as isize, len)
-    }
-
-    pub fn home(&mut self, len: usize) -> bool {
-        let prev = self.selected;
-        self.selected = 0;
-        self.scroll = 0;
-        self.free_scroll = false;
-        len > 0 && prev != 0
-    }
-
-    pub fn end(&mut self, len: usize) -> bool {
-        let prev = self.selected;
-        self.selected = len.saturating_sub(1);
-        self.free_scroll = false;
-        len > 0 && prev != self.selected
     }
 
     pub fn select(&mut self, index: usize) {
@@ -180,40 +175,6 @@ impl FilterList {
         true
     }
 
-    /// Handles `Up`, `Down`, `PageUp`, `PageDown`, `Home`, and `End` navigation.
-    pub fn handle_nav_key(&mut self, key: KeyEvent, len: usize, page: usize) -> ListNavOutcome {
-        if is_ctrl(key) || is_alt(key) {
-            return ListNavOutcome::Unhandled;
-        }
-        match key.code {
-            KeyCode::Up => {
-                self.move_up(len);
-                ListNavOutcome::Consumed
-            }
-            KeyCode::Down => {
-                self.move_down(len);
-                ListNavOutcome::Consumed
-            }
-            KeyCode::PageUp => {
-                self.page_up(page, len);
-                ListNavOutcome::Consumed
-            }
-            KeyCode::PageDown => {
-                self.page_down(page, len);
-                ListNavOutcome::Consumed
-            }
-            KeyCode::Home => {
-                self.home(len);
-                ListNavOutcome::Consumed
-            }
-            KeyCode::End => {
-                self.end(len);
-                ListNavOutcome::Consumed
-            }
-            _ => ListNavOutcome::Unhandled,
-        }
-    }
-
     /// Handles filter-editing keys (`Ctrl+U`, `Backspace`, printable `Char`),
     /// returning `(outcome, filter_changed)`.
     pub fn apply_filter_key(&mut self, key: KeyEvent) -> (ListNavOutcome, bool) {
@@ -267,23 +228,19 @@ mod tests {
     #[test]
     fn wrapping_single_steps_and_clamping_pages_and_ends() {
         let mut list = FilterList::new();
-        assert!(list.move_up(4));
+        assert!(list.step(-1, 4));
         assert_eq!(list.selected, 3);
-        assert!(list.move_down(4));
+        assert!(list.step(1, 4));
         assert_eq!(list.selected, 0);
 
-        assert!(list.page_down(10, 4));
+        assert!(list.step(10, 4));
         assert_eq!(list.selected, 3);
-        assert!(!list.page_down(10, 4));
+        assert!(!list.step(10, 4));
         assert_eq!(list.selected, 3);
 
-        assert!(list.page_up(2, 4));
+        assert!(list.step(-2, 4));
         assert_eq!(list.selected, 1);
-        assert!(list.home(4));
-        assert_eq!(list.selected, 0);
-        assert!(list.end(4));
-        assert_eq!(list.selected, 3);
-
+        list.select(3);
         // Non-wrapping step_clamped stops at ends.
         assert!(!list.step_clamped(1, 4));
         assert_eq!(list.selected, 3);
@@ -295,7 +252,8 @@ mod tests {
 
     #[test]
     fn filter_edits_reset_selection_scroll_and_free_scroll() {
-        let mut list = FilterList::with_filter("ab");
+        let mut list = FilterList::new();
+        assert!(list.paste_single_line("ab"));
         list.selected = 3;
         list.scroll = 4;
         list.free_scroll = true;
@@ -325,7 +283,8 @@ mod tests {
 
     #[test]
     fn paste_single_line_sanitizes_newlines_tabs_escapes_and_ignores_empty() {
-        let mut list = FilterList::with_filter("prefix");
+        let mut list = FilterList::new();
+        assert!(list.paste_single_line("prefix"));
         list.selected = 2;
 
         // Pure escape / BOM paste produces nothing and leaves selection intact.
@@ -344,23 +303,9 @@ mod tests {
     }
 
     #[test]
-    fn nav_and_filter_key_helpers_route_expected_keys() {
-        let mut list = FilterList::new();
-        assert_eq!(
-            list.handle_nav_key(plain(KeyCode::Down), 3, 5),
-            ListNavOutcome::Consumed
-        );
-        assert_eq!(list.selected, 1);
-        assert_eq!(
-            list.handle_nav_key(plain(KeyCode::End), 3, 5),
-            ListNavOutcome::Consumed
-        );
-        assert_eq!(list.selected, 2);
-        assert_eq!(
-            list.handle_nav_key(ctrl('j'), 3, 5),
-            ListNavOutcome::Unhandled
-        );
-
+    fn filter_key_helpers_route_expected_keys() {
+        let mut list = FilterList::with_selected(2);
+        assert_eq!(list.handle_filter_key(ctrl('j')), ListNavOutcome::Unhandled);
         assert_eq!(
             list.apply_filter_key(plain(KeyCode::Char('x'))),
             (ListNavOutcome::Consumed, true)
@@ -391,7 +336,40 @@ mod tests {
         list.scroll_viewport(-10, 8, 3);
         assert_eq!(list.scroll, 0);
         assert!(list.free_scroll);
-        list.move_down(8);
+        list.step(1, 8);
         assert!(!list.free_scroll);
+    }
+
+    #[test]
+    fn fuzzy_matching_is_a_case_insensitive_subsequence() {
+        use super::fuzzy_match;
+        assert!(fuzzy_match("reasoning", "rsn"));
+        assert!(fuzzy_match("Reasoning", "RSN"));
+        assert!(fuzzy_match("compact", ""));
+        assert!(!fuzzy_match("compact", "zzz"));
+        assert!(!fuzzy_match("compact", "tmoc"));
+    }
+
+    #[test]
+    fn the_window_centres_the_selection_until_an_end() {
+        use super::window;
+        assert_eq!(window(0, 20, 5), 0..5);
+        assert_eq!(window(2, 20, 5), 0..5);
+        assert_eq!(window(3, 20, 5), 1..6);
+        assert_eq!(window(10, 20, 5), 8..13);
+        assert_eq!(window(19, 20, 5), 15..20);
+        assert_eq!(window(1, 3, 5), 0..3);
+        assert_eq!(window(0, 0, 5), 0..0);
+    }
+
+    #[test]
+    fn single_steps_wrap_and_pages_clamp() {
+        use super::step;
+        assert_eq!(step(0, -1, 4), 3);
+        assert_eq!(step(3, 1, 4), 0);
+        assert_eq!(step(1, 1, 4), 2);
+        assert_eq!(step(2, 10, 4), 3);
+        assert_eq!(step(2, -10, 4), 0);
+        assert_eq!(step(0, 1, 0), 0);
     }
 }

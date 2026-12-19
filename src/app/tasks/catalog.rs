@@ -23,10 +23,11 @@ pub async fn catalogs(
         None
     };
     let agents = client
-        .agents(options())
+        .list_agents(AgentListRequest::default(), options())
         .await
+        .map(|page| page.items)
         .map_err(|e| crate::fault::call_error_details(&e))?;
-    let selected_agent = selected.or_else(|| agents.first().map(|agent| agent.id.clone()));
+    let selected_agent = selected.or_else(|| (agents.len() == 1).then(|| agents[0].id.clone()));
     Ok(Ready {
         config,
         agents,
@@ -39,7 +40,7 @@ async fn read_config(client: &HostClient) -> Result<Configuration, String> {
         .config(options())
         .await
         .map_err(|error| crate::fault::call_error_details(&error))?;
-    let extensions = match client.host_extensions().await {
+    let extensions = match client.host_extensions(options()).await {
         Ok(snapshot) if snapshot.host_incarnation != client.initial_info().host_incarnation => {
             Err("Host incarnation changed during configuration read".into())
         }

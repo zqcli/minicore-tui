@@ -5,8 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::overlay::{
     matching_agents, matching_models, matching_networks, session_label, session_target,
 };
-use crate::app::picker;
-use crate::app::{Action, App, FilterList, Overlay, find};
+use crate::app::{Action, App, FilterList, Overlay, filter_list, find};
 
 #[derive(Clone, Copy)]
 enum RowInput {
@@ -80,19 +79,9 @@ impl RowInput {
 
     fn index(self, selected: &mut usize, len: impl FnOnce() -> usize) {
         *selected = match self {
-            Self::Step(delta) => picker::step(*selected, delta, len()),
+            Self::Step(delta) => filter_list::step(*selected, delta, len()),
             Self::Select(index) => index,
         };
-    }
-}
-
-impl FilterList {
-    fn edit_filter(&mut self, edit: impl FnOnce(&mut String) -> bool) -> bool {
-        let changed = edit(&mut self.filter);
-        if changed {
-            self.reset_selection();
-        }
-        changed
     }
 }
 
@@ -174,8 +163,8 @@ impl App {
         }
     }
 
-    pub(super) fn overlay_filter_push(&mut self, character: Option<char>) {
-        self.edit_overlay_filter(|text| match character {
+    pub(super) fn edit_find_char(&mut self, character: Option<char>) {
+        self.edit_find_query(|text| match character {
             Some(ch) => {
                 text.push(ch);
                 true
@@ -184,31 +173,25 @@ impl App {
         });
     }
 
-    pub(super) fn edit_overlay_filter(&mut self, edit: impl FnOnce(&mut String) -> bool) {
-        match &mut self.overlay {
-            Overlay::Models(list) | Overlay::Network(list) | Overlay::Agents(list) => {
-                if !list.edit_filter(edit) {
-                    return;
-                }
-            }
-            Overlay::Find {
-                query,
-                matches,
-                current,
-            } => {
-                if !edit(query) {
-                    return;
-                }
-                let show_reasoning = self.view.show_reasoning;
-                *matches = self
-                    .resident
-                    .current()
-                    .map(|session| find::find_matches(&session.transcript, query, show_reasoning))
-                    .unwrap_or_default();
-                *current = 0;
-            }
-            _ => return,
+    pub(super) fn edit_find_query(&mut self, edit: impl FnOnce(&mut String) -> bool) {
+        let Overlay::Find {
+            query,
+            matches,
+            current,
+        } = &mut self.overlay
+        else {
+            return;
+        };
+        if !edit(query) {
+            return;
         }
+        let show_reasoning = self.view.show_reasoning;
+        *matches = self
+            .resident
+            .current()
+            .map(|session| find::find_matches(&session.transcript, query, show_reasoning))
+            .unwrap_or_default();
+        *current = 0;
         self.show_match();
     }
 
@@ -246,7 +229,7 @@ impl App {
                 let models = self.selectable_models();
                 let shown = matching_models(&models, &list.filter);
                 let selected = list.selected_clamped(shown.len())?;
-                Some(Action::SwitchModel(shown[selected].model.to_string()))
+                Some(Action::SelectModel(shown[selected].model.clone()))
             }
             Overlay::Network(list) => matching_networks(self.network_choices(), &list.filter)
                 .nth(list.selected)

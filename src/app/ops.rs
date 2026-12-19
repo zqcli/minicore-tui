@@ -158,9 +158,9 @@ impl App {
                             .as_ref()
                             .map(|ws| std::path::PathBuf::from(&ws.path));
                         if workspace_changed
-                            || (session.workspace_due && !session.workspace_loading)
+                            || (session.workspace_gate.due && !session.workspace_gate.loading)
                         {
-                            session.workspace_due = false;
+                            session.workspace_gate.clear();
                             self.refresh_workspace_for(epoch);
                         }
                         if workspace_changed
@@ -175,7 +175,7 @@ impl App {
             },
             SessionOp::Inputs(result) => {
                 let session = self.session_mut(epoch);
-                session.inputs_loading = false;
+                let due = session.inputs_gate.finish();
                 match result {
                     Ok(inputs) => {
                         if inputs.host_id == session.state.host_id
@@ -192,14 +192,12 @@ impl App {
                     }
                     Err(error) => self.report_read_error(epoch, &error),
                 }
-                if std::mem::take(&mut self.session_mut(epoch).inputs_due)
-                    && !self.session_mut(epoch).is_reclaimed_memory()
-                {
+                if due && !self.session_mut(epoch).is_reclaimed_memory() {
                     self.refresh_inputs(epoch);
                 }
             }
             SessionOp::Context(result) => {
-                self.session_mut(epoch).context_loading = false;
+                let due = self.session_mut(epoch).context_gate.finish();
                 match result {
                     Ok(context) => {
                         let session = self.session_mut(epoch);
@@ -254,14 +252,12 @@ impl App {
                     }
                     Err(error) => self.report_read_error(epoch, &error),
                 }
-                if std::mem::take(&mut self.session_mut(epoch).context_due)
-                    && !self.session_mut(epoch).is_reclaimed_memory()
-                {
+                if due && !self.session_mut(epoch).is_reclaimed_memory() {
                     self.refresh_context_for(epoch);
                 }
             }
             SessionOp::Workspace { revision, result } => {
-                self.session_mut(epoch).workspace_loading = false;
+                let due = self.session_mut(epoch).workspace_gate.finish();
                 let mut refresh_info = false;
                 match result {
                     Ok(workspace) => {
@@ -272,7 +268,7 @@ impl App {
                             if workspace.config_revision == Some(session.info.config_revision) {
                                 session.branch = workspace.data.branch;
                             } else {
-                                session.workspace_due = true;
+                                session.workspace_gate.due = true;
                                 refresh_info = true;
                             }
                         }
@@ -283,15 +279,15 @@ impl App {
                     Err(_) => {}
                 }
                 if self.session_mut(epoch).is_reclaimed_memory() {
-                    self.session_mut(epoch).workspace_due = false;
+                    self.session_mut(epoch).workspace_gate.clear();
                 } else if refresh_info {
                     self.refresh_session_info_for(epoch);
-                } else if std::mem::take(&mut self.session_mut(epoch).workspace_due) {
+                } else if due {
                     self.refresh_workspace_for(epoch);
                 }
             }
             SessionOp::History(result) => {
-                self.session_mut(epoch).history_refreshing = false;
+                let due = self.session_mut(epoch).history_gate.finish();
                 match result {
                     Ok(mut window) => {
                         if !self.session_mut(epoch).identity_matches(&window.source) {
@@ -341,9 +337,7 @@ impl App {
                         }
                     }
                 }
-                if std::mem::take(&mut self.session_mut(epoch).history_due)
-                    && !self.session_mut(epoch).is_reclaimed_memory()
-                {
+                if due && !self.session_mut(epoch).is_reclaimed_memory() {
                     self.refresh_history(epoch);
                 }
             }
@@ -354,7 +348,7 @@ impl App {
                 }
                 Err(error) => {
                     let session = self.session_mut(epoch);
-                    session.history_refreshing = false;
+                    session.history_gate.loading = false;
                     session.observation_error = Some(error.clone());
                     self.error(error);
                 }

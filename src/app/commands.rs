@@ -4,7 +4,7 @@ use super::Action;
 use super::templates::Template;
 pub use crate::cli::parse_reasoning;
 use minicore_host_core::ModelDescription;
-use minicore_host_protocol::{ApprovalMode, WebSearchMode};
+use minicore_host_protocol::{ApprovalMode, ExtensionId, WebSearchMode};
 
 /// One palette entry: the command name, its argument hint and a one-line description.
 #[derive(Clone, Copy)]
@@ -245,8 +245,53 @@ pub(in crate::app) enum Submission {
     EditedRetry,
 }
 
-mod extension;
-pub use extension::ExtensionInput;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtensionInput<'a> {
+    Backend {
+        id: &'a str,
+        command: &'a str,
+        args: &'a str,
+    },
+    Panel {
+        id: &'a str,
+        panel: &'a str,
+        arg: &'a str,
+    },
+    InvalidReserved,
+}
+
+impl<'a> ExtensionInput<'a> {
+    fn parse(name: &'a str, args: &'a str, text: &'a str) -> Option<Self> {
+        if name.starts_with('/') {
+            return None;
+        }
+        let (id, command) = name.split_once(':')?;
+        if id.parse::<ExtensionId>().is_err() {
+            return Some(Self::InvalidReserved);
+        }
+        Some(
+            if let Some(panel) = command.strip_prefix("ui:")
+                && crate::config::extensions::valid_panel_id(panel)
+            {
+                // Consume just the separator; preserve every byte of the one argv item.
+                let arg = text
+                    .trim_start()
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, rest)| rest);
+                Self::Panel { id, panel, arg }
+            } else if (1..=64).contains(&command.len())
+                && command.as_bytes()[0].is_ascii_alphanumeric()
+                && command.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                })
+            {
+                Self::Backend { id, command, args }
+            } else {
+                Self::InvalidReserved
+            },
+        )
+    }
+}
 
 /// One borrowed classification shared by completion, dispatch and submission.
 #[derive(Clone, Copy)]
@@ -387,9 +432,7 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
                     Executed::Action(Action::RemoteStart(
                         (!addr.is_empty()).then(|| addr.to_owned()),
                     ))
-                } else if crate::host::remote::parse_remote_endpoint(other).is_ok()
-                    || other.contains("://")
-                {
+                } else if other.contains("://") || other.parse::<std::net::SocketAddr>().is_ok() {
                     Executed::Action(Action::RemoteStart(Some(other.to_owned())))
                 } else {
                     Executed::Noop
@@ -416,7 +459,7 @@ pub fn filter<'a>(input: &str, templates: &'a [Template]) -> Vec<Command<'a>> {
                 .filter(|template| !input.is_empty() && !reserved_name(&template.name))
                 .map(Template::command),
         )
-        .filter(|command| crate::app::picker::fuzzy_match(command.name, input))
+        .filter(|command| super::filter_list::fuzzy_match(command.name, input))
         .collect();
     matches.sort_by_key(|command| (command.name != input, !command.name.starts_with(input)));
     matches
@@ -431,7 +474,7 @@ pub fn template_filter<'a>(templates: &'a [Template], input: &str) -> Vec<Comman
     let mut matches: Vec<_> = templates
         .iter()
         .map(Template::command)
-        .filter(|command| crate::app::picker::fuzzy_match(command.name, input))
+        .filter(|command| super::filter_list::fuzzy_match(command.name, input))
         .collect();
     matches.sort_by_key(|command| (command.name != input, !command.name.starts_with(input)));
     matches
@@ -489,27 +532,18 @@ pub fn unknown_notice(name: &str, closest: Option<&str>) -> String {
     }
 }
 
-/// The model `arg` names: an exact id, else the one id it fuzzy-matches.
+/// The model `arg` names by exact id.
 pub fn resolve_model<'a>(
     models: &'a [ModelDescription],
     arg: &str,
 ) -> Result<&'a ModelDescription, String> {
-    if let Some(model) = models.iter().find(|model| model.model.as_str() == arg) {
-        return Ok(model);
-    }
-    let found = super::overlay::matching_models(models, arg);
-    match found.as_slice() {
-        [] => Err(format!("Unknown model {arg}")),
-        [model] => Ok(model),
-        many => {
-            let ids: Vec<&str> = many.iter().map(|model| model.model.as_str()).collect();
-            Err(format!("{arg} matches {}: {}", many.len(), ids.join(", ")))
-        }
-    }
+    models
+        .iter()
+        .find(|model| model.model.as_str() == arg)
+        .ok_or_else(|| format!("Unknown model {arg}"))
 }
 
-/// The outbound network `arg` names: `"direct"`, an exact configured profile,
-/// else the unique configured profile it fuzzy-matches.
+/// The outbound network `arg` names: `"direct"` or an exact configured profile.
 pub fn resolve_network(
     networks: &[minicore_host_core::NetworkDescription],
     arg: &str,
@@ -518,33 +552,14 @@ pub fn resolve_network(
     if query.is_empty() {
         return Err("Network profile name cannot be empty".into());
     }
-    if query.eq_ignore_ascii_case(minicore_host_core::DIRECT_NETWORK) {
+    if query == minicore_host_core::DIRECT_NETWORK {
         return Ok(minicore_host_core::DIRECT_NETWORK.to_owned());
     }
-    if let Some(found) = networks.iter().find(|net| net.name == query) {
-        return Ok(found.name.clone());
-    }
-    let mut candidates: Vec<&str> = Vec::new();
-    let has_direct = networks
+    networks
         .iter()
-        .any(|net| net.name == minicore_host_core::DIRECT_NETWORK);
-    if !has_direct && crate::app::picker::fuzzy_match(minicore_host_core::DIRECT_NETWORK, query) {
-        candidates.push(minicore_host_core::DIRECT_NETWORK);
-    }
-    for net in networks {
-        if crate::app::picker::fuzzy_match(&net.name, query) {
-            candidates.push(net.name.as_str());
-        }
-    }
-    match candidates.as_slice() {
-        [] => Err(format!("Unknown network {query}")),
-        [one] => Ok((*one).to_owned()),
-        many => Err(format!(
-            "{query} matches {}: {}",
-            many.len(),
-            many.join(", ")
-        )),
-    }
+        .find(|net| net.name == query)
+        .map(|net| net.name.clone())
+        .ok_or_else(|| format!("Unknown network {query}"))
 }
 
 /// Whether the composer holds a one-line `/command` draft.
@@ -835,16 +850,15 @@ mod tests {
     }
 
     #[test]
-    fn a_model_argument_resolves_exactly_then_by_a_unique_fuzzy_match() {
+    fn a_model_argument_resolves_only_by_exact_id() {
         let models = [model("luna"), model("gpt-6-luna"), model("deep")];
         assert_eq!(
             resolve_model(&models, "luna").unwrap().model.as_str(),
             "luna"
         );
-        assert_eq!(resolve_model(&models, "dp").unwrap().model.as_str(), "deep");
         assert_eq!(
-            resolve_model(&models, "lun").unwrap_err(),
-            "lun matches 2: luna, gpt-6-luna"
+            resolve_model(&models, "dp").unwrap_err(),
+            "Unknown model dp"
         );
         assert_eq!(
             resolve_model(&models, "zzz").unwrap_err(),
@@ -908,10 +922,49 @@ mod tests {
         ];
         assert_eq!(resolve_network(&networks, "direct").unwrap(), "direct");
         assert_eq!(resolve_network(&networks, "hk_socks").unwrap(), "hk_socks");
-        assert_eq!(resolve_network(&networks, "hk").unwrap(), "hk_socks");
+        assert_eq!(
+            resolve_network(&networks, "hk").unwrap_err(),
+            "Unknown network hk"
+        );
         assert_eq!(
             resolve_network(&networks, "missing").unwrap_err(),
             "Unknown network missing"
+        );
+        assert_eq!(
+            resolve_network(&networks, "DIRECT").unwrap_err(),
+            "Unknown network DIRECT"
+        );
+        let mut with_capitalized = networks.clone();
+        with_capitalized.push(minicore_host_core::NetworkDescription {
+            name: "Direct".into(),
+            description: Some("Proxy named Direct".into()),
+            is_default: false,
+            proxy: Some("http://127.0.0.1:9090".into()),
+            no_proxy: None,
+            has_ca_cert: false,
+            connect_timeout_ms: None,
+            available: true,
+            unavailable_reason: None,
+        });
+        assert_eq!(
+            resolve_network(&with_capitalized, "direct").unwrap(),
+            "direct"
+        );
+        assert_eq!(
+            resolve_network(&with_capitalized, "Direct").unwrap(),
+            "Direct"
+        );
+        assert_eq!(
+            resolve_network(&with_capitalized, "DIRECT").unwrap_err(),
+            "Unknown network DIRECT"
+        );
+        let picked: Vec<_> = crate::app::overlay::matching_networks(&with_capitalized, "Direct")
+            .map(|net| net.name.as_str())
+            .collect();
+        assert!(picked.contains(&"Direct"), "{picked:?}");
+        assert_eq!(
+            resolve_network(&with_capitalized, "Direct").unwrap(),
+            "Direct"
         );
     }
 

@@ -32,7 +32,7 @@ impl FileBrowser {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| super::picker::fuzzy_match(&entry.name, query))
+            .filter(|(_, entry)| super::filter_list::fuzzy_match(&entry.name, query))
             .map(|(index, _)| index)
             .collect();
     }

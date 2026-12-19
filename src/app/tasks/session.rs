@@ -46,14 +46,6 @@ pub async fn open(
     client: HostClient,
     target: SessionRef,
     launch: LaunchSettings,
-) -> Result<Box<Opened>, String> {
-    open_with_catalog_model(client, target, launch, None).await
-}
-
-pub async fn open_with_catalog_model(
-    client: HostClient,
-    target: SessionRef,
-    launch: LaunchSettings,
     model_desc: Option<ModelDescription>,
 ) -> Result<Box<Opened>, String> {
     let session = client.session(target.clone());
@@ -142,7 +134,7 @@ pub async fn open_with_catalog_model(
 }
 
 impl App {
-    pub(in crate::app) fn spawn_open_with_catalog_model(
+    pub(in crate::app) fn spawn_open(
         &self,
         generation: u64,
         target: SessionRef,
@@ -151,7 +143,7 @@ impl App {
     ) {
         let client = self.host.client.clone();
         self.spawn_msg(async move {
-            let result = open_with_catalog_model(client, target.clone(), launch, model_desc).await;
+            let result = open(client, target.clone(), launch, model_desc).await;
             Msg::Opened(generation, target, result)
         });
     }
@@ -254,11 +246,9 @@ impl App {
     }
     pub(in crate::app) fn refresh_inputs(&mut self, epoch: u64) {
         let session = self.session_mut(epoch);
-        if session.inputs_loading {
-            session.inputs_due = true;
+        if !session.inputs_gate.begin() {
             return;
         }
-        session.inputs_loading = true;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
             SessionOp::Inputs(client.inputs(options()).await)
@@ -271,11 +261,9 @@ impl App {
     }
     pub(in crate::app) fn refresh_context_for(&mut self, epoch: u64) {
         let session = self.session_mut(epoch);
-        if session.context_loading {
-            session.context_due = true;
+        if !session.context_gate.begin() {
             return;
         }
-        session.context_loading = true;
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
             SessionOp::Context(client.context(options()).await.map(Box::new))
@@ -295,15 +283,12 @@ impl App {
         let session = self.session_mut(epoch);
         if session.info.config.workspace.is_none() {
             session.branch = None;
-            session.workspace_due = false;
+            session.workspace_gate.clear();
             return;
         }
-        if session.workspace_loading {
-            session.workspace_due = true;
+        if !session.workspace_gate.begin() {
             return;
         }
-        session.workspace_due = false;
-        session.workspace_loading = true;
         let client = session.client.clone();
         let revision = session.info.config_revision;
         self.spawn_for(epoch, async move {
@@ -315,11 +300,9 @@ impl App {
     }
     pub(in crate::app) fn refresh_history(&mut self, epoch: u64) {
         let session = self.session_mut(epoch);
-        if session.history_refreshing {
-            session.history_due = true;
+        if !session.history_gate.begin() {
             return;
         }
-        session.history_refreshing = true;
         let client = session.client.clone();
         let upper = session.history_upper_bound;
         self.spawn_for(epoch, async move {
@@ -329,11 +312,11 @@ impl App {
 
     pub(in crate::app) fn reopen_history(&mut self, epoch: u64) {
         let session = self.session_mut(epoch);
-        session.history_refreshing = true;
+        session.history_gate.loading = true;
         let target = session.address();
         let client = self.host.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::HistoryReopened(open(client, target, LaunchSettings::default()).await)
+            SessionOp::HistoryReopened(open(client, target, LaunchSettings::default(), None).await)
         });
     }
     pub(in crate::app) fn read_turn(&mut self, epoch: u64, turn_id: TurnId) {

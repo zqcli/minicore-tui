@@ -6,7 +6,7 @@ use super::{
     CachedFileDiff, DiffFile, DiffLocation, DiffMode, DiffRow, DiffState, DiffTab,
     MAX_CACHED_DIFF_FILES, MAX_CACHED_DIFF_ROWS,
 };
-use crate::app::{App, Overlay, picker, tasks::Tasks};
+use crate::app::{App, Overlay, filter_list, tasks::Tasks};
 
 impl DiffState {
     pub fn set_files(&mut self, files: Vec<DiffFile>) {
@@ -48,7 +48,8 @@ impl DiffState {
                         == (location == DiffLocation::Inside)
                 }
             };
-            if location_matches && (query.is_empty() || picker::fuzzy_match(&file.path, query)) {
+            if location_matches && (query.is_empty() || filter_list::fuzzy_match(&file.path, query))
+            {
                 visible.push(idx);
             }
         }

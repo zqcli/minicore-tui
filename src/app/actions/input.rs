@@ -334,7 +334,7 @@ impl App {
                     .next_step
                     .into_iter()
                     .chain(inputs.next_turn)
-                    .filter(|input| matches!(input.source, MessageSource::User))
+                    .filter(|input| matches!(input.source, MessageSource::User {}))
                 {
                     client
                         .remove_input(

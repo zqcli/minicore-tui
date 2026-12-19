@@ -1,35 +1,30 @@
 //! Generalized async task view item projected from native Host state.
 
-use std::borrow::Cow;
-
 use minicore_host_protocol::{SessionRef, Timestamp};
 
 use super::short_session_id;
 use crate::app::App;
-use crate::app::picker::fuzzy_match;
+use crate::app::filter_list::fuzzy_match;
 
 /// Generalized async task view item projected from native Host state. Today
 /// populated by delegated Agent sessions; future async commands/tools join the
 /// same list without changing the inspector UI.
 pub enum AsyncTaskItem<'a> {
     Agent(&'a crate::transcript::agent_card::AgentCard),
-    StandaloneDelegated {
-        summary: crate::delegated::Summary<'a>,
-    },
 }
 
 impl<'a> AsyncTaskItem<'a> {
+    fn card(&self) -> &'a crate::transcript::agent_card::AgentCard {
+        let Self::Agent(card) = self;
+        card
+    }
+
     pub fn kind_label(&self) -> &'static str {
-        match self {
-            Self::Agent(_) | Self::StandaloneDelegated { .. } => "agent",
-        }
+        "agent"
     }
 
     pub fn session_id(&self) -> &'a str {
-        match self {
-            Self::Agent(card) => card.key.child.session_id.as_str(),
-            Self::StandaloneDelegated { summary } => summary.session_id,
-        }
+        self.card().key.child.session_id.as_str()
     }
 
     pub fn short_id(&self) -> &str {
@@ -37,22 +32,16 @@ impl<'a> AsyncTaskItem<'a> {
     }
 
     pub fn task_name(&self) -> Option<&str> {
-        match self {
-            Self::Agent(card) => card
-                .association
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty()),
-            Self::StandaloneDelegated { .. } => None,
-        }
+        self.card()
+            .association
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
     }
 
     pub fn parent_session(&self) -> Option<&SessionRef> {
-        match self {
-            Self::Agent(card) => Some(&card.association.parent),
-            Self::StandaloneDelegated { .. } => None,
-        }
+        Some(&self.card().association.parent)
     }
 
     pub fn dispatched_by(&self, root: &SessionRef, tasks: &[Self]) -> Option<String> {
@@ -73,42 +62,27 @@ impl<'a> AsyncTaskItem<'a> {
     }
 
     pub fn title(&self) -> String {
-        match self {
-            Self::Agent(card) => crate::ui::agent_cards::task(card),
-            Self::StandaloneDelegated { summary, .. } => {
-                if let Some(member) = summary.member {
-                    crate::wrap::sanitize(member).into_owned()
-                } else if let Some(answer) = summary
-                    .answer
-                    .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
-                {
-                    crate::wrap::sanitize(answer.trim()).into_owned()
-                } else {
-                    format!("Delegated Session {}", self.short_id())
-                }
-            }
-        }
+        crate::ui::agent_cards::task(self.card())
     }
 
     /// Authoritative unified lifecycle status for this async task item (`None` = released/unloaded).
     pub fn effective_status(&self, app: &App) -> Option<minicore_host_protocol::SessionStatus> {
-        match self {
-            Self::Agent(card) if !card.history_unavailable => agent_session_status(
-                app,
-                &card.key.child,
-                card.state.as_ref().map(|state| state.data.status),
-            )
-            .or_else(|| card.live_status()),
-            _ => None,
-        }
+        let card = self.card();
+        (!card.history_unavailable)
+            .then(|| {
+                agent_session_status(
+                    app,
+                    &card.key.child,
+                    card.state.as_ref().map(|state| state.data.status),
+                )
+                .or_else(|| card.live_status())
+            })
+            .flatten()
     }
 
     /// Only the child's own Host activity can date a task.
     pub(crate) fn last_activity_at(&self, app: &App) -> Option<Timestamp> {
-        let Self::Agent(card) = self else {
-            return None;
-        };
-        let child = &card.key.child;
+        let child = &self.card().key.child;
         app.session_summary(child)
             .map(|summary| summary.last_activity_at)
             .max(app.resident.find(child).map(|s| s.info.last_activity_at))
@@ -116,114 +90,85 @@ impl<'a> AsyncTaskItem<'a> {
 
     /// Orthogonal outcome of the most recently settled Turn, if any.
     pub fn effective_last_outcome(&self, app: &App) -> Option<minicore_host_protocol::TurnOutcome> {
-        match self {
-            Self::Agent(card) => app
-                .resident
-                .find(&card.key.child)
-                .and_then(|s| s.last_outcome())
-                .or_else(|| card.state.as_ref().and_then(|s| s.data.last_outcome))
-                .or_else(|| {
-                    app.session_summary(&card.key.child)
-                        .and_then(|s| s.last_outcome)
-                })
-                .or_else(|| card.outcome()),
-            Self::StandaloneDelegated { summary, .. } => match summary.outcome {
-                "completed" => Some(minicore_host_protocol::TurnOutcome::Completed),
-                "failed" => Some(minicore_host_protocol::TurnOutcome::Failed),
-                "cancelled" => Some(minicore_host_protocol::TurnOutcome::Cancelled),
-                _ => None,
-            },
-        }
+        let card = self.card();
+        app.resident
+            .find(&card.key.child)
+            .and_then(|s| s.last_outcome())
+            .or_else(|| card.state.as_ref().and_then(|s| s.data.last_outcome))
+            .or_else(|| {
+                app.session_summary(&card.key.child)
+                    .and_then(|s| s.last_outcome)
+            })
+            .or_else(|| card.outcome())
     }
 
     pub fn status_label(&self, app: &App) -> String {
-        match self {
-            Self::Agent(card) => {
-                let state_data = app
-                    .resident
-                    .find(&card.key.child)
-                    .map(|s| &s.state.data)
-                    .or_else(|| card.state.as_ref().map(|s| &s.data));
-                crate::ui::agent_cards::status_with_state(
-                    card,
-                    state_data,
-                    self.effective_status(app),
-                    self.effective_last_outcome(app),
-                )
-            }
-            Self::StandaloneDelegated { summary, .. } => match summary.outcome {
-                "failed" => "released · failed".to_owned(),
-                "cancelled" => "released · cancelled".to_owned(),
-                _ => "released".to_owned(),
-            },
-        }
+        let card = self.card();
+        let state_data = app
+            .resident
+            .find(&card.key.child)
+            .map(|s| &s.state.data)
+            .or_else(|| card.state.as_ref().map(|s| &s.data));
+        crate::ui::agent_cards::status_with_state(
+            card,
+            state_data,
+            self.effective_status(app),
+            self.effective_last_outcome(app),
+        )
     }
 
     pub fn agent_name(&self, app: &App) -> Option<String> {
-        match self {
-            Self::Agent(card) => card
-                .agent_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| {
-                    app.catalog
-                        .agents
-                        .iter()
-                        .find(|a| a.id == card.key.child.agent_id)
-                        .map(|a| a.name.clone())
-                        .filter(|s| !s.trim().is_empty())
-                }),
-            Self::StandaloneDelegated { .. } => None,
-        }
+        let card = self.card();
+        card.agent_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                app.catalog
+                    .agents
+                    .iter()
+                    .find(|a| a.id == card.key.child.agent_id)
+                    .map(|a| a.name.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
     }
 
     pub fn agent_short_id(&self) -> Option<&str> {
-        match self {
-            Self::Agent(card) => Some(short_session_id(card.key.child.agent_id.as_str())),
-            Self::StandaloneDelegated { .. } => None,
-        }
+        Some(short_session_id(self.card().key.child.agent_id.as_str()))
     }
 
     pub fn role_name(&self, app: &App) -> Option<String> {
-        match self {
-            Self::Agent(card) => app
-                .resident
-                .find(&card.key.child)
-                .map(|s| s.info.config.role.name.clone())
-                .filter(|r| !r.trim().is_empty())
-                .or_else(|| {
-                    app.session_summary(&card.key.child)
-                        .map(|s| s.role.clone())
-                        .filter(|r| !r.trim().is_empty())
-                })
-                .or_else(|| {
-                    card.role_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|r| !r.is_empty())
-                        .map(str::to_owned)
-                })
-                .or_else(|| {
-                    app.catalog
-                        .agents
-                        .iter()
-                        .find(|a| a.id == card.key.child.agent_id)
-                        .map(|a| a.role.clone())
-                        .filter(|r| !r.trim().is_empty())
-                }),
-            Self::StandaloneDelegated { .. } => None,
-        }
+        let card = self.card();
+        app.resident
+            .find(&card.key.child)
+            .map(|s| s.info.config.role.name.clone())
+            .filter(|r| !r.trim().is_empty())
+            .or_else(|| {
+                app.session_summary(&card.key.child)
+                    .map(|s| s.role.clone())
+                    .filter(|r| !r.trim().is_empty())
+            })
+            .or_else(|| {
+                card.role_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                app.catalog
+                    .agents
+                    .iter()
+                    .find(|a| a.id == card.key.child.agent_id)
+                    .map(|a| a.role.clone())
+                    .filter(|r| !r.trim().is_empty())
+            })
     }
 
     pub fn pending_inbox(&self, app: &App) -> (usize, usize) {
-        match self {
-            Self::Agent(card) => {
-                crate::app::inbox::session_pending_counts(app, &card.key.child, card.state.as_ref())
-            }
-            Self::StandaloneDelegated { .. } => (0, 0),
-        }
+        let card = self.card();
+        crate::app::inbox::session_pending_counts(app, &card.key.child, card.state.as_ref())
     }
 
     pub fn is_running(&self, app: &App) -> bool {
@@ -319,27 +264,14 @@ impl<'a> AsyncTaskItem<'a> {
             }
             None => {}
         }
-        let (member, task_text, ids) = match self {
-            Self::Agent(card) => (
-                card.association.name.as_deref().unwrap_or(""),
-                card.task.as_str(),
-                Cow::Owned(format!(
-                    "{} {} {}",
-                    card.key.child.session_id,
-                    card.key.child.agent_id,
-                    card.association.parent.session_id,
-                )),
-            ),
-            Self::StandaloneDelegated { summary } => (
-                summary.member.unwrap_or(""),
-                summary.answer.unwrap_or(""),
-                Cow::Borrowed(summary.session_id),
-            ),
-        };
-        let agent_id = match self {
-            Self::Agent(card) => card.key.child.agent_id.as_str(),
-            Self::StandaloneDelegated { .. } => "",
-        };
+        let card = self.card();
+        let member = card.association.name.as_deref().unwrap_or("");
+        let task_text = card.task.as_str();
+        let ids = format!(
+            "{} {} {}",
+            card.key.child.session_id, card.key.child.agent_id, card.association.parent.session_id,
+        );
+        let agent_id = card.key.child.agent_id.as_str();
         let combined = format!(
             "{} {} {} {} {} {}",
             self.kind_label(),
@@ -389,38 +321,26 @@ impl<'a> AsyncTaskItem<'a> {
     }
 
     pub fn copy_text(&self) -> String {
-        match self {
-            Self::Agent(card) => crate::ui::agent_cards::copy_text(card),
-            Self::StandaloneDelegated { summary, .. } => crate::delegated::copy_text(summary),
-        }
+        crate::ui::agent_cards::copy_text(self.card())
     }
 
     pub fn open_target(&self) -> Option<(SessionRef, bool)> {
-        match self {
-            Self::Agent(card) => Some((card.association.child.clone(), card.history_unavailable)),
-            Self::StandaloneDelegated { .. } => None,
-        }
+        let card = self.card();
+        Some((card.association.child.clone(), card.history_unavailable))
     }
 
     pub(crate) fn live_target(&self, unavailable: Option<&SessionRef>) -> Option<&SessionRef> {
-        match self {
-            Self::Agent(card)
-                if !card.history_unavailable && unavailable != Some(&card.association.child) =>
-            {
-                Some(&card.association.child)
-            }
-            _ => None,
-        }
+        let card = self.card();
+        (!card.history_unavailable && unavailable != Some(&card.association.child))
+            .then_some(&card.association.child)
     }
 
     pub fn origin_target(&self) -> Option<(SessionRef, minicore_host_protocol::ToolCallRef)> {
-        match self {
-            Self::Agent(card) => Some((
-                card.association.parent.clone(),
-                card.association.origin.clone(),
-            )),
-            Self::StandaloneDelegated { .. } => None,
-        }
+        let card = self.card();
+        Some((
+            card.association.parent.clone(),
+            card.association.origin.clone(),
+        ))
     }
 }
 

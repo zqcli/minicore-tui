@@ -72,7 +72,7 @@ impl App {
                 let page = client
                     .tree(SessionTreeRequest { offset, limit }, tasks::options())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
                 if page.source.host_id != expected.host_id
                     || page.source.host_incarnation != expected.host_incarnation
                     || page.source.agent_id != expected.agent_id
@@ -142,6 +142,28 @@ impl App {
         }
     }
 
+    fn spawn_tree_change<F, Fut>(&mut self, id: u64, source: SessionRef, work: F)
+    where
+        F: FnOnce(minicore_host::HostClient) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(SessionRef, Option<String>), String>> + Send + 'static,
+    {
+        let client = self.host.client.clone();
+        self.spawn_msg(async move {
+            let result = async {
+                let (target, draft) = work(client.clone()).await?;
+                let opened =
+                    tasks::open(client, target.clone(), LaunchSettings::default(), None).await;
+                Ok(TreeOpened {
+                    target,
+                    draft,
+                    opened,
+                })
+            }
+            .await;
+            Msg::TreeChanged { id, source, result }
+        });
+    }
+
     pub(in crate::app) fn duplicate_session(&mut self) {
         if !self.require_control() {
             return;
@@ -156,43 +178,34 @@ impl App {
         tree.pending = true;
         let id = tree.id;
         let source = tree.target.clone();
-        let client = self.host.client.clone();
-        self.spawn_msg(async move {
-            let result = async {
-                let session = client.session(source.clone());
-                let selected = session
-                    .tree(
-                        SessionTreeRequest {
-                            offset: None,
-                            limit: 1,
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .data
-                    .selected;
-                let target = session
-                    .fork_session(
-                        SessionForkRequest {
-                            operation_id: tasks::operation_id()?,
-                            turn_id: selected,
-                            placement: SessionForkPlacement::Sibling,
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .data;
-                let opened = tasks::open(client, target.clone(), LaunchSettings::default()).await;
-                Ok(TreeOpened {
-                    target,
-                    draft: None,
-                    opened,
-                })
-            }
-            .await;
-            Msg::TreeChanged { id, source, result }
+        let work_source = source.clone();
+        self.spawn_tree_change(id, source, move |client| async move {
+            let session = client.session(work_source);
+            let selected = session
+                .tree(
+                    SessionTreeRequest {
+                        offset: None,
+                        limit: 1,
+                    },
+                    tasks::options(),
+                )
+                .await
+                .map_err(|e| crate::fault::call_error_details(&e))?
+                .data
+                .selected;
+            let target = session
+                .fork_session(
+                    SessionForkRequest {
+                        operation_id: tasks::operation_id()?,
+                        turn_id: selected,
+                        placement: SessionForkPlacement::Sibling,
+                    },
+                    tasks::options(),
+                )
+                .await
+                .map_err(|e| crate::fault::call_error_details(&e))?
+                .data;
+            Ok((target, None))
         });
     }
 
@@ -213,48 +226,35 @@ impl App {
         tree.error = None;
         let id = tree.id;
         let source = tree.target.clone();
-        let client = self.host.client.clone();
-        self.spawn_msg(async move {
-            let result = async {
-                let session = client.session(target.clone());
-                let (target, draft) = if let Some(placement) = placement {
-                    (
-                        session
-                            .fork_session(
-                                SessionForkRequest {
-                                    operation_id: tasks::operation_id()?,
-                                    turn_id,
-                                    placement,
-                                },
-                                tasks::options(),
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .data,
-                        None,
+        self.spawn_tree_change(id, source, move |client| async move {
+            let session = client.session(target.clone());
+            if let Some(placement) = placement {
+                let forked = session
+                    .fork_session(
+                        SessionForkRequest {
+                            operation_id: tasks::operation_id()?,
+                            turn_id,
+                            placement,
+                        },
+                        tasks::options(),
                     )
-                } else {
-                    let selection = session
-                        .tree_select(
-                            SessionTreeSelectRequest {
-                                turn_id,
-                                edit_prompt,
-                            },
-                            tasks::options(),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    (target, selection.data.draft)
-                };
-                let opened = tasks::open(client, target.clone(), LaunchSettings::default()).await;
-                Ok(TreeOpened {
-                    target,
-                    draft,
-                    opened,
-                })
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e))?
+                    .data;
+                Ok((forked, None))
+            } else {
+                let selection = session
+                    .tree_select(
+                        SessionTreeSelectRequest {
+                            turn_id,
+                            edit_prompt,
+                        },
+                        tasks::options(),
+                    )
+                    .await
+                    .map_err(|e| crate::fault::call_error_details(&e))?;
+                Ok((target, selection.data.draft))
             }
-            .await;
-            Msg::TreeChanged { id, source, result }
         });
     }
 
