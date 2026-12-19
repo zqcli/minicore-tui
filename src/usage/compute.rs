@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp as JiffTimestamp, ToSpan};
-use minicore_host_core::{SessionContextSnapshot, UsageQueryResult};
+use minicore_host_core::{SessionContextSnapshot, UsageQueryResult, UsageTotalCoverage};
 
 use super::{
     ActiveHours, ContextUsage, HeatmapCell, HeatmapGrid, KeyRow, ModelRow, OverallStats,
@@ -50,10 +50,10 @@ pub(crate) fn session_stats_with_context(
         tokens: result.tokens,
         rates: result.rates,
         context,
+        context_unavailable: false,
         messages: result.messages,
         models,
         tools,
-        features: None,
         partial_usage: result.partial_usage,
         compaction_usage: result.compaction_usage,
     }
@@ -89,7 +89,7 @@ pub fn overall_stats_from_host(
         let weekday = i64::from(today.weekday().to_monday_zero_offset());
         if let Ok(start) = today.checked_sub((weekday + ((weeks.max(1) - 1) * 7) as i64).days()) {
             for day in &result.daily {
-                if day.total_coverage == Some(minicore_host_core::UsageTotalCoverage::Unknown)
+                if day.total_coverage == Some(UsageTotalCoverage::Unknown)
                     && let Ok(date) = day.date.parse::<Date>()
                     && let Ok(span) = start.until(date)
                     && let Ok(days) = span.total(jiff::Unit::Day)
@@ -105,22 +105,34 @@ pub fn overall_stats_from_host(
 
     let models = host_model_rows(result, 3);
 
-    let max_key_tokens = result.by_key.first().map(|k| k.total).unwrap_or(0);
+    const TOP_KEYS: usize = 5;
+    let max_key_tokens = result
+        .by_key
+        .iter()
+        .take(TOP_KEYS)
+        .filter_map(|k| known_total(k.total, k.total_coverage))
+        .max()
+        .unwrap_or(0);
     let keys: Vec<KeyRow> = result
         .by_key
         .iter()
-        .take(5)
+        .take(TOP_KEYS)
         .map(|k| KeyRow {
             label: k.key_profile.clone(),
             tokens: k.total,
             total_coverage: k.total_coverage,
-            share: model_share(k.total, max_key_tokens),
+            share: share(k.total, k.total_coverage, max_key_tokens),
             requests: k.requests,
-            sessions: k.sessions,
         })
         .collect();
 
-    let max_sess_tokens = result.top_sessions.first().map(|s| s.total).unwrap_or(0);
+    let max_sess_tokens = result
+        .top_sessions
+        .iter()
+        .take(8)
+        .filter_map(|s| known_total(s.total, s.total_coverage))
+        .max()
+        .unwrap_or(0);
     let top_sessions: Vec<TopSessionRow> = result
         .top_sessions
         .iter()
@@ -142,7 +154,7 @@ pub fn overall_stats_from_host(
                 label,
                 tokens: s.total,
                 total_coverage: s.total_coverage,
-                share: model_share(s.total, max_sess_tokens),
+                share: share(s.total, s.total_coverage, max_sess_tokens),
                 requests: s.requests,
                 is_delegated: s.is_delegated,
                 ephemeral: s.ephemeral,
@@ -185,7 +197,6 @@ fn host_model_rows(result: &UsageQueryResult, top_n: usize) -> Vec<ModelRow> {
     for model in &result.by_model {
         *suffix_counts.entry(model_leaf(&model.model)).or_default() += 1;
     }
-    let max = result.by_model.first().map_or(0, |model| model.total);
     let mut rows: Vec<_> = result
         .by_model
         .iter()
@@ -197,24 +208,34 @@ fn host_model_rows(result: &UsageQueryResult, top_n: usize) -> Vec<ModelRow> {
             } else {
                 &model.model
             };
-            model_row(label.to_owned(), model.total, model.total_coverage, max)
+            model_row(label.to_owned(), model.total, model.total_coverage)
         })
         .collect();
     if result.by_model.len() > top_n {
         let other = result.by_model[top_n..]
             .iter()
-            .fold(0u64, |total, model| total.saturating_add(model.total));
+            .filter_map(|model| known_total(model.total, model.total_coverage))
+            .fold(0u64, u64::saturating_add);
         let tail = &result.by_model[top_n..];
-        let coverage = if tail.iter().all(|model| {
-            model.total_coverage == Some(minicore_host_core::UsageTotalCoverage::Unknown)
-        }) {
-            Some(minicore_host_core::UsageTotalCoverage::Unknown)
+        let coverage = if tail
+            .iter()
+            .all(|model| model.total_coverage == Some(UsageTotalCoverage::Unknown))
+        {
+            Some(UsageTotalCoverage::Unknown)
         } else if tail.iter().any(|model| model.total_coverage.is_some()) {
-            Some(minicore_host_core::UsageTotalCoverage::Partial)
+            Some(UsageTotalCoverage::Partial)
         } else {
             None
         };
-        rows.push(model_row("other".to_owned(), other, coverage, max));
+        rows.push(model_row("other".to_owned(), other, coverage));
+    }
+    let max = rows
+        .iter()
+        .filter_map(|row| known_total(row.tokens, row.total_coverage))
+        .max()
+        .unwrap_or(0);
+    for row in &mut rows {
+        row.share = share(row.tokens, row.total_coverage, max);
     }
     rows
 }
@@ -223,26 +244,21 @@ fn model_leaf(model: &str) -> &str {
     model.rsplit('/').next().unwrap_or(model)
 }
 
-fn model_row(
-    label: String,
-    tokens: u64,
-    total_coverage: Option<minicore_host_core::UsageTotalCoverage>,
-    max: u64,
-) -> ModelRow {
+fn model_row(label: String, tokens: u64, total_coverage: Option<UsageTotalCoverage>) -> ModelRow {
     ModelRow {
         label,
         tokens,
-        share: model_share(tokens, max),
+        share: None,
         total_coverage,
     }
 }
 
-fn model_share(tokens: u64, max_tokens: u64) -> f64 {
-    if max_tokens == 0 {
-        0.0
-    } else {
-        (tokens as f64 / max_tokens as f64).clamp(0.0, 1.0)
-    }
+fn known_total(tokens: u64, coverage: Option<UsageTotalCoverage>) -> Option<u64> {
+    (coverage != Some(UsageTotalCoverage::Unknown)).then_some(tokens)
+}
+
+fn share(tokens: u64, coverage: Option<UsageTotalCoverage>, max: u64) -> Option<f64> {
+    known_total(tokens, coverage).map(|value| value as f64 / max.max(1) as f64)
 }
 
 fn build_heatmap(today: Date, weeks: usize, values: &HashMap<Date, u64>) -> HeatmapGrid {

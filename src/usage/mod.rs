@@ -16,7 +16,7 @@ use minicore_host_protocol::Timestamp;
 
 pub(crate) use compute::session_stats_with_context;
 pub use compute::{overall_stats_from_host, quantile_thresholds, session_stats_from_host};
-pub(crate) use format::format_overall_summary_text_scoped;
+pub(crate) use format::{context_title, format_overall_summary_text_scoped};
 pub use format::{
     format_compact_speed, format_compact_tokens, format_overall_peak_rpm, format_overall_peak_tpm,
     format_overall_summary_text, format_pct, format_session_rpm, format_session_summary_text,
@@ -283,7 +283,7 @@ impl CurrentRequestUsage {
 pub struct ModelRow {
     pub label: String,
     pub tokens: u64,
-    pub share: f64,
+    pub share: Option<f64>,
     pub total_coverage: Option<UsageTotalCoverage>,
 }
 
@@ -295,34 +295,16 @@ pub struct ToolRow {
     pub ok_pct: u64,
 }
 
-/// Active native configuration & bound tools for the current Session shown in
-/// the `/usage` `Session` tab.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct SessionFeatures {
-    pub model: String,
-    pub model_api: Option<String>,
-    pub reasoning: String,
-    pub web_search: String,
-    pub web_search_active: bool,
-    pub approval: String,
-    pub approval_auto: bool,
-    pub outbound: Option<String>,
-    pub remote: Option<String>,
-    pub storage: String,
-    pub compaction: String,
-    pub tools: Vec<String>,
-}
-
 /// Aggregated view model for the `Session` tab.
 #[derive(Clone, Debug, Default)]
 pub struct SessionStats {
     pub tokens: TokenSummary,
     pub rates: RateSummary,
     pub context: ContextUsage,
+    pub context_unavailable: bool,
     pub messages: MessageCounts,
     pub models: Vec<ModelRow>,
     pub tools: Vec<ToolRow>,
-    pub features: Option<SessionFeatures>,
     pub partial_usage: Option<UsageAmount>,
     pub compaction_usage: Option<UsageAmount>,
 }
@@ -382,15 +364,14 @@ impl ActiveHours {
     }
 }
 
-/// One row in `BY KEY · PROVIDER` (never contains secret key values).
+/// One row in `TOP KEYS` (never contains secret key values).
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyRow {
     pub label: String,
     pub tokens: u64,
     pub total_coverage: Option<UsageTotalCoverage>,
-    pub share: f64,
+    pub share: Option<f64>,
     pub requests: u64,
-    pub sessions: u64,
 }
 
 /// Display row in `TOP SESSIONS`.
@@ -399,7 +380,7 @@ pub struct TopSessionRow {
     pub label: String,
     pub tokens: u64,
     pub total_coverage: Option<UsageTotalCoverage>,
-    pub share: f64,
+    pub share: Option<f64>,
     pub requests: u64,
     pub is_delegated: bool,
     pub ephemeral: bool,

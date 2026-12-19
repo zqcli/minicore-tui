@@ -9,21 +9,13 @@ use crate::usage::{
 };
 
 use super::panes::{LeftPane, RightPane, push_bottom_columns};
-use super::{OverallRender, push_usage_kpis, two_sided_header};
+use super::{OverallRender, push_usage_kpis};
 
-pub fn build_overall_lines(
-    view: &OverallRender<'_>,
-    width: usize,
-    compact_v: bool,
-    styles: Styles,
-) -> Vec<Line<'static>> {
-    build_overall_layout(view, width, compact_v, styles).0
-}
+const CELL_STRIDE: usize = 3;
 
 pub(crate) fn build_overall_layout(
     view: &OverallRender<'_>,
     width: usize,
-    compact_v: bool,
     styles: Styles,
 ) -> (Vec<Line<'static>>, Option<usize>) {
     let OverallRender {
@@ -47,24 +39,18 @@ pub(crate) fn build_overall_layout(
 
     // Section 2: ACTIVITY HEATMAP (solid square tiles, zero blank holes!)
     push_heatmap_section(&mut lines, stats, metric, range, width, styles);
-    if !compact_v {
-        lines.push(Line::default());
-    }
 
     // Divider before two-column breakdown.
     lines.push(Line::from(Span::styled(
         "─".repeat(width),
         styles.card_rail(),
     )));
-    if !compact_v {
-        lines.push(Line::default());
-    }
 
-    // Section 3: BY MODEL / BY KEY · PROVIDER / TOP SESSIONS | ACTIVE HOURS
+    // Section 3: BY MODEL / TOP KEYS / TOP SESSIONS | ACTIVE HOURS
     let mut session_row = None;
     let left_pane = match pane {
         OverallPane::Models => LeftPane::Models("BY MODEL  [k]", &stats.models),
-        OverallPane::Keys => LeftPane::Keys("BY KEY · PROVIDER  [k]", &stats.keys),
+        OverallPane::Keys => LeftPane::Keys("TOP KEYS  [k]", &stats.keys),
         OverallPane::Sessions => {
             // Both column layouts start with the left heading, then one row per session.
             if selected_session < stats.top_sessions.len() {
@@ -97,13 +83,11 @@ fn push_heatmap_section(
     let main_sessions = stats.main_sessions;
     let delegated_sessions = stats.delegated_sessions;
     let streak_days = stats.streak_days;
-    // Use 3-col square tiles (`██ `) whenever the full week grid fits, else 2-col (`■ `).
-    let square_tiles = 5 + grid.weeks * 3 <= width + 1;
-    let cell_stride = if square_tiles { 3usize } else { 2usize };
-    let grid_w = (5 + grid.weeks * cell_stride).saturating_sub(1).min(width);
+    let grid_w = (5 + grid.weeks * CELL_STRIDE).saturating_sub(1).min(width);
+    let align_w = grid_w.max(width.min(48));
 
     let header_left = format!("ACTIVITY HEATMAP ({} WEEKS)", grid.weeks);
-    let header_right = if delegated_sessions > 0 && grid_w >= 88 {
+    let header_right = if delegated_sessions > 0 {
         format!(
             "{sessions_count} sessions ({main_sessions} main, {delegated_sessions} tasks) · {streak_days}d streak"
         )
@@ -117,23 +101,28 @@ fn push_heatmap_section(
             }
         )
     };
-    lines.push(two_sided_header(
-        &header_left,
-        &header_right,
-        grid_w.max(width.min(48)),
-        styles.dim(),
-        styles.text(),
-    ));
+    let hl_w = crate::wrap::width(&header_left);
+    let hr_w = crate::wrap::width(&header_right);
+    if hl_w + 1 + hr_w <= align_w {
+        lines.push(Line::from(vec![
+            Span::styled(header_left, styles.dim()),
+            Span::raw(" ".repeat(align_w - hl_w - hr_w)),
+            Span::styled(header_right, styles.text()),
+        ]));
+    } else {
+        lines.push(Line::from(Span::styled(header_left, styles.dim())));
+        lines.push(Line::from(Span::styled(header_right, styles.text())));
+    }
 
     // Month header row aligned to each week column; skip a 1-week stub on col 0
     // only when the next full month starts immediately adjacent and would collide.
-    let mut month_row = vec![' '; grid_w.max(5 + grid.weeks * cell_stride)];
+    let mut month_row = vec![' '; grid_w.max(5 + grid.weeks * CELL_STRIDE)];
     let mut last_end = 0usize;
     for (idx, &(col, label)) in grid.month_labels.iter().enumerate() {
-        let start = 5 + col * cell_stride;
+        let start = 5 + col * CELL_STRIDE;
         if col == 0
             && let Some(&(next_col, _)) = grid.month_labels.get(idx + 1)
-            && 5 + next_col * cell_stride < start + label.len() + 1
+            && 5 + next_col * CELL_STRIDE < start + label.len() + 1
         {
             continue;
         }
@@ -165,7 +154,7 @@ fn push_heatmap_section(
             if col_idx > 0 {
                 spans.push(Span::raw(" "));
             }
-            let (glyph, style) = heatmap_tile(cell, square_tiles, plain, styles);
+            let (glyph, style) = heatmap_tile(cell, plain, styles);
             spans.push(Span::styled(glyph, style));
         }
         lines.push(Line::from(spans));
@@ -173,88 +162,86 @@ fn push_heatmap_section(
 
     // Bottom legend line: Metric + Range on left, solid color-block scale on right.
     let left_label = format!("Metric: {} · Range: {}", metric.label(), range.label());
-    let mut legend_spans: Vec<Span<'static>> = Vec::new();
-    let show_future_key = width >= 74;
-    if show_future_key {
-        let (fg_glyph, fg_style) = heatmap_tile(HeatmapCell::Future, square_tiles, plain, styles);
-        legend_spans.push(Span::styled("No date ", styles.dim()));
-        legend_spans.push(Span::styled(fg_glyph, fg_style));
-        legend_spans.push(Span::raw("  "));
-    }
+    let (fg_glyph, fg_style) = heatmap_tile(HeatmapCell::Future, plain, styles);
+    let mut legend_spans: Vec<Span<'static>> = vec![
+        Span::styled("No date ", styles.dim()),
+        Span::styled(fg_glyph, fg_style),
+        Span::raw("  "),
+    ];
     legend_spans.push(Span::styled("Less ", styles.dim()));
     for lvl in 0..=4u8 {
         if lvl > 0 {
             legend_spans.push(Span::raw(" "));
         }
-        let (glyph, style) = heatmap_tile(HeatmapCell::Level(lvl), square_tiles, plain, styles);
+        let (glyph, style) = heatmap_tile(HeatmapCell::Level(lvl), plain, styles);
         legend_spans.push(Span::styled(glyph, style));
     }
     legend_spans.push(Span::styled(" More", styles.dim()));
 
     let left_w = crate::wrap::width(&left_label);
-    let legend_w: usize = legend_spans
-        .iter()
-        .map(|s| crate::wrap::width(&s.content))
-        .sum();
-    let align_w = if grid_w >= left_w + legend_w + 2 {
+    let legend_w = crate::ui::chrome::spans_width(&legend_spans);
+    let legend_align = if grid_w >= left_w + legend_w + 2 {
         grid_w
     } else {
         width
     };
-    let mut footer = vec![Span::styled(left_label, styles.dim())];
-    if align_w >= left_w + legend_w + 2 {
-        footer.push(Span::raw(" ".repeat(align_w - left_w - legend_w)));
+    if legend_align >= left_w + legend_w + 2 {
+        let mut footer = vec![
+            Span::styled(left_label, styles.dim()),
+            Span::raw(" ".repeat(legend_align - left_w - legend_w)),
+        ];
         footer.extend(legend_spans);
         lines.push(Line::from(footer));
-    } else if show_future_key {
-        // Retry without `No date` prefix so legend fits cleanly on one line.
-        let compact_legend: Vec<Span<'static>> = legend_spans.into_iter().skip(3).collect();
-        let compact_w: usize = compact_legend
-            .iter()
-            .map(|s| crate::wrap::width(&s.content))
-            .sum();
-        if width >= left_w + compact_w + 2 {
-            footer.push(Span::raw(" ".repeat(width - left_w - compact_w)));
-            footer.extend(compact_legend);
-            lines.push(Line::from(footer));
-        } else {
-            lines.push(Line::from(footer));
-            lines.push(Line::from(compact_legend));
-        }
     } else {
-        lines.push(Line::from(footer));
+        lines.push(Line::from(Span::styled(left_label, styles.dim())));
         lines.push(Line::from(legend_spans));
     }
 }
 
 /// Maps a heatmap cell to a solid colored block (never blank!), falling back to
 /// distinct ASCII/Unicode shade glyphs under `NO_COLOR`.
-fn heatmap_tile(
-    cell: HeatmapCell,
-    square_tiles: bool,
-    plain: bool,
-    styles: Styles,
-) -> (&'static str, Style) {
-    if plain {
-        return match (cell, square_tiles) {
-            (HeatmapCell::Unknown, true) => ("??", styles.dim()),
-            (HeatmapCell::Unknown, false) => ("?", styles.dim()),
-            (HeatmapCell::Future, true) => ("··", styles.dim()),
-            (HeatmapCell::Future, false) => ("·", styles.dim()),
-            (HeatmapCell::Level(0), true) => ("░░", styles.dim()),
-            (HeatmapCell::Level(0), false) => ("░", styles.dim()),
-            (HeatmapCell::Level(1), true) => ("▒▒", styles.text()),
-            (HeatmapCell::Level(1), false) => ("▒", styles.text()),
-            (HeatmapCell::Level(2), true) => ("▓▓", styles.text()),
-            (HeatmapCell::Level(2), false) => ("▓", styles.text()),
-            (HeatmapCell::Level(_), true) => ("██", styles.bold()),
-            (HeatmapCell::Level(_), false) => ("█", styles.bold()),
-        };
-    }
-    let glyph = if square_tiles { "██" } else { "■" };
+fn heatmap_tile(cell: HeatmapCell, plain: bool, styles: Styles) -> (&'static str, Style) {
     match cell {
-        HeatmapCell::Unknown => (if square_tiles { "??" } else { "?" }, styles.dim()),
-        HeatmapCell::Future => (glyph, styles.heatmap_future()),
-        HeatmapCell::Level(lvl) => (glyph, styles.heatmap_level(lvl)),
+        HeatmapCell::Unknown => ("??", styles.dim()),
+        HeatmapCell::Future => (
+            if plain { "··" } else { "██" },
+            if plain {
+                styles.dim()
+            } else {
+                styles.heatmap_future()
+            },
+        ),
+        HeatmapCell::Level(0) => (
+            if plain { "░░" } else { "██" },
+            if plain {
+                styles.dim()
+            } else {
+                styles.heatmap_level(0)
+            },
+        ),
+        HeatmapCell::Level(1) => (
+            if plain { "▒▒" } else { "██" },
+            if plain {
+                styles.text()
+            } else {
+                styles.heatmap_level(1)
+            },
+        ),
+        HeatmapCell::Level(2) => (
+            if plain { "▓▓" } else { "██" },
+            if plain {
+                styles.text()
+            } else {
+                styles.heatmap_level(2)
+            },
+        ),
+        HeatmapCell::Level(lvl) => (
+            "██",
+            if plain {
+                styles.bold()
+            } else {
+                styles.heatmap_level(lvl)
+            },
+        ),
     }
 }

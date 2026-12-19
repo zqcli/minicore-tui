@@ -16,15 +16,8 @@ impl App {
         let ctrl = crate::app::keys::is_ctrl(key);
         let plain = crate::app::keys::is_plain(key);
         let code = crate::app::keys::ascii_key(key.code);
-        let (session_targets_len, target_index) = if matches!(
-            &self.overlay,
-            Overlay::Usage(u) if u.tab == UsageTab::Session
-        ) {
-            let (targets, index) = self.selected_usage_target();
-            (targets.len(), index)
-        } else {
-            (0, 0)
-        };
+        let (targets, target_index) = self.selected_usage_target();
+        let session_targets_len = targets.len();
         match code {
             KeyCode::Esc => self.close_usage(),
             KeyCode::Char('q') if plain => self.close_usage(),
@@ -104,7 +97,10 @@ impl App {
                 };
                 if let Some(tab) = tab {
                     match tab {
-                        UsageTab::Session => self.scan_selected_session_target(),
+                        UsageTab::Session if self.resident.current().is_some() => {
+                            self.scan_selected_session_target();
+                        }
+                        UsageTab::Session => {}
                         UsageTab::Overall => self.start_overall_usage_scan(),
                     }
                 }
@@ -136,9 +132,16 @@ impl App {
         }
     }
 
-    fn scroll_usage(&mut self, delta: isize) {
+    pub(in crate::app) fn scroll_usage(&mut self, delta: isize) {
         if let Overlay::Usage(u) = &mut self.overlay {
-            u.scroll = u.scroll.saturating_add_signed(delta);
+            let scroll = self
+                .usage_cache
+                .layout
+                .painted_scroll
+                .take()
+                .filter(|(requested, _)| *requested == u.scroll)
+                .map_or(u.scroll, |(_, actual)| actual);
+            u.scroll = scroll.saturating_add_signed(delta);
             u.reveal_session = false;
         }
     }
@@ -160,7 +163,10 @@ impl App {
         u.scroll = 0;
         u.reveal_session = true;
         match tab {
-            UsageTab::Session => self.scan_selected_session_target(),
+            UsageTab::Session => {
+                self.sync_usage_targets();
+                self.scan_selected_session_target();
+            }
             UsageTab::Overall => self.start_overall_usage_scan(),
         }
         true
@@ -179,7 +185,8 @@ impl App {
         let surface = self.view.view_surface.as_ref();
         if !row.zip(surface).is_some_and(|(row, surface)| {
             let visible = surface.scroll..surface.scroll + usize::from(surface.area.height);
-            state.scroll == surface.scroll && visible.contains(&row)
+            self.usage_cache.layout.painted_scroll == Some((state.scroll, surface.scroll))
+                && visible.contains(&row)
         }) {
             state.reveal_session = true;
             return;
@@ -215,17 +222,14 @@ impl App {
         let back_btn = self.hits.usage_hit.back_btn;
         let session_tab = self.hits.usage_hit.session_tab;
         let overall_tab = self.hits.usage_hit.overall_tab;
-        if let Some((_, target_idx)) = self
+        if let Some((_, target)) = self
             .hits
             .usage_hit
             .target_hits
             .iter()
             .find(|(rect, _)| rect.contains(pos))
-            .copied()
         {
-            if let Some(target) = self.usage_cache.target_hits.get(target_idx).cloned() {
-                self.select_usage_target_key(target);
-            }
+            self.select_usage_target_key(target.clone());
             return true;
         }
         if session_tab.contains(pos) {
@@ -251,21 +255,18 @@ impl App {
         let text = match tab {
             UsageTab::Session => {
                 let (targets, idx) = self.selected_usage_target();
-                let target = targets
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or(UsageSessionTarget::Main);
-                let Some(stats) = self.compute_session_target_stats(&target) else {
+                let target = targets.get(idx).unwrap_or(&UsageSessionTarget::Main);
+                let Some(stats) = self.compute_session_target_stats(target) else {
                     return;
                 };
-                let combined = matches!(target, UsageSessionTarget::Combined { .. });
+                let combined = matches!(target, UsageSessionTarget::Combined);
                 format_session_summary_text_scoped(&stats, combined)
             }
             UsageTab::Overall => {
-                let Some(stats) = self.compute_current_overall_stats(metric, 24) else {
+                let Some(stats) = self.overall_usage_result() else {
                     return;
                 };
-                format_overall_summary_text_scoped(&stats, metric, range, state.include_delegated)
+                format_overall_summary_text_scoped(stats, metric, range, state.include_delegated)
             }
         };
         if let Err(error) = crate::clipboard::check(&text) {

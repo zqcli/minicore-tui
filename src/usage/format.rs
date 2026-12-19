@@ -1,9 +1,9 @@
 //! Compact numeric formatting, stacked bar widths, and plain-text `/usage` export.
 
-use minicore_host_core::{ContextOccupancySource, UsageScope};
+use minicore_host_core::{ContextOccupancySource, UsageQueryResult, UsageScope};
 use minicore_host_runtime::model::Usage;
 
-use super::{OverallStats, RangeDisplay, RateSummary, SessionStats, UsageMetric, UsageRange};
+use super::{RangeDisplay, RateSummary, SessionStats, UsageMetric, UsageRange};
 
 pub fn usage_scope_label(scope: UsageScope) -> &'static str {
     match scope {
@@ -65,7 +65,7 @@ pub fn segment_widths(counts: [u64; 4], width: usize) -> [usize; 4] {
     if width == 0 {
         return [0; 4];
     }
-    let total: u64 = counts.iter().copied().sum();
+    let total: u128 = counts.into_iter().map(u128::from).sum();
     if total == 0 {
         return [0; 4];
     }
@@ -88,19 +88,18 @@ pub fn segment_widths(counts: [u64; 4], width: usize) -> [usize; 4] {
         out[idx] = 1;
     }
     let remaining = width - active.len();
-    let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(active.len());
+    let mut remainders: Vec<(usize, u128)> = Vec::with_capacity(active.len());
     let mut assigned = 0usize;
     for &idx in &active {
-        let exact = (counts[idx] as f64 / total as f64) * remaining as f64;
-        let floor = exact.floor() as usize;
+        let exact = u128::from(counts[idx]) * remaining as u128;
+        let floor = (exact / total) as usize;
         out[idx] += floor;
         assigned += floor;
-        remainders.push((idx, exact - floor as f64));
+        remainders.push((idx, exact % total));
     }
     let mut leftover = remaining.saturating_sub(assigned);
     remainders.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        b.1.cmp(&a.1)
             .then_with(|| counts[b.0].cmp(&counts[a.0]))
             .then_with(|| a.0.cmp(&b.0))
     });
@@ -112,6 +111,14 @@ pub fn segment_widths(counts: [u64; 4], width: usize) -> [usize; 4] {
         leftover -= 1;
     }
     out
+}
+
+impl super::ContextUsage {
+    /// Formats context occupancy as `used / limit (pct%)`, `— / limit`, or `used`.
+    pub fn format_display(self) -> Option<String> {
+        self.format_ratio(true)
+            .or_else(|| self.used.map(|used| format_compact_tokens(Some(used))))
+    }
 }
 
 /// Formats compact token counts matching the `/usage` wireframe (`194.2k`, `24.82M`, `840`).
@@ -220,11 +227,22 @@ pub fn format_session_tpm(rates: RateSummary) -> String {
     match (rates.active_tpm, rates.peak_tpm) {
         (Some(active), Some(peak)) => format!(
             "{} / {}",
-            format_rate_tokens(active.round() as u64),
-            format_rate_tokens(peak)
+            format_compact_tokens(Some(active.round() as u64)),
+            format_compact_tokens(Some(peak))
         ),
         _ => "—".to_owned(),
     }
+}
+
+fn format_tokens_line(tokens: super::TokenSummary) -> String {
+    format!(
+        "Tokens: total {} | input {} | output {} | cache read {} | cache write {}",
+        format_usage_total(tokens.total, tokens.total_coverage),
+        format_compact_tokens(tokens.input),
+        format_compact_tokens(tokens.generated_output),
+        format_compact_tokens(tokens.cache_read),
+        format_compact_tokens(tokens.cache_write),
+    )
 }
 
 pub fn format_overall_peak_rpm(peak: Option<u64>) -> String {
@@ -246,38 +264,33 @@ pub fn format_session_summary_text(stats: &SessionStats) -> String {
     format_session_summary_text_scoped(stats, false)
 }
 
-/// Plain-text summary for the `/usage` `Session` tab; when `combined` is true
-/// (`All (+N)`), the context window line stays explicitly labeled as the main
-/// session's context window (matching the on-screen `MAIN CONTEXT WINDOW` header).
-pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) -> String {
-    let context_title = match (combined, stats.context.source) {
+pub(crate) fn context_title(combined: bool, source: ContextOccupancySource) -> &'static str {
+    match (combined, source) {
         (true, ContextOccupancySource::ExternalReported) => "Main Context Window (Reported)",
         (false, ContextOccupancySource::ExternalReported) => "Context Window (Reported)",
         (true, ContextOccupancySource::LastRequest) => "Main Context Window (Last Req)",
         (false, ContextOccupancySource::LastRequest) => "Context Window (Last Req)",
         (true, ContextOccupancySource::Unknown) => "Main Context Window",
         (false, ContextOccupancySource::Unknown) => "Context Window",
-    };
-    let context_value = stats
-        .context
-        .format_ratio(true)
-        .or_else(|| {
-            stats
-                .context
-                .used
-                .map(|used| format_compact_tokens(Some(used)))
-        })
-        .unwrap_or_else(|| "—".to_owned());
+    }
+}
+
+/// Plain-text summary for the `/usage` `Session` tab; when `combined` is true
+/// (`All`), the context window line stays explicitly labeled as the main
+/// session's context window (matching the on-screen `MAIN CONTEXT WINDOW` header).
+pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) -> String {
+    let context_title = context_title(combined, stats.context.source);
+    let context_value = stats.context.format_display().unwrap_or_else(|| {
+        if stats.context_unavailable {
+            "unavailable"
+        } else {
+            "—"
+        }
+        .to_owned()
+    });
     let mut lines = vec![
         "Usage (Session)".to_owned(),
-        format!(
-            "Tokens: total {} | input {} | output {} | cache read {} | cache write {}",
-            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
-            format_compact_tokens(stats.tokens.input),
-            format_compact_tokens(stats.tokens.generated_output),
-            format_compact_tokens(stats.tokens.cache_read),
-            format_compact_tokens(stats.tokens.cache_write),
-        ),
+        format_tokens_line(stats.tokens),
         format!(
             "Rates: RPM (A/P) {} | TPM (A/P) {} | avg TTFT {} | speed {} | cache hit {}",
             format_session_rpm(stats.rates),
@@ -317,37 +330,12 @@ pub fn format_session_summary_text_scoped(stats: &SessionStats, combined: bool) 
             lines.push(format!("  {}  {}  {}% ok", t.name, t.calls, t.ok_pct));
         }
     }
-    if let Some(f) = &stats.features {
-        let model_desc = match f.model_api.as_deref() {
-            Some(api) => format!("{} ({api})", f.model),
-            None => f.model.clone(),
-        };
-        let outbound_part = match &f.outbound {
-            Some(outbound) => format!(" | outbound {outbound}"),
-            None => String::new(),
-        };
-        lines.push(format!(
-            "Features: model {model_desc} | reasoning {} | web search {} | approval {}{outbound_part} | remote {} | storage {} | compaction {}",
-            f.reasoning,
-            f.web_search,
-            f.approval,
-            f.remote.as_deref().unwrap_or("off"),
-            f.storage,
-            f.compaction,
-        ));
-        let tools_list = if f.tools.is_empty() {
-            "none".to_owned()
-        } else {
-            f.tools.join(", ")
-        };
-        lines.push(format!("Enabled Tools ({}): {tools_list}", f.tools.len()));
-    }
     lines.join("\n")
 }
 
 /// Plain-text summary for the default Overall scope.
 pub fn format_overall_summary_text(
-    stats: &OverallStats,
+    stats: &UsageQueryResult,
     metric: UsageMetric,
     range: UsageRange,
 ) -> String {
@@ -355,7 +343,7 @@ pub fn format_overall_summary_text(
 }
 
 pub(crate) fn format_overall_summary_text_scoped(
-    stats: &OverallStats,
+    stats: &UsageQueryResult,
     metric: UsageMetric,
     range: UsageRange,
     include_delegated: bool,
@@ -371,14 +359,7 @@ pub(crate) fn format_overall_summary_text_scoped(
             range.label(),
             metric.label()
         ),
-        format!(
-            "Tokens: total {} | input {} | output {} | cache read {} | cache write {}",
-            format_usage_total(stats.tokens.total, stats.tokens.total_coverage),
-            format_compact_tokens(stats.tokens.input),
-            format_compact_tokens(stats.tokens.generated_output),
-            format_compact_tokens(stats.tokens.cache_read),
-            format_compact_tokens(stats.tokens.cache_write),
-        ),
+        format_tokens_line(stats.tokens),
         format!(
             "Rates: peak RPM {} | peak TPM {} | avg TTFT {} | speed {} | cache hit {}",
             format_overall_peak_rpm(stats.rates.peak_rpm),
@@ -389,13 +370,10 @@ pub(crate) fn format_overall_summary_text_scoped(
         ),
         format!(
             "Activity: {} sessions · {}d streak · Today ({}): {} tok",
-            stats.sessions_count,
-            stats.streak_days,
-            stats.active_hours.today_label,
-            format_usage_total(
-                stats.active_hours.today_tokens,
-                stats.active_hours.today_total_coverage
-            ),
+            stats.sessions_total,
+            stats.current_streak,
+            stats.today_label,
+            format_usage_total(stats.today_tokens, stats.today_total_coverage),
         ),
     ];
     lines.extend(usage_notes(
@@ -403,44 +381,29 @@ pub(crate) fn format_overall_summary_text_scoped(
         stats.partial_usage,
         stats.compaction_usage,
     ));
-    if !stats.models.is_empty() {
+    if !stats.by_model.is_empty() {
         lines.push("By Model:".to_owned());
-        for m in &stats.models {
+        for m in &stats.by_model {
             lines.push(format!(
                 "  {}  {}",
-                m.label,
-                format_usage_total(Some(m.tokens), m.total_coverage)
+                m.model,
+                format_usage_total(Some(m.total), m.total_coverage)
             ));
         }
     }
-    if !stats.keys.is_empty() {
+    if !stats.by_key.is_empty() {
         lines.push("By Key / Provider:".to_owned());
-        for k in &stats.keys {
+        for k in &stats.by_key {
             lines.push(format!(
                 "  {}  {}  ({} reqs, {} sessions)",
-                k.label,
-                format_usage_total(Some(k.tokens), k.total_coverage),
+                k.key_profile,
+                format_usage_total(Some(k.total), k.total_coverage),
                 k.requests,
                 k.sessions
             ));
         }
     }
     lines.join("\n")
-}
-
-fn format_rate_tokens(v: u64) -> String {
-    if v < 1_000 {
-        v.to_string()
-    } else if v < 1_000_000 {
-        let k = v as f64 / 1_000.0;
-        if k >= 10.0 {
-            format!("{}k", k.round() as u64)
-        } else {
-            trim_decimal(format!("{k:.1}"), "k")
-        }
-    } else {
-        format!("{:.1}M", v as f64 / 1_000_000.0)
-    }
 }
 
 fn trim_decimal(formatted: String, suffix: &str) -> String {

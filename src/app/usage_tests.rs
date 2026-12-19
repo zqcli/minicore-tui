@@ -86,14 +86,41 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
     app.resident
         .insert(crate::app::Session::new(info, state, 1, client));
     app.resident.select(Some(1));
+    // A header retains just the three token fields; a full read must not reuse it.
+    app.query_session_usage(target.clone(), false, true);
+    assert_eq!(
+        app.session_usage_summary(&target),
+        SessionUsageSummaryState::Loading
+    );
+    while app.usage_reading(&target) {
+        app.on_msg(real_bounded(rx.recv()).await.unwrap());
+    }
+    let summary = app.session_usage_summary(&target);
+    assert!(matches!(summary, SessionUsageSummaryState::Ready { .. }));
+    assert!(!app.usage_complete(&target));
+    app.load_session_usage(target.clone(), false);
+    app.abort_session_usage();
+    assert_eq!(
+        app.session_usage_summary(&target),
+        SessionUsageSummaryState::None
+    );
+    // Invalidating a header entry must not let its old handle swallow the next full read.
+    app.query_session_usage(target.clone(), false, true);
+    let invalidated = app.usage_cache.session_task.as_ref().unwrap().1;
+    app.usage_cache.sessions.remove(&target);
+    assert!(!app.usage_reading(&target));
     app.load_session_usage(target.clone(), false);
     let read = app.usage_cache.session_task.as_ref().unwrap().1;
+    assert_ne!(read, invalidated);
+    app.on_usage_session_loaded(invalidated, target.clone(), Err("stale header".into()));
+    assert!(app.usage_reading(&target));
     app.load_session_usage(target.clone(), false);
     assert_eq!(app.usage_cache.session_task.as_ref().unwrap().1, read);
     while app.usage_reading(&target) {
         app.on_msg(real_bounded(rx.recv()).await.unwrap());
     }
     assert_eq!(app.session_usage_result(&target).unwrap().requests_total, 3);
+    assert_eq!(app.session_usage_summary(&target), summary);
     assert!(
         app.resident
             .current()
@@ -130,17 +157,11 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
         app.on_msg(message);
     }
     assert_eq!(replies, 2);
-    app.on_usage_session_loaded(old, target.clone(), Err("stale".to_owned()), None, None);
+    app.on_usage_session_loaded(old, target.clone(), Err("stale".to_owned()));
     assert_eq!(app.session_usage_result(&target).unwrap().requests_total, 3);
     app.load_session_usage(target.clone(), true);
     let failing = app.usage_cache.session_task.as_ref().unwrap().1;
-    app.on_usage_session_loaded(
-        failing,
-        target.clone(),
-        Err("fixture failure".into()),
-        None,
-        None,
-    );
+    app.on_usage_session_loaded(failing, target.clone(), Err("fixture failure".into()));
     assert!(!app.usage_complete(&target));
     assert!(matches!(
         app.usage_cache.sessions[&target].state,
@@ -153,20 +174,20 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
 
     app.open_usage(UsageTab::Session);
     let active = app.usage_cache.session_task.as_ref().unwrap().1;
-    app.on_usage_session_loaded(failing, target.clone(), Err("late".into()), None, None);
-    app.on_usage_session_loaded(active, unrelated, Err("wrong session".into()), None, None);
+    app.on_usage_session_loaded(failing, target.clone(), Err("late".into()));
+    app.on_usage_session_loaded(active, unrelated, Err("wrong session".into()));
     assert!(app.usage_reading(&target));
     assert!(app.feedback.notices.is_empty());
     assert_eq!(app.feedback.last_error.as_ref(), Some(&detail));
-    app.on_usage_session_loaded(active, target.clone(), Err("foreground".into()), None, None);
+    app.on_usage_session_loaded(active, target.clone(), Err("foreground".into()));
     let notice = app.feedback.notices.back().unwrap();
     assert_eq!(notice.level, crate::app::NoticeLevel::Error);
     assert_eq!(notice.text, "Usage query failed: foreground");
     assert_eq!(app.feedback.last_error.as_ref(), Some(&notice.text));
 
-    app.on_usage_session_tree_loaded(
+    app.on_usage_scan_loaded(
         app.usage_cache.generation,
-        target.clone(),
+        super::ScanScope::Tree(target.clone()),
         Err("child discovery".into()),
     );
     assert_eq!(app.feedback.notices.len(), 1);
@@ -188,7 +209,7 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
     };
     app.load_session_usage(target.clone(), true);
     let pending = app.usage_cache.session_task.as_ref().unwrap().1;
-    app.on_usage_session_loaded(pending, target, Err("background".into()), None, None);
+    app.on_usage_session_loaded(pending, target, Err("background".into()));
     assert!(
         matches!(&app.overlay, Overlay::Error { text, scroll: 5, .. }
         if text == "Reading the foreground error")
@@ -202,7 +223,7 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
 }
 
 #[tokio::test]
-async fn resident_usage_uses_live_context_and_external_compaction_label() {
+async fn resident_usage_uses_live_context_without_parallel_configuration() {
     let mut native = NativeHost::new().await;
     let target = native.target.clone();
     let client = native.client.session(target.clone());
@@ -279,7 +300,7 @@ async fn resident_usage_uses_live_context_and_external_compaction_label() {
     assert_eq!(stats.context.used, Some(0));
     assert_eq!(stats.context.limit, Some(32_000));
     assert_eq!(stats.context.pct, Some(0.0));
-    assert_eq!(stats.features.unwrap().compaction, "external (agy)");
+    assert!(!crate::usage::format_session_summary_text(&stats).contains("Features:"));
 
     call.text("done");
     call.finish();
@@ -298,10 +319,9 @@ mod external_compaction {
     use minicore_host::{ClientSubscription, HostClient, SessionClient};
     use minicore_host_core::{
         ActivityEvent, BoundExternalAgentResources, CompactionSource,
-        ExternalAgentCompactionFuture, ExternalAgentCompactionRequest,
-        ExternalAgentCompactionResult, ExternalAgentResourceFuture, ExternalAgentRunner,
-        ExternalAgentTurnRequest, HistoryItemData, Host, PreparedTurnBinding, ResourceFuture,
-        ResourceResolver,
+        ExternalAgentCompactionFuture, ExternalAgentCompactionResult, ExternalAgentResourceFuture,
+        ExternalAgentRunner, ExternalAgentTurnRequest, HistoryItemData, Host,
+        PreparedExternalCompaction, PreparedTurnBinding, ResourceFuture, ResourceResolver,
     };
     use minicore_host_protocol::{
         AgentConfig, AgentCreate, CompactionOutcome, CompactionState, ExtensionHealthState,
@@ -361,10 +381,10 @@ mod external_compaction {
             Box::pin(async move {
                 let sink = request.sink;
                 sink.record_external_session(external_session()).await?;
-                sink.begin_model_step(0);
+                let request_index = sink.begin_model_step();
                 sink.commit_history_items(vec![HistoryItem::Assistant(AssistantHistory {
                     loop_id: request.loop_id,
-                    request_index: 0,
+                    request_index,
                     model: self.0.model_ref.clone(),
                     reasoning: ReasoningPreference::Auto,
                     content: vec![AssistantPart::Text(Arc::from("retained answer"))],
@@ -433,9 +453,10 @@ mod external_compaction {
 
         fn compact_external_session(
             self: Arc<Self>,
-            request: ExternalAgentCompactionRequest,
+            prepared: PreparedExternalCompaction,
         ) -> ExternalAgentCompactionFuture {
             Box::pin(async move {
+                let request = prepared.into_request();
                 assert_eq!(request.external_session, external_session());
                 let (outcome, gate) = self.compactions.lock().unwrap().pop_front().unwrap();
                 gate.await.map_err(|_| {
@@ -672,6 +693,7 @@ mod external_compaction {
             fixture.client.clone(),
             target.clone(),
             LaunchSettings::default(),
+            None,
         )
         .await
         .unwrap();
@@ -687,7 +709,7 @@ mod external_compaction {
 
         app.on_action(Action::Compact);
         until(&mut app, &mut rx, |app| {
-            app.compacting() && !app.resident.current().unwrap().context_loading
+            app.compacting() && !app.resident.current().unwrap().context_gate.loading
         })
         .await;
         let observation = tasks::subscribe_session(&fixture.client, target.clone())
@@ -781,13 +803,14 @@ mod external_compaction {
     #[tokio::test]
     async fn resident_usage_refreshes_when_context_already_shows_the_next_compaction() {
         let mut fixture =
-            Fixture::seeded([external_checkpoint(), CompactionOutcome::Unchanged]).await;
+            Fixture::seeded([external_checkpoint(), CompactionOutcome::Unchanged {}]).await;
         let target = fixture.target.clone();
         let session = fixture.client.session(target.clone());
         let opened = tasks::open(
             fixture.client.clone(),
             target.clone(),
             LaunchSettings::default(),
+            None,
         )
         .await
         .unwrap();
@@ -802,7 +825,7 @@ mod external_compaction {
 
         let _ = start_compaction(&session).await;
         until(&mut app, &mut rx, |app| {
-            app.compacting() && !app.resident.current().unwrap().context_loading
+            app.compacting() && !app.resident.current().unwrap().context_gate.loading
         })
         .await;
         let observation = tasks::subscribe_session(&fixture.client, target.clone())
@@ -849,6 +872,7 @@ mod external_compaction {
             fixture.client.clone(),
             target.clone(),
             LaunchSettings::default(),
+            None,
         )
         .await
         .unwrap();
@@ -987,7 +1011,7 @@ fn usage_target_selection_follows_session_identity_not_task_order_or_label() {
         UsageSessionTarget::Main,
         child(a.clone(), "A"),
         child(b.clone(), "B"),
-        UsageSessionTarget::Combined { subagents: 2 },
+        UsageSessionTarget::Combined,
     ];
     let selected = targets[1].key();
     targets.swap(1, 2); // Status ordering changed while A finished and B started.
@@ -1003,4 +1027,118 @@ fn usage_target_selection_follows_session_identity_not_task_order_or_label() {
         0,
         "missing target falls back to Main, not its old row occupant"
     );
+}
+
+#[tokio::test]
+async fn leaving_usage_via_global_key_cancels_inflight_and_blocks_late_snapshots() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut native = NativeHost::new().await;
+    complete_turn(&mut native).await;
+    let target = native.target.clone();
+    let client = native.client.session(target.clone());
+    let info = client.info(CallOptions::default()).await.unwrap();
+    let state = client.state(CallOptions::default()).await.unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(128);
+    let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
+    app.resident
+        .insert(crate::app::Session::new(info, state, 1, client));
+    app.resident.select(Some(1));
+
+    for key in [
+        KeyEvent::new(KeyCode::F(8), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL),
+    ] {
+        app.sidebar = None;
+        app.open_usage(UsageTab::Session);
+        let old_gen = app.usage_cache.generation;
+        let old_read = app.usage_cache.session_task.as_ref().unwrap().1;
+        assert!(app.usage_cache.scan_task.is_some());
+        app.on_key(key);
+        assert!(!matches!(app.overlay, Overlay::Usage(_)));
+        assert!(app.usage_cache.scan_task.is_none());
+        assert!(app.usage_cache.session_task.is_none());
+        assert!(app.usage_cache.session_tree.is_none());
+        assert_ne!(app.usage_cache.generation, old_gen);
+
+        let current_gen = app.usage_cache.generation;
+        app.on_msg(Msg::UsageScanLoaded {
+            generation: old_gen,
+            scope: ScanScope::Tree(target.clone()),
+            result: Ok(Box::new(minicore_host_core::UsageQueryResult::default())),
+        });
+        app.on_msg(Msg::UsageScanLoaded {
+            generation: current_gen,
+            scope: ScanScope::Tree(target.clone()),
+            result: Ok(Box::new(minicore_host_core::UsageQueryResult::default())),
+        });
+        app.on_msg(Msg::UsageSessionLoaded {
+            read: old_read,
+            target: target.clone(),
+            result: Ok(Box::new(minicore_host_core::UsageQueryResult::default())),
+        });
+        assert!(app.usage_cache.session_tree.is_none());
+        assert!(app.session_usage_result(&target).is_none());
+    }
+}
+
+#[tokio::test]
+async fn remote_started_leaving_usage_cancels_inflight_and_blocks_late_snapshots() {
+    let mut native = NativeHost::new().await;
+    complete_turn(&mut native).await;
+    let target = native.target.clone();
+    let client = native.client.session(target.clone());
+    let info = client.info(CallOptions::default()).await.unwrap();
+    let state = client.state(CallOptions::default()).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(128);
+    let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
+    app.resident
+        .insert(crate::app::Session::new(info, state, 1, client));
+    app.resident.select(Some(1));
+
+    app.on_action(crate::app::Action::RemoteStart(Some(
+        "ws://127.0.0.1:0".into(),
+    )));
+    app.open_usage(UsageTab::Session);
+    let old_gen = app.usage_cache.generation;
+    let old_read = app.usage_cache.session_task.as_ref().unwrap().1;
+    assert!(app.usage_cache.scan_task.is_some());
+
+    while !matches!(app.overlay, Overlay::Remote { .. }) {
+        let message = real_bounded(rx.recv()).await.unwrap();
+        if matches!(
+            message,
+            Msg::UsageScanLoaded { .. } | Msg::UsageSessionLoaded { .. }
+        ) {
+            continue;
+        }
+        app.on_msg(message);
+    }
+    assert!(app.usage_cache.scan_task.is_none());
+    assert!(app.usage_cache.session_task.is_none());
+    assert!(app.usage_cache.session_tree.is_none());
+    assert_ne!(app.usage_cache.generation, old_gen);
+
+    let current_gen = app.usage_cache.generation;
+    app.on_msg(Msg::UsageScanLoaded {
+        generation: old_gen,
+        scope: ScanScope::Tree(target.clone()),
+        result: Ok(Box::new(minicore_host_core::UsageQueryResult::default())),
+    });
+    app.on_msg(Msg::UsageScanLoaded {
+        generation: current_gen,
+        scope: ScanScope::Tree(target.clone()),
+        result: Ok(Box::new(minicore_host_core::UsageQueryResult::default())),
+    });
+    app.on_msg(Msg::UsageSessionLoaded {
+        read: old_read,
+        target: target.clone(),
+        result: Ok(Box::new(minicore_host_core::UsageQueryResult::default())),
+    });
+    assert!(app.usage_cache.session_tree.is_none());
+    assert!(app.session_usage_result(&target).is_none());
+    if let Some(remote) = app.host.remote.take() {
+        remote.stop();
+    }
 }

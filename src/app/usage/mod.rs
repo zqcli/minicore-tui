@@ -4,9 +4,9 @@
 mod cache;
 mod input;
 mod query;
+mod targets;
 mod view;
 
-use minicore_host_core::{SessionContextSnapshot, SessionInfo};
 use minicore_host_protocol::SessionRef;
 
 use crate::usage::{OverallPane, UsageMetric, UsageRange, UsageTab};
@@ -20,7 +20,15 @@ use minicore_host_protocol::CallOptions;
 
 pub use cache::UsageCache;
 use cache::{SessionTreeState, SessionTreeUsage};
-pub(crate) use cache::{SessionUsage, UsageQueryState};
+pub(crate) use cache::{SessionUsage, SessionUsageSummaryState, UsageQueryState};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsagePlaceholder {
+    NoSession,
+    Missing,
+    Loading,
+    Failed,
+}
 
 /// Selectable target inside the `/usage` `Session` tab when delegated subagents exist.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -34,30 +42,30 @@ pub enum UsageSessionTarget {
         ephemeral: bool,
     },
     /// Combined rollup of main + all delegated subagents.
-    Combined { subagents: usize },
+    Combined,
 }
 
 impl UsageSessionTarget {
-    pub(super) fn key(&self) -> UsageTargetKey {
+    pub(crate) fn key(&self) -> UsageTargetKey {
         match self {
             Self::Main => UsageTargetKey::Main,
             Self::Subagent { target, .. } => UsageTargetKey::Session(target.clone()),
-            Self::Combined { .. } => UsageTargetKey::Combined,
+            Self::Combined => UsageTargetKey::Combined,
         }
     }
 
-    pub fn chip_label(&self) -> String {
+    pub fn chip_label(&self) -> &str {
         match self {
-            Self::Main => "Main".to_owned(),
-            Self::Subagent { label, .. } => label.clone(),
-            Self::Combined { subagents } => format!("All (+{subagents})"),
+            Self::Main => "Main",
+            Self::Subagent { label, .. } => label,
+            Self::Combined => "All",
         }
     }
 }
 
 /// Selection follows identity when task status changes reorder the target strip.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) enum UsageTargetKey {
+pub(crate) enum UsageTargetKey {
     #[default]
     Main,
     Session(SessionRef),
@@ -65,19 +73,21 @@ pub(super) enum UsageTargetKey {
 }
 
 impl UsageTargetKey {
+    fn matches(&self, target: &UsageSessionTarget) -> bool {
+        match (self, target) {
+            (Self::Main, UsageSessionTarget::Main)
+            | (Self::Combined, UsageSessionTarget::Combined) => true,
+            (Self::Session(id), UsageSessionTarget::Subagent { target, .. }) => id == target,
+            _ => false,
+        }
+    }
+
     pub(super) fn index(&self, targets: &[UsageSessionTarget]) -> usize {
         targets
             .iter()
-            .position(|target| target.key() == *self)
+            .position(|target| self.matches(target))
             .unwrap_or(0)
     }
-}
-
-/// Optional context/configuration for a nonresident usage target.
-#[derive(Default)]
-pub struct SubagentUsageMeta {
-    pub info: Option<SessionInfo>,
-    pub context: Option<SessionContextSnapshot>,
 }
 
 /// State owned by `Overlay::Usage`.
@@ -89,8 +99,8 @@ pub struct UsageOverlay {
     pub pane: OverallPane,
     pub include_delegated: bool,
     pub selected_session: usize,
-    /// Consumed once the selected ranking row has actually been laid out.
-    pub(super) reveal_session: bool,
+    /// Keep the selected ranking row visible until the user scrolls independently.
+    pub(crate) reveal_session: bool,
     pub(super) selected_target: UsageTargetKey,
     pub scroll: usize,
 }
@@ -119,9 +129,15 @@ impl UsageOverlay {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct OverallScope {
-    pub(super) range: UsageRange,
-    pub(super) include_delegated: bool,
+pub struct OverallScope {
+    pub range: UsageRange,
+    pub include_delegated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScanScope {
+    Overall(OverallScope),
+    Tree(SessionRef),
 }
 
 #[cfg(test)]

@@ -89,6 +89,24 @@ fn dsh_segmented_bar_preserves_exact_width_and_minimum_one_cell_for_nonzero() {
 }
 
 #[test]
+fn segmented_bar_exact_width_survives_extreme_counts() {
+    for width in [0, 1, 2, 3, 4, 5, 79, 1024, usize::MAX] {
+        assert_eq!(segment_widths([0; 4], width), [0; 4]);
+        for counts in [[u64::MAX; 4], [0, u64::MAX, 1, u64::MAX], [1, 0, 0, 0]] {
+            let widths = segment_widths(counts, width);
+            assert_eq!(widths.into_iter().sum::<usize>(), width);
+            for (value, cells) in counts.into_iter().zip(widths) {
+                if value == 0 {
+                    assert_eq!(cells, 0);
+                } else if width >= 4 {
+                    assert!(cells > 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn compact_speed_formats_with_one_decimal_under_100_and_integers_above() {
     assert_eq!(format_compact_speed(68.4), "68.4t/s");
     assert_eq!(format_compact_speed(68.0), "68t/s");
@@ -325,13 +343,7 @@ fn retained_pre_compaction_response_is_not_current_usage() {
 #[test]
 fn overall_summary_identifies_scope_range_and_metric_without_the_view() {
     let metric = UsageMetric::Sessions;
-    let stats = overall_stats_from_host(
-        &UsageQueryResult::default(),
-        metric,
-        24,
-        "2026-11-28T10:30:00Z".parse().unwrap(),
-        &jiff::tz::TimeZone::UTC,
-    );
+    let stats = UsageQueryResult::default();
     for (include_delegated, scope) in [(true, "Main + tasks"), (false, "Main only")] {
         let summary = format_overall_summary_text_scoped(
             &stats,

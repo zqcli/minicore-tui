@@ -6,21 +6,20 @@ mod chrome;
 mod overall;
 mod panes;
 mod session;
-
-use std::sync::Arc;
+mod view;
 
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::ui::chrome::ScrollLines;
+use crate::app::usage::{UsagePlaceholder, UsageSessionTarget, UsageTargetKey};
+use crate::ui::chrome::LaidOutLines;
 use crate::ui::theme::Styles;
 use crate::usage::{OverallPane, OverallStats, UsageMetric, UsageRange, UsageTab};
 
 pub use chrome::render_lines;
 pub(crate) use overall::build_overall_layout;
-pub use overall::build_overall_lines;
-pub use session::{build_session_lines, build_session_lines_scoped};
+pub(super) use view::draw;
 
 /// Click hit-test targets for the full-screen `/usage` view.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,18 +27,17 @@ pub struct UsageHitAreas {
     pub back_btn: Rect,
     pub session_tab: Rect,
     pub overall_tab: Rect,
-    /// Clickable `(rect, target_index)` chips in the Session subagent switcher bar.
-    pub target_hits: Vec<(Rect, usize)>,
+    /// Bind each rectangle to the painted identity, even if Tasks reorder before a click.
+    pub(crate) target_hits: Vec<(Rect, UsageTargetKey)>,
 }
 
 /// Chrome inputs needed to paint the top bar, rule, and bottom hints for `/usage`.
 pub struct UsageChrome<'a> {
     pub tab: UsageTab,
     pub range: UsageRange,
-    pub pane: OverallPane,
     pub include_delegated: bool,
     pub session_title: Option<&'a str>,
-    pub session_targets: &'a [String],
+    pub session_targets: &'a [UsageSessionTarget],
     pub selected_target: usize,
     pub scroll: usize,
     pub session_row: Option<usize>,
@@ -60,8 +58,8 @@ pub struct OverallRender<'a> {
 ///
 /// Scroll offset and transient chrome are excluded so those frames reuse
 /// both the styled lines and their shared selection text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsageLayoutKey {
+#[derive(Clone, Debug, PartialEq)]
+struct UsageLayoutKey {
     pub cache_revision: u64,
     pub tab: UsageTab,
     pub metric: UsageMetric,
@@ -69,12 +67,10 @@ pub struct UsageLayoutKey {
     pub pane: OverallPane,
     pub include_delegated: bool,
     pub selected_session: usize,
-    pub selected_target: usize,
-    pub targets_count: usize,
-    pub has_session: bool,
-    pub data_fingerprint: u64,
+    pub target: UsageTargetKey,
+    pub placeholder: Option<UsagePlaceholder>,
+    pub context: Option<(crate::usage::ContextUsage, bool)>,
     pub content_w: usize,
-    pub compact_v: bool,
     pub styles: Styles,
 }
 
@@ -82,9 +78,8 @@ pub struct UsageLayoutKey {
 #[derive(Default)]
 pub struct UsageLayout {
     key: Option<UsageLayoutKey>,
-    lines: Vec<Line<'static>>,
-    copy_text: Arc<[String]>,
-    clamped_selected: usize,
+    body: LaidOutLines,
+    pub(crate) painted_scroll: Option<(usize, usize)>,
     pub(crate) can_copy: bool,
     pub(crate) selected_row: Option<usize>,
     #[cfg(test)]
@@ -93,45 +88,17 @@ pub struct UsageLayout {
 
 impl UsageLayout {
     pub(crate) fn session_row(&self, selected: usize) -> Option<usize> {
-        self.selected_row
-            .filter(|_| self.clamped_selected == selected)
-    }
-
-    pub fn matches(&self, key: &UsageLayoutKey) -> bool {
-        self.key.as_ref() == Some(key)
-    }
-
-    pub fn store(
-        &mut self,
-        key: UsageLayoutKey,
-        lines: Vec<Line<'static>>,
-        clamped_selected: usize,
-    ) {
-        self.copy_text = lines.iter().map(ToString::to_string).collect();
-        self.lines = lines;
-        self.clamped_selected = clamped_selected;
-        self.key = Some(key);
-        #[cfg(test)]
-        {
-            self.builds += 1;
-        }
-    }
-
-    pub fn lines_and_selected(&self) -> (ScrollLines<'_>, usize) {
-        (
-            ScrollLines {
-                styled: &self.lines,
-                copy_text: Some(&self.copy_text),
-            },
-            self.clamped_selected,
-        )
+        self.selected_row.filter(|_| {
+            self.key
+                .as_ref()
+                .is_some_and(|key| key.selected_session == selected)
+        })
     }
 
     pub fn clear(&mut self) {
         self.key = None;
-        self.lines.clear();
-        self.copy_text = Arc::default();
-        self.clamped_selected = 0;
+        self.body = LaidOutLines::default();
+        self.painted_scroll = None;
         self.selected_row = None;
         self.can_copy = false;
     }
@@ -142,44 +109,33 @@ impl UsageLayout {
     }
 }
 
-/// Returns `(content_w, compact_v)` for the scrollable body of `/usage`, or
-/// `None` when the viewport is too small to show any body rows.
-pub fn body_metrics(area: Rect, tab: UsageTab, has_target_bar: bool) -> Option<(usize, bool)> {
+/// One geometry for both layout and painting. Keep the two scrollbar columns
+/// available even before the measured row count is known.
+fn body_metrics(area: Rect, has_targets: bool) -> Option<(Rect, bool)> {
     if area.width < 12 || area.height < 4 {
         return None;
     }
-    let chrome_rows = 3 + if tab == UsageTab::Session && has_target_bar {
-        2
-    } else {
-        0
-    };
-    let body_h = area.height.saturating_sub(chrome_rows);
-    if body_h == 0 {
-        return None;
-    }
-    // Reserve scrollbar columns in narrow or short viewports.
-    let min_no_scroll_h = match tab {
-        UsageTab::Session => 24,
-        UsageTab::Overall => 25,
-    };
-    let reserve = if area.width < 68 || body_h < min_no_scroll_h {
-        2
-    } else {
-        0
-    };
-    let width = usize::from(area.width.saturating_sub(reserve)).max(20);
-    Some((width, body_h <= 26))
+    let show_targets = has_targets && area.height >= 6;
+    let top = if show_targets { 4 } else { 2 };
+    let body = Rect::new(area.x, area.y + top, area.width, area.height - top - 1);
+    Some((body, show_targets))
 }
 
-/// Use the same measured width as the rest of the Overall body.
-pub fn heatmap_weeks_for_width(content_w: usize) -> usize {
-    if content_w >= 58 {
-        // 3 cells per week (`██ `): true 1:1 square tiles spanning the full width.
-        (content_w.saturating_sub(4) / 3).clamp(16, 78)
-    } else {
-        // 2 cells per week (`■ `) on very narrow terminals.
-        (content_w.saturating_sub(4) / 2).clamp(8, 24)
+#[cfg(test)]
+#[test]
+fn target_strip_always_leaves_at_least_one_body_row() {
+    for (height, top, rows, shown) in [(4, 2, 1, false), (5, 2, 2, false), (6, 4, 1, true)] {
+        let area = Rect::new(3, 7, 42, height);
+        assert_eq!(
+            body_metrics(area, true),
+            Some((Rect::new(3, 7 + top, 42, rows), shown))
+        );
     }
+}
+
+/// Visible weeks for a fixed 3-cell square tile stride (`██ `).
+pub fn heatmap_weeks_for_width(content_w: usize) -> usize {
+    (content_w.saturating_sub(4) / 3).clamp(1, 78)
 }
 
 fn push_usage_kpis(
@@ -199,8 +155,6 @@ fn push_usage_kpis(
         format_session_rpm, format_session_tpm, format_speed, format_ttft, format_usage_total,
         usage_notes,
     };
-    let stacked_kpi = width < 64;
-    let compact_kpi = !stacked_kpi && width < 76;
     let row1 = [
         (
             "TOTAL TOK",
@@ -208,22 +162,8 @@ fn push_usage_kpis(
         ),
         ("INPUT", format_compact_tokens(tokens.input)),
         ("OUTPUT", format_compact_tokens(tokens.generated_output)),
-        (
-            if compact_kpi {
-                "CACHE RD"
-            } else {
-                "CACHE READ"
-            },
-            format_compact_tokens(tokens.cache_read),
-        ),
-        (
-            if compact_kpi {
-                "CACHE WR"
-            } else {
-                "CACHE WRITE"
-            },
-            format_compact_tokens(tokens.cache_write),
-        ),
+        ("CACHE READ", format_compact_tokens(tokens.cache_read)),
+        ("CACHE WRITE", format_compact_tokens(tokens.cache_write)),
     ];
     let [rpm, tpm] = match tab {
         UsageTab::Session => [
@@ -243,7 +183,7 @@ fn push_usage_kpis(
         ("CACHE HIT", format_pct(tokens.cache_hit_pct)),
     ];
 
-    push_kpi_card(lines, &row1, &row2, width, stacked_kpi, styles);
+    push_kpi_card(lines, &row1, &row2, width, styles);
     for note in usage_notes(tokens.total_coverage, notes.0, notes.1) {
         lines.extend(
             crate::wrap::wrap(&note, width)
@@ -261,7 +201,6 @@ fn push_kpi_card(
     row1: &[(&str, String); 5],
     row2: &[(&str, String); 5],
     width: usize,
-    stacked: bool,
     styles: Styles,
 ) {
     let surface = styles.card();
@@ -275,10 +214,7 @@ fn push_kpi_card(
         ])
     };
     let wrap_row = |content_spans: Vec<Span<'static>>| {
-        let used: usize = content_spans
-            .iter()
-            .map(|s| crate::wrap::width(&s.content))
-            .sum();
+        let used = crate::ui::chrome::spans_width(&content_spans);
         let mut spans = Vec::with_capacity(content_spans.len() + 3);
         spans.push(Span::styled("▎ ", rail_style));
         spans.extend(content_spans);
@@ -289,55 +225,26 @@ fn push_kpi_card(
         Line::from(spans)
     };
 
-    if stacked {
-        let cols = distribute_cols(inner_w, &[1, 1, 1]);
-        for (idx, group) in [&row1[0..3], &row1[3..5], &row2[0..3], &row2[3..5]]
-            .into_iter()
-            .enumerate()
-        {
-            if idx > 0 {
-                lines.push(pad_row());
-            }
-            lines.push(wrap_row(kpi_label_spans(group, &cols, surface, styles)));
-            lines.push(wrap_row(kpi_value_spans(group, &cols, surface, styles)));
-        }
+    let (per_row, weights): (usize, &[usize]) = if width < 64 {
+        (3, &[1, 1, 1])
     } else {
         // Extra width for TPM (col 1) and SPEED (col 3) prevents crowding at 80 cols.
-        let cols = distribute_cols(inner_w, &[12, 14, 12, 13, 12]);
-        lines.push(wrap_row(kpi_label_spans(row1, &cols, surface, styles)));
-        lines.push(wrap_row(kpi_value_spans(row1, &cols, surface, styles)));
-        lines.push(pad_row());
-        lines.push(wrap_row(kpi_label_spans(row2, &cols, surface, styles)));
-        lines.push(wrap_row(kpi_value_spans(row2, &cols, surface, styles)));
+        (5, &[12, 14, 12, 13, 12])
+    };
+    let cols = distribute_cols(inner_w, weights);
+    for (idx, group) in row1.chunks(per_row).chain(row2.chunks(per_row)).enumerate() {
+        if idx > 0 {
+            lines.push(pad_row());
+        }
+        lines.push(wrap_row(kpi_cells(group, &cols, false, surface, styles)));
+        lines.push(wrap_row(kpi_cells(group, &cols, true, surface, styles)));
     }
 }
 
-fn kpi_label_spans(
+fn kpi_cells(
     items: &[(&str, String)],
     cols: &[usize],
-    surface: Style,
-    styles: Styles,
-) -> Vec<Span<'static>> {
-    let last = items.len().saturating_sub(1);
-    let label_style = surface.patch(styles.dim());
-    items
-        .iter()
-        .zip(cols)
-        .enumerate()
-        .map(|(idx, ((label, _), &w))| {
-            let cell = if idx < last && w > 1 {
-                format!("{} ", pad_right_trunc(label, w - 1))
-            } else {
-                pad_right_trunc(label, w)
-            };
-            Span::styled(cell, label_style)
-        })
-        .collect()
-}
-
-fn kpi_value_spans(
-    items: &[(&str, String)],
-    cols: &[usize],
+    is_value: bool,
     surface: Style,
     styles: Styles,
 ) -> Vec<Span<'static>> {
@@ -346,18 +253,23 @@ fn kpi_value_spans(
         .iter()
         .zip(cols)
         .enumerate()
-        .map(|(idx, ((_, value), &w))| {
-            let val_style = if value == "—" {
-                surface.patch(styles.dim())
+        .map(|(idx, ((label, value), &w))| {
+            let (text, style) = if is_value {
+                let style = if value == "—" {
+                    surface.patch(styles.dim())
+                } else {
+                    surface.patch(styles.bold())
+                };
+                (value.as_str(), style)
             } else {
-                surface.patch(styles.bold())
+                (*label, surface.patch(styles.dim()))
             };
             let cell = if idx < last && w > 1 {
-                format!("{} ", pad_right_trunc(value, w - 1))
+                format!("{} ", pad_right_trunc(text, w - 1))
             } else {
-                pad_right_trunc(value, w)
+                pad_right_trunc(text, w)
             };
-            Span::styled(cell, val_style)
+            Span::styled(cell, style)
         })
         .collect()
 }
@@ -390,9 +302,6 @@ fn two_sided_header(
 
 fn distribute_cols(width: usize, weights: &[usize]) -> Vec<usize> {
     let sum: usize = weights.iter().copied().sum();
-    if sum == 0 || weights.is_empty() {
-        return Vec::new();
-    }
     let mut cols: Vec<usize> = weights.iter().map(|&w| (width * w / sum).max(1)).collect();
     let used: usize = cols.iter().sum();
     if used < width {
@@ -413,31 +322,15 @@ fn distribute_cols(width: usize, weights: &[usize]) -> Vec<usize> {
     cols
 }
 
-fn truncate_plain(text: &str, width: usize) -> String {
-    crate::wrap::truncate(text, width)
-}
-
-fn pad_right_trunc(text: &str, width: usize) -> String {
+pub(super) fn pad_right_trunc(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let w = crate::wrap::width(text);
-    if w <= width {
-        format!("{text}{}", " ".repeat(width - w))
+    let clipped = crate::wrap::truncate(text, width);
+    let cw = crate::wrap::width(&clipped);
+    if cw < width {
+        format!("{clipped}{}", " ".repeat(width - cw))
     } else {
-        let clipped = truncate_plain(text, width);
-        let cw = crate::wrap::width(&clipped);
-        if cw < width {
-            format!("{clipped}{}", " ".repeat(width - cw))
-        } else {
-            clipped
-        }
+        clipped
     }
-}
-
-fn line_display_width(line: &Line<'_>) -> usize {
-    line.spans
-        .iter()
-        .map(|s| crate::wrap::width(&s.content))
-        .sum()
 }
