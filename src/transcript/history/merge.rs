@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use minicore_host_core::{HistoryItemData, HistoryRecordData};
-use minicore_host_protocol::{ToolCallId, TurnId};
+use minicore_host_protocol::{RemoteDeliveryState, ToolCallId, TurnId};
 
 use super::records::append_record;
 use crate::transcript::{
@@ -37,20 +37,47 @@ impl Transcript {
             }
             if let Some(blocks) = index.positions.get(&record.position) {
                 for &at in blocks {
-                    let mut changed = false;
+                    let mut enriched = false;
                     for source in &mut self.metadata[at].history {
-                        if source.position == record.position
-                            && source.response_index.is_none()
-                            && record.response_index.is_some()
+                        if source.position != record.position
+                            || source.turn_id != record.turn_id
+                            || source.recorded_at != record.recorded_at
+                            || source
+                                .response_index
+                                .zip(record.response_index)
+                                .is_some_and(|(a, b)| a != b)
                         {
+                            continue;
+                        }
+                        if source.response_index.is_none() && record.response_index.is_some() {
                             source.response_index = record.response_index;
-                            changed = true;
+                            if let Block::Tool(call) = &mut self.blocks[at] {
+                                call.response_index = record.response_index;
+                            }
+                            enriched = true;
+                        }
+                        // Live observations can lack provenance and delivery. A
+                        // repeated projection must never erase a saved fact.
+                        if source.execution.is_none() && record.execution.is_some() {
+                            source.execution.clone_from(&record.execution);
+                            enriched = true;
+                        }
+                        if let HistoryItemData::TurnFinished {
+                            remote_delivery: Some(delivery),
+                            ..
+                        } = &record.item
+                            && matches!(self.blocks[at], Block::TurnEnd { .. })
+                            && matches!(
+                                source.remote_delivery,
+                                None | Some(RemoteDeliveryState::UncertainOrInterrupted)
+                            )
+                            && source.remote_delivery != Some(*delivery)
+                        {
+                            source.remote_delivery = Some(*delivery);
+                            enriched = true;
                         }
                     }
-                    if changed {
-                        if let Block::Tool(call) = &mut self.blocks[at] {
-                            call.response_index = record.response_index;
-                        }
+                    if enriched {
                         self.bump(at);
                     }
                 }

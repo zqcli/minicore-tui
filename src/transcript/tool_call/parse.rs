@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::format::{
     argument_subject, json_display, json_head, json_lines, json_tail, json_tail_bounded,
 };
-use super::{AgentReceipt, EXPANDED_ROWS, OUTPUT_TAIL_BYTES, ToolCall, ToolState};
+use super::{AgentReceipt, OUTPUT_TAIL_BYTES, ToolCall, ToolState};
 use crate::transcript::agent_card;
 
 impl ToolCall {

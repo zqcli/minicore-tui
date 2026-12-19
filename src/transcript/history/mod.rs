@@ -57,6 +57,7 @@ impl Transcript {
         data: &ModelFinishedData,
     ) {
         let record = HistoryRecordData {
+            execution: None,
             position: data.history_position,
             recorded_at: data.recorded_at,
             turn_id: Some(source.turn.turn_id.clone()),
@@ -85,6 +86,13 @@ impl Transcript {
 
 fn source(record: &HistoryRecordData, part: usize) -> HistorySource {
     HistorySource {
+        execution: record.execution.clone(),
+        remote_delivery: match &record.item {
+            HistoryItemData::TurnFinished {
+                remote_delivery, ..
+            } => *remote_delivery,
+            _ => None,
+        },
         position: record.position,
         recorded_at: record.recorded_at,
         turn_id: record.turn_id.clone(),

@@ -139,7 +139,7 @@ pub(super) fn append_record(
             });
             index.source(transcript, at, source(record, 0));
         }
-        HistoryItemData::TurnFinished { terminal } => {
+        HistoryItemData::TurnFinished { terminal, .. } => {
             let Some(turn_id) = &record.turn_id else {
                 return;
             };

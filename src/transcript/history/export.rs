@@ -28,6 +28,13 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
         if let Some(response) = record.response_index {
             write!(writer, " · response {response}")?;
         }
+        if let Some(origin) = &record.execution {
+            write!(
+                writer,
+                " · Agent {} · source {}",
+                origin.agent_id, origin.source
+            )?;
+        }
         writeln!(writer, " -->\n")?;
         match &record.item {
             HistoryItemData::User {
@@ -111,7 +118,10 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
                     writeln!(writer, "{summary}\n")?;
                 }
             }
-            HistoryItemData::TurnFinished { terminal } => {
+            HistoryItemData::TurnFinished {
+                terminal,
+                remote_delivery,
+            } => {
                 writeln!(
                     writer,
                     "*Turn {:?} · {} requests · {} tool rounds*\n",
@@ -119,6 +129,12 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
                 )?;
                 if let Some(reason) = &terminal.reason {
                     writeln!(writer, "{reason}\n")?;
+                }
+                if matches!(
+                    remote_delivery,
+                    Some(minicore_host_protocol::RemoteDeliveryState::UncertainOrInterrupted)
+                ) {
+                    writeln!(writer, "*Remote delivery uncertain or interrupted.*\n")?;
                 }
             }
         }

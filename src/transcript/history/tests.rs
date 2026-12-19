@@ -333,6 +333,69 @@ fn export_uses_complete_native_results_even_when_the_card_has_a_bounded_tail() {
 }
 
 #[test]
+fn terminal_history_enriches_live_metadata_in_either_order() {
+    use minicore_host_core::HistoryItemData;
+    use minicore_host_protocol::RemoteDeliveryState;
+
+    let saved = record(
+        4,
+        json!({
+            "kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
+            "requests":1,"tool_rounds":0,"model_attempts":[1],"outcome":"completed",
+            "execution":{"agent_id":"00000000000000000002","source":"agy","usage_scope":"turn_aggregate"},
+            "remote_delivery":"uncertain_or_interrupted"
+        }),
+    );
+    let mut live = saved.clone();
+    live.execution = None;
+    let HistoryItemData::TurnFinished {
+        remote_delivery, ..
+    } = &mut live.item
+    else {
+        unreachable!()
+    };
+    *remote_delivery = None;
+    for (first, second) in [(&live, &saved), (&saved, &live)] {
+        let mut transcript = Transcript::from_history(std::slice::from_ref(first));
+        let initial = transcript.revisions().next().unwrap();
+        let mut wrong_turn = saved.clone();
+        wrong_turn.turn_id = Some("00000000000000000003".parse().unwrap());
+        transcript.install_history_records(&[wrong_turn]);
+        assert_eq!(transcript.revisions().next(), Some(initial));
+        transcript.install_history_records(std::slice::from_ref(second));
+        assert_eq!(transcript.len(), 1);
+        let enriched = transcript.revisions().next().unwrap();
+        assert_eq!(enriched != initial, first.execution.is_none());
+        let source = transcript.history_source(0).unwrap();
+        assert_eq!(source.execution, saved.execution);
+        assert_eq!(
+            source.remote_delivery,
+            Some(RemoteDeliveryState::UncertainOrInterrupted)
+        );
+        transcript.install_history_records(std::slice::from_ref(&saved));
+        assert_eq!(transcript.revisions().next(), Some(enriched));
+    }
+}
+
+#[test]
+fn markdown_exports_each_records_frozen_execution_origin() {
+    let first = record(
+        1,
+        json!({"kind":"user","text":"first",
+        "execution":{"agent_id":"00000000000000000001","source":"native","usage_scope":"single_request"}}),
+    );
+    let second = record(
+        2,
+        json!({"kind":"user","text":"second","turn_id":"00000000000000000002",
+        "execution":{"agent_id":"00000000000000000002","source":"agy","usage_scope":"turn_aggregate"}}),
+    );
+    let md = to_markdown(&[first, second]);
+    let (first, second) = md.split_once("<!-- record 2").unwrap();
+    assert!(first.contains("Agent 00000000000000000001 · source native"));
+    assert!(second.contains("Agent 00000000000000000002 · source agy"));
+}
+
+#[test]
 fn history_completes_the_response_identity_missing_from_a_tool_finish_event() {
     let mut event = record(
         2,

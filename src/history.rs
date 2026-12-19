@@ -30,6 +30,13 @@ pub struct HistoryWindow {
 }
 
 impl HistoryWindow {
+    /// A rebind changes the observer's Agent, not the append-only Session log.
+    pub(crate) fn same_log(&self, source: &SessionIdentity) -> bool {
+        self.source.host_id == source.host_id
+            && self.source.host_incarnation == source.host_incarnation
+            && self.source.session_id == source.session_id
+    }
+
     pub async fn tail(client: &SessionClient, limit: u64) -> Result<Self, HistoryError> {
         Self::open(client, limit, HistoryDirection::Backward).await
     }
@@ -53,9 +60,7 @@ impl HistoryWindow {
                 CallOptions::default(),
             )
             .await?;
-        if page.source.agent_id != client.target().agent_id
-            || page.source.session_id != client.target().session_id
-        {
+        if &page.source.session_id != client.session_id() {
             return Err(HistoryError::Invalid(
                 "page belongs to another Session".into(),
             ));
@@ -126,7 +131,7 @@ impl HistoryWindow {
         &mut self,
         page: SessionHistorySnapshot,
     ) -> Result<Vec<HistoryRecordData>, HistoryError> {
-        if page.source != self.source || page.data.upper_bound != self.upper_bound {
+        if !self.same_log(&page.source) || page.data.upper_bound != self.upper_bound {
             return Err(HistoryError::Invalid(
                 "page changed its Session, incarnation or fixed upper bound".into(),
             ));
@@ -232,6 +237,7 @@ mod tests {
             data: HistoryPageData {
                 items: range
                     .map(|position| HistoryRecordData {
+                        execution: None,
                         delegations: Vec::new(),
                         position,
                         recorded_at: Timestamp::from_unix_milliseconds(position as i64).unwrap(),
@@ -343,7 +349,7 @@ mod tests {
         output
             .event(&ObservationEvent::Activity(ActivityEvent::ModelFinished {
                 source: identity.clone(),
-                data: ModelFinishedData {
+                data: Box::new(ModelFinishedData {
                     history_position: 4,
                     recorded_at: Timestamp::from_unix_milliseconds(0).unwrap(),
                     result: ModelResponseData {
@@ -360,7 +366,7 @@ mod tests {
                         channel: "text".into(),
                         end: 8,
                     }],
-                },
+                }),
             }))
             .unwrap();
         assert!(!output.is_complete());
@@ -434,6 +440,7 @@ mod tests {
             };
             Box::pin(async {
                 Ok(minicore_host_core::BoundResources {
+                    replay_origin: None,
                     execution: ExecutionConfig::new(
                         self.0.clone(),
                         ReasoningPreference::Auto,
@@ -457,6 +464,7 @@ mod tests {
         use minicore_host_protocol::{MessageId, MessageInput, MessageMode};
         session
             .send(
+                minicore_host_protocol::BindingExpectation::Current {},
                 MessageInput {
                     message_id: MessageId::new().unwrap(),
                     mode: MessageMode::FollowUp,
@@ -481,8 +489,8 @@ mod tests {
         use minicore_host::HostClient;
         use minicore_host_core::Host;
         use minicore_host_protocol::{
-            AgentConfig, AgentCreate, EventCategory, OperationId, SessionRef, StorageMode,
-            SubscribeRequest, SubscriptionScope,
+            AgentConfig, AgentCreate, EventCategory, OperationId, StorageMode, SubscribeRequest,
+            SubscriptionScope,
         };
         use minicore_host_runtime::model::{ModelDescriptor, ReasoningPreference};
         use std::{collections::BTreeSet, sync::Arc};
@@ -507,25 +515,18 @@ mod tests {
                     name: "history fixture".into(),
                     mode: StorageMode::Memory,
                     config,
-                    default_session: None,
                     initial_message: None,
                 },
                 CallOptions::default(),
             )
             .await
             .unwrap();
-        let target = SessionRef {
-            agent_id: created.agent_id.unwrap(),
-            session_id: created.session_id.unwrap(),
-        };
-        let session = client.session(target.clone());
+        let session_id = created.session_id.unwrap();
+        let session = client.session(&session_id);
         let mut subscription = client
             .subscribe(
                 SubscribeRequest {
-                    scope: SubscriptionScope::Session {
-                        agent_id: target.agent_id,
-                        session_id: target.session_id,
-                    },
+                    scope: SubscriptionScope::Session { session_id },
                     categories: BTreeSet::from([EventCategory::Completion]),
                 },
                 CallOptions::default(),

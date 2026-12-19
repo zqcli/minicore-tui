@@ -188,6 +188,8 @@ pub enum StepKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistorySource {
+    pub execution: Option<minicore_host_protocol::HistoryExecutionOrigin>,
+    pub remote_delivery: Option<minicore_host_protocol::RemoteDeliveryState>,
     pub position: u64,
     pub recorded_at: Timestamp,
     pub turn_id: Option<TurnId>,
