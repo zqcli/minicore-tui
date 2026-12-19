@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::usage::{OverallScope, ScanScope};
-use crate::usage::UsageRange;
+use crate::usage::{UsageRange, UsageTab};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 fn host_usage(fields: Value) -> minicore_host_core::UsageQueryResult {
@@ -442,14 +442,28 @@ fn top_keys_and_other_use_visible_known_max_but_export_all_rows() {
     assert_eq!(unknown.models[3].total_coverage, Some(Unknown));
 }
 
+fn prepare_usage_tab(app: &mut App, tab: UsageTab) {
+    match tab {
+        UsageTab::Session => {
+            app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(tab));
+        }
+        UsageTab::Overall => {
+            app.open_usage(tab);
+            complete_overall_fixture(app);
+        }
+    }
+}
+
+fn usage_snapshot(name: &str, tab: UsageTab, width: u16, height: u16) {
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    prepare_usage_tab(&mut app, tab);
+    snapshot(name, render(&mut app, width, height));
+}
+
 #[test]
 fn usage_session_view_120x34() {
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-    snapshot("usage-session-120x34", render(&mut app, 120, 34));
+    usage_snapshot("usage-session-120x34", UsageTab::Session, 120, 34);
 }
 
 #[test]
@@ -473,54 +487,32 @@ fn session_info_shows_model_provider_extension_id() {
 
 #[test]
 fn usage_overall_view_120x34() {
-    let Fixture { mut app, _runtime } = usage_fixture();
-    let _rt = _runtime.enter();
-    app.open_usage(crate::usage::UsageTab::Overall);
-    complete_overall_fixture(&mut app);
-    snapshot("usage-overall-120x34", render(&mut app, 120, 34));
+    usage_snapshot("usage-overall-120x34", UsageTab::Overall, 120, 34);
 }
 
 #[test]
 fn usage_session_view_80x28() {
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-    snapshot("usage-session-80x28", render(&mut app, 80, 28));
+    usage_snapshot("usage-session-80x28", UsageTab::Session, 80, 28);
 }
 
 #[test]
 fn usage_overall_view_80x28() {
-    let Fixture { mut app, _runtime } = usage_fixture();
-    let _rt = _runtime.enter();
-    app.open_usage(crate::usage::UsageTab::Overall);
-    complete_overall_fixture(&mut app);
-    snapshot("usage-overall-80x28", render(&mut app, 80, 28));
+    usage_snapshot("usage-overall-80x28", UsageTab::Overall, 80, 28);
 }
 
 #[test]
 fn usage_session_view_64x28() {
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-    snapshot("usage-session-64x28", render(&mut app, 64, 28));
+    usage_snapshot("usage-session-64x28", UsageTab::Session, 64, 28);
 }
 
 #[test]
 fn usage_overall_view_64x28() {
-    let Fixture { mut app, _runtime } = usage_fixture();
-    let _rt = _runtime.enter();
-    app.open_usage(crate::usage::UsageTab::Overall);
-    complete_overall_fixture(&mut app);
-    snapshot("usage-overall-64x28", render(&mut app, 64, 28));
+    usage_snapshot("usage-overall-64x28", UsageTab::Overall, 64, 28);
 }
 
 #[test]
 fn usage_rankings_keep_partial_totals_and_wide_counts_inside_their_column() {
-    use crate::usage::{OverallPane, UsageTab};
+    use crate::usage::OverallPane;
     use minicore_host_core::UsageTotalCoverage::Partial;
 
     let Fixture { mut app, _runtime } = usage_fixture();
@@ -1015,98 +1007,12 @@ fn dump_usage_frames_for_visual_qa() {
         }
     }
 
-    let cases: &[(&str, crate::usage::UsageTab, u16, u16, bool)] = &[
-        (
-            "session_180x42_dark",
-            crate::usage::UsageTab::Session,
-            180,
-            42,
-            true,
-        ),
-        (
-            "overall_180x42_dark",
-            crate::usage::UsageTab::Overall,
-            180,
-            42,
-            true,
-        ),
-        (
-            "overall_180x42_light",
-            crate::usage::UsageTab::Overall,
-            180,
-            42,
-            false,
-        ),
-        (
-            "session_120x34_dark",
-            crate::usage::UsageTab::Session,
-            120,
-            34,
-            true,
-        ),
-        (
-            "overall_120x34_dark",
-            crate::usage::UsageTab::Overall,
-            120,
-            34,
-            true,
-        ),
-        (
-            "session_120x34_light",
-            crate::usage::UsageTab::Session,
-            120,
-            34,
-            false,
-        ),
-        (
-            "overall_120x34_light",
-            crate::usage::UsageTab::Overall,
-            120,
-            34,
-            false,
-        ),
-        (
-            "session_80x28_dark",
-            crate::usage::UsageTab::Session,
-            80,
-            28,
-            true,
-        ),
-        (
-            "overall_80x28_dark",
-            crate::usage::UsageTab::Overall,
-            80,
-            28,
-            true,
-        ),
-        (
-            "overall_64x28_dark",
-            crate::usage::UsageTab::Overall,
-            64,
-            28,
-            true,
-        ),
-    ];
-
-    for &(name, tab, w, h, dark) in cases {
-        let mut app = usage_fixture();
-        let _rt = app._runtime.enter();
-        app.view.styles = Styles::of(if dark {
-            Palette::dark()
-        } else {
-            Palette::light()
-        });
-        if tab == crate::usage::UsageTab::Overall {
-            app.open_usage(tab);
-            complete_overall_fixture(&mut app.app);
-        } else {
-            app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(tab));
-        }
+    let dump = |app: &mut App, name: &str, w: u16, h: u16, dark: bool| {
         let backend = TestBackend::new(w, h);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                crate::ui::draw(frame, &mut app);
+                crate::ui::draw(frame, app);
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -1132,13 +1038,34 @@ fn dump_usage_frames_for_visual_qa() {
             rows.join(",")
         );
         std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
+    };
+
+    for (name, tab, w, h, dark) in [
+        ("session_180x42_dark", UsageTab::Session, 180, 42, true),
+        ("overall_180x42_dark", UsageTab::Overall, 180, 42, true),
+        ("overall_180x42_light", UsageTab::Overall, 180, 42, false),
+        ("session_120x34_dark", UsageTab::Session, 120, 34, true),
+        ("overall_120x34_dark", UsageTab::Overall, 120, 34, true),
+        ("session_120x34_light", UsageTab::Session, 120, 34, false),
+        ("overall_120x34_light", UsageTab::Overall, 120, 34, false),
+        ("session_80x28_dark", UsageTab::Session, 80, 28, true),
+        ("overall_80x28_dark", UsageTab::Overall, 80, 28, true),
+        ("overall_64x28_dark", UsageTab::Overall, 64, 28, true),
+    ] {
+        let Fixture { mut app, _runtime } = usage_fixture();
+        let _rt = _runtime.enter();
+        app.view.styles = Styles::of(if dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        });
+        prepare_usage_tab(&mut app, tab);
+        dump(&mut app, name, w, h, dark);
     }
 
-    // Also dump the new 0.13.4 Host-backed Overall `TOP KEYS` and `TOP SESSIONS` panes.
-    let mut host_app = usage_fixture();
-    let _rt = host_app._runtime.enter();
-    host_app.open_usage(crate::usage::UsageTab::Overall);
-    complete_overall_fixture(&mut host_app.app);
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    prepare_usage_tab(&mut app, UsageTab::Overall);
     for (name, pane) in [
         ("overall_120x34_keys_dark", crate::usage::OverallPane::Keys),
         (
@@ -1146,39 +1073,10 @@ fn dump_usage_frames_for_visual_qa() {
             crate::usage::OverallPane::Sessions,
         ),
     ] {
-        let mut ov = crate::app::usage::UsageOverlay::new(crate::usage::UsageTab::Overall);
+        let mut ov = crate::app::usage::UsageOverlay::new(UsageTab::Overall);
         ov.pane = pane;
-        host_app.overlay = Overlay::Usage(ov);
-        let backend = TestBackend::new(120, 34);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| {
-                crate::ui::draw(frame, &mut host_app);
-            })
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let mut rows = Vec::with_capacity(34);
-        for y in 0..34u16 {
-            let mut cells = Vec::with_capacity(120);
-            for x in 0..120u16 {
-                let c = &buf[(x, y)];
-                let sym = serde_json::to_string(c.symbol()).unwrap();
-                let bold = c.modifier.contains(Modifier::BOLD);
-                let dim = c.modifier.contains(Modifier::DIM);
-                let italic = c.modifier.contains(Modifier::ITALIC);
-                cells.push(format!(
-                    "{{\"s\":{sym},\"fg\":{},\"bg\":{},\"b\":{bold},\"d\":{dim},\"i\":{italic}}}",
-                    color_json(c.fg),
-                    color_json(c.bg),
-                ));
-            }
-            rows.push(format!("[{}]", cells.join(",")));
-        }
-        let json = format!(
-            "{{\"width\":120,\"height\":34,\"dark\":true,\"rows\":[{}]}}",
-            rows.join(",")
-        );
-        std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
+        app.overlay = Overlay::Usage(ov);
+        dump(&mut app, name, 120, 34, true);
     }
 }
 

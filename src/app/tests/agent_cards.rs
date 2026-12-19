@@ -7,8 +7,8 @@ use minicore_host_protocol::{
 use serde_json::{Value, json};
 
 use super::harness::Harness;
-use crate::app::{Action, App, Msg, Scroll, agent_cards::Read, tasks};
-use crate::testing::{ModelCall, NativeHost, real_bounded};
+use crate::app::{Action, App, Msg, Scroll, Session, agent_cards::Read, tasks};
+use crate::testing::{ModelCall, real_bounded};
 use crate::transcript::{Block, ToolState, agent_card::AgentCard};
 
 fn card<'a>(app: &'a App, id: &str) -> Option<&'a AgentCard> {
@@ -60,14 +60,15 @@ fn assert_delegated_input(call: &ModelCall, expected: &str, parent: &SessionRef)
     );
 }
 
-async fn launch(
+/// The parent tool result and the child's first request may arrive in either order.
+async fn dispatch_calls(
     h: &mut Harness,
     parent: ModelCall,
     id: &str,
-    text: &str,
-) -> (ModelCall, ModelCall, SessionRef) {
+    arguments: Value,
+) -> (ModelCall, ModelCall) {
     let parent_loop = parent.context.loop_id;
-    parent.tool(id, json!({"action":"create","member":id,"text":text}));
+    parent.tool(id, arguments);
     let first = h.next_call().await;
     let second = h.next_call().await;
     let (parent, child) = if first.context.loop_id == parent_loop {
@@ -77,13 +78,27 @@ async fn launch(
     };
     assert_eq!(parent.context.loop_id, parent_loop);
     assert_ne!(child.context.loop_id, parent_loop);
-    assert_delegated_input(&child, text, &h.native.target);
-    let receipt = parent.tool_result().unwrap();
-    let child_ref = SessionRef {
+    (parent, child)
+}
+
+fn child_ref(receipt: &Value) -> SessionRef {
+    SessionRef {
         agent_id: serde_json::from_value(receipt["agent_id"].clone()).unwrap(),
         session_id: serde_json::from_value(receipt["session_id"].clone()).unwrap(),
-    };
-    (parent, child, child_ref)
+    }
+}
+
+async fn launch(
+    h: &mut Harness,
+    parent: ModelCall,
+    id: &str,
+    text: &str,
+) -> (ModelCall, ModelCall, SessionRef) {
+    let args = json!({"action":"create","member":id,"text":text});
+    let (parent, child) = dispatch_calls(h, parent, id, args).await;
+    assert_delegated_input(&child, text, &h.native.target);
+    let target = child_ref(&parent.tool_result().unwrap());
+    (parent, child, target)
 }
 
 async fn relaunch(
@@ -93,20 +108,8 @@ async fn relaunch(
     member: &str,
     text: &str,
 ) -> (ModelCall, ModelCall) {
-    let parent_loop = parent.context.loop_id;
-    parent.tool(
-        id,
-        json!({"action":"send","member":member,"mode":"follow_up","text":text}),
-    );
-    let first = h.next_call().await;
-    let second = h.next_call().await;
-    let (parent, child) = if first.context.loop_id == parent_loop {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    assert_eq!(parent.context.loop_id, parent_loop);
-    assert_ne!(child.context.loop_id, parent_loop);
+    let args = json!({"action":"send","member":member,"mode":"follow_up","text":text});
+    let (parent, child) = dispatch_calls(h, parent, id, args).await;
     assert_delegated_input(&child, text, &h.native.target);
     assert_eq!(
         parent.tool_result().unwrap()["result"]["delivery"],
@@ -115,34 +118,42 @@ async fn relaunch(
     (parent, child)
 }
 
-async fn settle(h: &mut Harness) {
-    real_bounded(async {
-        loop {
-            let parent = h.app.resident.current().unwrap();
-            if !parent.is_busy()
-                && parent.state.data.next_step.is_empty()
-                && parent.state.data.next_turn.is_empty()
-                && parent.state.data.agent_next_step.is_empty()
-                && parent.state.data.agent_next_turn.is_empty()
-                && parent.transcript.tool_calls().filter_map(|tool| tool.agent_card.as_ref()).all(|card| card.outcome().is_some())
-            { break; }
-            tokio::select! {
-                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
-                Some(call) = h.native.calls.recv() => { call.text("Recorded child completion"); call.finish(); }
-            }
+fn queues_empty(parent: &Session) -> bool {
+    let state = &parent.state.data;
+    state.next_step.is_empty()
+        && state.next_turn.is_empty()
+        && state.agent_next_step.is_empty()
+        && state.agent_next_turn.is_empty()
+}
+
+fn is_delegated(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::User {
+            kind: crate::transcript::UserKind::Delegated,
+            ..
         }
-    }).await;
+    )
+}
+
+fn parent_and_cards_finished(app: &App) -> bool {
+    let parent = app.resident.current().unwrap();
+    !parent.is_busy()
+        && queues_empty(parent)
+        && parent
+            .transcript
+            .tool_calls()
+            .filter_map(|tool| tool.agent_card.as_ref())
+            .all(|card| card.outcome().is_some())
 }
 
 #[tokio::test]
 async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_finish() {
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let parent_target = h.native.target.clone();
-    h.app
-        .composer
-        .set_text("Coordinate two independent child Sessions");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h
+        .submit_call("Coordinate two independent child Sessions")
+        .await;
     let (parent, a, first) = launch(&mut h, root, "task-alpha", "Task alpha").await;
     let (parent, b, second) = launch(&mut h, parent, "task-beta", "Task beta").await;
     a.reasoning("First thought\nSecond thought");
@@ -189,11 +200,9 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     h.until(|app| app.resident.current().unwrap().state.data.residency == Residency::Unloaded)
         .await;
 
-    h.app
-        .composer
-        .set_text("A new parent Turn while children continue");
-    h.app.on_action(Action::Submit { follow: false });
-    let later_parent = h.next_call().await;
+    let later_parent = h
+        .submit_call("A new parent Turn while children continue")
+        .await;
     h.until(|app| app.resident.current().unwrap().live.is_some())
         .await;
     let active = h
@@ -357,18 +366,17 @@ async fn child_output_continues_in_original_cards_after_startup_and_parent_turn_
     assert_eq!(h.app.view.scroll, scroll);
     later_parent.text("Parent continues independently");
     later_parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     h.finish().await;
 }
 
 #[tokio::test]
 async fn followups_keep_one_card_and_a_reused_session_gets_a_new_frozen_boundary() {
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    h.app
-        .composer
-        .set_text("Delegate, add a follow-up, then reuse the child");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let mut h = Harness::with_agent_tool().await;
+    let root = h
+        .submit_call("Delegate, add a follow-up, then reuse the child")
+        .await;
     let (parent, first, _child) = launch(&mut h, root, "original", "first task").await;
     parent.tool(
         "supplement",
@@ -434,7 +442,8 @@ async fn followups_keep_one_card_and_a_reused_session_gets_a_new_frozen_boundary
     .await;
     parent.text("Finished delegation coordination");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     h.finish().await;
 }
 
@@ -442,10 +451,8 @@ async fn followups_keep_one_card_and_a_reused_session_gets_a_new_frozen_boundary
 async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_is_gone() {
     use crossterm::event::KeyCode;
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    h.app.composer.set_text("Create a short memory child");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let mut h = Harness::with_agent_tool().await;
+    let root = h.submit_call("Create a short memory child").await;
     let parent_loop = root.context.loop_id;
     let parent_target = h.native.target.clone();
     let turn_id = h
@@ -480,11 +487,7 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     assert_eq!(parent.context.loop_id, parent_loop);
     assert_ne!(child.context.loop_id, parent_loop);
     assert_delegated_input(&child, "short child task", &parent_target);
-    let receipt = parent.tool_result().unwrap();
-    let child_target = SessionRef {
-        agent_id: serde_json::from_value(receipt["agent_id"].clone()).unwrap(),
-        session_id: serde_json::from_value(receipt["session_id"].clone()).unwrap(),
-    };
+    let child_target = child_ref(&parent.tool_result().unwrap());
     let thought = "captured thought\nsecond thought\n".repeat(20);
     child.reasoning(&thought);
     child.text("retained before failure\nlast real bytes");
@@ -543,7 +546,8 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     );
     parent.text("Observed memory child result");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
 
     // Opening Ctrl+B on the evicted memory child renders its retained read-only
     // AgentCard transcript preview without showing a composer or touching the parent draft.
@@ -591,12 +595,8 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
 
 #[tokio::test]
 async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffers() {
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-    h.app
-        .composer
-        .set_text("Delegate a long child conversation");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let mut h = Harness::with_agent_tool().await;
+    let root = h.submit_call("Delegate a long child conversation").await;
     let (mut parent, mut working, child) = launch(&mut h, root, "long-child", "long task").await;
     for index in 0..40 {
         working.text(&format!("Intermediate child response {index}"));
@@ -752,7 +752,8 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
 
     parent.text("Long child work recorded");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     h.finish().await;
 }
 
@@ -763,10 +764,8 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
     use minicore_host_protocol::{MessageMode, SessionStatus};
 
     for follow in [false, true] {
-        let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
-        h.app.composer.set_text("Coordinate two tasks");
-        h.app.on_action(Action::Submit { follow: false });
-        let root = h.next_call().await;
+        let mut h = Harness::with_agent_tool().await;
+        let root = h.submit_call("Coordinate two tasks").await;
         let (parent, working_b, b) = launch(&mut h, root, "draft-b", "Task beta").await;
         let (parent, working_a, a) = launch(&mut h, parent, "draft-a", "Task alpha").await;
         h.until(|app| card(app, "draft-a").is_some()).await;
@@ -901,7 +900,8 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         parent.text("Tasks recorded");
         parent.finish();
         h.ctrl(KeyCode::Char('b'));
-        settle(&mut h).await;
+        h.reply_until("Recorded child completion", parent_and_cards_finished)
+            .await;
         h.finish().await;
     }
 }
@@ -911,11 +911,9 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     use crossterm::event::KeyCode;
     use minicore_host_protocol::{CallOptions, OperationId, SessionLifecycle};
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let parent_target = h.native.target.clone();
-    h.app.composer.set_text("Coordinate two tasks");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Coordinate two tasks").await;
     let (parent, working_b, _b) = launch(&mut h, root, "draft-b", "Task beta").await;
     let (parent, working_a, a) = launch(&mut h, parent, "draft-a", "Task alpha").await;
     h.until(|app| card(app, "draft-a").is_some()).await;
@@ -999,7 +997,8 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     parent.text("Tasks recorded");
     parent.finish();
     h.ctrl(KeyCode::Char('b'));
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     h.finish().await;
 }
 
@@ -1008,12 +1007,10 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     use crate::app::{Panel, overlay::TaskFocus};
     use crossterm::event::{KeyCode, KeyEvent};
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let parent_target = h.native.target.clone();
 
-    h.app.composer.set_text("Delegate a check to child");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Delegate a check to child").await;
     let (parent, working, child) = launch(&mut h, root, "start-1", "Check API routes").await;
     working.text("Found 3 API routes in src/routes.rs");
     working.usage(
@@ -1024,35 +1021,11 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     working.finish();
     parent.text("Delegated API route check.");
     parent.finish();
-    real_bounded(async {
-        loop {
-            let parent = h.app.resident.current().unwrap();
-            let has_delegated = parent.transcript.blocks().iter().any(|b| {
-                matches!(
-                    b,
-                    Block::User {
-                        kind: crate::transcript::UserKind::Delegated,
-                        ..
-                    }
-                )
-            });
-            if has_delegated
-                && !parent.is_busy()
-                && parent.state.data.next_step.is_empty()
-                && parent.state.data.next_turn.is_empty()
-                && parent.state.data.agent_next_step.is_empty()
-                && parent.state.data.agent_next_turn.is_empty()
-            {
-                break;
-            }
-            tokio::select! {
-                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
-                Some(call) = h.native.calls.recv() => {
-                    call.text("Recorded child completion");
-                    call.finish();
-                }
-            }
-        }
+    h.reply_until("Recorded child completion", |app| {
+        let parent = app.resident.current().unwrap();
+        parent.transcript.blocks().iter().any(is_delegated)
+            && !parent.is_busy()
+            && queues_empty(parent)
     })
     .await;
 
@@ -1064,16 +1037,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         .blocks()
         .iter()
         .enumerate()
-        .filter_map(|(i, b)| {
-            matches!(
-                b,
-                Block::User {
-                    kind: crate::transcript::UserKind::Delegated,
-                    ..
-                }
-            )
-            .then_some(i)
-        })
+        .filter_map(|(i, b)| is_delegated(b).then_some(i))
         .collect();
     assert!(!delegated_indices.is_empty(), "expected delegated delivery");
     for idx in delegated_indices {
@@ -1453,16 +1417,15 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
 async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_with_names() {
     use crate::app::overlay::{async_tasks, matching_sessions};
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let root_addr = h.native.target.clone();
 
-    h.app.composer.set_text("Coordinate nested work");
-    h.app.on_action(Action::Submit { follow: false });
-    let root_call = h.next_call().await;
-    let root_loop = root_call.context.loop_id;
+    let root_call = h.submit_call("Coordinate nested work").await;
 
     // Root explicitly grants the L1 worker permission to launch a helper.
-    root_call.tool(
+    let (root_after_l1, l1_call) = dispatch_calls(
+        &mut h,
+        root_call,
         "create-l1",
         json!({
             "action": "create",
@@ -1470,44 +1433,24 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
             "allow_delegation": true,
             "text": "Inspect repo and spawn helper"
         }),
-    );
-    let first = h.next_call().await;
-    let second = h.next_call().await;
-    let (root_after_l1, l1_call) = if first.context.loop_id == root_loop {
-        (first, second)
-    } else {
-        (second, first)
-    };
+    )
+    .await;
     let l1_loop = l1_call.context.loop_id;
-    let l1_result = root_after_l1.tool_result().unwrap();
-    let l1_session_id: minicore_host_protocol::SessionId = l1_result["session_id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("expected session_id in {l1_result}"))
-        .parse()
-        .unwrap();
+    let l1_session_id = child_ref(&root_after_l1.tool_result().unwrap()).session_id;
 
     // L1 delegates to L2 grandchild with an explicit short member handle.
-    l1_call.tool(
+    let (l1_after_l2, l2_call) = dispatch_calls(
+        &mut h,
+        l1_call,
         "create-l2",
         json!({
             "action": "create",
             "member": "helper-b",
             "text": "Check git log"
         }),
-    );
-    let first2 = h.next_call().await;
-    let second2 = h.next_call().await;
-    let (l1_after_l2, l2_call) = if first2.context.loop_id == l1_loop {
-        (first2, second2)
-    } else {
-        (second2, first2)
-    };
-    let l2_result = l1_after_l2.tool_result().unwrap();
-    let l2_session_id: minicore_host_protocol::SessionId = l2_result["session_id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("expected session_id in {l2_result}"))
-        .parse()
-        .unwrap();
+    )
+    .await;
+    let l2_session_id = child_ref(&l1_after_l2.tool_result().unwrap()).session_id;
 
     // Wait for Host catalog and root-scoped delegation events to land in TUI state.
     h.app.refresh_catalogs();
@@ -1635,30 +1578,12 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
     l1_followup.finish();
     root_after_l1.text("all delegated");
     root_after_l1.finish();
-    real_bounded(async {
-        loop {
-            let parent = h.app.resident.current().unwrap();
-            let tasks = async_tasks(&h.app);
-            let all_done = tasks
-                .iter()
-                .all(|item| matches!(item, crate::app::overlay::AsyncTaskItem::Agent(card) if card.outcome().is_some()));
-            if !parent.is_busy()
-                && parent.state.data.next_step.is_empty()
-                && parent.state.data.next_turn.is_empty()
-                && parent.state.data.agent_next_step.is_empty()
-                && parent.state.data.agent_next_turn.is_empty()
-                && all_done
-            {
-                break;
-            }
-            tokio::select! {
-                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
-                Some(call) = h.native.calls.recv() => {
-                    call.text("Recorded completion");
-                    call.finish();
-                }
-            }
-        }
+    h.reply_until("Recorded completion", |app| {
+        let parent = app.resident.current().unwrap();
+        let all_done = async_tasks(app).iter().all(|item| {
+            matches!(item, crate::app::overlay::AsyncTaskItem::Agent(card) if card.outcome().is_some())
+        });
+        !parent.is_busy() && queues_empty(parent) && all_done
     })
     .await;
     h.finish().await;
@@ -1699,11 +1624,9 @@ async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
     use crate::app::Panel;
     use crossterm::event::KeyCode;
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let parent_target = h.native.target.clone();
-    h.app.composer.set_text("Coordinate a child");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Coordinate a child").await;
     let (parent, _working, child) = launch(&mut h, root, "stop-child", "Check routes").await;
     h.until(|app| card(app, "stop-child").is_some()).await;
     h.app.open_panel(Panel::Delegations);
@@ -1743,7 +1666,8 @@ async fn the_tasks_stop_shortcut_interrupts_the_child_not_its_parent() {
     assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     parent.text("Parent continues after child cancellation");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     assert!(h.app.transcript_blocks().iter().any(|block| matches!(
         block,
         Block::TurnEnd { turn_id, outcome: TurnOutcome::Completed, .. } if *turn_id == parent_turn
@@ -1761,9 +1685,7 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
         .into_iter()
         .enumerate()
     {
-        h.app.composer.set_text(prompt);
-        h.app.on_action(Action::Submit { follow: false });
-        let call = h.next_call().await;
+        let call = h.submit_call(prompt).await;
         let reply = format!("Answer to {prompt}");
         call.text(&reply);
         call.finish();
@@ -1830,39 +1752,17 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     use crate::app::{Panel, Scroll, overlay::TaskFocus};
     use crossterm::event::{KeyCode, KeyEvent};
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
 
-    h.app.composer.set_text("Delegate paged child check");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Delegate paged child check").await;
     let (parent, working, child) = launch(&mut h, root, "paged-child", "Initial child task").await;
     working.text("Initial child reply");
     working.finish();
     parent.text("Parent finished launch.");
     parent.finish();
-    real_bounded(async {
-        loop {
-            let parent = h.app.resident.current().unwrap();
-            let has_delegated = parent.transcript.blocks().iter().any(|b| {
-                matches!(
-                    b,
-                    Block::User {
-                        kind: crate::transcript::UserKind::Delegated,
-                        ..
-                    }
-                )
-            });
-            if has_delegated && !parent.is_busy() {
-                break;
-            }
-            tokio::select! {
-                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
-                Some(call) = h.native.calls.recv() => {
-                    call.text("Acknowledged");
-                    call.finish();
-                }
-            }
-        }
+    h.reply_until("Acknowledged", |app| {
+        let parent = app.resident.current().unwrap();
+        parent.transcript.blocks().iter().any(is_delegated) && !parent.is_busy()
     })
     .await;
 
@@ -1928,44 +1828,22 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
 async fn tasks_detail_right_scrollbar_supports_mouse_click_and_drag() {
     use crate::app::Panel;
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let long_reply = (1..=60)
         .map(|i| format!("Line {i:02}: detailed child verification output for scrollbar drag test"))
         .collect::<Vec<_>>()
         .join("\n");
 
-    h.app.composer.set_text("Delegate long output child");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Delegate long output child").await;
     let (parent, working, child) =
         launch(&mut h, root, "scroll-child", "Produce long report").await;
     working.text(&long_reply);
     working.finish();
     parent.text("Parent launched long child.");
     parent.finish();
-    real_bounded(async {
-        loop {
-            let parent = h.app.resident.current().unwrap();
-            let has_delegated = parent.transcript.blocks().iter().any(|b| {
-                matches!(
-                    b,
-                    Block::User {
-                        kind: crate::transcript::UserKind::Delegated,
-                        ..
-                    }
-                )
-            });
-            if has_delegated && !parent.is_busy() {
-                break;
-            }
-            tokio::select! {
-                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
-                Some(call) = h.native.calls.recv() => {
-                    call.text("Acknowledged");
-                    call.finish();
-                }
-            }
-        }
+    h.reply_until("Acknowledged", |app| {
+        let parent = app.resident.current().unwrap();
+        parent.transcript.blocks().iter().any(is_delegated) && !parent.is_busy()
     })
     .await;
 
@@ -2072,12 +1950,9 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use minicore_host_protocol::{PauseReason, Scheduling, SessionStatus};
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
 
-    h.app.composer.set_text("Audit the routes in parallel");
-    h.app.on_action(Action::Submit { follow: false });
-
-    let root = h.next_call().await;
+    let root = h.submit_call("Audit the routes in parallel").await;
     let (parent, working, child_ref) = launch(
         &mut h,
         root,
@@ -2089,25 +1964,9 @@ async fn tasks_slash_commands_3line_list_and_parent_pause_cascade() {
     working.finish();
     parent.text("Delegated audit complete.");
     parent.finish();
-    real_bounded(async {
-        loop {
-            let parent_s = h.app.resident.current().unwrap();
-            if !parent_s.is_busy()
-                && parent_s.state.data.next_step.is_empty()
-                && parent_s.state.data.next_turn.is_empty()
-                && parent_s.state.data.agent_next_step.is_empty()
-                && parent_s.state.data.agent_next_turn.is_empty()
-            {
-                break;
-            }
-            tokio::select! {
-                Some(message) = h.messages.recv() => { h.app.on_msg(message); },
-                Some(call) = h.native.calls.recv() => {
-                    call.text("Recorded completion");
-                    call.finish();
-                }
-            }
-        }
+    h.reply_until("Recorded completion", |app| {
+        let parent = app.resident.current().unwrap();
+        !parent.is_busy() && queues_empty(parent)
     })
     .await;
 
@@ -2271,17 +2130,16 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
     use minicore_host_core::ModelDescription;
     use minicore_host_protocol::ReasoningPreference;
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let parent_target = h.native.target.clone();
-    h.app.composer.set_text("Check the child configuration");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Check the child configuration").await;
     let (parent, working, child) = launch(&mut h, root, "child-settings", "Review parser").await;
     working.text("Review complete");
     working.finish();
     parent.text("Recorded review");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     let root_model = h.app.model_id().unwrap().to_owned();
     h.app
         .open_tasks_sidebar(None, Some(child.session_id.as_str().to_owned()));
@@ -2385,7 +2243,7 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
         AgentMessageKind, AgentMessageRelation, SessionLifecycle, StorageMode,
     };
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let root = h.native.target.clone();
     h.app.composer.set_text("Delegate work to a memory child");
     h.press(KeyCode::Enter);
@@ -2407,10 +2265,7 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
         receipt["result"]["accepted"]["delivery"], "accepted",
         "agent create did not deliver the task: {receipt}"
     );
-    let child = SessionRef {
-        agent_id: serde_json::from_value(receipt["agent_id"].clone()).unwrap(),
-        session_id: serde_json::from_value(receipt["session_id"].clone()).unwrap(),
-    };
+    let child = child_ref(&receipt);
     let child_call = match child_call {
         Some(child_call) => child_call,
         None => h.next_call().await,
@@ -2547,7 +2402,8 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
     let result_turn = h.next_call().await;
     result_turn.text("Child result received");
     result_turn.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     h.finish().await;
 }
 
@@ -2698,12 +2554,10 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     use crate::app::overlay::SessionScope;
     use crossterm::event::KeyCode;
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let root_addr = h.native.target.clone();
 
-    h.app.composer.set_text("Launch two workers");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Launch two workers").await;
     let (parent, alpha_call, alpha) = launch(&mut h, root, "alpha-worker", "Audit auth").await;
     alpha_call.text("Alpha done");
     alpha_call.finish();
@@ -2712,7 +2566,8 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     beta_call.finish();
     parent.text("Both workers settled");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
 
     // Open /tasks, filter down to beta's task ("Audit billing"), then Ctrl+E into full-screen child view.
     h.app.open_panel(Panel::Delegations);
@@ -2853,47 +2708,33 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     use crate::app::{Overlay, Panel, overlay::TaskFocus};
     use crossterm::event::KeyCode;
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let root_addr = h.native.target.clone();
     let other = h.another_session().await;
 
     // Give `root_addr` a real conversation and a created child subagent so Host
     // sets delegation provenance (`delegated_by` / `delegation_root`).
-    h.app.composer.set_text("Own primary workspace");
-    h.app.on_action(Action::Submit { follow: false });
-    let root_call = h.next_call().await;
-    let root_loop = root_call.context.loop_id;
-    root_call.tool(
+    let root_call = h.submit_call("Own primary workspace").await;
+    let (root_parent, sub_call) = dispatch_calls(
+        &mut h,
+        root_call,
         "create-sub",
         json!({
             "action": "create",
             "member": "sub-worker",
             "text": "Verify checkout"
         }),
-    );
-    let first = h.next_call().await;
-    let second = h.next_call().await;
-    let (root_parent, sub_call) = if first.context.loop_id == root_loop {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    let sub_id: minicore_host_protocol::SessionId =
-        root_parent.tool_result().unwrap()["session_id"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-    let sub = SessionRef {
-        agent_id: root_addr.agent_id.clone(),
-        session_id: sub_id,
-    };
+    )
+    .await;
+    let sub = child_ref(&root_parent.tool_result().unwrap());
+    assert_eq!(sub.agent_id, root_addr.agent_id);
     h.until(|app| card(app, "create-sub").is_some()).await;
     sub_call.text("Checkout verified");
     sub_call.finish();
     root_parent.text("Primary work finished");
     root_parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
 
     // Switch foreground to `other` with an unsent main draft.
     h.open(&other).await;
@@ -3053,9 +2894,7 @@ async fn alt_x_and_stop_interrupt_active_session_while_plain_esc_never_interrupt
     };
 
     // 1. Main view: plain Esc does not interrupt; Alt+X interrupts immediately.
-    h.app.composer.set_text("Long task one");
-    h.app.on_action(Action::Submit { follow: false });
-    let first = h.next_call().await;
+    let first = h.submit_call("Long task one").await;
     h.until(active_turn).await;
     h.press(KeyCode::Esc);
     h.app.composer.set_text("Preserve this draft");
@@ -3077,9 +2916,7 @@ async fn alt_x_and_stop_interrupt_active_session_while_plain_esc_never_interrupt
     drop(first);
 
     // 2. Main view: `/stop` interrupts immediately.
-    h.app.composer.set_text("Long task two");
-    h.app.on_action(Action::Submit { follow: false });
-    let second = h.next_call().await;
+    let second = h.submit_call("Long task two").await;
     h.until(active_turn).await;
     h.app.composer.set_text("/stop");
     h.press(KeyCode::Enter);
@@ -3088,9 +2925,7 @@ async fn alt_x_and_stop_interrupt_active_session_while_plain_esc_never_interrupt
     drop(second);
 
     // 3. Inside /sessions: plain Esc exits the workspace without interrupting; Alt+X interrupts.
-    h.app.composer.set_text("Long task three");
-    h.app.on_action(Action::Submit { follow: false });
-    let third = h.next_call().await;
+    let third = h.submit_call("Long task three").await;
     h.until(active_turn).await;
     h.app.open_panel(Panel::Sessions);
     assert!(h.app.is_sessions_sidebar_visible());
@@ -3120,27 +2955,10 @@ async fn nested_inbox_alt_x_narrow_click_and_fresh_rows_on_restore() {
     let mut h = Harness::opened().await;
     let session_a = h.native.target.clone();
     let session_b = h.another_session().await;
-    let active_turn_for = |target: &SessionRef| {
-        let target = target.clone();
-        move |app: &App| {
-            app.resident
-                .find(&target)
-                .is_some_and(|s| s.state.data.active_turn_id.is_some())
-        }
-    };
 
     // Start running turns on both B and A (with A as foreground).
-    h.open(&session_b).await;
-    h.app.composer.set_text("Keep B running");
-    h.app.on_action(Action::Submit { follow: false });
-    let call_b = h.next_call().await;
-    h.until(active_turn_for(&session_b)).await;
-
-    h.open(&session_a).await;
-    h.app.composer.set_text("Keep A running");
-    h.app.on_action(Action::Submit { follow: false });
-    let call_a = h.next_call().await;
-    h.until(active_turn_for(&session_a)).await;
+    let call_b = h.start_turn_in(&session_b, "Keep B running").await;
+    let call_a = h.start_turn_in(&session_a, "Keep A running").await;
 
     h.app.refresh_catalogs();
     h.until(|app| app.sessions().any(|s| s.id == session_b.session_id))
@@ -3252,27 +3070,10 @@ async fn active_scope_exit_keeps_draft_and_failed_open_restores_sessions() {
     let mut h = Harness::opened().await;
     let session_a = h.native.target.clone();
     let session_b = h.another_session().await;
-    let active_turn_for = |target: &SessionRef| {
-        let target = target.clone();
-        move |app: &App| {
-            app.resident
-                .find(&target)
-                .is_some_and(|s| s.state.data.active_turn_id.is_some())
-        }
-    };
 
     // Start both A and B running.
-    h.open(&session_b).await;
-    h.app.composer.set_text("Run B");
-    h.app.on_action(Action::Submit { follow: false });
-    let call_b = h.next_call().await;
-    h.until(active_turn_for(&session_b)).await;
-
-    h.open(&session_a).await;
-    h.app.composer.set_text("Run A");
-    h.app.on_action(Action::Submit { follow: false });
-    let call_a = h.next_call().await;
-    h.until(active_turn_for(&session_a)).await;
+    let call_b = h.start_turn_in(&session_b, "Run B").await;
+    let call_a = h.start_turn_in(&session_a, "Run A").await;
 
     h.app.refresh_catalogs();
     h.until(|app| {
@@ -3356,34 +3157,28 @@ async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
     use crate::app::{Overlay, Panel, overlay::TaskFocus};
     use crossterm::event::KeyCode;
 
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
 
     // Spawn a child subagent so /tasks has an active row.
-    h.app.composer.set_text("Dispatch child");
-    h.app.on_action(Action::Submit { follow: false });
-    let root_call = h.next_call().await;
-    let root_loop = root_call.context.loop_id;
-    root_call.tool(
+    let root_call = h.submit_call("Dispatch child").await;
+    let (root_parent, sub_call) = dispatch_calls(
+        &mut h,
+        root_call,
         "spawn-sub",
         json!({
             "action": "create",
             "member": "auditor",
             "text": "Audit module"
         }),
-    );
-    let first = h.next_call().await;
-    let second = h.next_call().await;
-    let (root_parent, sub_call) = if first.context.loop_id == root_loop {
-        (first, second)
-    } else {
-        (second, first)
-    };
+    )
+    .await;
     h.until(|app| card(app, "spawn-sub").is_some()).await;
     sub_call.text("Audit complete");
     sub_call.finish();
     root_parent.text("Parent complete");
     root_parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
 
     // 1. From /diff, Ctrl+R switches straight to /sessions; Ctrl+B switches straight to /tasks.
     h.app.open_panel(Panel::Diff);
@@ -3467,13 +3262,11 @@ async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
 
 #[tokio::test]
 async fn reused_child_history_reload_keeps_original_task_boundary() {
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let target = h.native.target.clone();
-    h.app
-        .composer
-        .set_text("Run two separate tasks on the same member");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h
+        .submit_call("Run two separate tasks on the same member")
+        .await;
     let (parent, first, child) = launch(&mut h, root, "first-task", "first task").await;
     let client = h.native.client.session(child.session_id);
     client
@@ -3522,7 +3315,8 @@ async fn reused_child_history_reload_keeps_original_task_boundary() {
     assert_eq!(answer(&h.app, "first-task"), "first task answer");
     parent.text("Both tasks complete");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
     h.until(|app| !app.agent_cards.is_reading()).await;
 
     // Normal eviction retires the root's readers before stale replies can arrive.
@@ -3557,13 +3351,9 @@ async fn reused_child_history_reload_keeps_original_task_boundary() {
 
 #[tokio::test]
 async fn retired_card_baseline_cannot_restore_a_task_from_the_previous_branch() {
-    let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
+    let mut h = Harness::with_agent_tool().await;
     let target = h.native.target.clone();
-    h.app
-        .composer
-        .set_text("Start a task before changing history");
-    h.app.on_action(Action::Submit { follow: false });
-    let root = h.next_call().await;
+    let root = h.submit_call("Start a task before changing history").await;
     let (parent, child, child_target) = launch(&mut h, root, "old-task", "Old branch work").await;
     h.until(|app| card(app, "old-task").is_some()).await;
     let key = card(&h.app, "old-task").unwrap().key.clone();
@@ -3586,7 +3376,8 @@ async fn retired_card_baseline_cannot_restore_a_task_from_the_previous_branch() 
     .await;
     parent.text("Parent completed");
     parent.finish();
-    settle(&mut h).await;
+    h.reply_until("Recorded child completion", parent_and_cards_finished)
+        .await;
 
     let epoch = h.app.resident.current().unwrap().epoch;
     h.native

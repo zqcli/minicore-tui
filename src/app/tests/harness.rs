@@ -3,7 +3,7 @@ use minicore_host_protocol::{SessionOverrides, SessionRef};
 use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::mpsc;
 
-use crate::app::{App, Msg, tasks};
+use crate::app::{Action, App, Msg, tasks};
 use crate::testing::{ModelCall, NativeHost, real_bounded};
 
 pub struct Harness {
@@ -16,6 +16,10 @@ impl Harness {
     pub async fn opened() -> Self {
         let native = real_bounded(NativeHost::new()).await;
         Self::from_native(native).await
+    }
+
+    pub async fn with_agent_tool() -> Self {
+        Self::from_native(NativeHost::with_agent_tool().await).await
     }
 
     pub async fn from_native(native: NativeHost) -> Self {
@@ -34,36 +38,61 @@ impl Harness {
         };
         harness.until(|app| app.feedback.ready).await;
         let target = harness.native.target.clone();
-        harness.app.open_session(target.clone());
+        harness.open(&target).await;
         harness
-            .until(|app| {
-                !app.nav.loading_session
-                    && app
-                        .resident
-                        .current()
-                        .is_some_and(|session| session.address() == target)
-            })
-            .await;
-        harness
+    }
+
+    fn reduce(&mut self, message: Option<Msg>) {
+        self.app.on_msg(message.expect("App message stream ended"));
+        assert!(
+            self.app.feedback.fatal.is_none(),
+            "{:?}",
+            self.app.feedback.fatal
+        );
     }
 
     pub async fn until(&mut self, ready: impl Fn(&App) -> bool) {
         real_bounded(async {
             while !ready(&self.app) {
-                let message = self
-                    .messages
-                    .recv()
-                    .await
-                    .expect("App message stream ended");
-                self.app.on_msg(message);
-                assert!(
-                    self.app.feedback.fatal.is_none(),
-                    "{:?}",
-                    self.app.feedback.fatal
-                );
+                let message = self.messages.recv().await;
+                self.reduce(message);
             }
         })
         .await;
+    }
+
+    /// Answer follow-up model calls while reducing messages up to the caller's condition.
+    pub async fn reply_until(&mut self, reply: &str, ready: impl Fn(&App) -> bool) {
+        real_bounded(async {
+            while !ready(&self.app) {
+                tokio::select! {
+                    message = self.messages.recv() => self.reduce(message),
+                    Some(call) = self.native.calls.recv() => {
+                        call.text(reply);
+                        call.finish();
+                    }
+                }
+            }
+        })
+        .await;
+    }
+
+    pub async fn submit_call(&mut self, prompt: &str) -> ModelCall {
+        self.app.composer.set_text(prompt);
+        self.app.on_action(Action::Submit { follow: false });
+        self.next_call().await
+    }
+
+    pub async fn start_turn_in(&mut self, target: &SessionRef, prompt: &str) -> ModelCall {
+        self.open(target).await;
+        let call = self.submit_call(prompt).await;
+        self.until(|app| {
+            app.resident
+                .find(target)
+                .is_some_and(|s| s.state.data.active_turn_id.is_some())
+        })
+        .await;
+        call
     }
 
     pub async fn next_call(&mut self) -> ModelCall {
@@ -71,10 +100,7 @@ impl Harness {
             loop {
                 tokio::select! {
                     call = self.native.calls.recv() => return call.expect("model fixture ended"),
-                    message = self.messages.recv() => {
-                        self.app.on_msg(message.expect("App message stream ended"));
-                        assert!(self.app.feedback.fatal.is_none(), "{:?}", self.app.feedback.fatal);
-                    }
+                    message = self.messages.recv() => self.reduce(message),
                 }
             }
         })
