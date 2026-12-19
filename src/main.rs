@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TermEvent;
 #[cfg(test)]
-use minicore_host_core::{AgentSummary, SessionSummary};
+use minicore_host_core::SessionSummary;
 #[cfg(test)]
 use minicore_host_protocol::{AgentId, SessionId};
 use tokio::sync::mpsc;
@@ -18,10 +18,9 @@ use minicore_tui::app::{App, Msg};
 use minicore_tui::host::Hosted;
 use minicore_tui::terminal;
 
-#[cfg(test)]
-use startup::pick_recent;
 use startup::{
-    ExitSignals, LaunchPlan, Startup, finish_host, start_terminal_events, startup_session,
+    ExitSignals, LaunchPlan, Startup, checked_session, finish_host, pick_recent,
+    start_terminal_events,
 };
 
 /// Frame cap: coalesce bursts instead of drawing on every event.
@@ -163,6 +162,26 @@ async fn run() -> i32 {
         }
     };
     let client = hosted.client();
+    let mut requested = if let Some(id) = selected_session {
+        let result = client
+            .session(id)
+            .info(Default::default())
+            .await
+            .map_err(|error| minicore_tui::fault::call_error_details(&error))
+            .and_then(|info| checked_session(info.id, info.agent_id, selected_agent.as_ref()));
+        match result {
+            Ok(target) => Some(target),
+            Err(error) => {
+                eprintln!("minicore-tui: {error}");
+                if let Err(error) = finish_host(&mut hosted).await {
+                    eprintln!("minicore-tui: {error}");
+                }
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
     let (msg_tx, mut msg_rx) = mpsc::channel::<Msg>(minicore_tui::app::MESSAGE_CAPACITY);
 
     terminal::install_panic_hook();
@@ -296,20 +315,22 @@ async fn run() -> i32 {
 
         if app.feedback.ready && startup {
             startup = false;
-            match startup_session(
-                &app.catalog.agents,
-                app.catalog.selected_agent.as_ref(),
-                selected_agent.as_ref(),
-                selected_session.as_ref(),
-                continue_recent,
-                &workspace,
-            ) {
-                Ok(Some(target)) => {
-                    app.open_session(target);
-                    frames.mark(Cause::Event);
-                }
-                Ok(None) => {}
-                Err(error) => app.notice(minicore_tui::app::NoticeLevel::Error, error),
+            let target = if continue_recent {
+                pick_recent(
+                    app.catalog.agents.iter().flat_map(|agent| &agent.sessions),
+                    app.catalog.selected_agent.as_ref(),
+                    &workspace,
+                )
+                .map(|session| minicore_host_protocol::SessionRef {
+                    agent_id: session.agent_id.clone(),
+                    session_id: session.id.clone(),
+                })
+            } else {
+                requested.take()
+            };
+            if let Some(target) = target {
+                app.open_session(target);
+                frames.mark(Cause::Event);
             }
         }
 

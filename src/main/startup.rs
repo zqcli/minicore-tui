@@ -8,7 +8,7 @@ use crossterm::event::{Event as TermEvent, EventStream};
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
-use minicore_host_core::{AgentSummary, SessionSummary};
+use minicore_host_core::SessionSummary;
 use minicore_host_protocol::{
     AgentId, HostLifecycle, HostShutdownRequest, HostShutdownStrategy, ModelRef, OperationId,
     ReasoningPreference, SessionId, SessionLifecycle, SessionRef,
@@ -213,69 +213,22 @@ pub(super) async fn finish_host(hosted: &mut Hosted) -> Result<(), String> {
     hosted.finish_shutdown().await
 }
 
-pub(super) fn startup_session(
-    agents: &[AgentSummary],
-    selected_agent: Option<&AgentId>,
-    explicit_agent: Option<&AgentId>,
-    requested: Option<&SessionId>,
-    continue_recent: bool,
-    workspace: &Path,
-) -> Result<Option<SessionRef>, String> {
-    let sessions = agents.iter().flat_map(|agent| &agent.sessions);
-    let selected = if let Some(requested) = requested {
-        let matches: Vec<&SessionSummary> = sessions
-            .filter(|session| {
-                &session.id == requested
-                    && explicit_agent.is_none_or(|agent| &session.agent_id == agent)
-            })
-            .collect();
-        match matches.as_slice() {
-            [] => {
-                return Err(format!(
-                    "session {requested} is not available under the selected Host/Agent"
-                ));
-            }
-            [session] => Some(*session),
-            _ => {
-                return Err(format!(
-                    "session {requested} exists under multiple Agents; pass --agent-id"
-                ));
-            }
-        }
-    } else if continue_recent {
-        pick_recent(sessions, selected_agent, workspace)
-    } else if let Some(agent) =
-        selected_agent.and_then(|id| agents.iter().find(|agent| &agent.id == id))
+pub(super) fn checked_session(
+    session_id: SessionId,
+    agent_id: AgentId,
+    expected: Option<&AgentId>,
+) -> Result<SessionRef, String> {
+    if let Some(expected) = expected
+        && expected != &agent_id
     {
-        let default = match &agent.default_session_id {
-            Some(id) => Some(
-                agent
-                    .sessions
-                    .iter()
-                    .find(|session| &session.id == id)
-                    .ok_or_else(|| {
-                        format!("Agent {} default Session {id} is unavailable", agent.id)
-                    })?,
-            ),
-            None => None,
-        };
-        // Starting in another project must not resume work in the default
-        // Session's directory, and ordinary startup never guesses another session.
-        default.filter(|session| {
-            session.lifecycle == SessionLifecycle::Open
-                && session.delegated_by.is_none()
-                && session
-                    .workspace
-                    .as_ref()
-                    .is_none_or(|bound| Path::new(&bound.path) == workspace)
-        })
-    } else {
-        None
-    };
-    Ok(selected.map(|session| SessionRef {
-        agent_id: session.agent_id.clone(),
-        session_id: session.id.clone(),
-    }))
+        return Err(format!(
+            "--session {session_id} is bound to Agent {agent_id}, which conflicts with --agent-id {expected}"
+        ));
+    }
+    Ok(SessionRef {
+        agent_id,
+        session_id,
+    })
 }
 
 pub(super) fn pick_recent<'a>(

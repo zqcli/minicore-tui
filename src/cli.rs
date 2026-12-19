@@ -14,7 +14,7 @@ Usage: minicore-tui [OPTIONS] [WORKSPACE]
 Options:
   --config-dir <DIR>     shared JSON configuration [default: ~/.minicore/config]
   --data-root <DIR>      persistent data [default: ~/.minicore/data]
-  --agent-id <ID>        select this Host Agent
+  --agent-id <ID>        select this Host Agent; with --session, require its current binding
   --workspace <DIR>      workspace for a new session [default: cwd; same as WORKSPACE]
   --session <ID>         open this session
   --continue            open the most recent session in this workspace

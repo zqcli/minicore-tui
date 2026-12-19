@@ -4,7 +4,8 @@
 use std::fmt::Write as _;
 
 use minicore_host_protocol::{
-    CallError, Fault, FaultDetails, HistoryWriteStage, ModelRetryProgress, SessionRef, TurnId,
+    CallError, Fault, FaultDetails, FaultKind, HistoryWriteStage, ModelRetryProgress, SessionRef,
+    TurnId,
 };
 
 /// Compact single-line summary for notices, inline status, and cards:
@@ -29,6 +30,20 @@ pub fn summary(fault: &Fault) -> String {
         let _ = write!(out, " · retry after {}", format_wait_ms(ms));
     }
     out
+}
+
+pub(crate) fn send_rejection(error: &Fault) -> String {
+    let mut text = summary(error);
+    match error.kind() {
+        Some(FaultKind::SessionHistoryCapacityExceeded) => {
+            text.push_str(" · /trim-next allows one explicit retry with trimmed history")
+        }
+        Some(FaultKind::SessionBindingConflict) => {
+            text.push_str(" · Session binding changed; review before sending again")
+        }
+        _ => {}
+    }
+    text
 }
 
 /// Complete structured report for `/error` details, retaining code, type name,
