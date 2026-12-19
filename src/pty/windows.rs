@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn environment(launch: &PtyLaunch) -> BTreeMap<String, OsString> {
+fn environment(exclusions: &[String]) -> BTreeMap<String, OsString> {
     let mut env = BTreeMap::new();
     for key in [
         "SystemRoot",
@@ -33,11 +33,7 @@ fn environment(launch: &PtyLaunch) -> BTreeMap<String, OsString> {
         "TERM",
         "COLORTERM",
     ] {
-        if launch
-            .excluded_env
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(key))
-        {
+        if exclusions.iter().any(|n| n.eq_ignore_ascii_case(key)) {
             continue;
         }
         let value = match key {
@@ -77,7 +73,8 @@ pub(super) fn run(
         rx,
         ready,
     } = channels;
-    let env = environment(&launch);
+    let excluded_before = launch.environment_exclusions();
+    let env = environment(&excluded_before);
     let (console, reader, mut writer) = Console::new(launch.rows, launch.cols)
         .map_err(|e| format!("Cannot create Windows pseudoconsole: {e}"))?;
     let nz = |n| NonZeroU16::new(n).expect("PTY dimensions are nonzero");
@@ -109,16 +106,20 @@ pub(super) fn run(
                 return Err("Cannot start ConPTY writer".to_owned());
             }
         };
-        let process =
-            match console.spawn(&launch.command, &launch.args, launch.cwd.as_deref(), &env) {
-                Ok(process) => process,
-                Err(e) => {
-                    input.close();
-                    drop(console);
-                    let _ = writer.join();
-                    return Err(format!("Cannot launch ConPTY program: {e}"));
-                }
-            };
+        let process = launch.verify_exclusions(&excluded_before).and_then(|()| {
+            console
+                .spawn(&launch.command, &launch.args, launch.cwd.as_deref(), &env)
+                .map_err(|e| format!("Cannot launch ConPTY program: {e}"))
+        });
+        let process = match process {
+            Ok(process) => process,
+            Err(error) => {
+                input.close();
+                drop(console);
+                let _ = writer.join();
+                return Err(error);
+            }
+        };
         let _ = ready.send(Ok(()));
         let mut sequence = None;
         let mut error = None;

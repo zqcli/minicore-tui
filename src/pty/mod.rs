@@ -18,6 +18,12 @@ pub use session::PtySession;
 #[cfg(not(any(unix, windows)))]
 pub use stub::PtySession;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PtyWriteError {
+    Full,
+    Closed,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct PanelKey {
     pub extension: String,
@@ -106,14 +112,66 @@ impl PtySnapshot {
     }
 }
 
-#[derive(Clone, Debug)]
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchStage {
+    BeforeEnvironment,
+    BeforeSpawn,
+}
+
+#[cfg(test)]
+pub(crate) type LaunchHook = std::sync::Arc<dyn Fn(LaunchStage) + Send + Sync>;
+
+#[derive(Clone)]
 pub struct PtyLaunch {
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<std::path::PathBuf>,
     pub rows: u16,
     pub cols: u16,
-    pub excluded_env: std::collections::BTreeSet<String>,
+    pub exclusions: minicore_host_core::ToolEnvironmentExclusions,
+    #[cfg(test)]
+    pub(crate) hook: Option<LaunchHook>,
+}
+
+#[cfg(any(unix, windows))]
+impl PtyLaunch {
+    fn environment_exclusions(&self) -> Vec<String> {
+        #[cfg(test)]
+        if let Some(hook) = &self.hook {
+            hook(LaunchStage::BeforeEnvironment);
+        }
+        self.exclusions.names()
+    }
+
+    fn verify_exclusions(&self, before: &[String]) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(hook) = &self.hook {
+            hook(LaunchStage::BeforeSpawn);
+        }
+        if self.exclusions.names() != before {
+            return Err("Panel environment exclusions changed during startup; retry launch".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+fn test_exclusions(names: &[&str]) -> minicore_host_core::ToolEnvironmentExclusions {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let fixture = crate::testing::NativeHost::new().await;
+            let host = fixture.client.host().unwrap();
+            for name in names {
+                host.exclude_tool_environment_variable(name);
+            }
+            let exclusions = host.tool_environment_exclusions();
+            fixture.finish().await;
+            exclusions
+        })
 }
 
 #[derive(Clone, Debug)]

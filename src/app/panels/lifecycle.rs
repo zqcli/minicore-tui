@@ -71,12 +71,15 @@ impl App {
     }
 
     pub(in crate::app) fn focus_panel(&mut self, id: PanelInstanceId) {
-        let p = &self.panels.instances[&id];
-        match p.spec.slot {
-            PanelSlot::Modal => self.overlay = Overlay::PtyModal(id),
+        let (slot, key) = {
+            let p = &self.panels.instances[&id];
+            (p.spec.slot, p.key.clone())
+        };
+        match slot {
+            PanelSlot::Modal => self.set_overlay(Overlay::PtyModal(id)),
             PanelSlot::Workspace => {
-                self.overlay = Overlay::None;
-                self.workspace = ActiveWorkspace::Pty(p.key.clone());
+                self.set_overlay(Overlay::None);
+                self.workspace = ActiveWorkspace::Pty(key);
             }
         }
         self.reset_panel_focus();
@@ -90,7 +93,7 @@ impl App {
         } else {
             self.workspace = ActiveWorkspace::Agent;
         }
-        self.overlay = Overlay::None;
+        self.set_overlay(Overlay::None);
         self.reset_panel_focus();
     }
 
@@ -167,7 +170,18 @@ impl App {
             p.state = PanelState::Failed(e);
             return;
         }
-        let (key, spec, arg) = (p.key.clone(), p.spec.clone(), p.arg.clone());
+        let (key, arg) = (p.key.clone(), p.arg.clone());
+        let spec = match self.panels.spec(&key) {
+            Ok(spec) => spec.clone(),
+            Err(error) => {
+                if focus {
+                    self.leave_panel();
+                }
+                self.panels.stop(id);
+                self.error(error);
+                return;
+            }
+        };
         self.panels.stop(id);
         self.launch_panel(key, spec, arg, focus);
     }

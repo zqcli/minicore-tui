@@ -58,6 +58,7 @@ fn unique_entries<'de, D: Deserializer<'de>>(
 
 #[derive(Debug, Default)]
 pub struct LocalExtensions {
+    dependency_order: Vec<String>,
     extensions: BTreeMap<String, LocalExtensionEntry>,
 }
 
@@ -174,8 +175,11 @@ impl LocalExtensions {
                 line: Some(e.line()),
                 message: "Invalid extensions configuration".into(),
             })?;
-        let catalog = Self { extensions };
-        catalog.validate().map_err(|message| ConfigError {
+        let mut catalog = Self {
+            extensions,
+            dependency_order: Vec::new(),
+        };
+        catalog.dependency_order = catalog.validate().map_err(|message| ConfigError {
             file,
             line: None,
             message: message.into(),
@@ -183,11 +187,7 @@ impl LocalExtensions {
         Ok(catalog)
     }
 
-    pub fn entries(&self) -> &BTreeMap<String, LocalExtensionEntry> {
-        &self.extensions
-    }
-
-    fn validate(&self) -> Result<(), &'static str> {
+    fn validate(&self) -> Result<Vec<String>, &'static str> {
         for (id, entry) in &self.extensions {
             let mut deps = BTreeSet::new();
             if id.parse::<ExtensionId>().is_err()
@@ -207,6 +207,7 @@ impl LocalExtensions {
             }
         }
         // Explicit DFS stack: dependency chains can be much deeper than the JSON.
+        let mut order = Vec::with_capacity(self.extensions.len());
         let mut visiting = BTreeSet::new();
         let mut done = BTreeSet::new();
         for root in self.extensions.keys() {
@@ -215,6 +216,7 @@ impl LocalExtensions {
                 if leaving {
                     visiting.remove(id);
                     done.insert(id);
+                    order.push(id.clone());
                 } else if !done.contains(id)
                     && let Some(entry) = self.extensions.get(id)
                 {
@@ -226,45 +228,44 @@ impl LocalExtensions {
                 }
             }
         }
-        Ok(())
+        Ok(order)
     }
 
-    /// The root's backend is gated per panel. Dependencies need a ready Host
-    /// package unless they are explicitly declared locally without a backend.
-    pub fn can_run(&self, id: &str, host: Option<&BTreeSet<ExtensionId>>) -> bool {
-        let Some(root) = self.extensions.get(id).filter(|entry| entry.enabled) else {
-            return false;
-        };
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<_> = root.depends_on.iter().map(String::as_str).collect();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let ready = host.is_some_and(|ids| ids.contains(id));
-            match self.extensions.get(id) {
-                Some(entry) if entry.enabled && (!entry.has_backend() || ready) => {
-                    stack.extend(entry.depends_on.iter().map(String::as_str))
-                }
-                None if ready => (),
-                _ => return false,
+    /// A root may expose pure UI even when its backend is down. As a dependency
+    /// it must also have a ready backend if one was declared locally.
+    fn available(&self, host: &BTreeSet<ExtensionId>) -> BTreeSet<&str> {
+        let mut available = BTreeSet::new();
+        for id in &self.dependency_order {
+            let entry = &self.extensions[id];
+            if entry.enabled
+                && entry.depends_on.iter().all(|dep| {
+                    let ready = host.contains(dep.as_str());
+                    match self.extensions.get(dep) {
+                        Some(local) => {
+                            available.contains(dep.as_str()) && (!local.has_backend() || ready)
+                        }
+                        None => ready,
+                    }
+                })
+            {
+                available.insert(id.as_str());
             }
         }
-        true
+        available
     }
 
-    pub fn runnable_panels(
-        &self,
-        id: &str,
-        host: Option<&BTreeSet<ExtensionId>>,
-    ) -> impl Iterator<Item = &PanelSpec> {
-        let available = self.can_run(id, host);
-        let backend = host.is_some_and(|ids| ids.contains(id));
-        self.extensions
-            .get(id)
-            .into_iter()
-            .flat_map(LocalExtensionEntry::panels)
-            .filter(move |panel| available && (!panel.requires_backend || backend))
+    pub fn runnable_panels<'a>(
+        &'a self,
+        host: &'a BTreeSet<ExtensionId>,
+    ) -> impl Iterator<Item = (&'a str, &'a PanelSpec)> {
+        self.available(host).into_iter().flat_map(move |id| {
+            let backend = host.contains(id);
+            self.extensions[id]
+                .panels()
+                .iter()
+                .filter(move |panel| !panel.requires_backend || backend)
+                .map(move |panel| (id, panel))
+        })
     }
 }
 
@@ -287,7 +288,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_keys_and_positional_arrays() {
-        assert!(load(json!({})).unwrap().entries().is_empty());
+        assert!(load(json!({})).unwrap().extensions.is_empty());
         for data in [
             "{}",
             r#"{"extensions":{},"extensions":{}}"#,
@@ -315,7 +316,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = ConfigDirectory::resolve(Some(temp.path()), Some(temp.path())).unwrap();
         let file = temp.path().join("extensions.json");
-        assert!(LocalExtensions::load(&dir).unwrap().entries().is_empty());
+        assert!(LocalExtensions::load(&dir).unwrap().extensions.is_empty());
         fs::create_dir(&file).unwrap();
         assert!(LocalExtensions::load(&dir).is_err());
         fs::remove_dir(&file).unwrap();
@@ -339,16 +340,16 @@ mod tests {
             ]}}},
             "other": {"backend":[1,2,3], "ui":{"web":{"panels":42}}}
         })).unwrap();
-        assert!(catalog.entries()["other"].panels().is_empty());
+        assert!(catalog.extensions["other"].panels().is_empty());
         assert_eq!(
             catalog
-                .runnable_panels("demo", None)
-                .map(|p| p.id.as_str())
+                .runnable_panels(&BTreeSet::new())
+                .map(|(_, p)| p.id.as_str())
                 .collect::<Vec<_>>(),
             ["main"]
         );
         let host = BTreeSet::from(["demo".parse().unwrap()]);
-        assert_eq!(catalog.runnable_panels("demo", Some(&host)).count(), 2);
+        assert_eq!(catalog.runnable_panels(&host).count(), 2);
     }
 
     #[test]
@@ -373,23 +374,22 @@ mod tests {
         let unavailable = BTreeSet::new(); // Disabled and non-ready packages are excluded.
         let ready = BTreeSet::from(["c".parse().unwrap(), "off".parse().unwrap()]);
         for id in ["a", "b"] {
-            assert!(!catalog.can_run(id, None));
-            assert!(!catalog.can_run(id, Some(&unavailable)));
-            assert!(catalog.can_run(id, Some(&ready)));
+            assert!(!catalog.available(&unavailable).contains(id));
+            assert!(catalog.available(&ready).contains(id));
         }
-        assert!(catalog.can_run("ui", None));
-        assert!(!catalog.can_run("off", Some(&ready)));
-        assert!(!catalog.can_run("blocked", Some(&ready)));
+        assert!(catalog.available(&BTreeSet::new()).contains("ui"));
+        assert!(!catalog.available(&ready).contains("off"));
+        assert!(!catalog.available(&ready).contains("blocked"));
     }
 
     #[test]
     fn host_can_supply_missing_transitive_dependencies_but_not_disabled_ones() {
         let catalog = load(json!({"a":{"depends_on":["b"]}, "b":{"depends_on":["remote"]}, "c":{"depends_on":["off"]}, "off":{"enabled":false}})).unwrap();
         let host = BTreeSet::from(["remote".parse().unwrap(), "off".parse().unwrap()]);
-        assert!(!catalog.can_run("a", None));
-        assert!(catalog.can_run("a", Some(&host)));
-        assert!(!catalog.can_run("c", Some(&host)));
-        assert!(!catalog.can_run("remote", Some(&host)));
+        assert!(!catalog.available(&BTreeSet::new()).contains("a"));
+        assert!(catalog.available(&host).contains("a"));
+        assert!(!catalog.available(&host).contains("c"));
+        assert!(!catalog.available(&host).contains("remote"));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use super::unix as platform;
 #[cfg(windows)]
 use super::windows as platform;
-use super::{PanelInstanceId, PanelKey, PtyLaunch, PtySignal, PtySnapshot};
+use super::{PanelInstanceId, PanelKey, PtyLaunch, PtySignal, PtySnapshot, PtyWriteError};
 use std::{
     io::{self, Write},
     sync::{
@@ -65,16 +65,22 @@ impl Input {
         (input, writes)
     }
 
-    fn enqueue(&self, bytes: Vec<u8>) {
-        if let Some(sender) = self.sender.lock().unwrap().as_ref() {
-            let _ = sender.try_send(bytes);
-        }
+    fn enqueue(&self, bytes: Vec<u8>) -> Result<(), PtyWriteError> {
+        let sender = self.sender.lock().unwrap();
+        sender
+            .as_ref()
+            .ok_or(PtyWriteError::Closed)?
+            .try_send(bytes)
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => PtyWriteError::Full,
+                mpsc::TrySendError::Disconnected(_) => PtyWriteError::Closed,
+            })
     }
 
     pub fn close(&self) -> bool {
-        let was_open = self.open.swap(false, Ordering::AcqRel);
-        self.sender.lock().unwrap().take();
-        was_open
+        let mut sender = self.sender.lock().unwrap();
+        self.open.store(false, Ordering::Release);
+        sender.take().is_some()
     }
 }
 
@@ -164,8 +170,8 @@ impl PtySession {
     pub fn take_latest_snapshot(&self) -> Option<Arc<PtySnapshot>> {
         self.frames.take()
     }
-    pub fn write_bytes(&self, bytes: Vec<u8>) {
-        self.input.enqueue(bytes);
+    pub fn write_bytes(&self, bytes: Vec<u8>) -> Result<(), PtyWriteError> {
+        self.input.enqueue(bytes)
     }
     pub fn resize(&self, rows: u16, cols: u16, seq: u64) {
         let _ = self
@@ -221,18 +227,23 @@ pub(super) fn write_input(
 mod tests {
     use super::*;
     #[test]
-    fn input_drops_overflow_and_rejects_late_writes() {
+    fn input_reports_overflow_and_rejects_late_writes() {
         let (input, writes) = Input::channel();
-        for n in 0..80 {
-            input.enqueue(vec![n]);
+        for n in 0..64 {
+            input.enqueue(vec![n]).unwrap();
         }
+        assert_eq!(input.enqueue(vec![64]), Err(PtyWriteError::Full));
         for n in 0..64 {
             assert_eq!(writes.try_recv().unwrap(), [n]);
         }
         assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Empty));
-        input.close();
-        input.enqueue(vec![99]);
+        assert!(input.close());
+        assert!(!input.close());
+        assert_eq!(input.enqueue(vec![99]), Err(PtyWriteError::Closed));
         assert_eq!(writes.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        let (input, writes) = Input::channel();
+        drop(writes);
+        assert_eq!(input.enqueue(vec![1]), Err(PtyWriteError::Closed));
     }
 
     #[test]

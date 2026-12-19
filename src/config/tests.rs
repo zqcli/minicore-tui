@@ -44,7 +44,7 @@ fn scaffold_preserves_existing_host_and_ui_documents() {
     let host_file = directory.dir().join("host.json");
     std::fs::write(&host_file, "preserve this Host document").unwrap();
     std::fs::write(directory.ui_file(), r#"{"ui":{"bell":false}}"#).unwrap();
-    scaffold::write(&directory, Some(temp.path())).unwrap();
+    write_scaffold(&directory, Some(temp.path())).unwrap();
     assert_eq!(
         std::fs::read_to_string(host_file).unwrap(),
         "preserve this Host document"

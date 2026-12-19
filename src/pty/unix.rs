@@ -29,19 +29,14 @@ fn size(rows: u16, cols: u16) -> PtySize {
     }
 }
 
-fn command(launch: &PtyLaunch) -> Result<CommandBuilder, String> {
+fn command(launch: &PtyLaunch, exclusions: &[String]) -> Result<CommandBuilder, String> {
     if launch.command.trim().is_empty()
         || launch.command.contains('\0')
         || launch.args.iter().any(|arg| arg.contains('\0'))
     {
         return Err("Invalid PTY command or arguments".into());
     }
-    let excluded = |key: &str| {
-        launch
-            .excluded_env
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(key))
-    };
+    let excluded = |key: &str| exclusions.iter().any(|name| name.eq_ignore_ascii_case(key));
     let unset_shell = excluded("SHELL");
     if (unset_shell || launch.cwd.is_some()) && launch.command.starts_with('-')
         || unset_shell && launch.command.contains('=')
@@ -102,7 +97,8 @@ pub(super) fn run(
         writes,
         ready,
     } = channels;
-    let cmd = command(&launch)?;
+    let excluded_before = launch.environment_exclusions();
+    let cmd = command(&launch, &excluded_before)?;
     let initial = size(launch.rows, launch.cols);
     let pair = native_pty_system()
         .openpty(initial)
@@ -139,6 +135,7 @@ pub(super) fn run(
                 let _ = finished.send(());
             })
             .map_err(|_| "Cannot start PTY reader")?;
+        launch.verify_exclusions(&excluded_before)?;
         pair.slave
             .spawn_command(cmd)
             .map_err(|_| "Cannot launch PTY command".into())
@@ -320,7 +317,8 @@ mod tests {
             cwd: Some(cwd.into()),
             rows: 8,
             cols: 80,
-            excluded_env: Default::default(),
+            exclusions: Default::default(),
+            hook: None,
         }
     }
 
@@ -394,7 +392,7 @@ signal.pause()
 "#,
         ));
         ready(&session, &rx);
-        session.write_bytes(vec![b'x'; 128 * 1024]);
+        session.write_bytes(vec![b'x'; 128 * 1024]).unwrap();
         wait_for_text(&session, &rx, "PENDING");
         session.request_stop();
         exited(&session, &rx);
@@ -470,7 +468,7 @@ signal.pause()
     #[test]
     fn deleted_cwd_fails_after_command_validation() {
         let cwd = tempfile::tempdir().unwrap();
-        let cmd = command(&python(cwd.path(), "raise SystemExit(42)")).unwrap();
+        let cmd = command(&python(cwd.path(), "raise SystemExit(42)"), &[]).unwrap();
         cwd.close().unwrap();
         let pair = native_pty_system().openpty(size(8, 80)).unwrap();
         let mut child = pair.slave.spawn_command(cmd).unwrap();
@@ -529,7 +527,7 @@ signal.pause()
         ));
         ready(&session, &rx);
         session.request_stop();
-        session.write_bytes(b"late input".to_vec());
+        session.write_bytes(b"late input".to_vec()).unwrap_err();
         exited(&session, &rx);
         assert!(fs::read(cwd.path().join("received")).unwrap().is_empty());
     }
@@ -576,9 +574,7 @@ ok &= os.environ.get('TERM') == 'xterm-256color' and os.environ.get('COLORTERM')
 sys.exit(0 if ok else 1)
 "#,
         );
-        spec.excluded_env = ["HoMe", "shELL", "user", "api_token"]
-            .map(String::from)
-            .into();
+        spec.exclusions = crate::pty::test_exclusions(&["HoMe", "shELL", "user", "api_token"]);
         let (session, rx) = launch(spec.clone());
         exited(&session, &rx);
         spec.cwd = Some(cwd.path().join("missing"));

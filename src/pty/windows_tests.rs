@@ -95,7 +95,8 @@ fn spec(cwd: &Path, role: &str) -> PtyLaunch {
         cwd: Some(cwd.into()),
         rows: 24,
         cols: 80,
-        excluded_env: ["pAtH".to_owned()].into(),
+        exclusions: super::test_exclusions(&["pAtH"]),
+        hook: None,
     }
 }
 
@@ -186,7 +187,8 @@ fn conpty_bare_cmd_preserves_final_frame_after_exit() {
         cwd: Some(cwd.into()),
         rows: 24,
         cols: 80,
-        excluded_env: Default::default(),
+        exclusions: Default::default(),
+        hook: None,
     });
     assert_eq!(panel.exit(), Some(0));
     let last = panel.session.take_latest_snapshot().unwrap();
@@ -200,7 +202,7 @@ fn conpty_unicode_cwd_argv_env_resize_io_and_exit() {
     panel.session.resize(30, 100, 2);
     panel.session.resize(12, 40, 1);
     panel.wait_for("RESIZED", (30, 100));
-    panel.session.write_bytes(b"go".to_vec());
+    panel.session.write_bytes(b"go".to_vec()).unwrap();
     panel.wait_for("收到输入", (30, 100));
     assert_eq!(panel.exit(), Some(17));
 }
@@ -212,12 +214,12 @@ fn conpty_repeated_stop_with_large_input_reclaims_descendant() {
     let leaf = File::create_new(panel.cwd.path().join("leaf")).unwrap();
     let mut input = b"go".to_vec();
     input.resize(512 * 1024, b'x');
-    panel.session.write_bytes(input);
+    panel.session.write_bytes(input).unwrap();
     panel.wait_for("PENDING", (24, 80));
     assert!(matches!(leaf.try_lock(), Err(TryLockError::WouldBlock)));
     panel.session.request_stop();
     panel.session.request_stop();
-    panel.session.write_bytes(b"late\r".to_vec());
+    panel.session.write_bytes(b"late\r".to_vec()).unwrap_err();
     panel.exit();
     leaf.try_lock().expect("descendant still holds its lock");
 }

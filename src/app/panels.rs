@@ -7,7 +7,9 @@ use super::{
 };
 use crate::{
     config::extensions::{LocalExtensions, PanelSlot, PanelSpec},
-    pty::{PanelInstanceId, PanelKey, PtyLaunch, PtySession, PtySignal, PtySnapshot},
+    pty::{
+        PanelInstanceId, PanelKey, PtyLaunch, PtySession, PtySignal, PtySnapshot, PtyWriteError,
+    },
 };
 use minicore_host_protocol::ExtensionId;
 use std::{
@@ -56,8 +58,9 @@ pub struct PanelSupervisor {
     last_viewport: Option<(u16, u16)>,
     pub(super) focus_epoch: u64,
     pub(super) last_f6_at: Option<tokio::time::Instant>,
-    ready_ids: Option<BTreeSet<ExtensionId>>,
-    excluded_env: BTreeSet<String>,
+    runnable: BTreeMap<PanelKey, PanelSpec>,
+    #[cfg(test)]
+    pub(super) launch_hook: Option<crate::pty::LaunchHook>,
     // A closed modal may still be draining when the operator requests /remote.
     retiring: Vec<watch::Receiver<bool>>,
 }
@@ -74,8 +77,9 @@ impl Default for PanelSupervisor {
             last_viewport: None,
             focus_epoch: 0,
             last_f6_at: None,
-            ready_ids: None,
-            excluded_env: BTreeSet::new(),
+            runnable: BTreeMap::new(),
+            #[cfg(test)]
+            launch_hook: None,
             retiring: Vec::new(),
         }
     }
@@ -86,71 +90,87 @@ impl PanelSupervisor {
         if !self.local_ui_allowed {
             return Err("Local panels unavailable during remote access".into());
         }
-        let catalog = match &self.catalog {
-            PanelCatalogState::Ready(catalog) => catalog,
+        match &self.catalog {
+            PanelCatalogState::Ready(_) => {}
             PanelCatalogState::Failed(error) => return Err(error.clone()),
             PanelCatalogState::Loading => return Err("Local panels are loading".into()),
-        };
-        catalog
-            .runnable_panels(&key.extension, self.ready_ids.as_ref())
-            .find(|s| s.id == key.panel_id)
+        }
+        self.runnable
+            .get(key)
             .ok_or_else(|| format!("Panel {} unavailable", key.slash_command()))
     }
 
-    pub(crate) fn choices(&self, filter: &str) -> Vec<(PanelKey, String)> {
-        let mut choices = Vec::new();
-        if self.local_ui_allowed
-            && let PanelCatalogState::Ready(catalog) = &self.catalog
-        {
-            for id in catalog.entries().keys() {
-                for spec in catalog.runnable_panels(id, self.ready_ids.as_ref()) {
-                    let key = PanelKey::new(id, &spec.id);
-                    if super::picker::fuzzy_match(&key.slash_command()[1..], filter) {
-                        let slot = match spec.slot {
-                            PanelSlot::Workspace => "workspace",
-                            PanelSlot::Modal => "modal",
-                        };
-                        choices.push((
-                            key,
-                            format!("[{slot}] {}", sanitize_single_line(&spec.title)),
-                        ));
-                    }
-                }
-            }
+    pub(crate) fn choice_count(&self) -> usize {
+        if self.local_ui_allowed {
+            self.runnable.len()
+        } else {
+            0
         }
-        choices
+    }
+
+    pub(crate) fn choices(&self, filter: &str) -> Vec<(PanelKey, String)> {
+        if !self.local_ui_allowed {
+            return Vec::new();
+        }
+        self.runnable
+            .iter()
+            .filter(|(key, _)| super::filter_list::fuzzy_match(&key.slash_command()[1..], filter))
+            .map(|(key, spec)| {
+                let slot = match spec.slot {
+                    PanelSlot::Workspace => "workspace",
+                    PanelSlot::Modal => "modal",
+                };
+                (
+                    key.clone(),
+                    format!("[{slot}] {}", sanitize_single_line(&spec.title)),
+                )
+            })
+            .collect()
     }
 }
 
 impl App {
+    pub(super) fn panel_write_failed(&mut self, error: PtyWriteError) {
+        let message = match error {
+            PtyWriteError::Full => "Queue full · panel input not sent",
+            PtyWriteError::Closed => "Input closed · panel input not sent",
+        };
+        self.notice(NoticeLevel::Usage, message);
+    }
+
+    pub(in crate::app) fn commit_panel_bytes(
+        &mut self,
+        id: PanelInstanceId,
+        bytes: Vec<u8>,
+        report_error: bool,
+    ) -> bool {
+        let Some(handle) = self
+            .panels
+            .instances
+            .get(&id)
+            .filter(|p| matches!(p.state, PanelState::Running))
+            .and_then(|p| p.handle.as_ref())
+        else {
+            return false;
+        };
+        match handle.write_bytes(bytes) {
+            Ok(()) => true,
+            Err(error) => {
+                if report_error {
+                    self.panel_write_failed(error);
+                }
+                false
+            }
+        }
+    }
+
     pub(super) fn reload_panels(&mut self) {
         let Some(dir) = &self.host.config_directory else {
             return;
         };
         self.panels.config_epoch += 1;
         self.panels.catalog = match LocalExtensions::load(dir) {
-            Ok(catalog) => {
-                // Local SDK only: discovery intentionally omits credential names.
-                // Keep old exclusions across reloads while previous turns can drain.
-                if catalog.entries().values().any(|e| !e.panels().is_empty())
-                    && dir.dir().join("host.json").try_exists().unwrap_or(true)
-                {
-                    match minicore_host_core::config::load_config_directory(dir.dir()) {
-                        Ok(config) => self
-                            .panels
-                            .excluded_env
-                            .extend(config.host.credential_environment_names()),
-                        Err(_) => {
-                            let error = "Cannot verify local panel environment exclusions";
-                            self.panels.catalog = PanelCatalogState::Failed(error.into());
-                            self.error(error);
-                            self.reconcile_panels_with_host();
-                            return;
-                        }
-                    }
-                }
-                PanelCatalogState::Ready(catalog)
-            }
+            Ok(catalog) => PanelCatalogState::Ready(catalog),
             Err(e) => {
                 let reason = sanitize_single_line(&e.to_string());
                 self.error(&reason);
@@ -161,17 +181,24 @@ impl App {
     }
 
     pub(super) fn reconcile_panels_with_host(&mut self) {
-        self.panels.ready_ids = match &self.catalog.extensions {
-            ExtensionsState::Ready(snapshot) => Some(
-                snapshot
-                    .packages
-                    .iter()
-                    .filter(|p| ExtensionsState::ready(p))
-                    .map(|p| p.id.clone())
-                    .collect(),
-            ),
-            _ => None,
-        };
+        self.panels.runnable.clear();
+        if let PanelCatalogState::Ready(catalog) = &self.panels.catalog {
+            let mut ready = BTreeSet::<ExtensionId>::new();
+            if let ExtensionsState::Ready(snapshot) = &self.catalog.extensions {
+                ready.extend(
+                    snapshot
+                        .packages
+                        .iter()
+                        .filter(|p| ExtensionsState::ready(p))
+                        .map(|p| p.id.clone()),
+                );
+            }
+            self.panels.runnable.extend(
+                catalog
+                    .runnable_panels(&ready)
+                    .map(|(id, spec)| (PanelKey::new(id, &spec.id), spec.clone())),
+            );
+        }
         let invalid: Vec<_> = self
             .panels
             .instances
@@ -243,29 +270,19 @@ impl App {
         if !arg.is_empty() {
             args.push(arg.clone());
         }
-        let mut excluded_env = self.panels.excluded_env.clone();
-        excluded_env.extend(
-            [
-                "MINICORE_REMOTE_KEY",
-                "OPENAI_API_KEY",
-                "ANTHROPIC_API_KEY",
-                "GOOGLE_API_KEY",
-                "GEMINI_API_KEY",
-            ]
-            .map(String::from),
-        );
-        if let Ok(Some(minicore_host_core::DollarValue::Env(name))) =
-            self.host.remote_config.access_key_source()
-        {
-            excluded_env.insert(name.to_owned());
-        }
+        let Some(host) = self.host.client.host() else {
+            self.error("Local panels require an embedded in-process Host");
+            return;
+        };
         let launch = PtyLaunch {
             command: spec.command.clone(),
             args,
             cwd: spec.cwd.as_deref().map(Into::into),
             rows,
             cols,
-            excluded_env,
+            exclusions: host.tool_environment_exclusions(),
+            #[cfg(test)]
+            hook: self.panels.launch_hook.take(),
         };
         let tx = self.host.tx.clone();
         let rt = tokio::runtime::Handle::current();

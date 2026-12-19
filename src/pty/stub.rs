@@ -18,7 +18,7 @@ impl PtySession {
     pub fn take_latest_snapshot(&self) -> Option<Arc<PtySnapshot>> {
         match *self {}
     }
-    pub fn write_bytes(&self, _: Vec<u8>) {
+    pub fn write_bytes(&self, _: Vec<u8>) -> Result<(), super::PtyWriteError> {
         match *self {}
     }
     pub fn resize(&self, _: u16, _: u16, _: u64) {

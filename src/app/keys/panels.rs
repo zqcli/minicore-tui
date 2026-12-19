@@ -69,10 +69,10 @@ impl App {
             if key.kind == KeyEventKind::Press && is_plain(key) {
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Enter => {
-                        if let Some(handle) = &p.handle
-                            && matches!(p.state, PanelState::Running)
-                        {
-                            handle.write_bytes(encode_paste(text, p.snapshot.bracketed_paste));
+                        let bytes = matches!(p.state, PanelState::Running)
+                            .then(|| encode_paste(text, p.snapshot.bracketed_paste));
+                        if let Some(bytes) = bytes {
+                            self.commit_panel_bytes(id, bytes, true);
                         }
                         self.focus_panel(id);
                     }
@@ -84,10 +84,8 @@ impl App {
         }
         match p.state {
             PanelState::Running => {
-                if let Some(handle) = &p.handle
-                    && let Some(bytes) = encode_key(key)
-                {
-                    handle.write_bytes(bytes);
+                if let Some(bytes) = encode_key(key) {
+                    self.commit_panel_bytes(id, bytes, true);
                 }
             }
             PanelState::Exited { .. } | PanelState::Failed(_)
@@ -111,7 +109,7 @@ impl App {
         let p = &self.panels.instances[&id];
         if !matches!(self.overlay, Overlay::PtyPasteConfirm { .. })
             && matches!(p.state, PanelState::Running)
-            && let Some(handle) = &p.handle
+            && p.handle.is_some()
         {
             if !p.snapshot.bracketed_paste && text.chars().any(char::is_control) {
                 self.overlay = Overlay::PtyPasteConfirm {
@@ -119,7 +117,8 @@ impl App {
                     text: text.to_owned(),
                 };
             } else {
-                handle.write_bytes(encode_paste(text, p.snapshot.bracketed_paste));
+                let bytes = encode_paste(text, p.snapshot.bracketed_paste);
+                self.commit_panel_bytes(id, bytes, true);
             }
         }
         true

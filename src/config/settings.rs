@@ -66,8 +66,8 @@ impl Default for Ui {
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Remote {
-    /// Bind endpoint for `/remote` (`[ws(s)://]ip:port`, IPv4 or IPv6, e.g.
-    /// `ws://127.0.0.1:8443`, `ws://0.0.0.0:8443`, `wss://[::]:8443`, or bare `[::1]:8443`).
+    /// Bind endpoint for `/remote` (`ws://ip:port` or `wss://ip:port`, IPv4 or IPv6,
+    /// e.g. `ws://127.0.0.1:8443`, `ws://0.0.0.0:8443`, or `wss://[::]:8443`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listen: Option<String>,
     /// Public URL displayed in the `/remote` overlay (e.g. a Cloudflare-proxied `wss://...`).

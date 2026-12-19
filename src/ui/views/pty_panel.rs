@@ -74,6 +74,14 @@ pub(in crate::ui) fn draw(
         sanitize_single_line(&panel.spec.title),
         panel.key.slash_command()
     );
+    if let Some(badge) = crate::ui::chrome::feedback_badge(&app.feedback, bar.width.into(), styles)
+    {
+        let badge = Line::from(badge);
+        let width = (badge.width() as u16).min(bar.width);
+        bar.width -= width;
+        frame.render_widget(badge, Rect::new(bar.right(), bar.y, width, 1));
+        bar.width = bar.width.saturating_sub(1);
+    }
     frame.render_widget(Line::styled(title, styles.title()), bar);
     if inner.is_empty() {
         return None;
