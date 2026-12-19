@@ -69,11 +69,11 @@ pub struct UsageCache {
     pub(super) targets: Vec<UsageSessionTarget>,
     pub generation: u64,
     pub revision: u64,
-    pub(super) session_task: Option<(SessionRef, u64, tokio::task::AbortHandle)>,
+    pub(super) session_task: Option<(SessionRef, u64, super::query::QueryTask)>,
     pub(super) session_dirty: bool,
     pub(super) scan_dirty: bool,
     pub layout: UsageLayout,
-    pub scan_task: Option<tokio::task::AbortHandle>,
+    pub(super) scan_task: Option<super::query::QueryTask>,
     pub(crate) time_zone: Option<jiff::tz::TimeZone>,
     #[cfg(test)]
     pub clock_override: Option<(jiff::Timestamp, jiff::tz::TimeZone)>,
@@ -85,38 +85,24 @@ impl UsageCache {
     }
 }
 
-impl Drop for UsageCache {
-    fn drop(&mut self) {
-        if let Some((_, _, task)) = self.session_task.take() {
-            task.abort();
-        }
-        if let Some(task) = self.scan_task.take() {
-            task.abort();
-        }
-    }
-}
-
 impl App {
     pub(in crate::app) fn abort_usage_scan(&mut self) {
         self.abort_session_usage();
         // An already queued completion cannot be cancelled by AbortHandle.
         self.usage_cache.generation = self.usage_cache.generation.wrapping_add(1);
-        if let Some(task) = self.usage_cache.scan_task.take() {
-            task.abort();
-        }
+        self.usage_cache.scan_task = None;
         self.usage_cache.overall = None;
         self.usage_cache.scan_dirty = false;
     }
 
     pub(super) fn abort_session_usage(&mut self) {
-        if let Some((target, read, task)) = self.usage_cache.session_task.take() {
-            task.abort();
-            if self.usage_cache.sessions.get(&target).is_some_and(|entry| {
+        if let Some((target, read, _)) = self.usage_cache.session_task.take()
+            && self.usage_cache.sessions.get(&target).is_some_and(|entry| {
                 matches!(entry.state, UsageQueryState::Reading { read: active, .. } if active == read)
-            }) {
-                self.usage_cache.sessions.remove(&target);
-                self.usage_cache.bump();
-            }
+            })
+        {
+            self.usage_cache.sessions.remove(&target);
+            self.usage_cache.bump();
         }
         self.usage_cache.session_dirty = false;
     }

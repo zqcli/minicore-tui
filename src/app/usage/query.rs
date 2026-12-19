@@ -10,6 +10,15 @@ use super::{
 use crate::app::{App, Msg, NoticeLevel, Overlay};
 use crate::usage::UsageTab;
 
+/// Each query slot owns its waiter, including on replacement or App shutdown.
+pub(super) struct QueryTask(tokio::task::AbortHandle);
+
+impl Drop for QueryTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 impl App {
     pub fn open_usage(&mut self, requested: UsageTab) {
         self.refresh_usage_time_zone();
@@ -53,26 +62,32 @@ impl App {
         self.refresh_visible_sidebar_usage();
     }
 
-    fn spawn_usage_query(&mut self, scope: ScanScope, request: UsageQueryRequest) {
-        let generation = self.usage_cache.generation;
+    fn usage_read(
+        &self,
+        request: UsageQueryRequest,
+        reply: impl FnOnce(Result<Box<UsageQueryResult>, String>) -> Msg + Send + 'static,
+    ) -> QueryTask {
         let client = self.host.client.clone();
         let tx = self.host.tx.clone();
-        let handle = tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let result = client
                 .usage_query(request, CallOptions::default())
                 .await
                 .map(Box::new)
                 .map_err(|error| crate::fault::call_error_details(&error));
-            let _ = tx
-                .send(Msg::UsageScanLoaded {
-                    generation,
-                    scope,
-                    result,
-                })
-                .await;
-        })
-        .abort_handle();
-        self.usage_cache.scan_task = Some(handle);
+            let _ = tx.send(reply(result)).await;
+        });
+        QueryTask(task.abort_handle())
+    }
+
+    fn spawn_usage_query(&mut self, scope: ScanScope, request: UsageQueryRequest) {
+        let generation = self.usage_cache.generation;
+        let task = self.usage_read(request, move |result| Msg::UsageScanLoaded {
+            generation,
+            scope,
+            result,
+        });
+        self.usage_cache.scan_task = Some(task);
     }
 
     pub(super) fn spawn_session_tree_query(&mut self, root: SessionRef) {
@@ -163,32 +178,18 @@ impl App {
             },
         );
         self.usage_cache.bump();
-        let client = self.host.client.clone();
-        let tx = self.host.tx.clone();
+        let request = UsageQueryRequest {
+            range: minicore_host_core::UsageRangeKind::AllTime,
+            session: Some(target.session_id.clone()),
+            top_sessions_limit: Some(1),
+            ..UsageQueryRequest::default()
+        };
         let dest = target.clone();
-        let task = tokio::spawn(async move {
-            let result = client
-                .usage_query(
-                    UsageQueryRequest {
-                        range: minicore_host_core::UsageRangeKind::AllTime,
-                        session: Some(dest.session_id.clone()),
-                        top_sessions_limit: Some(1),
-                        ..UsageQueryRequest::default()
-                    },
-                    CallOptions::default(),
-                )
-                .await;
-            let _ = tx
-                .send(Msg::UsageSessionLoaded {
-                    read,
-                    target: dest,
-                    result: result
-                        .map(Box::new)
-                        .map_err(|error| crate::fault::call_error_details(&error)),
-                })
-                .await;
-        })
-        .abort_handle();
+        let task = self.usage_read(request, move |result| Msg::UsageSessionLoaded {
+            read,
+            target: dest,
+            result,
+        });
         self.usage_cache.session_task = Some((target, read, task));
     }
 

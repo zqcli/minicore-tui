@@ -137,6 +137,9 @@ impl App {
         };
         match msg {
             Msg::HostObserved(event) => affects_tasks(event),
+            Msg::AgentCardRead(_, read) => {
+                !matches!(read.as_ref(), crate::app::agent_cards::Read::Output { .. })
+            }
             Msg::Session(_, op) => match op.as_ref() {
                 SessionOp::Observed { event, .. } => affects_tasks(event),
                 SessionOp::Baseline { .. }
@@ -152,7 +155,6 @@ impl App {
             Msg::Ready(_)
             | Msg::Catalogs(_)
             | Msg::HostBaseline(_)
-            | Msg::AgentCardRead(..)
             | Msg::Opened(..)
             | Msg::CreationOpened(..)
             | Msg::TreeChanged { .. } => true,

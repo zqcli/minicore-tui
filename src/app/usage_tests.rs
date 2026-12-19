@@ -1043,6 +1043,47 @@ mod external_compaction {
     }
 }
 
+#[tokio::test]
+async fn usage_target_discovery_skips_card_output_but_keeps_baselines() {
+    use crate::app::agent_cards::Read;
+    use crate::transcript::agent_card::DelegationKey;
+    use minicore_host_protocol::{CallError, ModelOutputIdentity, OutputSource, TurnId};
+
+    let mut h = crate::app::tests::harness::Harness::opened().await;
+    h.app.open_usage(UsageTab::Session);
+    let session = h.app.resident.current().unwrap();
+    let key = DelegationKey {
+        incarnation: session.state.host_incarnation.clone(),
+        child: session.address(),
+        task_message_id: MessageId::new().unwrap(),
+    };
+    let output = Read::Output {
+        source: OutputSource::Model {
+            source: ModelOutputIdentity {
+                turn: TurnIdentity {
+                    session: session.identity(),
+                    turn_id: TurnId::new().unwrap(),
+                    load_id: None,
+                },
+                response_index: 0,
+            },
+        },
+        channel: "text".into(),
+        result: Box::new(Err(CallError::WaitTimeout { wait_timeout_ms: 1 })),
+    };
+    let baseline = Read::Baseline(
+        session.epoch,
+        Err(CallError::WaitTimeout { wait_timeout_ms: 1 }),
+    );
+    let affects = |read| {
+        h.app
+            .usage_targets_affected(&Msg::AgentCardRead(key.clone(), Box::new(read)))
+    };
+    assert!(!affects(output));
+    assert!(affects(baseline));
+    h.finish().await;
+}
+
 #[test]
 fn usage_target_selection_follows_session_identity_not_task_order_or_label() {
     let a = SessionRef {
