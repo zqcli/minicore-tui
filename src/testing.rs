@@ -163,12 +163,16 @@ struct TestResourcesDouble {
     enable_agent_tool: bool,
 }
 impl ResourceResolver for TestResourcesDouble {
+    fn team_manager(&self) -> Option<Arc<TeamManager>> {
+        Some(Arc::clone(&self.scopes))
+    }
     fn validate(&self, _: &SessionConfig) -> Result<(), Fault> {
         Ok(())
     }
     fn resolve<'a>(&'a self, _: &'a SessionConfig) -> ResourceFuture<'a> {
         Box::pin(async {
             Ok(BoundResources {
+                replay_origin: None,
                 execution: ExecutionConfig::new(
                     self.model.clone(),
                     ReasoningPreference::Auto,
@@ -201,6 +205,7 @@ impl ResourceResolver for TestResourcesDouble {
                     ToolSet::default()
                 };
             Ok(BoundResources {
+                replay_origin: None,
                 execution: ExecutionConfig::new(
                     self.model.clone(),
                     ReasoningPreference::Auto,
@@ -264,7 +269,6 @@ impl NativeHost {
                     name: "Native terminal fixture".into(),
                     mode: StorageMode::Memory,
                     config,
-                    default_session: None,
                     initial_message: None,
                 },
                 CallOptions::default(),

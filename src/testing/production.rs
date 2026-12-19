@@ -186,7 +186,6 @@ async fn configured_host(
                 name: "Native interaction fixture".into(),
                 mode: StorageMode::Memory,
                 config,
-                default_session: None,
                 initial_message: None,
             },
             CallOptions::default(),

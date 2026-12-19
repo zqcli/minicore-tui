@@ -175,7 +175,7 @@ async fn dragging_outside_editor_scrolls_long_drafts_and_keeps_the_anchor() {
 async fn a_multiline_paste_is_draft_text_and_never_runs_a_command() {
     for text in ["/new\r\nhello\n", "first\nsecond\n"] {
         let mut h = Harness::opened().await;
-        let client = h.native.client.session(h.native.target.clone());
+        let client = h.native.client.session(&h.native.target.session_id);
         let before_agents = h
             .native
             .client
@@ -274,7 +274,7 @@ async fn follow_up_keys_start_idle_sessions_and_queue_distinct_running_turns() {
         let queue = h
             .native
             .client
-            .session(h.native.target.clone())
+            .session(&h.native.target.session_id)
             .inputs(Default::default())
             .await
             .unwrap();
@@ -451,7 +451,7 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     let target = crate::app::overlay::session_target(h.app.selected_session().unwrap());
     h.ctrl(KeyCode::Char('d'));
     assert!(
-        matches!(&h.app.overlay, Overlay::Confirm { action: Action::DeleteSession(confirmed), .. } if *confirmed == target)
+        matches!(&h.app.overlay, Overlay::Confirm { action: Action::DeleteSession(confirmed), .. } if confirmed.session == target)
     );
     // Only y deletes; n leaves the session in place and returns to Sessions.
     h.press(KeyCode::Char('n'));
@@ -510,7 +510,7 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     );
     h.native
         .client
-        .session(target)
+        .session(target.session_id)
         .info(Default::default())
         .await
         .unwrap();
@@ -532,7 +532,6 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
                 name: "Paste 中文 Agent".into(),
                 mode: StorageMode::Memory,
                 config: AgentConfig::default(),
-                default_session: None,
                 initial_message: None,
             },
             Default::default(),
@@ -550,7 +549,7 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
     let action = h
         .app
         .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(matches!(action, Some(Action::SelectAgent(found)) if found == agent_id));
+    assert!(matches!(action, Some(Action::PreviewRebind(found)) if found == agent_id));
     assert_eq!(h.app.current_agent_id(), Some(&h.native.target.agent_id));
 
     // Native catalog values exercise filtering only; no model execution is claimed.

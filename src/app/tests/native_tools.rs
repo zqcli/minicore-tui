@@ -77,7 +77,7 @@ async fn native_approval_executes_tool_and_reaches_the_model_and_history() {
             .unwrap()
             .contains("approved fixture output")
     );
-    let session = h.native.client.session(h.native.target.clone());
+    let session = h.native.client.session(&h.native.target.session_id);
     let history = HistoryWindow::tail(&session, 60).await.unwrap();
     let results = history
         .items
@@ -159,7 +159,7 @@ async fn denying_native_approval_never_executes_the_tool() {
         .iter()
         .find(|message| message["role"] == "tool")
         .unwrap();
-    let session = h.native.client.session(h.native.target.clone());
+    let session = h.native.client.session(&h.native.target.session_id);
     let history = HistoryWindow::tail(&session, 60).await.unwrap();
     let result = history
         .items

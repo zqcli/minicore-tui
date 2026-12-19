@@ -1,20 +1,18 @@
-use std::{
-    pin::Pin,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use minicore_host::HostClient;
 use minicore_host_core::{
     BoundExternalAgentResources, BoundResources, DIRECT_NETWORK, ExternalAgentResourceFuture,
-    ExternalAgentRunner, ExternalAgentTurnRequest, Host, ModelDescription, PreparedTurnBinding,
-    ProviderApi, ProviderDescription, ResourceFuture, ResourceResolver,
+    ExternalAgentRunner, ExternalAgentTurnRequest, ExternalTurnSettlement, Host, ModelDescription,
+    PreparedTurnBinding, ProviderApi, ProviderDescription, RemoteContinuityEvidence,
+    ResourceFuture, ResourceResolver,
     team::{AgentTool, TeamManager},
 };
 use minicore_host_protocol::{
     AgentConfig, AgentCreate, AgentId, AgentSource, CallOptions, Fault, HostLifecycle,
-    HostShutdownRequest, HostShutdownStrategy, OperationId, ReasoningPreference, SessionConfig,
-    SessionRef, StorageMode, ToolBinding, TurnOutcome,
+    HostShutdownRequest, HostShutdownStrategy, OperationId, ReasoningPreference,
+    RemoteDeliveryState, SessionConfig, SessionRef, StorageMode, ToolBinding, TurnOutcome,
 };
 use minicore_host_runtime::{
     ExecutionConfig, ExecutionOptions,
@@ -192,14 +190,23 @@ impl ExternalAgentRunner for LocalExternalAgent {
     }
 
     fn run_turn(
-        self: Arc<Self>,
+        &self,
         request: ExternalAgentTurnRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Fault>> + Send>> {
+    ) -> futures_util::future::BoxFuture<'_, ExternalTurnSettlement> {
         // Consume the delegated input without launching AGY or calling a provider.
         Box::pin(async move {
             assert!(request.prompt_text.contains("Review model choices"));
-            let _ = request.sink.try_complete_turn().await?;
-            Ok(())
+            request.sink.mark_business_input_dispatched();
+            let result = request.sink.try_complete_turn().await.map(|_| ());
+            ExternalTurnSettlement {
+                delivery: if result.is_ok() {
+                    RemoteDeliveryState::Delivered
+                } else {
+                    RemoteDeliveryState::UncertainOrInterrupted
+                },
+                result,
+                continuity: RemoteContinuityEvidence::None,
+            }
         })
     }
 }
@@ -213,6 +220,7 @@ struct DelegationResources {
 impl DelegationResources {
     fn native(&self, tools: ToolSet) -> BoundResources {
         BoundResources {
+            replay_origin: None,
             execution: ExecutionConfig::new(
                 self.model.clone(),
                 ReasoningPreference::Auto,
@@ -261,7 +269,7 @@ impl ResourceResolver for DelegationResources {
                 runner: self.external_agent.clone(),
                 tools: None,
                 options: ExecutionOptions::default(),
-                dynamic_prompt_fragments: false,
+                capabilities: Default::default(),
                 resume_domain: minicore_host_core::extensions::ExternalResumeDomain::Unscoped,
             }))
         })
@@ -275,7 +283,6 @@ async fn create_session(client: &HostClient, name: &str, config: AgentConfig) ->
             name: name.into(),
             mode: StorageMode::Memory,
             config,
-            default_session: None,
             initial_message: None,
         },
         CallOptions::default(),

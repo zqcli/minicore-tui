@@ -124,10 +124,11 @@ async fn late_composer_paste_does_not_enter_sidebar_filters_details_or_rename() 
     for focus in [TaskFocus::List, TaskFocus::Detail, TaskFocus::Composer] {
         let requested_target = h.app.clipboard_target().unwrap();
         h.ctrl(KeyCode::Char('r'));
+        let target = h.app.capture_target(&h.native.target).unwrap();
         let sidebar = h.app.sessions_sidebar_mut().unwrap();
         sidebar.focus = focus;
         if focus == TaskFocus::Composer {
-            sidebar.renaming = Some((h.native.target.clone(), "Keep this title".into()));
+            sidebar.renaming = Some((target, "Keep this title".into()));
         }
         h.app.on_msg(Msg::ClipboardPasted(
             requested_target,

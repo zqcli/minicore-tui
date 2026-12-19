@@ -8,9 +8,10 @@ use minicore_host_protocol::{
 use minicore_host_runtime::model::Usage;
 
 async fn complete_turn(native: &mut NativeHost) {
-    let client = native.client.session(native.target.clone());
+    let client = native.client.session(&native.target.session_id);
     client
         .send(
+            minicore_host_protocol::BindingExpectation::Current {},
             MessageInput {
                 message_id: MessageId::new().unwrap(),
                 mode: MessageMode::Steer,
@@ -28,7 +29,6 @@ async fn complete_turn(native: &mut NativeHost) {
         .subscribe(
             SubscribeRequest {
                 scope: SubscriptionScope::Session {
-                    agent_id: native.target.agent_id.clone(),
                     session_id: native.target.session_id.clone(),
                 },
                 categories: [EventCategory::State].into(),
@@ -78,7 +78,7 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
         complete_turn(&mut native).await;
     }
     let target = native.target.clone();
-    let client = native.client.session(target.clone());
+    let client = native.client.session(&target.session_id);
     let info = client.info(CallOptions::default()).await.unwrap();
     let state = client.state(CallOptions::default()).await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
@@ -226,9 +226,10 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
 async fn resident_usage_uses_live_context_without_parallel_configuration() {
     let mut native = NativeHost::new().await;
     let target = native.target.clone();
-    let client = native.client.session(target.clone());
+    let client = native.client.session(&target.session_id);
     client
         .send(
+            minicore_host_protocol::BindingExpectation::Current {},
             MessageInput {
                 message_id: MessageId::new().unwrap(),
                 mode: MessageMode::Steer,
@@ -311,24 +312,23 @@ async fn resident_usage_uses_live_context_without_parallel_configuration() {
 mod external_compaction {
     use std::{
         collections::VecDeque,
-        future::Future,
-        pin::Pin,
         sync::{Arc, Mutex},
     };
 
     use minicore_host::{ClientSubscription, HostClient, SessionClient};
     use minicore_host_core::{
-        ActivityEvent, BoundExternalAgentResources, CompactionSource,
+        ActivityEvent, BoundExternalAgentResources, CompactionSource, ExternalAgentCapabilities,
         ExternalAgentCompactionFuture, ExternalAgentCompactionResult, ExternalAgentResourceFuture,
-        ExternalAgentRunner, ExternalAgentTurnRequest, HistoryItemData, Host,
-        PreparedExternalCompaction, PreparedTurnBinding, ResourceFuture, ResourceResolver,
+        ExternalAgentRunner, ExternalAgentTurnRequest, ExternalTurnSettlement, HistoryItemData,
+        Host, PreparedExternalCompaction, PreparedTurnBinding, RemoteContinuityEvidence,
+        ResourceFuture, ResourceResolver,
     };
     use minicore_host_protocol::{
         AgentConfig, AgentCreate, CompactionOutcome, CompactionState, ExtensionHealthState,
         ExtensionKind, ExtensionPackageDescription, ExternalAgentCapabilityDescription,
-        ExternalCompaction, ExternalSessionRef, Fault, FaultKind, HostLifecycle,
-        HostShutdownRequest, HostShutdownStrategy, OperationId, Scheduling, SessionConfig,
-        StorageMode, TurnOutcome,
+        ExternalCompaction, ExternalResumeCapability, ExternalSessionRef, Fault, FaultKind,
+        HostLifecycle, HostShutdownRequest, HostShutdownStrategy, OperationId, RemoteDeliveryState,
+        Scheduling, SessionConfig, StorageMode, TurnOutcome,
     };
     use minicore_host_runtime::{
         AssistantHistory, ExecutionOptions, HistoryItem,
@@ -375,27 +375,48 @@ mod external_compaction {
         }
 
         fn run_turn(
-            self: Arc<Self>,
+            &self,
             request: ExternalAgentTurnRequest,
-        ) -> Pin<Box<dyn Future<Output = Result<(), Fault>> + Send>> {
+        ) -> futures_util::future::BoxFuture<'_, ExternalTurnSettlement> {
             Box::pin(async move {
                 let sink = request.sink;
-                sink.record_external_session(external_session()).await?;
-                let request_index = sink.begin_model_step();
-                sink.commit_history_items(vec![HistoryItem::Assistant(AssistantHistory {
-                    loop_id: request.loop_id,
-                    request_index,
-                    model: self.0.model_ref.clone(),
-                    reasoning: ReasoningPreference::Auto,
-                    content: vec![AssistantPart::Text(Arc::from("retained answer"))],
-                    provider_replay: None,
-                    finish_reason: ModelFinishReason::Stop,
-                    usage: Usage::default().with_provider_total_tokens(Some(RESPONSE_TOKENS)),
-                    timing: None,
-                })])
-                .await?;
-                let _ = sink.try_complete_turn().await?;
-                Ok(())
+                sink.register_provisional_remote(external_session());
+                sink.mark_business_input_dispatched();
+                let result = async {
+                    let request_index = sink.begin_model_step();
+                    sink.commit_history_items(vec![HistoryItem::Assistant(AssistantHistory {
+                        loop_id: request.loop_id,
+                        request_index,
+                        model: self.0.model_ref.clone(),
+                        reasoning: ReasoningPreference::Auto,
+                        content: vec![AssistantPart::Text(Arc::from("retained answer"))],
+                        provider_replay: None,
+                        finish_reason: ModelFinishReason::Stop,
+                        usage: Usage::default().with_provider_total_tokens(Some(RESPONSE_TOKENS)),
+                        timing: None,
+                    })])
+                    .await?;
+                    let _ = sink.try_complete_turn().await?;
+                    Ok(())
+                }
+                .await;
+                let delivered = result.is_ok();
+                ExternalTurnSettlement {
+                    result,
+                    delivery: if delivered {
+                        RemoteDeliveryState::Delivered
+                    } else {
+                        RemoteDeliveryState::UncertainOrInterrupted
+                    },
+                    continuity: if delivered {
+                        RemoteContinuityEvidence::Confirmed {
+                            reference: external_session(),
+                            capability: ExternalResumeCapability::Durable,
+                        }
+                    } else {
+                        RemoteContinuityEvidence::None
+                    },
+                }
             })
         }
     }
@@ -414,12 +435,30 @@ mod external_compaction {
                 external_agent: Some(ExternalAgentCapabilityDescription {
                     id: "agy".parse().unwrap(),
                     supports_compaction: true,
+                    resume_capability: ExternalResumeCapability::Durable,
+                    structured_history_replay: false,
+                    chunked_history_import: false,
+                    separate_session_prepare: false,
                 }),
             }]
         }
 
         fn ensure_driver(&self, _: &AgentSource) -> Result<(), Fault> {
             Ok(())
+        }
+
+        fn external_resume_binding(
+            &self,
+            source: &AgentSource,
+        ) -> Option<(ExternalAgentCapabilities, Option<u64>)> {
+            source.is_external().then_some((
+                ExternalAgentCapabilities {
+                    resume_capability: ExternalResumeCapability::Durable,
+                    compaction: true,
+                    ..Default::default()
+                },
+                None,
+            ))
         }
 
         fn validate(&self, _: &SessionConfig) -> Result<(), Fault> {
@@ -445,7 +484,11 @@ mod external_compaction {
                     runner: self.turn.clone(),
                     tools: None,
                     options: ExecutionOptions::default(),
-                    dynamic_prompt_fragments: false,
+                    capabilities: ExternalAgentCapabilities {
+                        resume_capability: ExternalResumeCapability::Durable,
+                        compaction: true,
+                        ..Default::default()
+                    },
                     resume_domain: minicore_host_core::extensions::ExternalResumeDomain::Unscoped,
                 }))
             })
@@ -544,7 +587,6 @@ mod external_compaction {
                         name: "AGY compaction fixture".into(),
                         mode: StorageMode::Memory,
                         config,
-                        default_session: None,
                         initial_message: None,
                     },
                     CallOptions::default(),
@@ -559,8 +601,9 @@ mod external_compaction {
                 .await
                 .unwrap();
             client
-                .session(target.clone())
+                .session(&target.session_id)
                 .send(
+                    minicore_host_protocol::BindingExpectation::Current {},
                     MessageInput {
                         message_id: MessageId::new().unwrap(),
                         mode: MessageMode::FollowUp,
@@ -629,7 +672,11 @@ mod external_compaction {
     async fn start_compaction(session: &SessionClient) -> OperationId {
         let operation = OperationId::new().unwrap();
         session
-            .compact(operation.clone(), CallOptions::default())
+            .compact(
+                minicore_host_protocol::BindingExpectation::Current {},
+                operation.clone(),
+                CallOptions::default(),
+            )
             .await
             .unwrap();
         operation
@@ -687,7 +734,7 @@ mod external_compaction {
         let succeeded = matches!(outcome, CompactionOutcome::ExternalCompacted { .. });
         let mut fixture = Fixture::seeded([outcome]).await;
         let target = fixture.target.clone();
-        let session = fixture.client.session(target.clone());
+        let session = fixture.client.session(&target.session_id);
         // Subscribe only after the seed Turn settles, to isolate utility work.
         let opened = tasks::open(
             fixture.client.clone(),
@@ -805,7 +852,7 @@ mod external_compaction {
         let mut fixture =
             Fixture::seeded([external_checkpoint(), CompactionOutcome::Unchanged {}]).await;
         let target = fixture.target.clone();
-        let session = fixture.client.session(target.clone());
+        let session = fixture.client.session(&target.session_id);
         let opened = tasks::open(
             fixture.client.clone(),
             target.clone(),
@@ -867,7 +914,7 @@ mod external_compaction {
     async fn resident_eviction_waits_for_compaction_and_overall_usage_refreshes() {
         let mut fixture = Fixture::seeded([external_checkpoint()]).await;
         let target = fixture.target.clone();
-        let session = fixture.client.session(target.clone());
+        let session = fixture.client.session(&target.session_id);
         let opened = tasks::open(
             fixture.client.clone(),
             target.clone(),
@@ -934,7 +981,7 @@ mod external_compaction {
         fixture.client.release_operator().unwrap();
         let controller = HostClient::in_process(fixture.host.clone()).unwrap();
         controller.reclaim_operator().unwrap();
-        let session = controller.session(target.clone());
+        let session = controller.session(&target.session_id);
         let operation = start_compaction(&session).await;
         until(&mut app, &mut rx, |app| {
             app.nav
@@ -966,7 +1013,11 @@ mod external_compaction {
         let refreshed = usage(app.overall_usage_result().unwrap());
         let generation = app.usage_cache.generation;
         session
-            .pause(OperationId::new().unwrap(), CallOptions::default())
+            .pause(
+                minicore_host_protocol::BindingExpectation::Current {},
+                OperationId::new().unwrap(),
+                CallOptions::default(),
+            )
             .await
             .unwrap();
         until(&mut app, &mut rx, |app| {
@@ -1036,7 +1087,7 @@ async fn leaving_usage_via_global_key_cancels_inflight_and_blocks_late_snapshots
     let mut native = NativeHost::new().await;
     complete_turn(&mut native).await;
     let target = native.target.clone();
-    let client = native.client.session(target.clone());
+    let client = native.client.session(&target.session_id);
     let info = client.info(CallOptions::default()).await.unwrap();
     let state = client.state(CallOptions::default()).await.unwrap();
     let (tx, _rx) = tokio::sync::mpsc::channel(128);
@@ -1088,7 +1139,7 @@ async fn remote_started_leaving_usage_cancels_inflight_and_blocks_late_snapshots
     let mut native = NativeHost::new().await;
     complete_turn(&mut native).await;
     let target = native.target.clone();
-    let client = native.client.session(target.clone());
+    let client = native.client.session(&target.session_id);
     let info = client.info(CallOptions::default()).await.unwrap();
     let state = client.state(CallOptions::default()).await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);

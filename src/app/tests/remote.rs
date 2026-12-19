@@ -374,7 +374,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
     use crate::transcript::Block;
 
     let mut harness = Harness::opened().await;
-    let target = harness.native.target.clone();
+    let target = minicore_host_protocol::SessionTarget::from(&harness.native.target);
 
     harness
         .app
@@ -445,6 +445,8 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         &caller,
         &target,
         SessionTreeSelectRequest {
+            binding: minicore_host_protocol::BindingExpectation::Current {},
+            reset_remote: false,
             turn_id: Some(turn1.clone()),
             edit_prompt: false,
         },
@@ -537,6 +539,8 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         &caller2,
         &target,
         SessionTreeSelectRequest {
+            binding: minicore_host_protocol::BindingExpectation::Current {},
+            reset_remote: false,
             turn_id: Some(turn1),
             edit_prompt: false,
         },

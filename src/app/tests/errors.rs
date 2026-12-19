@@ -69,12 +69,12 @@ async fn provider_error_reaches_live_display_reopened_history_and_export() {
         // TestBackend exposes each wide character's continuation cell as a space.
         assert!(expanded.contains("错 误 内 容 保 持 完 整"), "{expanded}");
 
-        let client = h.native.client.session(h.native.target.clone());
+        let client = h.native.client.session(&h.native.target.session_id);
         let history = real_bounded(HistoryWindow::tail(&client, 60))
             .await
             .unwrap();
         assert!(history.items.iter().any(|record| matches!(&record.item,
-            HistoryItemData::TurnFinished { terminal } if terminal.reason.as_deref() == Some(reason.as_str())
+            HistoryItemData::TurnFinished { terminal, .. } if terminal.reason.as_deref() == Some(reason.as_str())
         )));
         let mut exported = Vec::new();
         real_bounded(export_markdown(&client, &mut exported, 1))
@@ -142,7 +142,6 @@ async fn delayed_operation_errors_keep_the_original_target() {
         "rename",
         "send",
         "delete",
-        "default",
         "start-agent",
         "stop-agent",
         "delete-agent",
@@ -156,7 +155,7 @@ async fn delayed_operation_errors_keep_the_original_target() {
         h.app.host.client.close();
         let action = match operation {
             "rename" => Action::RenameSession {
-                target: original.clone(),
+                target: h.app.capture_target(&original).unwrap(),
                 title: "Rejected rename".into(),
             },
             "send" => {
@@ -165,8 +164,7 @@ async fn delayed_operation_errors_keep_the_original_target() {
                     .set_text("Rejected input for the original session");
                 Action::Submit { follow: false }
             }
-            "delete" => Action::DeleteSession(original.clone()),
-            "default" => Action::SetDefaultSession,
+            "delete" => Action::DeleteSession(h.app.capture_target(&original).unwrap()),
             "start-agent" => Action::StartAgent,
             "stop-agent" => Action::StopAgent,
             "delete-agent" => Action::DeleteAgent {

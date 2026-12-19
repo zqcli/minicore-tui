@@ -89,6 +89,7 @@ impl Harness {
         ))
         .await
         .unwrap()
+        .session
     }
 
     pub async fn open(&mut self, target: &SessionRef) {

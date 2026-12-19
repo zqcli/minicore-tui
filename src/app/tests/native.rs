@@ -22,7 +22,8 @@ async fn compaction_session(h: &mut Harness) -> SessionRef {
         }),
     ))
     .await
-    .unwrap();
+    .unwrap()
+    .session;
     h.open(&target).await;
     target
 }
@@ -39,12 +40,11 @@ async fn compaction_history(h: &mut Harness, target: &SessionRef) {
 }
 
 async fn request_compaction(h: &mut Harness, target: &SessionRef) {
-    real_bounded(
-        h.native
-            .client
-            .session(target.clone())
-            .compact(OperationId::new().unwrap(), Default::default()),
-    )
+    real_bounded(h.native.client.session(&target.session_id).compact(
+        minicore_host_protocol::BindingExpectation::Current {},
+        OperationId::new().unwrap(),
+        Default::default(),
+    ))
     .await
     .expect("native compaction admission");
 }
@@ -294,6 +294,7 @@ async fn live_compaction_is_inside_working_and_the_divider_toggles_only_its_summ
     session.state.data.active_turn_id = Some(turn.clone());
     session.state.data.status = SessionStatus::Running;
     let record = |position, turn_id, item| HistoryRecordData {
+        execution: None,
         position,
         recorded_at: Timestamp::now(),
         turn_id,
@@ -432,7 +433,7 @@ async fn take_created(h: &mut Harness) -> Msg {
 
 fn created_target(message: &Msg) -> SessionRef {
     match message {
-        Msg::Created(_, Ok(target)) => target.clone(),
+        Msg::Created(_, Ok(target)) => target.session.clone(),
         _ => panic!("native Session creation failed"),
     }
 }
@@ -553,7 +554,7 @@ async fn resumed_session_activity_survives_a_stale_catalog_read() {
     let info = h
         .native
         .client
-        .session(target.clone())
+        .session(&target.session_id)
         .info(Default::default())
         .await
         .unwrap();
@@ -693,7 +694,7 @@ async fn first_input_stays_with_its_created_session_after_navigation() {
     assert_eq!(h.app.resident.current().unwrap().address(), existing);
     assert_eq!(h.app.composer.text(), "draft in existing session");
     assert!(h.app.resident.find(&target).unwrap().unseen);
-    let history = HistoryWindow::tail(&h.native.client.session(existing), 60)
+    let history = HistoryWindow::tail(&h.native.client.session(existing.session_id), 60)
         .await
         .unwrap();
     assert!(
@@ -749,7 +750,7 @@ async fn launch_model_override_is_consumed_by_only_the_initial_open() {
     let first = h
         .native
         .client
-        .session(initial)
+        .session(initial.session_id)
         .info(Default::default())
         .await
         .unwrap();
@@ -758,7 +759,7 @@ async fn launch_model_override_is_consumed_by_only_the_initial_open() {
     let later = h
         .native
         .client
-        .session(later)
+        .session(later.session_id)
         .info(Default::default())
         .await
         .unwrap();
@@ -914,7 +915,7 @@ async fn submitted_input_streams_then_installs_one_native_terminal_result() {
     let result = h
         .native
         .client
-        .session(target)
+        .session(target.session_id)
         .turn_result(turn, Default::default())
         .await
         .unwrap();
@@ -948,7 +949,7 @@ async fn steer_and_follow_up_use_the_hosts_distinct_queues_and_turn_boundaries()
     let queue = h
         .native
         .client
-        .session(target.clone())
+        .session(&target.session_id)
         .inputs(Default::default())
         .await
         .unwrap();
@@ -984,7 +985,7 @@ async fn steer_and_follow_up_use_the_hosts_distinct_queues_and_turn_boundaries()
     let queue = h
         .native
         .client
-        .session(target)
+        .session(target.session_id)
         .inputs(Default::default())
         .await
         .unwrap();
@@ -1192,10 +1193,15 @@ async fn usage_modal_aggregates_native_host_model_and_timing_telemetry() {
     h.app.close_usage();
     assert!(h.app.overlay.is_none());
     let client = h.native.client.clone();
-    let session = client.session(target);
+    let session = client.session(target.session_id);
     let opts = crate::app::tasks::options;
     session
-        .delete(OperationId::new().unwrap(), true, opts())
+        .delete(
+            minicore_host_protocol::BindingExpectation::Current {},
+            OperationId::new().unwrap(),
+            true,
+            opts(),
+        )
         .await
         .unwrap();
     real_bounded(async {
@@ -1357,7 +1363,9 @@ async fn closing_memory_session_retains_readable_history_without_reclaimed_error
         h.app.resident.current().unwrap().info.mode,
         StorageMode::Memory
     );
-    h.app.on_action(Action::CloseSession);
+    h.app.on_action(Action::CloseSession(
+        h.app.resident.current().unwrap().target(),
+    ));
     h.until(|app| {
         app.resident
             .find(&first)
@@ -1503,10 +1511,15 @@ async fn launch_model_override_adapts_reasoning_and_skips_closed_sessions() {
         SessionOverrides::default(),
     )
     .await
-    .unwrap();
-    let closed_client = client.session(closed_target.clone());
+    .unwrap()
+    .session;
+    let closed_client = client.session(&closed_target.session_id);
     closed_client
-        .close(OperationId::new().unwrap(), tasks::options())
+        .close(
+            minicore_host_protocol::BindingExpectation::Current {},
+            OperationId::new().unwrap(),
+            tasks::options(),
+        )
         .await
         .unwrap();
     real_bounded(async {
@@ -1869,4 +1882,66 @@ async fn sidebar_sessions_unavailable_alt_x_must_not_cancel_previous_session() {
 #[tokio::test]
 async fn sidebar_sessions_loading_alt_x_must_not_cancel_previous_session() {
     assert_sessions_interrupt_matches_selection(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_input_and_launch_settings_never_follow_a_rebound_creation() {
+    use crate::app::{rebind_tests::other_agent, tasks};
+    for return_to_original in [false, true] {
+        let mut h = Harness::opened().await;
+        h.app.select_session(None);
+        submit(&mut h, "for the initial binding only", false);
+        let created = take_created(&mut h).await;
+        let target = created_target(&created);
+        let client = h.native.client.session(&target.session_id);
+        let mut destinations = vec![other_agent(&h.native).await];
+        if return_to_original {
+            destinations.push(target.agent_id.clone());
+        }
+        for agent in destinations {
+            let preview = client
+                .rebind_preview(agent, Default::default(), tasks::options())
+                .await
+                .unwrap();
+            client
+                .rebind(OperationId::new().unwrap(), preview, tasks::options())
+                .await
+                .unwrap();
+        }
+        let before = client.info(tasks::options()).await.unwrap();
+        assert_eq!(before.agent_id == target.agent_id, return_to_original);
+        assert!(
+            tasks::apply_initial_settings(
+                &h.native.client,
+                &target.agent_id,
+                &target.session_id,
+                SessionOverrides(SessionConfigPatch {
+                    model: Some("fixture/unintended".parse().unwrap()),
+                    ..Default::default()
+                })
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            client.info(tasks::options()).await.unwrap().config_revision,
+            before.config_revision
+        );
+        h.app.on_msg(created);
+        h.until(|app| app.dock.pending_creations.is_empty()).await;
+        assert_eq!(h.app.composer.text(), "for the initial binding only");
+        assert!(
+            h.notices()
+                .contains(&"Session binding changed before initial send · input retained")
+        );
+        assert!(h.app.dock.local_inputs.is_empty());
+        assert!(
+            HistoryWindow::tail(&client, 60)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        h.finish().await;
+    }
 }

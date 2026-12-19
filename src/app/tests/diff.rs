@@ -51,7 +51,8 @@ async fn refreshing_diff_preserves_path_and_reloads_the_selected_worktree_conten
         }),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .session;
     h.open(&target).await;
     h.app.open_panel(Panel::Diff);
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && text(d).contains("+b changed")))
@@ -314,7 +315,8 @@ async fn diff_tab_switch_and_file_navigation_use_in_memory_cache_until_refresh_o
         }),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .session;
     h.open(&target).await;
     h.app.open_panel(Panel::Diff);
     h.until(|app| matches!(&app.overlay, Overlay::Diff(d) if d.files.len() == 2 && text(d).contains("+a first")))

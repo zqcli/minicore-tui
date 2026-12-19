@@ -451,7 +451,7 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     let turn_id = h
         .native
         .client
-        .session(parent_target.clone())
+        .session(&parent_target.session_id)
         .state(tasks::options())
         .await
         .unwrap()
@@ -501,15 +501,20 @@ async fn a_fast_released_memory_child_keeps_actual_partial_output_when_history_i
     // so this test exercises the evicted-history partial-output fallback.
     h.native
         .client
-        .session(child_target.clone())
-        .delete(tasks::operation_id().unwrap(), true, tasks::options())
+        .session(&child_target.session_id)
+        .delete(
+            minicore_host_protocol::BindingExpectation::Current {},
+            tasks::operation_id().unwrap(),
+            true,
+            tasks::options(),
+        )
         .await
         .unwrap();
     real_bounded(async {
         while h
             .native
             .client
-            .session(child_target.clone())
+            .session(&child_target.session_id)
             .info(tasks::options())
             .await
             .is_ok()
@@ -719,7 +724,7 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
     })
     .await;
     let association = &card(&h.app, "short-reuse").unwrap().association;
-    let client = h.native.client.session(child);
+    let client = h.native.client.session(child.session_id);
     let preview = crate::app::agent_cards::preview_history(
         &client,
         &association.task_message_id,
@@ -928,8 +933,12 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     .await;
     h.native
         .client
-        .session(a.clone())
-        .close(OperationId::new().unwrap(), CallOptions::default())
+        .session(&a.session_id)
+        .close(
+            minicore_host_protocol::BindingExpectation::Current {},
+            OperationId::new().unwrap(),
+            CallOptions::default(),
+        )
         .await
         .unwrap();
     h.until(|app| {
@@ -1379,7 +1388,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
 
     // A one-record viewport has not loaded either response yet. Counting
     // through native usage.query must fill in totals without adding history rows.
-    let child_client = h.native.client.session(child.clone());
+    let child_client = h.native.client.session(&child.session_id);
     let mut window = crate::history::HistoryWindow::tail(&child_client, 1)
         .await
         .unwrap();
@@ -1763,7 +1772,7 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
     }
 
     let target = h.native.target.clone();
-    let client = h.native.client.session(target);
+    let client = h.native.client.session(target.session_id);
     let mut window = crate::history::HistoryWindow::tail(&client, 1)
         .await
         .unwrap();
@@ -1861,7 +1870,7 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     h.until(|app| app.resident.current().is_some_and(|s| s.address() == child))
         .await;
 
-    let child_client = h.native.client.session(child.clone());
+    let child_client = h.native.client.session(&child.session_id);
     let mut window = crate::history::HistoryWindow::tail(&child_client, 1)
         .await
         .unwrap();
@@ -2442,7 +2451,7 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
 
     // Install only the native tail beginning at the ordinary message. Its
     // source is the Child, and the originating dispatch is on an earlier page.
-    let root_client = h.native.client.session(root.clone());
+    let root_client = h.native.client.session(&root.session_id);
     let window = crate::history::HistoryWindow::tail(&root_client, 50)
         .await
         .unwrap();
@@ -3151,7 +3160,7 @@ async fn nested_inbox_alt_x_narrow_click_and_fresh_rows_on_restore() {
     assert!(matches!(
         &h.app.overlay,
         Overlay::Inbox {
-            target_scope: Some((t, _)),
+            target_scope: Some((t, _, _)),
             ..
         } if *t == session_b
     ));
@@ -3466,9 +3475,10 @@ async fn reused_child_history_reload_keeps_original_task_boundary() {
     h.app.on_action(Action::Submit { follow: false });
     let root = h.next_call().await;
     let (parent, first, child) = launch(&mut h, root, "first-task", "first task").await;
-    let client = h.native.client.session(child);
+    let client = h.native.client.session(child.session_id);
     client
         .send(
+            minicore_host_protocol::BindingExpectation::Current {},
             minicore_host_protocol::MessageInput {
                 message_id: MessageId::new().unwrap(),
                 mode: minicore_host_protocol::MessageMode::FollowUp,
@@ -3581,9 +3591,11 @@ async fn retired_card_baseline_cannot_restore_a_task_from_the_previous_branch() 
     let epoch = h.app.resident.current().unwrap().epoch;
     h.native
         .client
-        .session(target)
+        .session(target.session_id)
         .tree_select(
             minicore_host_protocol::SessionTreeSelectRequest {
+                binding: minicore_host_protocol::BindingExpectation::Current {},
+                reset_remote: false,
                 turn_id: None,
                 edit_prompt: false,
             },

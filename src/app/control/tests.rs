@@ -28,17 +28,13 @@ async fn app() -> App {
                 name: "projection fixture".into(),
                 mode: StorageMode::Memory,
                 config: AgentConfig::default(),
-                default_session: None,
                 initial_message: None,
             },
             CallOptions::default(),
         )
         .await
         .unwrap();
-    let session = client.session(SessionRef {
-        agent_id: created.agent_id.unwrap(),
-        session_id: created.session_id.unwrap(),
-    });
+    let session = client.session(created.session_id.unwrap());
     let info = session.info(CallOptions::default()).await.unwrap();
     let state = session.state(CallOptions::default()).await.unwrap();
     let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
@@ -211,7 +207,7 @@ async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
         1,
         ObservationEvent::Activity(ActivityEvent::ModelFinished {
             source: source.clone(),
-            data: ModelFinishedData {
+            data: Box::new(ModelFinishedData {
                 history_position: 0,
                 recorded_at: stamp(),
                 result: ModelResponseData {
@@ -228,7 +224,7 @@ async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
                     channel: "text".into(),
                     end: 8,
                 }],
-            },
+            }),
         }),
     );
     assert!(app.session_mut(1).outputs.is_empty());
@@ -279,7 +275,7 @@ async fn late_turn_completion_does_not_replace_the_successor() {
         1,
         ObservationEvent::Activity(ActivityEvent::TurnFinished {
             source: source.clone(),
-            data,
+            data: Box::new(data),
         }),
     );
     assert_eq!(
@@ -307,7 +303,7 @@ async fn repeated_bound_messages_are_identified_by_record_position() {
         ObservationEvent::Activity(ActivityEvent::MessageBound {
             source: source.clone(),
             message_id: "00000000000000000003".parse().unwrap(),
-            data: MessageEventData {
+            data: Box::new(MessageEventData {
                 delegations: Vec::new(),
                 received_at: stamp(),
                 history_position: Some(position),
@@ -319,7 +315,7 @@ async fn repeated_bound_messages_are_identified_by_record_position() {
                 order: position,
                 in_reply_to: None,
                 controller_revision: 1,
-            },
+            }),
         })
     };
     app.on_session_event(1, event(1));
@@ -367,7 +363,7 @@ async fn finished_tool_output_is_not_appended_again_after_buffer_release() {
         1,
         ObservationEvent::Activity(ActivityEvent::ToolFinished {
             source: source.clone(),
-            data: ToolFinishedData {
+            data: Box::new(ToolFinishedData {
                 history_position: 0,
                 recorded_at: stamp(),
                 result: ToolResultData {
@@ -378,7 +374,7 @@ async fn finished_tool_output_is_not_appended_again_after_buffer_release() {
                     channel: "stdout".into(),
                     end: 6,
                 }],
-            },
+            }),
         }),
     );
     assert!(app.session_mut(1).outputs.is_empty());
@@ -517,7 +513,7 @@ async fn native_removed_session_releases_its_view_and_keeps_uncertain_input_targ
         .await
         .unwrap();
     assert!(app.push_local_input(
-        1,
+        original.clone(),
         super::super::composer::Entry::new("unconfirmed original input".into()),
         MessageMode::Steer,
         None,
@@ -528,7 +524,12 @@ async fn native_removed_session_releases_its_view_and_keeps_uncertain_input_targ
     app.on_local_pushed(id, Err(CallError::WaitTimeout { wait_timeout_ms: 1 }));
     app.composer.set_text("an unsent draft");
     client
-        .delete(OperationId::new().unwrap(), true, CallOptions::default())
+        .delete(
+            minicore_host_protocol::BindingExpectation::Current {},
+            OperationId::new().unwrap(),
+            true,
+            CallOptions::default(),
+        )
         .await
         .unwrap();
     crate::testing::real_bounded(async {
@@ -577,13 +578,14 @@ async fn native_removed_session_releases_its_view_and_keeps_uncertain_input_targ
 async fn explicit_recovery_retries_a_failed_read_of_an_already_finished_native_turn() {
     use crate::testing::{NativeHost, real_bounded};
     let mut fixture = NativeHost::new().await;
-    let client = fixture.client.session(fixture.target.clone());
+    let client = fixture.client.session(&fixture.target.session_id);
     let mut events =
         super::super::tasks::subscribe_session(&fixture.client, fixture.target.clone())
             .await
             .unwrap();
     client
         .send(
+            minicore_host_protocol::BindingExpectation::Current {},
             MessageInput {
                 message_id: MessageId::new().unwrap(),
                 mode: MessageMode::Steer,

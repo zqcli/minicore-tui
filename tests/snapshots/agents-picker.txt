@@ -1,12 +1,12 @@
 
- ██▄  ▄██  MiniCore  v0.25.0
+ ██▄  ▄██  MiniCore  v0.26.1
  ██ ▀▀ ██  /work/minicore-tui
  ██    ██  ctrl+r sessions   f1 help
 
 
  ─ Agents ──────────────────────────────────────────────────────────────────── 2 agents ─
    / type to filter…
-   enter select  ctrl+d delete                                                esc close
+   n new session  ctrl+d delete                                               esc close
    ────────────────────────────────────────────────────────────────────────────────────
 
  ▎ ✓ Coder                                                          ● active    1 session

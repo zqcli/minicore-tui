@@ -89,6 +89,7 @@ async fn session_in(h: &Harness, path: &Path) -> SessionRef {
     )
     .await
     .unwrap()
+    .session
 }
 
 #[tokio::test]
@@ -163,7 +164,7 @@ async fn clear_sets_the_plain_new_default_before_the_origin_write_finishes() {
     let original_path = dir.path().canonicalize().unwrap();
     let mut h = Harness::opened().await;
     let original = h.native.target.clone();
-    let origin = h.native.client.session(original.clone());
+    let origin = h.native.client.session(&original.session_id);
     set_workspace(&mut h, &original_path);
     confirm_workspace_update(&mut h).await;
     assert_eq!(
@@ -183,7 +184,7 @@ async fn clear_sets_the_plain_new_default_before_the_origin_write_finishes() {
     let new = h.app.current_ref().unwrap();
     assert_eq!(new.agent_id, original.agent_id);
     assert!(h.app.active_workspace_path().is_none());
-    let created = h.native.client.session(new.clone());
+    let created = h.native.client.session(&new.session_id);
     let new_info = created.info(tasks::options()).await.unwrap();
     assert!(new_info.config.workspace.is_none());
     let before_clear = origin.info(tasks::options()).await.unwrap();
@@ -348,7 +349,7 @@ async fn blank_enter_does_not_auto_resume_paused_session_and_draft_pause_reports
     let state = h
         .native
         .client
-        .session(h.native.target.clone())
+        .session(&h.native.target.session_id)
         .state(tasks::options())
         .await
         .unwrap();
@@ -409,14 +410,14 @@ async fn workspace_validation_after_session_switch_updates_origin_session_only()
     let host_a = h
         .native
         .client
-        .session(session_a)
+        .session(session_a.session_id)
         .info(tasks::options())
         .await
         .unwrap();
     let host_b = h
         .native
         .client
-        .session(session_b.clone())
+        .session(&session_b.session_id)
         .info(tasks::options())
         .await
         .unwrap();
@@ -445,7 +446,7 @@ async fn evicted_or_reopened_origin_uses_current_host_revision() {
     for reopen in [false, true] {
         let mut h = Harness::opened().await;
         let target = h.native.target.clone();
-        let origin = h.native.client.session(target.clone());
+        let origin = h.native.client.session(&target.session_id);
         let session_b = h.another_session().await;
         let original_epoch = h.app.resident.current().unwrap().epoch;
         set_workspace(&mut h, &change);
@@ -462,6 +463,7 @@ async fn evicted_or_reopened_origin_uses_current_host_revision() {
         let revision = origin.info(tasks::options()).await.unwrap().config_revision;
         tasks::update(
             &origin,
+            minicore_host_protocol::BindingExpectation::Current {},
             revision,
             SessionUpdateChanges {
                 title: NullablePatch::Set("Host-side rename".into()),
@@ -528,7 +530,7 @@ async fn draft_workspace_validation_after_opening_session_keeps_session_untouche
     let host_b = h
         .native
         .client
-        .session(session_b)
+        .session(session_b.session_id)
         .info(tasks::options())
         .await
         .unwrap();
@@ -571,7 +573,7 @@ async fn clear_workspace_invalidates_pending_validation_and_old_commit_feedback(
     std::fs::create_dir(&slow_dir).unwrap();
 
     let mut h = Harness::opened().await;
-    let origin = h.native.client.session(h.native.target.clone());
+    let origin = h.native.client.session(&h.native.target.session_id);
     set_workspace(&mut h, dir.path());
     let already_committed = take_workspace_updated(&mut h).await;
     assert!(matches!(
@@ -642,7 +644,7 @@ async fn newer_workspace_request_supersedes_an_older_success_or_failure() {
 async fn clear_supersedes_a_workspace_write_queued_before_host_admission() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::opened().await;
-    let origin = h.native.client.session(h.native.target.clone());
+    let origin = h.native.client.session(&h.native.target.session_id);
     let before = origin.info(tasks::options()).await.unwrap().config_revision;
     let requests = h.app.nav.workspace_requests.clone();
     let writes = requests.write.lock().await;
@@ -777,8 +779,9 @@ async fn closed_or_removed_origin_rejects_delayed_workspace_change() {
             SessionOverrides::default(),
         )
         .await
-        .unwrap();
-        let origin = client.session(target.clone());
+        .unwrap()
+        .session;
+        let origin = client.session(&target.session_id);
         let before = origin.info(tasks::options()).await.unwrap();
         assert_eq!(before.mode, StorageMode::Persistent);
         app.adopt(
@@ -812,12 +815,21 @@ async fn closed_or_removed_origin_rejects_delayed_workspace_change() {
         assert_eq!(app.current_ref().as_ref(), Some(&session_b));
         if remove {
             origin
-                .delete(tasks::operation_id().unwrap(), true, tasks::options())
+                .delete(
+                    minicore_host_protocol::BindingExpectation::Current {},
+                    tasks::operation_id().unwrap(),
+                    true,
+                    tasks::options(),
+                )
                 .await
                 .unwrap();
         } else {
             origin
-                .close(tasks::operation_id().unwrap(), tasks::options())
+                .close(
+                    minicore_host_protocol::BindingExpectation::Current {},
+                    tasks::operation_id().unwrap(),
+                    tasks::options(),
+                )
                 .await
                 .unwrap();
         }
@@ -920,7 +932,6 @@ async fn new_with_path_uses_captured_settings_without_displacing_a_newer_plain_n
                 name: "Other Agent".into(),
                 mode: StorageMode::Memory,
                 config,
-                default_session: None,
                 initial_message: None,
             },
             tasks::options(),
@@ -969,7 +980,7 @@ async fn new_with_path_uses_captured_settings_without_displacing_a_newer_plain_n
     let Msg::Created(_, Ok(created_target)) = &created else {
         panic!("Host did not create the validated Session");
     };
-    let created_target = created_target.clone();
+    let created_target = created_target.session.clone();
     assert_eq!(created_target.agent_id, original.agent_id);
     assert_ne!(created_target, original);
     h.app.on_msg(created);
@@ -981,7 +992,7 @@ async fn new_with_path_uses_captured_settings_without_displacing_a_newer_plain_n
     let info = h
         .native
         .client
-        .session(created_target)
+        .session(created_target.session_id)
         .info(tasks::options())
         .await
         .unwrap();
@@ -1021,7 +1032,7 @@ async fn foreground_new_with_path_sets_launch_workspace_after_opening() {
     let Msg::Created(_, Ok(target)) = &created else {
         panic!("Host did not create the validated Session");
     };
-    let target = target.clone();
+    let target = target.session.clone();
     h.app.on_msg(created);
     assert_eq!(h.app.nav.launch_workspace, launch_workspace);
     assert!(h.app.feedback.flash.is_none());

@@ -359,6 +359,257 @@ fn session_picker_keeps_ids_when_narrow_rows_have_long_unicode_metadata() {
 }
 
 #[test]
+fn history_attribution_tracks_binding_without_rewriting_the_turn() {
+    let mut app = app();
+    let record = serde_json::from_value(json!({
+        "position":0,"recorded_at":"2026-11-13T10:00:05Z","turn_id":native_id(1),
+        "execution":{"agent_id":native_id(1),"source":"native","usage_scope":"single_request"},
+        "kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
+        "requests":1,"tool_rounds":0,"model_attempts":[1],"outcome":"completed","reason":null
+    }))
+    .unwrap();
+    app.resident
+        .current_mut()
+        .unwrap()
+        .transcript
+        .install_history_records(&[record]);
+    let label = format!("Agent {} · native", native_id(1));
+    assert!(!render(&mut app, 90, 24).contains(&label));
+    let session = app.resident.current_mut().unwrap();
+    session.info.agent_id = native_id(2).parse().unwrap();
+    session.last_external_delivery =
+        Some(minicore_host_protocol::RemoteDeliveryState::UncertainOrInterrupted);
+    session.pending_reconcile = Some((
+        session.state.host_incarnation.clone(),
+        native_id(3).parse().unwrap(),
+    ));
+    let changed = render(&mut app, 90, 24);
+    for fact in [label.as_str(), "Remote delivery uncertain", "/reconcile"] {
+        assert!(changed.contains(fact), "{changed}");
+    }
+    assert!(!changed.contains("F8 review"));
+    app.resident.current_mut().unwrap().info.agent_id = native_id(1).parse().unwrap();
+    assert!(!render(&mut app, 90, 24).contains(&label));
+}
+
+#[test]
+fn saved_terminal_provenance_updates_cached_rows_in_either_order() {
+    let live = json!({
+        "position":0,"recorded_at":"2026-11-13T10:00:05Z","turn_id":native_id(1),
+        "kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
+        "requests":1,"tool_rounds":0,"model_attempts":[1],"outcome":"completed","reason":null
+    });
+    let mut saved = live.clone();
+    saved["execution"] =
+        json!({"agent_id":native_id(2),"source":"agy","usage_scope":"turn_aggregate"});
+    saved["remote_delivery"] = json!("uncertain_or_interrupted");
+    let label = format!("Agent {} · agy", native_id(2));
+    for (saved_first, records) in [(false, [&live, &saved]), (true, [&saved, &live])] {
+        let mut app = app();
+        for (i, record) in records.into_iter().enumerate() {
+            let record = serde_json::from_value(record.clone()).unwrap();
+            app.resident
+                .current_mut()
+                .unwrap()
+                .transcript
+                .install_history_records(&[record]);
+            let screen = render(&mut app, 80, 20);
+            let expected = i > 0 || saved_first;
+            assert_eq!(screen.contains(&label), expected, "{screen}");
+            assert_eq!(
+                screen.contains("Remote delivery uncertain or interrupted"),
+                expected,
+                "{screen}"
+            );
+        }
+    }
+}
+
+fn switch_fixture() -> Fixture {
+    use crate::app::overlay::AgentRebindOverlay;
+    let mut app = app();
+    let session = app.resident.current().unwrap();
+    app.overlay = Overlay::AgentRebind(Box::new(AgentRebindOverlay {
+        scroll: 0,
+        confirm_retire: false,
+        session_id: session.info.id.clone(),
+        current_agent_id: session.info.agent_id.clone(),
+        target_agent_id: native_id(2).parse().unwrap(),
+        target_agent_name: "Reviewer".into(),
+        preview: Some(serde_json::from_value(json!({
+            "host_incarnation":native_id(1),"host_config_revision":0,"session_id":native_id(1),
+            "binding_revision":0,"session_config_revision":0,"source_agent_id":native_id(1),
+            "target_agent_id":native_id(2),"target_agent_config_revision":0,
+            "source_changed":false,"model_compatible":true,"effective_model":"gpt-6-luna",
+            "effective_external_cwd_fallback":false,"history_coverage":{"kind":"unknown"},
+            "capacity_status":{"kind":"unknown"},"tools_diff":{"added":["read"],"removed":["write"]},
+            "approval_diff":{"from":"auto","to":"ask"},"cross_backend_disclosure":false,
+            "blocking_reasons":[],"overrides":{}
+        })).unwrap()),
+        error: None,
+        loading: false,
+        submitting: false,
+        model_override: None,
+        return_to: None,
+    }));
+    app
+}
+
+#[test]
+fn external_switch_resets_remote_continuity_even_with_the_same_adapter_and_model() {
+    use minicore_host_protocol::{
+        AgentSource, ExternalContinuity, ExternalHistoryCoverage, ExternalSessionRef,
+    };
+    let mut app = switch_fixture();
+    let agy = AgentSource::External("agy".parse().unwrap());
+    let mut target = agent(2, "Reviewer");
+    target.source = agy.clone();
+    app.catalog.agents.push(target);
+    let session = app.resident.current_mut().unwrap();
+    session.info.config.source = agy.clone();
+    session.info.external_continuity = ExternalContinuity::Confirmed {
+        reference: ExternalSessionRef {
+            external_agent: agy,
+            session_id: "remote-session".into(),
+            resume_domain: None,
+        },
+        binding_revision: session.binding_revision(),
+        route_generation: 1,
+        confirmed_position_exclusive: 4,
+        coverage: ExternalHistoryCoverage::FullActiveRoute {},
+    };
+    session.state.data.external_continuity = session.info.external_continuity.clone();
+    let screen = render(&mut app, 80, 20);
+    for label in [
+        "Model preserved · Same adapter",
+        "Local history preserved",
+        "Remote session continuity resets",
+        "may resend it to the backend",
+    ] {
+        assert!(screen.contains(label), "{screen}");
+    }
+    assert!(!screen.contains("No history reset"));
+}
+
+#[test]
+fn narrow_switch_preview_scrolls_and_retirement_has_its_own_review() {
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let mut app = switch_fixture();
+    let Overlay::AgentRebind(state) = &mut app.overlay else {
+        unreachable!()
+    };
+    let preview = state.preview.as_mut().unwrap();
+    preview
+        .blocking_reasons
+        .push("Retire the active team scope before rebinding".into());
+    preview
+        .blocking_reasons
+        .extend((0..18).map(|n| format!("Blocker {n}")));
+    preview.effective_workspace = Some(
+        serde_json::from_value(
+            json!({"path":format!("/work/{}end-of-path", "nested/".repeat(80))}),
+        )
+        .unwrap(),
+    );
+    preview.tools_diff.added = (0..110).map(|i| format!("tool-{i:03}")).collect();
+    let top = render(&mut app, 80, 20);
+    assert!(top.contains("↑↓") && top.contains("t retire team"), "{top}");
+    assert!(!top.contains("tool-109"));
+    let Overlay::AgentRebind(state) = &mut app.overlay else {
+        unreachable!()
+    };
+    state.scroll = 21;
+    let middle = render(&mut app, 80, 20);
+    assert!(
+        middle.contains("end-of-path") && middle.contains("Approval · Auto → Ask"),
+        "{middle}"
+    );
+    let Overlay::AgentRebind(state) = &mut app.overlay else {
+        unreachable!()
+    };
+    state.scroll = usize::MAX;
+    let bottom = render(&mut app, 80, 20);
+    for label in [
+        "Switch Agent",
+        "t retire team",
+        "tool-109",
+        "Tools removed · write",
+    ] {
+        assert!(bottom.contains(label), "{bottom}");
+    }
+    let Overlay::AgentRebind(state) = &mut app.overlay else {
+        unreachable!()
+    };
+    assert!(state.scroll > 21 && state.scroll < usize::MAX);
+    assert_eq!(app.on_key(KeyEvent::from(KeyCode::Char('t'))), None);
+    let review = render(&mut app, 80, 20);
+    for label in [
+        "Retire team scope?",
+        "Root Session · 00000000000000000001",
+        "reclaim memory members",
+        "Detach persistent members",
+        "Drain pending handoffs",
+        "y confirm retire",
+        "n/esc back",
+    ] {
+        assert!(review.contains(label), "{review}");
+    }
+    assert!(!review.contains("enter confirm"));
+    assert_eq!(app.on_key(KeyEvent::from(KeyCode::Char('n'))), None);
+    assert_eq!(render(&mut app, 80, 20), top);
+}
+
+#[test]
+fn switch_preview_keeps_disclosure_and_actions_tied_to_host_facts() {
+    let mut app = switch_fixture();
+    let same = render(&mut app, 92, 32);
+    for label in [
+        "Model preserved · Same adapter · No history reset",
+        "Tools added · read",
+        "Tools removed · write",
+        "Approval · Auto → Ask",
+        "enter confirm",
+    ] {
+        assert!(same.contains(label), "{same}");
+    }
+    let Overlay::AgentRebind(state) = &mut app.overlay else {
+        unreachable!()
+    };
+    let preview = state.preview.as_mut().unwrap();
+    preview.source_changed = true;
+    preview.cross_backend_disclosure = true;
+    preview.effective_external_cwd_fallback = true;
+    preview
+        .blocking_reasons
+        .push("Retire the active team scope before rebinding".into());
+    let blocked = render(&mut app, 92, 32);
+    for label in [
+        "different backend",
+        "History · coverage unknown",
+        "Capacity · unknown",
+        "fallback directory",
+        "Blocked",
+        "t retire team",
+    ] {
+        assert!(blocked.contains(label), "{blocked}");
+    }
+    assert!(!blocked.contains("enter confirm"));
+    let Overlay::AgentRebind(state) = &mut app.overlay else {
+        unreachable!()
+    };
+    let preview = state.preview.as_mut().unwrap();
+    preview.blocking_reasons.clear();
+    preview.model_compatible = false;
+    preview.effective_model = None;
+    preview.suggested_model = Some("new-model".parse().unwrap());
+    let incompatible = render(&mut app, 68, 26);
+    assert!(incompatible.contains("Suggested model · new-model"));
+    assert!(incompatible.contains("m use suggested model"));
+    assert!(!incompatible.contains("enter confirm"));
+}
+
+#[test]
 fn the_agent_picker_uses_real_owners_including_stopped_agents() {
     let mut app = app();
     let mut other = agent(2, "Reviewer");
@@ -366,11 +617,20 @@ fn the_agent_picker_uses_real_owners_including_stopped_agents() {
     app.catalog.agents.push(other);
     app.open_panel(crate::app::Panel::Agents);
     let rendered = render(&mut app, 90, 18);
+    assert!(rendered.contains("n new session"));
+    assert!(!rendered.contains("enter switch"));
     assert!(
         rendered.contains("Coder") && rendered.contains("Reviewer") && rendered.contains("stopped"),
         "{rendered}"
     );
     snapshot("agents-picker", rendered);
+    let Overlay::Agents(list) = &mut app.overlay else {
+        unreachable!()
+    };
+    list.filter = "Review".into();
+    let filtered = render(&mut app, 90, 18);
+    assert!(filtered.contains("enter switch"));
+    assert!(filtered.contains("ctrl+n new session"));
 }
 
 #[test]
@@ -410,6 +670,7 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     let app = &mut fixture.app;
     let original = app.resident.current().unwrap().address();
     let mut same_id = app.catalog.agents[0].sessions[0].clone();
+    same_id.id = native_id(200_000_000_000_000).parse().unwrap();
     same_id.agent_id = native_id(2).parse().unwrap();
     same_id.title = Some("Other Agent's session".into());
     app.catalog.agents.push(agent(2, "Reviewer"));
@@ -417,12 +678,12 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     app.open_panel(crate::app::Panel::Sessions);
     let screen = render(app, 110, 24);
     assert!(screen.contains("▎  Coder · 000000"), "{screen}");
-    assert!(screen.contains("    Reviewer · 000000"), "{screen}");
+    assert!(screen.contains("    Reviewer · 000002"), "{screen}");
     let confirmed = |app: &App| match &app.overlay {
         Overlay::Confirm {
             action: crate::app::Action::DeleteSession(target),
             ..
-        } => target.clone(),
+        } => target.session.clone(),
         _ => panic!("deletion needs explicit confirmation"),
     };
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
@@ -433,7 +694,7 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     let switching = render(app, 110, 24);
     assert!(switching.contains("Loading conversation…"), "{switching}");
     assert!(switching.contains("  ○ Cache the parser"), "{switching}");
-    assert!(switching.contains("▎  Reviewer · 000000"), "{switching}");
+    assert!(switching.contains("▎  Reviewer · 000002"), "{switching}");
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(
         confirmed(app),
@@ -447,7 +708,7 @@ fn session_rename_keeps_its_target_when_the_catalog_reorders() {
     let mut fixture = app();
     let _guard = fixture._runtime.enter();
     let app = &mut fixture.app;
-    let original = app.resident.current().unwrap().address();
+    let original = app.resident.current().unwrap().target();
     let other = catalog(&session(app, 2, "Later session"));
     app.catalog.agents[0].sessions.push(other);
     app.open_panel(crate::app::Panel::Sessions);
@@ -576,7 +837,7 @@ fn slash_popup_floats_above_composer_and_double_click_confirms_sheets() {
     assert_eq!(app.palette_rows().len(), 3);
 
     // Single click on row 1 of the Agents sheet highlights without closing;
-    // double-click on the same row confirms and closes the sheet.
+    // double-click on a different Agent opens a preview without committing.
     app.overlay = Overlay::None;
     app.composer.set_text("");
     let second_agent = crate::ui::snapshots::agent(2, "Reviewer");
@@ -596,15 +857,21 @@ fn slash_popup_floats_above_composer_and_double_click_confirms_sheets() {
         matches!(&app.overlay, Overlay::Agents(list) if list.selected == 1),
         "single click must select row 1 without dismissing"
     );
-    app.on_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: click_x,
-        row: click_y,
-        modifiers: KeyModifiers::NONE,
-    });
+    {
+        let _guard = app._runtime.enter();
+        app.app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: click_x,
+            row: click_y,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
     assert!(
-        app.overlay.is_none(),
-        "double click on the same sheet row must confirm and close"
+        matches!(&app.overlay, Overlay::AgentRebind(state) if state.target_agent_name == "Reviewer" && state.loading)
+    );
+    assert_eq!(
+        app.resident.current().unwrap().info.agent_id.as_str(),
+        native_id(1)
     );
 
     // Unified /diff split view supports live filename filtering and detail focus.

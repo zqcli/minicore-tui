@@ -96,6 +96,8 @@ pub(super) fn info(index: u64, title: &str) -> SessionInfo {
     serde_json::from_value(json!({
         "id":native_id(index),"agent_id":native_id(1),"title":title,"mode":"memory",
         "created_at":"2026-10-20T21:38:00Z","last_activity_at":"2026-10-20T21:38:00Z",
+        "binding_revision":0,"external_continuity":{"kind":"none"},
+        "pending_reconcile_operation_id":null,
         "agent_config_revision":0,"config_revision":0,"config":config
     }))
     .unwrap()
@@ -111,7 +113,10 @@ pub(super) fn session(app: &App, index: u64, title: &str) -> Session {
     };
     let state: SessionSnapshot = serde_json::from_value(json!({
         "host_id":native_id(1),"host_incarnation":native_id(1),"agent_id":info.agent_id,"session_id":info.id,
-        "data":{"owned_work":owned_work(),"end_reason":null,"deletion":null,"mode":"memory","controller_revision":0,
+        "binding_revision":info.binding_revision,
+        "data":{"binding_revision":info.binding_revision,"external_continuity":info.external_continuity,
+        "pending_reconcile_operation_id":null,
+        "owned_work":owned_work(),"end_reason":null,"deletion":null,"mode":"memory","controller_revision":0,
         "lifecycle":"open","scheduling":"auto","pause_reasons":[],"residency":"loaded","load_id":native_id(1),"runner_revision":0,
         "active_turn_id":null,"pending_interactions":[],"next_step":[],"next_turn":[],
         "block_reason":null,"last_result":null}
@@ -122,6 +127,7 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
     let info = &session.info;
     let state = &session.state.data;
     SessionSummary {
+        binding_revision: info.binding_revision,
         created_at: info.created_at,
         last_activity_at: Timestamp::now(),
         workspace: info.config.workspace.clone(),
@@ -158,7 +164,7 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
 }
 fn agent(index: u64, name: &str) -> AgentSummary {
     serde_json::from_value(json!({"id":native_id(index),"host_id":native_id(1),"name":name,"mode":"memory","lifecycle":"active",
-        "config_revision":0,"default_session_id":null,"deletion":null,"sessions":[]})).unwrap()
+        "config_revision":0,"deletion":null,"sessions":[]})).unwrap()
 }
 pub(super) fn live(index: u64) -> LiveTurn {
     let state: TurnStateData = serde_json::from_value(

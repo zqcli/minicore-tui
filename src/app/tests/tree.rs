@@ -187,8 +187,13 @@ async fn fork_and_duplicate_keep_independent_history_and_explicit_source_navigat
     h.open(&sibling).await;
     h.native
         .client
-        .session(child.clone())
-        .delete(tasks::operation_id().unwrap(), true, tasks::options())
+        .session(&child.session_id)
+        .delete(
+            minicore_host_protocol::BindingExpectation::Current {},
+            tasks::operation_id().unwrap(),
+            true,
+            tasks::options(),
+        )
         .await
         .unwrap();
     tree(&mut h, TreeMode::Browse).await;
@@ -201,7 +206,7 @@ async fn fork_and_duplicate_keep_independent_history_and_explicit_source_navigat
     let native_tree = h
         .native
         .client
-        .session(original)
+        .session(original.session_id)
         .tree(SessionTreeRequest::default(), tasks::options())
         .await
         .unwrap();
@@ -336,7 +341,7 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
     })
     .await;
     let target = h.native.target.clone();
-    let client = h.native.client.session(target.clone());
+    let client = h.native.client.session(&target.session_id);
     let tree = client
         .tree(SessionTreeRequest::default(), tasks::options())
         .await
@@ -378,9 +383,11 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         }
     }).await;
 
-    client
+    let selection = client
         .tree_select(
             SessionTreeSelectRequest {
+                binding: minicore_host_protocol::BindingExpectation::Current {},
+                reset_remote: false,
                 turn_id: Some(turn1),
                 edit_prompt: false,
             },
@@ -388,6 +395,8 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         )
         .await
         .unwrap();
+    assert!(selection.data.route_changed);
+    assert!(!selection.data.remote_reset);
     h.app.composer.set_text("Keep this draft during refresh");
     h.app.refresh_history(epoch);
     let reopened = crate::testing::real_bounded(async {

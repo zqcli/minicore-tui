@@ -158,9 +158,10 @@ async fn embedded_host_probe() {
         .unwrap()
         .items;
     assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].sessions.len(), 1);
     let target = SessionRef {
         agent_id: agents[0].id.clone(),
-        session_id: agents[0].default_session_id.clone().unwrap(),
+        session_id: agents[0].sessions[0].id.clone(),
     };
     let native_agent = client
         .agent(
@@ -200,12 +201,24 @@ async fn embedded_host_probe() {
             .join("session.json")
             .is_file()
     );
-    let session = client.session(target.clone());
+    let session = client.session(&target.session_id);
     let info = session.info(CallOptions::default()).await.unwrap();
+    assert_eq!(info.agent_id, target.agent_id);
+    assert_eq!(
+        info.binding_revision,
+        agents[0].sessions[0].binding_revision
+    );
+    assert_eq!(
+        info.external_continuity,
+        minicore_host_protocol::ExternalContinuity::None {}
+    );
     assert_eq!(info.config.role, loaded.agents[0].config.role);
     assert_eq!(info.config.instructions, "Native Agent fixture");
     let accepted = session
         .send(
+            minicore_host_protocol::BindingExpectation::Revision {
+                binding_revision: info.binding_revision,
+            },
             MessageInput {
                 message_id: MessageId::new().unwrap(),
                 mode: MessageMode::FollowUp,
@@ -271,7 +284,6 @@ async fn embedded_host_probe() {
             .subscribe(
                 SubscribeRequest {
                     scope: SubscriptionScope::Session {
-                        agent_id: target.agent_id.clone(),
                         session_id: target.session_id.clone(),
                     },
                     categories: [
@@ -403,11 +415,8 @@ async fn reopen(root: &Path) {
     assert_eq!(agents[0].id, target.agent_id);
     assert_eq!(agents[0].name, "Renamed declared Agent");
     assert_eq!(agents[0].sessions.len(), 1);
-    assert_eq!(
-        agents[0].default_session_id.as_ref(),
-        Some(&target.session_id)
-    );
-    let session = client.session(target);
+    assert_eq!(agents[0].sessions[0].id, target.session_id);
+    let session = client.session(target.session_id);
     assert_eq!(
         session
             .info(CallOptions::default())
@@ -422,6 +431,14 @@ async fn reopen(root: &Path) {
         state.data.active_turn_id.is_none(),
         "reopen must not reconstruct execution"
     );
+    assert_eq!(
+        state.data.binding_revision,
+        agents[0].sessions[0].binding_revision
+    );
+    assert_eq!(
+        state.data.external_continuity,
+        minicore_host_protocol::ExternalContinuity::None {}
+    );
     assert!(state.data.next_turn.is_empty() && state.data.next_step.is_empty());
     let history = session
         .history(
@@ -434,13 +451,20 @@ async fn reopen(root: &Path) {
         )
         .await
         .unwrap();
-    assert!(
-        history
-            .data
-            .items
-            .iter()
-            .any(|entry| assistant_answer(&entry.item))
-    );
+    assert!(history.data.items.iter().any(|entry| {
+        assistant_answer(&entry.item)
+            && entry.execution.as_ref().is_some_and(|origin| {
+                origin.agent_id == target.agent_id
+                    && origin.source == minicore_host_protocol::AgentSource::Native
+            })
+    }));
+    assert!(history.data.items.iter().any(|entry| matches!(
+        &entry.item,
+        HistoryItemData::TurnFinished {
+            remote_delivery: None,
+            ..
+        }
+    )));
     if let Some(expected) = saved["reasoning"].as_str() {
         assert_eq!(expected, REASONING);
         assert!(
@@ -714,10 +738,8 @@ async fn reload_frontend(root: &Path) {
         .unwrap()
         .items;
     let agent_id = agents[0].id.clone();
-    let session = client.session(SessionRef {
-        agent_id: agent_id.clone(),
-        session_id: agents[0].default_session_id.clone().unwrap(),
-    });
+    assert_eq!(agents[0].sessions.len(), 1);
+    let session = client.session(&agents[0].sessions[0].id);
     let existing_session = session.info(CallOptions::default()).await.unwrap().config;
     candidate.name = "Applied through the real frontend".into();
     candidate.model_retries = 2;

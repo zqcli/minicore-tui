@@ -45,13 +45,14 @@ async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() 
     ))
     .await
     .unwrap();
-    let client = native.client.session(native.target.clone());
+    let client = native.client.session(&native.target.session_id);
     real_bounded(tasks::update(
         &client,
+        minicore_host_protocol::BindingExpectation::Current {},
         opened.info.config_revision,
         SessionUpdateChanges {
             title: NullablePatch::Set("renamed while opening".into()),
-            config: Default::default(),
+            ..Default::default()
         },
     ))
     .await
@@ -174,7 +175,7 @@ async fn catalog_batch_preserves_running_selection_and_draft_with_stale_list_fac
         let mut snapshot = h
             .native
             .client
-            .session(reference.clone())
+            .session(&reference.session_id)
             .state(tasks::options())
             .await
             .unwrap();

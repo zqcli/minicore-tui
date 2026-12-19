@@ -132,7 +132,7 @@ fn recently_tab_stays_visible_and_clickable_in_a_compact_list() {
 #[test]
 fn rename_replaces_the_filter_in_place() {
     let mut app = fixture();
-    let target = app.resident.current().unwrap().address();
+    let target = app.resident.current().unwrap().target();
     if let Some(sb) = app.sessions_sidebar_mut() {
         sb.renaming = Some((target, "New title".into()));
     }

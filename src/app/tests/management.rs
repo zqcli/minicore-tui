@@ -10,6 +10,101 @@ use super::harness::Harness;
 use crate::app::{Action, App, Msg, SessionOp, tasks};
 use crate::testing::real_bounded;
 
+#[tokio::test(start_paused = true)]
+async fn membership_change_cancels_destructive_session_confirmations() {
+    use crate::app::Overlay;
+    use minicore_host_core::StateEvent;
+    for delete in [true, false] {
+        let mut h = Harness::opened().await;
+        let captured = h.app.resident.current().unwrap().target();
+        if delete {
+            h.ctrl(KeyCode::Char('r'));
+            h.ctrl(KeyCode::Char('d'));
+        } else {
+            h.app.on_action(Action::ConfirmClose);
+        }
+        let Overlay::Confirm { action, .. } = &h.app.overlay else {
+            panic!("expected confirmation")
+        };
+        assert!(
+            matches!(action, Action::DeleteSession(target) | Action::CloseSession(target) if *target == captured)
+        );
+        let original = action.clone();
+        h.app
+            .on_host_state(StateEvent::Membership(SessionMembershipChanged {
+                host_id: captured.host_id.clone(),
+                host_incarnation: captured.incarnation.clone(),
+                session_id: captured.session.session_id.clone(),
+                agent_id: captured.session.agent_id.clone(),
+                binding_revision: captured.binding_revision + 1,
+                change: SessionMembershipChangeKind::Left {
+                    to_agent_id: AgentId::new().unwrap(),
+                },
+            }));
+        assert!(h.app.overlay.is_none());
+        assert!(!h.app.target_matches(&captured));
+        h.press(KeyCode::Char('y'));
+        h.app.on_action(original);
+        assert!(
+            h.app
+                .feedback
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("action cancelled")
+        );
+        let state = h
+            .native
+            .client
+            .session(&captured.session.session_id)
+            .state(tasks::options())
+            .await
+            .unwrap();
+        assert_eq!(state.data.lifecycle, SessionLifecycle::Open);
+        h.finish().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_authoritative_reconcile_ids_survive_late_replies() {
+    let mut h = Harness::opened().await;
+    let session = h.app.resident.current().unwrap();
+    let epoch = session.epoch;
+    let mut snapshot = session.state.clone();
+    let operation = OperationId::new().unwrap();
+    snapshot.data.controller_revision += 1;
+    snapshot.data.pending_reconcile_operation_id = Some(operation.clone());
+    h.app.apply_snapshot(epoch, snapshot.clone());
+    h.app.on_rebound(
+        epoch,
+        Err(CallError::Business(Fault::new(
+            FaultKind::SessionReconcileRequired,
+            "Existing operation pending",
+        ))),
+    );
+    let session = h.app.resident.current().unwrap();
+    assert_eq!(
+        session.pending_reconcile,
+        Some((snapshot.host_incarnation.clone(), operation))
+    );
+    let stale = session.info.clone();
+    let generation = session.info_generation;
+    let old_controller = snapshot.data.controller_revision;
+    snapshot.data.controller_revision += 1;
+    snapshot.data.pending_reconcile_operation_id = None;
+    h.app.apply_snapshot(epoch, snapshot);
+    h.app.install_info(epoch, generation, old_controller, stale);
+    assert!(
+        h.app
+            .resident
+            .current()
+            .unwrap()
+            .pending_reconcile
+            .is_none()
+    );
+    h.finish().await;
+}
+
 fn assert_info_eq(
     actual: &minicore_host_core::SessionInfo,
     expected: &minicore_host_core::SessionInfo,
@@ -27,9 +122,13 @@ async fn opening_from_subscription_baseline_preserves_newer_state_and_buffered_e
     for observed_before_install in [false, true] {
         let native = crate::testing::NativeHost::new().await;
         let target = native.target.clone();
-        let client = native.client.session(target.clone());
+        let client = native.client.session(&target.session_id);
         client
-            .pause(OperationId::new().unwrap(), tasks::options())
+            .pause(
+                minicore_host_protocol::BindingExpectation::Current {},
+                OperationId::new().unwrap(),
+                tasks::options(),
+            )
             .await
             .unwrap();
         let opened = tasks::open(
@@ -55,7 +154,11 @@ async fn opening_from_subscription_baseline_preserves_newer_state_and_buffered_e
         );
 
         client
-            .resume(OperationId::new().unwrap(), tasks::options())
+            .resume(
+                minicore_host_protocol::BindingExpectation::Current {},
+                OperationId::new().unwrap(),
+                tasks::options(),
+            )
             .await
             .unwrap();
         let latest = client.state(tasks::options()).await.unwrap();
@@ -71,7 +174,7 @@ async fn opening_from_subscription_baseline_preserves_newer_state_and_buffered_e
                         agent_id: target.agent_id.clone(),
                         session_id: target.session_id.clone(),
                     },
-                    data: latest.data.clone(),
+                    data: Box::new(latest.data.clone()),
                 },
             ))));
         }
@@ -152,7 +255,7 @@ async fn inline_rename_keeps_the_visible_target_until_save_or_cancel() {
     assert_eq!(h.app.resident.current().unwrap().address(), original);
     assert!(
         matches!(h.app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        Some(Action::RenameSession { target, title }) if target == original && title == "Keep A")
+        Some(Action::RenameSession { target, title }) if target.session == original && title == "Keep A")
     );
 
     h.ctrl(KeyCode::Char('n'));
@@ -217,7 +320,7 @@ async fn rename_refreshes_metadata(navigate: bool) {
     let native = h
         .native
         .client
-        .session(original.clone())
+        .session(&original.session_id)
         .info(tasks::options())
         .await
         .unwrap();
@@ -254,9 +357,12 @@ async fn failed_rename_preserves_resident_metadata() {
     let mut h = Harness::opened().await;
     let before = h.app.resident.current().unwrap().info.clone();
     h.app.on_action(Action::RenameSession {
-        target: SessionRef {
-            agent_id: before.agent_id.clone(),
-            session_id: SessionId::new().unwrap(),
+        target: crate::app::resident::Target {
+            session: SessionRef {
+                agent_id: before.agent_id.clone(),
+                session_id: SessionId::new().unwrap(),
+            },
+            ..h.app.resident.current().unwrap().target()
         },
         title: "Must not leak".into(),
     });
@@ -271,7 +377,7 @@ async fn failed_rename_preserves_resident_metadata() {
     assert_info_eq(
         &h.native
             .client
-            .session(h.native.target.clone())
+            .session(&h.native.target.session_id)
             .info(tasks::options())
             .await
             .unwrap(),
@@ -318,7 +424,7 @@ async fn reasoning_arguments_distinguish_picker_valid_and_invalid_values() {
         assert_info_eq(
             &h.native
                 .client
-                .session(h.native.target.clone())
+                .session(&h.native.target.session_id)
                 .info(tasks::options())
                 .await
                 .unwrap(),
@@ -333,7 +439,7 @@ async fn reasoning_arguments_distinguish_picker_valid_and_invalid_values() {
     assert_info_eq(
         &h.native
             .client
-            .session(h.native.target.clone())
+            .session(&h.native.target.session_id)
             .info(tasks::options())
             .await
             .unwrap(),
@@ -357,7 +463,6 @@ async fn memory_agent(client: &HostClient, name: &str, config: AgentConfig) -> S
                 name: name.into(),
                 mode: StorageMode::Memory,
                 config,
-                default_session: None,
                 initial_message: None,
             },
             tasks::options(),
@@ -457,8 +562,9 @@ async fn stopping_agent_stays_stopping_until_its_owned_preparation_settles() {
     ));
     let message_id = MessageId::new().unwrap();
     client
-        .session(target.clone())
+        .session(&target.session_id)
         .send(
+            minicore_host_protocol::BindingExpectation::Current {},
             MessageInput {
                 message_id: message_id.clone(),
                 mode: MessageMode::FollowUp,
@@ -505,8 +611,9 @@ async fn stopping_agent_stays_stopping_until_its_owned_preparation_settles() {
 
     // The preserved input cannot drain while this Agent is stopped.
     client
-        .session(target)
+        .session(target.session_id)
         .remove_input(
+            minicore_host_protocol::BindingExpectation::Current {},
             OperationId::new().unwrap(),
             message_id,
             None,
@@ -515,73 +622,6 @@ async fn stopping_agent_stays_stopping_until_its_owned_preparation_settles() {
         .await
         .unwrap();
     finish_host(app, messages, host, client).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn default_session_change_keeps_the_original_agent_after_navigation() {
-    let mut h = Harness::opened().await;
-    let original = h.native.target.clone();
-    let desired = h.another_session().await;
-    let original_owner = agent_ref(&h.native.client, original.agent_id.clone());
-    let config = h
-        .native
-        .client
-        .agent(original_owner.clone(), tasks::options())
-        .await
-        .unwrap()
-        .info
-        .config;
-    let other = memory_agent(&h.native.client, "Other Agent", config).await;
-    let other_owner = agent_ref(&h.native.client, other.agent_id.clone());
-    h.open(&desired).await;
-    // Opening can consume older queued catalog reads. Establish the Agent
-    // picker's actual selectable target after that navigation has completed.
-    h.app.refresh_catalogs();
-    h.until(|app| {
-        app.catalog.agents.iter().any(|agent| {
-            agent.id == other.agent_id
-                && agent.default_session_id.as_ref() == Some(&other.session_id)
-        }) && app
-            .resident
-            .current()
-            .is_some_and(|session| session.address() == desired)
-    })
-    .await;
-
-    h.app.on_action(Action::SetDefaultSession);
-    h.app.on_action(Action::SelectAgent(other.agent_id.clone()));
-    h.until(|app| {
-        app.catalog.agents.iter().any(|agent| {
-            agent.id == original.agent_id
-                && agent.default_session_id.as_ref() == Some(&desired.session_id)
-        }) && app
-            .resident
-            .current()
-            .is_some_and(|session| session.address() == other)
-    })
-    .await;
-    assert_eq!(
-        h.native
-            .client
-            .agent(original_owner, tasks::options())
-            .await
-            .unwrap()
-            .info
-            .default_session_id,
-        Some(desired.session_id)
-    );
-    assert_eq!(
-        h.native
-            .client
-            .agent(other_owner, tasks::options())
-            .await
-            .unwrap()
-            .info
-            .default_session_id,
-        Some(other.session_id)
-    );
-    assert_eq!(h.app.current_agent_id(), Some(&other.agent_id));
-    h.finish().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -778,16 +818,19 @@ async fn catalog_mutations_share_one_reader_and_final_metadata_cannot_roll_back(
     .await;
     assert!(h.app.catalog.loading);
     h.app.on_action(Action::RenameSession {
-        target: target.clone(),
+        target: h.app.capture_target(&target).unwrap(),
         title: "Final Session title".into(),
     });
-    h.app.on_action(Action::SetDefaultSession);
+    h.app.on_action(Action::RenameSession {
+        target: h.app.capture_target(&h.native.target).unwrap(),
+        title: "Original Session title".into(),
+    });
     real_bounded(async {
         let mut requests = 0;
         while requests < 2 {
             let message = h.messages.recv().await.unwrap();
             match &message {
-                Msg::RefreshCatalogs(Ok(())) | Msg::SessionRenamed(_, Ok(())) => requests += 1,
+                Msg::SessionRenamed(_, Ok(())) => requests += 1,
                 Msg::RefreshCatalogs(Err(error)) | Msg::SessionRenamed(_, Err(error)) => {
                     panic!("mutation failed: {error}")
                 }
@@ -808,8 +851,14 @@ async fn catalog_mutations_share_one_reader_and_final_metadata_cannot_roll_back(
         .await
         .unwrap();
     assert_eq!(
-        native.info.default_session_id.as_ref(),
-        Some(&target.session_id)
+        native
+            .sessions
+            .iter()
+            .find(|row| row.id == h.native.target.session_id)
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Original Session title")
     );
     assert_eq!(
         native
@@ -837,11 +886,12 @@ async fn catalog_mutations_share_one_reader_and_final_metadata_cannot_roll_back(
                     catalog
                         .agents
                         .iter()
-                        .find(|row| row.id == target.agent_id)
+                        .flat_map(|agent| &agent.sessions)
+                        .find(|row| row.id == h.native.target.session_id)
                         .unwrap()
-                        .default_session_id
-                        .as_ref(),
-                    Some(&target.session_id)
+                        .title
+                        .as_deref(),
+                    Some("Original Session title")
                 );
                 assert_eq!(
                     catalog
@@ -1085,7 +1135,7 @@ async fn accepted_agent_deletion_reaches_actual_removal_without_manual_refresh()
 }
 
 #[tokio::test]
-async fn agent_creation_opens_its_actual_default_and_late_results_preserve_navigation() {
+async fn agent_creation_opens_its_initial_session_and_late_results_preserve_navigation() {
     let directory = tempfile::tempdir().unwrap();
     let resources = Arc::new(GatedPreparationDouble {
         entered: Notify::new(),
@@ -1155,16 +1205,12 @@ async fn agent_creation_opens_its_actual_default_and_late_results_preserve_navig
         .agent(agent_ref(&client, first.agent_id.clone()), tasks::options())
         .await
         .unwrap();
-    assert_eq!(
-        native.info.default_session_id.as_ref(),
-        Some(&first.session_id)
-    );
     assert_eq!(native.sessions.len(), 1);
     assert_eq!(native.sessions[0].id, first.session_id);
     assert_eq!(native.info.config, source_config);
     assert!(native.info.configuration_source.is_none());
     let copied_session = client
-        .session(first.clone())
+        .session(&first.session_id)
         .info(tasks::options())
         .await
         .unwrap();
@@ -1194,7 +1240,7 @@ async fn agent_creation_opens_its_actual_default_and_late_results_preserve_navig
         .agent(agent_ref(&client, late.agent_id.clone()), tasks::options())
         .await
         .unwrap();
-    assert_eq!(native.info.default_session_id, Some(late.session_id));
+    assert_eq!(native.sessions[0].id, late.session_id);
     assert_eq!(native.sessions.len(), 1);
     finish_host(app, messages, host, client).await;
 }

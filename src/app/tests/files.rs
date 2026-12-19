@@ -22,6 +22,7 @@ async fn workspace_session(h: &Harness, workspace: &Path) -> SessionRef {
     )
     .await
     .unwrap()
+    .session
 }
 
 async fn opened(workspace: &Path) -> Harness {
