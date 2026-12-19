@@ -70,42 +70,9 @@ impl LaunchPlan {
                 return Startup::Exit(2);
             }
         };
-        let selected_agent = match args
-            .agent_id
-            .as_deref()
-            .map(str::parse::<AgentId>)
-            .transpose()
-        {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("invalid --agent-id: {error}");
-                return Startup::Exit(2);
-            }
-        };
-        let selected_session = match args
-            .session
-            .as_deref()
-            .map(str::parse::<SessionId>)
-            .transpose()
-        {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("invalid --session: {error}");
-                return Startup::Exit(2);
-            }
-        };
-        let model = match args
-            .model
-            .as_deref()
-            .map(str::parse::<ModelRef>)
-            .transpose()
-        {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("invalid --model: {error}");
-                return Startup::Exit(2);
-            }
-        };
+        let selected_agent = args.agent_id;
+        let selected_session = args.session;
+        let model = args.model;
         let theme = args
             .theme
             .or(launch.ui.theme)
@@ -256,21 +223,25 @@ pub(super) fn startup_session(
 ) -> Result<Option<SessionRef>, String> {
     let sessions = agents.iter().flat_map(|agent| &agent.sessions);
     let selected = if let Some(requested) = requested {
-        Some(
-            sessions
-                .filter(|session| {
-                    &session.id == requested
-                        && explicit_agent.is_none_or(|agent| &session.agent_id == agent)
-                })
-                .max_by(|a, b| {
-                    a.last_activity_at
-                        .cmp(&b.last_activity_at)
-                        .then_with(|| b.agent_id.cmp(&a.agent_id))
-                })
-                .ok_or_else(|| {
-                    format!("session {requested} is not available under the selected Host/Agent")
-                })?,
-        )
+        let matches: Vec<&SessionSummary> = sessions
+            .filter(|session| {
+                &session.id == requested
+                    && explicit_agent.is_none_or(|agent| &session.agent_id == agent)
+            })
+            .collect();
+        match matches.as_slice() {
+            [] => {
+                return Err(format!(
+                    "session {requested} is not available under the selected Host/Agent"
+                ));
+            }
+            [session] => Some(*session),
+            _ => {
+                return Err(format!(
+                    "session {requested} exists under multiple Agents; pass --agent-id"
+                ));
+            }
+        }
     } else if continue_recent {
         pick_recent(sessions, selected_agent, workspace)
     } else if let Some(agent) =
@@ -289,18 +260,15 @@ pub(super) fn startup_session(
             None => None,
         };
         // Starting in another project must not resume work in the default
-        // Session's directory. Without a match, the first input creates a
-        // Session in the startup workspace.
-        default
-            .filter(|session| {
-                session.lifecycle == SessionLifecycle::Open
-                    && session.delegated_by.is_none()
-                    && session
-                        .workspace
-                        .as_ref()
-                        .is_none_or(|bound| Path::new(&bound.path) == workspace)
-            })
-            .or_else(|| pick_recent(&agent.sessions, Some(&agent.id), workspace))
+        // Session's directory, and ordinary startup never guesses another session.
+        default.filter(|session| {
+            session.lifecycle == SessionLifecycle::Open
+                && session.delegated_by.is_none()
+                && session
+                    .workspace
+                    .as_ref()
+                    .is_none_or(|bound| Path::new(&bound.path) == workspace)
+        })
     } else {
         None
     };

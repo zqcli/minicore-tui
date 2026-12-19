@@ -4,8 +4,7 @@
 use std::fmt::Write as _;
 
 use minicore_host_protocol::{
-    CallError, Fault, FaultDetails, HistoryWriteStage, ModelRetryPhase, ModelRetryProgress,
-    SessionRef, TurnId,
+    CallError, Fault, FaultDetails, HistoryWriteStage, ModelRetryProgress, SessionRef, TurnId,
 };
 
 /// Compact single-line summary for notices, inline status, and cards:
@@ -171,8 +170,8 @@ pub fn history_error_details(error: &crate::history::HistoryError) -> String {
 /// Compact retry progress string for the live Working line and Agent cards,
 /// preserving both countdown seconds and the underlying fault code/HTTP status.
 pub fn retry_label(retry: &ModelRetryProgress) -> String {
-    let phase = match retry.phase {
-        ModelRetryPhase::Waiting { retry_at } => {
+    let phase = match retry {
+        ModelRetryProgress::Waiting { retry_at, .. } => {
             let remaining = retry_at.unix_timestamp() - jiff::Timestamp::now().as_second();
             if remaining > 0 {
                 format!("waiting {remaining}s")
@@ -180,12 +179,14 @@ pub fn retry_label(retry: &ModelRetryProgress) -> String {
                 "waiting".to_owned()
             }
         }
-        ModelRetryPhase::Requesting => "requesting".to_owned(),
+        ModelRetryProgress::Requesting { .. } => "requesting".to_owned(),
     };
-    let cause = retry_cause(&retry.fault);
+    let cause = retry_cause(retry.fault());
     format!(
         "retry {}/{} {} ({cause})",
-        retry.attempt, retry.max_attempts, phase
+        retry.attempt(),
+        retry.max_attempts(),
+        phase
     )
 }
 

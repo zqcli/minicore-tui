@@ -8,40 +8,38 @@ use crate::app::{App, Msg, NoticeLevel, Overlay, Reloaded, tasks, templates};
 
 impl App {
     pub(super) fn start_remote(&mut self, listen_override: Option<String>) {
-        if let Some(remote) = &self.host.remote {
-            let Some(override_addr) = listen_override
+        if let Some(remote) = &self.host.remote
+            && listen_override
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-            else {
-                self.overlay = Overlay::Remote {
-                    show_key: !remote.fixed_key,
-                    scroll: 0,
-                };
-                return;
-            };
-            if let Err(error) = crate::host::remote::parse_remote_endpoint(&override_addr) {
+                .is_none()
+        {
+            let show_key = !remote.fixed_key;
+            self.set_overlay(Overlay::Remote {
+                show_key,
+                scroll: 0,
+            });
+            return;
+        }
+        let (endpoint, has_override) = match crate::host::remote::resolve_remote_endpoint(
+            &self.host.remote_config,
+            listen_override.as_deref(),
+        ) {
+            Ok(resolved) => resolved,
+            Err(error) => {
                 self.notice(NoticeLevel::Error, error);
                 return;
             }
-            if let Some(old) = self.host.remote.take() {
-                old.stop();
-            }
-            if let Err(error) = self.host.client.reclaim_operator() {
-                self.notice(
-                    NoticeLevel::Error,
-                    format!("Cannot restart remote listener: {error}"),
-                );
-                return;
-            }
-            if matches!(self.overlay, Overlay::Remote { .. }) {
-                self.overlay = Overlay::None;
-            }
-            return self.start_remote(Some(override_addr));
+        };
+        if let Err(error) =
+            crate::host::remote::validate_tls_config(endpoint.protocol, &self.host.remote_config)
+        {
+            self.notice(NoticeLevel::Error, error);
+            return;
         }
         if self.host.remote_start != RemoteStartup::Idle {
-            if self.host.remote_start == RemoteStartup::Cancelling {
+            if matches!(self.host.remote_start, RemoteStartup::Cancelling(_)) {
                 self.notice(
                     NoticeLevel::Info,
                     "Remote startup is stopping; try again shortly",
@@ -56,69 +54,128 @@ impl App {
             );
             return;
         };
-        if !self.require_control() {
+        if self.host.remote.is_none() && !self.require_control() {
             return;
         }
-        self.host.remote_start = RemoteStartup::Pending;
+        let generation = self.next_operation();
+        self.host.remote_start = RemoteStartup::Pending(generation);
         let receivers = self.suspend_panels();
         let config = self.host.remote_config.clone();
         let client = self.host.client.clone();
         let tx = self.host.tx.clone();
         self.spawn_msg(async move {
             if let Err(error) = PanelSupervisor::wait_for_stop(receivers, 5).await {
-                return Msg::RemoteStarted(Err(error));
+                return Msg::RemotePrepared(generation, Err(error));
             }
-            let workspace_roots_empty = client
-                .workspace_roots(tasks::options())
-                .await
-                .map(|roots| roots.roots.is_empty())
-                .unwrap_or(false);
-            let result = crate::host::RemoteServer::start(
+            let workspace_roots_empty = match client.workspace_roots(tasks::options()).await {
+                Ok(roots) => roots.roots.is_empty(),
+                Err(error) => {
+                    return Msg::RemotePrepared(
+                        generation,
+                        Err(crate::fault::call_error_details(&error)),
+                    );
+                }
+            };
+            let result = crate::host::RemoteServer::prepare(
+                generation,
                 host,
                 &config,
-                listen_override,
+                endpoint,
+                has_override,
                 tx,
                 workspace_roots_empty,
             )
             .await
             .map(Box::new);
-            Msg::RemoteStarted(result)
+            Msg::RemotePrepared(generation, result)
         });
+    }
+
+    pub(in crate::app) fn on_remote_prepared(
+        &mut self,
+        generation: u64,
+        result: Result<Box<crate::host::remote::PreparedRemote>, String>,
+    ) -> bool {
+        if self.host.remote_start == RemoteStartup::Cancelling(generation) {
+            drop(result);
+            self.host.remote_start = RemoteStartup::Idle;
+            self.panels.local_ui_allowed = self.host.remote.is_none();
+            return true;
+        }
+        if self.host.remote_start != RemoteStartup::Pending(generation) {
+            return false;
+        }
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.host.remote_start = RemoteStartup::Idle;
+                self.panels.local_ui_allowed = self.host.remote.is_none();
+                self.notice(NoticeLevel::Error, error);
+                return true;
+            }
+        };
+        if let Some(old) = self.host.remote.take() {
+            old.stop();
+            if let Err(error) = self.host.client.reclaim_operator() {
+                self.host.remote_start = RemoteStartup::Idle;
+                self.panels.local_ui_allowed = false;
+                self.notice(
+                    NoticeLevel::Error,
+                    format!(
+                        "Cannot restart remote listener: {}",
+                        crate::fault::call_error_details(&error)
+                    ),
+                );
+                return true;
+            }
+            if matches!(self.overlay, Overlay::Remote { .. }) {
+                self.overlay = Overlay::None;
+            }
+        }
+        self.spawn_msg(async move {
+            Msg::RemoteStarted(generation, prepared.start().await.map(Box::new))
+        });
+        true
     }
 
     pub(in crate::app) fn on_remote_started(
         &mut self,
+        generation: u64,
         result: Result<Box<crate::host::RemoteServer>, String>,
-    ) {
-        self.panels.local_ui_allowed = self.host.remote.is_none();
-        if std::mem::replace(&mut self.host.remote_start, RemoteStartup::Idle)
-            != RemoteStartup::Pending
-        {
-            // Drop any cancelled server before another start can install a new access key.
-            return;
+    ) -> bool {
+        if self.host.remote_start == RemoteStartup::Cancelling(generation) {
+            // Revoke the cancelled override before allowing another start.
+            drop(result);
+            self.host.remote_start = RemoteStartup::Idle;
+            self.panels.local_ui_allowed = true;
+            return true;
         }
+        if self.host.remote_start != RemoteStartup::Pending(generation) {
+            return false;
+        }
+        self.host.remote_start = RemoteStartup::Idle;
+        self.panels.local_ui_allowed = true;
         match result {
             Ok(server) => {
                 if let Err(error) = self.host.client.release_operator() {
                     server.stop();
                     self.notice(NoticeLevel::Error, crate::fault::call_error_details(&error));
-                    return;
+                    return true;
                 }
-                self.overlay = Overlay::Remote {
+                self.set_overlay(Overlay::Remote {
                     show_key: !server.fixed_key,
                     scroll: 0,
-                };
-                self.host.remote = Some(*server);
+                });
                 self.panels.local_ui_allowed = false;
+                self.host.remote.insert(*server).activate();
             }
             Err(error) => self.notice(NoticeLevel::Error, error),
         }
+        true
     }
 
     pub(in crate::app) fn on_remote_failed(&mut self, error: String) {
-        if let Some(remote) = self.host.remote.take() {
-            remote.stop();
-        }
+        self.host.remote.take().expect("matched listener").stop();
         let reclaim_err = self.host.client.reclaim_operator().err();
         self.panels.local_ui_allowed =
             reclaim_err.is_none() && self.host.remote_start == RemoteStartup::Idle;
@@ -129,7 +186,8 @@ impl App {
         let message = match reclaim_err {
             Some(reclaim) => {
                 format!(
-                    "Remote server stopped: {error} (cannot reclaim terminal control: {reclaim})"
+                    "Remote server stopped: {error} (cannot reclaim terminal control: {})",
+                    crate::fault::call_error_details(&reclaim)
                 )
             }
             None => format!("Remote server stopped: {error}"),
@@ -138,8 +196,10 @@ impl App {
     }
 
     pub(super) fn stop_remote(&mut self) {
-        if self.host.remote_start != RemoteStartup::Idle {
-            self.host.remote_start = RemoteStartup::Cancelling;
+        if let RemoteStartup::Pending(generation) | RemoteStartup::Cancelling(generation) =
+            self.host.remote_start
+        {
+            self.host.remote_start = RemoteStartup::Cancelling(generation);
             self.notice(NoticeLevel::Info, "Remote startup cancellation requested");
             return;
         }
@@ -161,7 +221,10 @@ impl App {
             ),
             Err(error) => self.notice(
                 NoticeLevel::Error,
-                format!("Remote access stopped, but cannot reclaim terminal control: {error}"),
+                format!(
+                    "Remote access stopped, but cannot reclaim terminal control: {}",
+                    crate::fault::call_error_details(&error)
+                ),
             ),
         }
     }
@@ -235,7 +298,14 @@ impl App {
                     HostReloadResult::Applied { .. } | HostReloadResult::PartiallyApplied { .. }
                 ) {
                     match tokio::task::spawn_blocking(move || templates::load(home.as_ref())).await {
-                        Ok(templates) => Some(templates),
+                        Ok(Ok(templates)) => Some(templates),
+                        Ok(Err(error)) => {
+                            let _ = tx.send(Msg::Notice(
+                                NoticeLevel::Error,
+                                format!("Host applied configuration; {error}"),
+                            )).await;
+                            None
+                        }
                         Err(error) => {
                             let _ = tx.send(Msg::Notice(
                                 NoticeLevel::Error,

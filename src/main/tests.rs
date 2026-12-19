@@ -114,6 +114,21 @@ fn explicit_session_keeps_its_real_owner_and_rejects_a_conflicting_agent() {
         )
         .is_err()
     );
+    let mut duplicate = agents[0].sessions[0].clone();
+    duplicate.agent_id = other.clone();
+    let ambiguous = [agents[0].clone(), agent(&other, None, vec![duplicate])];
+    assert!(
+        startup_session(&ambiguous, None, None, Some(&id), false, workspace)
+            .unwrap_err()
+            .contains("--agent-id")
+    );
+    assert_eq!(
+        startup_session(&ambiguous, None, Some(&other), Some(&id), false, workspace)
+            .unwrap()
+            .unwrap()
+            .agent_id,
+        other
+    );
 }
 
 #[test]
@@ -147,10 +162,11 @@ fn starting_in_another_workspace_never_opens_the_default_sessions_project() {
     let default_dir = Path::new("project-a");
     let here = Path::new("project-b");
     let default = session(&selected, default_dir, 50);
+    let default_id = default.id.clone();
     let open = |sessions: &[SessionSummary], workspace: &Path| {
         let agents = [agent(
             &selected,
-            Some(default.id.clone()),
+            Some(default_id.clone()),
             sessions.to_vec(),
         )];
         startup_session(&agents, Some(&selected), None, None, false, workspace)
@@ -160,16 +176,13 @@ fn starting_in_another_workspace_never_opens_the_default_sessions_project() {
     // Same directory: the default opens as before.
     assert_eq!(
         open(std::slice::from_ref(&default), default_dir),
-        Some(default.id.clone())
+        Some(default_id.clone())
     );
     // Another directory: nothing opens, so the first input creates a Session there.
     assert_eq!(open(std::slice::from_ref(&default), here), None);
-    // Unless that directory already has recent work, which resumes instead.
+    // Ordinary startup does not guess another local session; use --continue for that.
     let local = session(&selected, here, 20);
-    assert_eq!(
-        open(&[default.clone(), local.clone()], here),
-        Some(local.id)
-    );
+    assert_eq!(open(&[default, local], here), None);
 }
 
 #[test]
@@ -224,7 +237,7 @@ fn recent_and_default_selection_skip_closed_and_delegated_sessions() {
         Some(open_root.id.clone())
     );
 
-    // Closed or delegated default sessions fall back to the latest open root session.
+    // Closed or delegated default sessions are skipped without guessing another session.
     for default_id in [&closed.id, &delegated.id] {
         let agents = [agent(
             &selected,
@@ -232,10 +245,8 @@ fn recent_and_default_selection_skip_closed_and_delegated_sessions() {
             vec![closed.clone(), delegated.clone(), open_root.clone()],
         )];
         assert_eq!(
-            startup_session(&agents, Some(&selected), None, None, false, workspace)
-                .unwrap()
-                .map(|target| target.session_id),
-            Some(open_root.id.clone())
+            startup_session(&agents, Some(&selected), None, None, false, workspace).unwrap(),
+            None
         );
 
         let no_open_agents = [agent(

@@ -81,7 +81,7 @@ impl Hosted {
         }
         let control = host.process_control();
         let client = HostClient::in_process(Arc::clone(&host))
-            .map_err(|_| "cannot establish the embedded Host connection".to_owned())?;
+            .map_err(|error| crate::fault::call_error_details(&error))?;
         Ok(Self {
             _host: host,
             client,
@@ -101,7 +101,7 @@ impl Hosted {
     pub fn snapshot(&self) -> Result<HostProcessSnapshot, String> {
         self.control
             .snapshot()
-            .map_err(|fault| fault.message().to_owned())
+            .map_err(|fault| crate::fault::details(&fault))
     }
 
     /// Requests the named strategy without changing it on a timeout or another request.
@@ -115,7 +115,7 @@ impl Hosted {
                 operation_id,
                 strategy,
             })
-            .map_err(|fault| fault.message().to_owned())
+            .map_err(|fault| crate::fault::details(&fault))
     }
 
     /// Waits for actual owner cleanup; paused work can keep graceful shutdown draining.
@@ -124,7 +124,8 @@ impl Hosted {
         while current.lifecycle != HostLifecycle::Stopped {
             if let Some(fault) = &current.shutdown_fault {
                 return Err(crate::wrap::sanitize(&format!(
-                    "Host shutdown is blocked: {fault}; cleanup is not complete"
+                    "Host shutdown is blocked: {}; cleanup is not complete",
+                    crate::fault::details(fault)
                 ))
                 .into_owned());
             }
@@ -132,7 +133,7 @@ impl Hosted {
                 .control
                 .changed(&current)
                 .await
-                .map_err(|fault| fault.message().to_owned())?;
+                .map_err(|fault| crate::fault::details(&fault))?;
         }
         Ok(())
     }
@@ -156,7 +157,11 @@ impl Hosted {
 }
 
 fn startup_fault(fault: Fault) -> String {
-    crate::wrap::sanitize(&format!("Host initialization failed: {fault}")).into_owned()
+    crate::wrap::sanitize(&format!(
+        "Host initialization failed: {}",
+        crate::fault::details(&fault)
+    ))
+    .into_owned()
 }
 
 #[cfg(test)]

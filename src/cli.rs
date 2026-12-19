@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use minicore_host_protocol::ReasoningPreference;
+use minicore_host_protocol::{AgentId, ModelRef, ReasoningPreference, SessionId};
 
 use crate::config::ThemeKind;
 
@@ -29,11 +29,11 @@ Options:
 pub struct Args {
     pub config_dir: Option<PathBuf>,
     pub data_root: Option<PathBuf>,
-    pub agent_id: Option<String>,
+    pub agent_id: Option<AgentId>,
     pub workspace: Option<PathBuf>,
-    pub session: Option<String>,
+    pub session: Option<SessionId>,
     pub continue_recent: bool,
-    pub model: Option<String>,
+    pub model: Option<ModelRef>,
     pub reasoning: Option<ReasoningPreference>,
     pub theme: Option<ThemeKind>,
     pub help: bool,
@@ -46,6 +46,12 @@ pub enum ArgsError {
     Unknown(String),
     #[error("{0} requires a value")]
     MissingValue(String),
+    #[error("invalid --agent-id: {0}")]
+    AgentId(String),
+    #[error("invalid --session: {0}")]
+    Session(String),
+    #[error("invalid --model: {0}")]
+    Model(String),
     #[error("invalid --reasoning value {0}")]
     Reasoning(String),
     #[error("invalid --theme value {0}")]
@@ -90,7 +96,13 @@ impl Args {
                 "--" => positional_only = true,
                 "--config-dir" => args.config_dir = Some(PathBuf::from(value("--config-dir")?)),
                 "--data-root" => args.data_root = Some(PathBuf::from(value("--data-root")?)),
-                "--agent-id" => args.agent_id = Some(value("--agent-id")?),
+                "--agent-id" => {
+                    let raw = value("--agent-id")?;
+                    args.agent_id = Some(
+                        raw.parse()
+                            .map_err(|error| ArgsError::AgentId(format!("{error}")))?,
+                    );
+                }
                 "--workspace" => {
                     if positional_workspace {
                         return Err(ArgsError::WorkspaceConflict);
@@ -98,9 +110,25 @@ impl Args {
                     args.workspace = Some(PathBuf::from(value("--workspace")?));
                     workspace_flag = true;
                 }
-                "--session" => args.session = Some(value("--session")?),
+                "--session" => {
+                    let raw = value("--session")?;
+                    args.session = Some(
+                        raw.parse()
+                            .map_err(|error| ArgsError::Session(format!("{error}")))?,
+                    );
+                }
                 "--continue" => args.continue_recent = true,
-                "--model" => args.model = Some(value("--model")?),
+                "--model" => {
+                    let raw = value("--model")?;
+                    if !matches!(raw.split_once('/'), Some((provider, model)) if !provider.trim().is_empty() && !model.trim().is_empty())
+                    {
+                        return Err(ArgsError::Model("expected provider/model".to_owned()));
+                    }
+                    args.model = Some(
+                        raw.parse()
+                            .map_err(|error| ArgsError::Model(format!("{error}")))?,
+                    );
+                }
                 "--reasoning" => {
                     let level = value("--reasoning")?;
                     args.reasoning =
@@ -161,11 +189,11 @@ mod tests {
             "--data-root",
             "store",
             "--agent-id",
-            "agent-id",
+            "00000000000000000001",
             "--workspace",
             "work",
             "--session",
-            "session-id",
+            "00000000000000000002",
             "--model",
             "provider/main",
             "--reasoning",
@@ -176,8 +204,18 @@ mod tests {
         .unwrap();
         assert_eq!(args.data_root, Some(PathBuf::from("store")));
         assert_eq!(args.config_dir, Some(PathBuf::from("tui")));
-        assert_eq!(args.agent_id.as_deref(), Some("agent-id"));
-        assert_eq!(args.model.as_deref(), Some("provider/main"));
+        assert_eq!(
+            args.agent_id.as_ref().map(AgentId::as_str),
+            Some("00000000000000000001")
+        );
+        assert_eq!(
+            args.session.as_ref().map(SessionId::as_str),
+            Some("00000000000000000002")
+        );
+        assert_eq!(
+            args.model.as_ref().map(ToString::to_string).as_deref(),
+            Some("provider/main")
+        );
         assert_eq!(args.reasoning, Some(ReasoningPreference::XHigh));
         assert_eq!(args.theme, Some(ThemeKind::Light));
     }
@@ -206,9 +244,21 @@ mod tests {
     #[test]
     fn rejects_conflicts_missing_values_and_invalid_preferences() {
         assert_eq!(
-            Args::parse(["--session", "x", "--continue"]).unwrap_err(),
+            Args::parse(["--session", "00000000000000000002", "--continue"]).unwrap_err(),
             ArgsError::Conflict
         );
+        assert!(matches!(
+            Args::parse(["--agent-id", "not-an-id"]),
+            Err(ArgsError::AgentId(_))
+        ));
+        assert!(matches!(
+            Args::parse(["--session", "not-an-id"]),
+            Err(ArgsError::Session(_))
+        ));
+        assert!(matches!(
+            Args::parse(["--model", "missing-slash"]),
+            Err(ArgsError::Model(_))
+        ));
         for flag in ["--config-dir", "--data-root", "--agent-id", "--model"] {
             assert_eq!(
                 Args::parse([flag]).unwrap_err(),
