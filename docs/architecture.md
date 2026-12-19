@@ -1,15 +1,17 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
+> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
 dev `minicore-host-provider`), pinned to Host 0.23.2 (`baf933f`) in `Cargo.toml`
-and `Cargo.lock`. The model picker and `/usage` target the Host 0.24.0
-`ProviderApi::Extension` variant, pending the [paired release](development.md#paired-release-with-minicore-host).
+and `Cargo.lock`. The source targets the Host 0.25.0 protocol (`list_agents`,
+empty-struct `MessageSource::User {}` and
+`CompactionOutcome::{Unchanged, Cancelled} {}`) plus updated provider,
+extension and environment APIs pending the [paired release](development.md#paired-release-with-minicore-host).
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
@@ -34,21 +36,22 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 |---|---|
 | `src/main.rs`, `src/main/` (`startup.rs`, `tests.rs`), `src/lib.rs`, `src/cli.rs` | Binary startup, session selection, terminal event loop, frame scheduling, CLI flags, graceful shutdown |
 | `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError`/`HistoryError` formatting (codes in [`minicore-host/docs/error-codes.md`](../../minicore-host/docs/error-codes.md)), `/remote` via WSS or authenticated WS |
-| `src/config/` (`directory.rs`, `settings.rs`, `scaffold.rs`) | Shared config directory resolution, `tui.json` preferences and initial config scaffolding |
+| `src/config/` (`mod.rs`, `settings.rs`, `extensions.rs`) | Shared config directory resolution, `tui.json` preferences, local `extensions.json` catalog and initial config scaffolding |
 | `src/editor.rs`, `src/prompt_history.rs`, `src/wrap.rs`, `src/title.rs` | Multiline editor buffer, accepted-input history, Unicode wrapping cache and terminal title |
 | `src/app/mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `ops.rs`, `actions/`, `tasks/` | Domain `App` reducer, message dispatch, shared `FilterList` navigation for pickers and sheets, captured user intents, async Host reads/mutations and bounded subscription pumps |
 | `src/app/resident.rs`, `live/`, `session/`, `control/` (`mod.rs`, `events.rs`, `output.rs`, `records.rs`, `catalog.rs`), `unconfirmed.rs` | Session addresses, local epochs, native snapshot/catalog projection, revisions, tool approvals and `F8` unconfirmed queue |
 | `src/app/composer/` (`mod.rs`, `edit.rs`, `motion.rs`, `history.rs`), `draft.rs`, `keys/` (`mod.rs`, `composer.rs`, `completion.rs`, `overlay/`), `mouse/`, `selection.rs`, `scrollbar.rs`, `find.rs` | Key/mouse dispatch, multiline composer, per-Session drafts, text selection, scrollbar dragging and transcript search |
 | `src/app/paste.rs`, `src/clipboard.rs` | Explicit native clipboard reads, temporary screenshot PNGs and original-editor delivery |
-| `src/app/commands.rs`, `picker.rs`, `overlay/` (`mod.rs`, `sidebar.rs`, `sessions.rs`, `tasks.rs`, `task_item.rs`, `pickers.rs`, `panel.rs`), `diff/`, `tree/`, `inbox/`, `workspace/`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, unified `Sidebar` (`Sessions` / `Tasks`), pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `/inbox`, `/workspace`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
+| `src/app/commands.rs`, `filter_list.rs`, `overlay/` (`mod.rs`, `sidebar.rs`, `sessions.rs`, `tasks.rs`, `task_item.rs`, `pickers.rs`, `panel.rs`), `diff/`, `tree/`, `inbox/`, `workspace/`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, shared `FilterList`, unified `Sidebar` (`Sessions` / `Tasks`), pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `/inbox`, `/workspace`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
 | `src/delegated.rs`, `src/ui/delegated.rs` | Shared result provenance, envelope decoding and summaries for Inbox and history; UI formatting |
 | `src/app/agent_cards/` (`mod.rs`, `observer.rs`, `output.rs`, `history.rs`), `src/app/control/output.rs`, `src/transcript/agent_card.rs`, `src/ui/agent_cards.rs` | Native delegation observation, `OutputChannel` shared with the main Session, bounded child previews and original-startup card rendering |
 | `src/history.rs`, `src/transcript/` (`mod.rs`, `group.rs`, `insert.rs`, `tokens.rs`, `block.rs`, `layout.rs`, `tool_call/`, `history/`, `web_search.rs`) | Native history pagination/export, positioned blocks, work-run grouping, tool cards, revisions and layout caching |
-| `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage/` (`mod.rs`, `cache.rs`, `query.rs`, `input.rs`, `view.rs`), `src/ui/views/usage/` | Pure telemetry projection, native `HostClient::usage_query` overall & scoped delegation (`root_session`/`session`) snapshots backed by Host's event-push `UsageLedger`, per-session/subagent rollups and cached `/usage` view |
-| `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `rails.rs`, `panel/`, `sheets/`, `status/`) | Pure rendering entry point (zero I/O), frame chrome, Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and `/` & `@` popups) |
-| `src/ui/` (`transcript/`, `blocks/` (`mod.rs`, `user.rs`, `assistant.rs`, `turn_end.rs`, `group.rs`, `search.rs`, `tool/`), `composer.rs`, `markdown/` (`mod.rs`, `blocks.rs`, `inline.rs`, `stream.rs`)) | Transcript viewport, message/tool cards, 4-row Composer and streaming Markdown renderer |
-| `src/app/actions/extension.rs`, `src/app/{overlay,keys/overlay}/extension_view.rs`, `src/ui/views/extension_view.rs` | Scoped extension requests, read-only JSON viewer and key routing |
-| `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/panels/`, `src/app/{keys,mouse}/panels.rs` | Local catalog, dependency gating, panel lifecycle and input ownership |
+| `src/usage/` (`mod.rs`, `compute.rs`, `format.rs`), `src/app/usage/` (`mod.rs`, `cache.rs`, `query.rs`, `targets.rs`, `input.rs`, `view.rs`), `src/ui/views/usage/view.rs` | Host ledger queries, Session target selection, scoped snapshots, telemetry projection, copy and layout |
+| `src/ui/` (`mod.rs`, `chrome.rs`, `theme.rs`, `rails.rs`, `panel/`, `sheets/`, `status/`) | Pure rendering entry point (zero I/O), shared `chrome` helpers (`spans_width`, `layout_hint_bar`, `elide_path_left`, `push_kv_row`), Catppuccin dark/light palettes, shared `ui::panel::Sheet` engine (bottom sheets, `/tree`, and `/` & `@` popups) |
+| `src/ui/` (`transcript/`, `blocks/` (`mod.rs` with `CardFrame`, `user.rs`, `assistant.rs`, `turn_end.rs`, `group.rs`, `search.rs`, `tool/`), `composer.rs`, `markdown/` (`mod.rs`, `blocks.rs`, `inline.rs`, `stream.rs`)) | Transcript viewport, shared `CardFrame` message/tool/delegation cards, 4-row Composer and single-pass Markdown table/stream renderer |
+| `src/app/actions/extension.rs`, `src/app/overlay/mod.rs`, `src/app/keys/overlay/views.rs`, `src/ui/views/extension_view.rs` | Scoped extension requests, read-only JSON viewer and key routing |
+| `src/app/mouse/drag.rs`, `src/app/mouse/selection.rs` | Pointer capture, selection and edge scrolling across views and transcripts |
+| `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/panels/`, `src/app/keys/panels.rs`, `src/app/mouse/mod.rs` | Local catalog, dependency gating, panel lifecycle and input ownership |
 | `src/pty/`, `src/ui/views/pty_panel.rs` | Shared PTY session, Unix PTY / Windows ConPTY workers, immutable VT snapshots and pure rendering |
 | `src/app/mermaid.rs`, `src/ui/views/mermaid.rs` | Diagram preview, source toggle and two-axis navigation |
 | `src/ui/views/tree.rs`, `src/ui/views/sidebar_list.rs`, `src/ui/chrome.rs` | `/tree` bottom sheet, shared Sessions/Tasks rows and `chrome::LaidOutLines` for measured scrollable content |
@@ -68,7 +71,9 @@ The `@` browser calls Host `workspace.list` with `include_files` and the active
 parent/entry navigation and absolute path lookups. A local operation ID prevents
 stale replies from replacing a reopened picker. Selection inserts a text
 reference without reading file contents, changing the workspace or sending a
-prompt.
+prompt. `/workspace` browses and creates directories strictly through Host
+`workspace_roots`; empty roots return an explicit error while direct path entry
+remains available.
 
 ## Startup and lifetime
 
@@ -96,8 +101,11 @@ its fault identity. Text printed after terminal restoration is sanitized.
 Selection uses full Agent and Session identities and actual `last_activity_at`
 values. The current directory overrides newly created Sessions, not an opened
 Session's workspace. The shared starter records the initialization workspace
-for its default Agent. Startup model/reasoning overrides are consumed once.
-Later navigation reads the selected Session's saved settings.
+for its default Agent. Ordinary startup checks only `agent.default_session_id`
+(open, non-delegated, matching workspace; unavailable defaults fail explicitly),
+and `--session` matching multiple Agents errors and asks for `--agent-id`.
+Startup model/reasoning overrides are consumed once. Later navigation reads the
+selected Session's saved settings.
 
 The native Agent catalog owns Session summaries. The picker keeps its ordered
 Session identities and reads the corresponding summaries from that catalog;
@@ -167,39 +175,58 @@ preparation. Qualified input resolves to a backend command, a local panel or
 invalid reserved syntax. Fuzzy completion requires another Enter to execute.
 `ExtensionCommandScope::Host` omits Session identity; `Session` requires a
 loaded Session and pins its revision. `Overlay::ExtensionView` correlates
-instance, request sequence, operation, Host incarnation, config revision,
-command and current context before displaying read-only JSON. Bound formatting
-before wrapping and caching (depth 32, 2,000 lines, 128 KiB). Indicate truncation
-and `next_cursor` separately. Closing drops the waiter, not admitted work.
-`/usage` uses local Session and historical statistics only.
+the panel instance, operation ID, Host incarnation, configuration revision,
+extension, command and current context before displaying one read-only JSON
+result. Bound formatting before wrapping and caching (depth 32, 2,000 lines,
+128 KiB). Keys, wheel and edge selection use `scroll_view`. Closing drops the
+local waiter; admitted Host work may finish.
 
 `PanelSupervisor` gets executable declarations only from local
 [`extensions.json`](guide.md#local-pty-panels). The reader skips `backend`
 contents and `ui.web`, retaining backend presence for `depends_on` checks.
+`LocalExtensions::load` validates the graph and records a stable dependency-first
+order. Each reconciliation uses this order and the latest Host readiness to
+rebuild one runnable-panel index for completion, exact commands, restarts and
+running-instance checks. Local disablement takes precedence over Host readiness.
 Enabled local UI-only dependencies need no Host entry. Backend dependencies
 and IDs absent locally require a ready Host package, transitively. A panel's
 own backend is required only with `requires_backend`. An unavailable catalog
 cannot authorize backend-dependent launches. `/reload` publishes local panel
 state independently of the Host result. Missing files yield an empty catalog;
-invalid files or unverifiable credential exclusions fail closed. Reconciliation
+invalid files fail closed. Reconciliation
 stops changed, removed or ineligible panels.
 
-`pty/session.rs` owns the input queue, coalesced immutable snapshots, startup
-handshake and reclamation signal. On Windows, `pty/windows.rs` supplies a
+At launch `HostClient::host()` must return the embedded Host. The PTY worker
+reads the shared `Host::tool_environment_exclusions()` handle when filtering the
+platform allowlist and checks the names again immediately before spawning. If
+they changed during setup, the worker rejects the launch and releases the PTY.
+The TUI never reloads `host.json` or maintains a separate credential list.
+`pty/session.rs` owns the bounded input queue, coalesced immutable snapshots,
+startup handshake and reclamation signal. Enqueue and close share the sender
+lock. `PtyWriteError::{Full, Closed}` drives the shared feedback badge on both
+panel types; only motion and drag may be dropped without notice.
+On Windows, `pty/windows.rs` supplies a
 filtered environment and uses `minicore_host_core::windows_pty` for the native
 console and private Job. A dedicated reader parses VT output through resize and
 console close; no pipe operation holds the parser lock. Stop revokes input and
 cancels blocked writes. Reclamation requires a completed Job, root exit and
 both I/O threads. On Unix, `pty/unix.rs` owns the PTY and process group.
 `vt100` disables default features to keep `vte/std` off and bound unterminated
-OSC input. Unix launch filters an environment allowlist against credential names
-including the remote key, and checks `cwd` in the child before exec to prevent
+OSC input. Unix launch clears the inherited environment before adding allowed
+variables and checks `cwd` in the child before exec to prevent
 fallback if it disappears. Stop revokes chunked writes and reaps the process
 group before dropping the writer to prevent newline/VEOF injection. `F6`
 returns from a workspace without killing it; leaving a modal retires it.
 `/remote` suspends launches and waits for active and retiring instances;
-timeout or loss of a reclamation signal blocks handoff. Returning to local
-control refreshes both catalogs.
+timeout, loss of a reclamation signal or a failed workspace-roots query blocks
+handoff. `tui.json` `remote.listen` and `/remote` endpoint overrides require
+explicit `ws://` or `wss://` schemes. Each startup gets a `next_operation()` generation. The listener and
+status watcher both wait on a `watch` channel until the reducer releases local
+control, installs that generation and publishes readiness with `send_replace`.
+Failed handoff drops the server. `Cancelling` blocks a new start until the old
+result is dropped and its key override revoked. Only the active generation can
+publish status or stop the listener on failure. Returning to local control
+refreshes both catalogs.
 
 Process plugins can start during the first Host preparation. `Hosted::open`
 passes the `remote.access_key` environment variable name to the builder's
@@ -362,8 +389,19 @@ draft is never edited by a query paste. Actual forward deletion uses the
 composer's existing complete undo snapshot, including paste chips and selection;
 an end-of-draft no-op preserves valid redo.
 
-The model catalog and reasoning choices come directly from Host. A Session displays its native committed settings; an unopened draft shows only
-explicit launch choices.
+`Sheet::build_layout` computes the toolbar row, filter width and tab range once.
+The renderer uses those cell bounds for both painting and pointer targets.
+
+The model catalog and reasoning choices come directly from Host. A Session
+displays its committed settings; an unopened draft shows only explicit launch
+choices. An unconfirmed selected Agent keeps `active_agent_source()` as `None`
+(unknown) instead of assuming `Native`. Selectable models require a matching,
+source-compatible provider. `/model` and `/network` command arguments match
+exact IDs or profile names only (`direct` / `default` for `/network`); fuzzy
+filtering stays in the pickers. `/network` requires a resolved HTTP provider
+and sends its name explicitly.
+`active_network` records only a runtime override, including one equal to
+`default_network`; the effective profile uses the override when present.
 Session updates use expected configuration revisions, and active Turns keep
 their already prepared configuration snapshots. Rename completion refreshes the
 catalog and reads metadata for the original resident Session, independent of
@@ -385,8 +423,10 @@ input. Approval allows one call or denies it; native Session policy changes use
 `/approval`.
 
 `Sidebar::Sessions` (`Ctrl+R`) and `Sidebar::Tasks` (`Ctrl+B`) share a
-`SidebarShell` for filtering, scope, focus and hit areas. `TaskSelection`
-distinguishes an unanchored cursor, a Session and a history-only row. `TasksSidebar`
+`SidebarShell` for filtering, scope, focus and hit areas. `AsyncTaskItem`
+populates `Tasks` solely from delegated `AgentCard` entries with native
+associations (standalone history-only delegation pseudo-tasks were removed).
+`TasksSidebar`
 anchors `root: SessionRef` (protecting it from resident eviction and scoping
 the task list) while selecting any live or retained child Session switches
 `app.resident.current()` directly to that child so it reuses the full foreground
@@ -394,11 +434,24 @@ the task list) while selecting any live or retained child Session switches
 `/usage`, `/diff`, `/tree`, `F8`, and inline approvals). `Ctrl+I` opens the
 selected Inbox only from sidebar List or Detail focus. Only
 reclaimed ephemeral `memory` children fall back to a read-only
-`EvictedPreviewState` card preview. On `/usage`'s `Session` tab, the frontend
-defaults to `Main` and queries Host's native `usage.query` (served from Host's
-event-push `UsageLedger`) with `root_session` / `session` filters to discover
-and switch between live, persistent and reclaimed `memory` subagents or combined
-`All (+N)` totals using the same `Session` layout.
+`EvictedPreviewState` card preview.
+
+`/usage` reads Host's `UsageLedger` through `usage.query`. `Main` and individual
+subagents use exact `session` queries. `Combined` appears as `All` and uses the
+`root_session` aggregate with delegated usage included. A prior tree snapshot
+may supply navigation labels during refresh, never current totals. Target
+selection follows Session identity across reordering and label changes.
+
+`UsageCache` keeps lightweight token summaries for sidebar reads and full
+snapshots for detail and copy. A detail request can upgrade a pending sidebar
+read. Closing `/usage` reduces ready resident Session entries to summaries and
+removes nonresident entries. Reducer events synchronize targets and schedule
+reads. `ui/views/usage/view.rs` renders in a single pass with a fixed 2-column
+scrollbar reserve and one `content_w` cache key, using unified `RankingRow`
+columns, fixed KPI labels, a fixed 3-cell heatmap stride, and an active-anchored
+contiguous `Agent` tab switcher. `ui::draw` only reads telemetry and selection
+state; it may update layout caches and hit geometry, but never issues Host
+queries or performs file I/O.
 
 ## Conversation branch views
 

@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
+> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -133,8 +133,7 @@ place and the title the name's.
    The editor stays pinned; the transcript gives up the rows.
 4. History markers (compaction, imported summary) are one divider row.
 5. Markdown keeps one blank row between paragraphs, headings and lists.
-   Tables have one rule under the header, and rules between body rows only
-   when a row wraps.
+   Tables render single-pass with one rule under the header.
 6. A closed, top-level Mermaid fence in an assistant answer can show a
    Unicode preview for flowcharts and sequence diagrams. Click its underlined
    title to open the standard full-screen viewer, even when the diagram does
@@ -183,12 +182,19 @@ is inserted above the conversation. Hide sidebar hints under overlays. Other
 shortcuts live in `/help` (`F1`).
 
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
-tiles (distinct shades for no-date/future, quiet dates and 4 active levels).
+tiles using a fixed 3-cell stride (distinct shades for no-date/future, quiet
+dates and 4 active levels); visible weeks derive directly from available width,
+and the header and legend wrap cleanly when narrow. The view lays out in a
+single pass with a fixed 2-column scrollbar reserve and one content-width cache
+key, using a fixed KPI label set (`TOTAL TOK`, `INPUT`, `OUTPUT`, `CACHE READ`,
+`CACHE WRITE`) that wraps below 64 columns.
 On the `/usage` `Session` tab, the main session is shown by default; whenever
 delegated subagents exist (live, persistent, or reclaimed memory tasks), a
 pinned `Agent` switcher strip (`chrome::render_tabs`) lets the user switch
-between `Main`, each individual subagent, and `All (+N)` (`←`/`→`, `[`/`]`,
-`0`–`9`, `a`, or click) using the exact same `Session` layout. Cumulative
+between `Main`, each individual subagent, and `All` via a contiguous window
+anchored on the active target (`←`/`→`, `[`/`]`, `0`–`9`, `a`, or click) using
+the same `Session` layout. `All` displays the
+Host aggregate for `root_session`, independent of the visible target list. Cumulative
 metrics come only from scoped Host `usage.query`. `—` is unknown, `0` is a
 confirmed zero and `+` marks a known subtotal. Output includes reasoning;
 cache hit is the Host-proven ratio. Failed/interrupted and compaction usage
@@ -204,9 +210,17 @@ Usage refreshes at committed response/turn/compaction events, coalescing
 in-flight requests without polling. Background query failures mark only the
 affected statistic and retain details in `/error`, without a footer notice.
 User-initiated failures also show a footer error and offer `r` to retry.
+With no current Session, the Session tab shows `No active session` without
+copy or retry actions. Only a failed query offers `r retry`.
 In Overall, the tab identifies the view; the title retains range and scope.
-Keep both tabs limited to local Session and historical usage. External quota
-belongs in a separately configured panel such as `/agy:ui:quota`.
+Keep both tabs limited to local telemetry. Show measured tool activity, not
+configuration inventories of enabled tools or active features. In Overall,
+Top Keys shows at most five rows; copying uses the full Host snapshot. Scale
+ranking tables (Models, Top Keys, Top Sessions) share one `RankingRow` layout
+with unified right-aligned token/request columns and space-driven bars scaled
+against the largest known visible value, including `other`. Unknown totals get
+no bar or percentage; partial subtotals retain `+`.
+External quota belongs in a separately configured panel such as `/agy-quota:ui:quota`.
 Entering Top Sessions or moving its selection reveals the row. Scroll freely
 to read other sections. Enter locates an offscreen selection before opening it.
 
@@ -222,7 +236,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.24.0
+██▄  ▄██  MiniCore  v0.25.0
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -336,8 +350,9 @@ spinner; there is no per-second timer and no timer when idle.
   active, `paused` when paused), the Session title, then background work
   (`N running`, `N needs input`).
 - Right: the global footer briefly replaces metrics with one line of success,
-  error or informational feedback on every surface, including sheets and
-  full-screen views. Never shift the transcript or repeat notices in the dock.
+  error or informational feedback in the conversation, sheets and full-screen
+  views. PTY panels use the same badge in their title bar. Never shift the
+  transcript or repeat notices in the dock.
   Errors point to `/error` for full details. Otherwise show context occupancy (`used/limit (pct%)` colored with
   `styles.ctx_bar(pct)`, `ctx <used>` if the window is unknown, or `—/limit`
   when the known window has no current count after compaction). The latest
@@ -498,7 +513,8 @@ buried in earlier collapsed runs when the user steers or starts later turns:
   while browsing, updating status in place and appending new children:
   - **Left pane (List focus):** anchors the originating `root: SessionRef` (so
     root scope stays visible and protected from resident eviction while browsing
-    children), using the shared adaptive compact width (`28..=36` cols, ~24% of
+    delegated `AgentCard` children with native associations; standalone
+    history-only delegation pseudo-tasks are excluded), using the shared adaptive compact width (`28..=36` cols, ~24% of
     viewport) spanning full height to the footer in wide split mode, with
     stateful smooth scrolling, a right-edge scrollbar when overflowing, and
     the same `All` / `Active` / `Recently` tabs and two-line rows as Sessions.
@@ -627,8 +643,11 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
   (and below the Activity Line so long-running task status stays visible).
 - `@` has its own filter, leaving the draft unchanged while browsing. Both
   `/workspace` and `@` display paths consistently using `~` and left-elision
-  (`…/parent/dir`). Folders show a trailing `/`; an authorized `../` row moves
-  up. Loading and failures stay in the popup. Esc closes without changing draft.
+  (`…/parent/dir`). `/workspace` browses and creates directories strictly
+  through Host `workspace_roots` (reporting an explicit error when empty while
+  keeping direct path entry). Folders show a trailing `/`; an authorized `../`
+  row moves up. Loading and failures stay in the popup. Esc closes without
+  changing draft.
 - Top rule carries the title on the left and count/progress (`k/n · N items`
   when scrolling) on the right.
 - Inbox keeps its normal header, filter, scope tabs and spacing at zero:
@@ -638,7 +657,15 @@ Defined in `ui/theme.rs` for dark and light; both palettes define every token.
 - Unified single-row toolbar directly under the top rule combines the left
   `/ filter` prompt (active input or quiet shortcut hint, never causing layout
   shifts) with optional right-aligned clickable `chrome::render_tabs` tabs
-  (`Inbox` scope tabs, `Sessions` scope tabs, `/tree` view tabs).
+  (`Inbox` scope tabs, `Sessions` scope tabs, `/tree` view tabs). Measure the
+  toolbar once per sheet layout; painting and hit targets share its cell ranges.
+- **Network** (`/network`) targets only the selected model's HTTP provider. Show the
+  effective profile and distinguish a runtime override even when it matches
+  the configured default. Explain a missing model, loading or missing provider,
+  or non-HTTP provider without offering an implicit change to all providers.
+  Command arguments for `/model` and `/network` require exact IDs or profile
+  names (`direct` / `default` for `/network`); fuzzy filtering lives in the
+  pickers.
 - Header key-hint row sits directly below the toolbar (or directly below the top
   rule when there is no toolbar) using structured `FooterItem` entries: semantic
   prompts (e.g. destructive confirmation warnings) stay intact without bolding
@@ -720,20 +747,27 @@ with `← Title`: the arrow says Esc goes back.
   `/session` surfaces
   Host's authoritative `status` (paired with orthogonal `last turn` outcome)
   at the top of Runtime State.
-- **Backend results** use a read-only scrollable JSON page. Mark truncation
-  at depth 32, 2,000 lines or 128 KiB and indicate when another page exists.
+- **Backend results** (`ExtensionView`) show one read-only JSON result. Mark
+  truncation at depth 32, 2,000 lines or 128 KiB. Support keyboard and wheel
+  scrolling and auto-scroll when a selection drag reaches the viewport edge.
   `Esc`/`q` closes the page; pending operations may still complete on Host.
 - **Local PTY panels** render the program's terminal cells below TUI-owned
   chrome. A `workspace` fills the screen; a centered `modal` defaults to 75%
   width and 70% height. Show the title, pending Agent approval and a clickable
   `[Agent F6]` or `[× F6]` return target. Leaving hides a workspace and stops
   a modal. Keep failures and exit status visible with `r` to restart.
+  Each launch requires the embedded Host's live `ToolEnvironmentExclusions`.
+  When the queue is full or closed, warn that key, paste, mouse button or wheel
+  input was not sent. Keep the warning in the title bar without echoing input or
+  moving the viewport, approval reminder or return target. Never replay input.
+  Pointer motion and drag events may be dropped silently under backpressure.
   Plain `F6` opens the switcher or returns to the Agent. Ignore repeats and
   require a 180 ms quiet gap between presses. Panel input cannot answer an
   approval; on return, clear stale click targets, rearm the 250 ms guard and
   require a fresh key press.
 - **Remote** shows a newly generated access key on entry, but masks a configured
-  key and labels it fixed. Both can be revealed or copied explicitly; only
+  key and labels it fixed. `/remote` and `tui.json` `remote.listen` require
+  explicit `ws://` or `wss://` schemes. Both can be revealed or copied explicitly; only
   generated keys offer in-place rotation. A configured key variable is excluded
   from plugin environments before the first Host preparation. Report missing
   or blank values when starting `/remote`.

@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
+> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -33,7 +33,7 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 | `--data-root <DIR>` | Runtime storage directory (independently defaults to `~/.minicore/data`) |
 | `--agent-id <ID>` | Select an existing Host Agent |
 | `--workspace <DIR>`, `[WORKSPACE]` | Workspace override for a newly created Session (e.g. `minicore-tui .`); defaults to CWD |
-| `--session <ID>` | Open this Session (an explicit Agent must match its actual owner) |
+| `--session <ID>` | Open this Session (an explicit `--agent-id` must match its owner; matching multiple Agents errors and requires `--agent-id`) |
 | `--continue` | Open the most recently active Session in the workspace |
 | `--model <REF>` | Full native model reference, applied once to the startup Session or new draft |
 | `--reasoning <LEVEL>` | `auto`, `disabled`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
@@ -43,6 +43,9 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 `--session` and `--continue` cannot be combined. Legacy options (`--home`,
 `--host-config`, `--agent`, `--agent-config`, `--profile`, `--remote`, `agent`
 subcommand) are rejected.
+Ordinary startup checks only the selected Agent's `default_session_id` (open,
+non-delegated, and matching the workspace); an unavailable default Session
+fails explicitly.
 
 When `host.json` is missing, startup scaffolds only missing starter files
 (`host.json`, `prompts/`, `roles/`, `agents/`, `tui.json`, `commands/`), prints
@@ -89,14 +92,17 @@ root at a time.
   `$VISUAL`, then `$EDITOR`. Failures preserve the original draft and report
   the recovery path.
 - **`remote`**: configures on-demand `/remote` for `minicore-web`.
-  `remote.listen` accepts `ws://ip:port`, `wss://ip:port`, or bare `ip:port`
-  for IPv4 (including `0.0.0.0:port` for external access) and IPv6 (including
-  `[::]:port` and `[::1]:port`). Explicit `ws://` forces plain WS even if TLS
-  paths exist; explicit `wss://` requires `tls_cert` + `tls_key`; bare
-  `ip:port` enables TLS iff both `tls_cert` and `tls_key` are set. Passing an
-  endpoint to `/remote on <ws(s)://ip:port>` (or `/remote <ws(s)://ip:port>`)
-  overrides `remote.listen` for that run and smoothly restarts an active
+  `remote.listen` requires an explicit `ws://ip:port` or `wss://ip:port`
+  endpoint for IPv4 (including `0.0.0.0:port` for external access) and IPv6
+  (including `[::]:port` and `[::1]:port`); bare `ip:port` is rejected.
+  Explicit `ws://` forces plain WS even if TLS paths exist; explicit `wss://`
+  requires `tls_cert` + `tls_key`. Passing an endpoint to
+  `/remote on <ws(s)://ip:port>` (or `/remote <ws(s)://ip:port>`) overrides
+  `remote.listen` for that run and smoothly restarts an active
   listener. Every connection requires a key. Use WSS outside a trusted network.
+  Startup stops if panel cleanup or the workspace-roots query fails. If you
+  cancel startup with `/remote off`, wait for cleanup before starting again.
+  Status and failure events from an earlier listener cannot stop a new one.
 - **`remote.access_key`**: omit it or leave it blank to generate a fresh random
   key on each start. For a reusable key, export a strong random value as
   `MINICORE_REMOTE_KEY` before launching the TUI and use the reference above.
@@ -139,16 +145,22 @@ Key embedded-Host rules for TUI users:
   custom request `headers` (Map or List, with `$ENV_VAR` support) are configured
   in `host.json` under top-level `network`, `default_network`,
   `providers.<key>.network`, and `providers.<key>.headers`
-  (`../minicore-host/docs/guide.md`). Switch networks at any time with
-  `/network` (picker sheet) or `/network direct` (direct override for the active
-  model's provider; concurrent Sessions on different providers keep independent
-  networks). Local tools (`bash`, `read`, `write`, `edit`) stay direct and strip
+  (see the [Host guide](../../minicore-host/docs/guide.md)). Use `/network` to inspect profiles for
+  the selected model's HTTP provider, `/network direct` to force a direct
+  connection, or `/network default` to clear its runtime override. Choosing
+  the configured default by name still sets an explicit override. Sessions
+  sharing that provider share the override; other providers are unaffected.
+  If no model is selected, its provider is unavailable or still loading, or it
+  does not use HTTP, the TUI explains why and changes nothing.
+  Local tools (`bash`, `read`, `write`, `edit`) stay direct and strip
   referenced `$ENV_VAR` secrets, while `agent` subagent model turns follow their
-  resolved provider's active network. Active non-default networks and provider
-  custom header counts appear in `/usage` (`Session` → `ACTIVE FEATURES`) and
-  `/session`.
-- For extension-backed model providers, the model picker (`Ctrl+L`) and the
-  `/usage` Session tab show the extension ID as the API label.
+  resolved provider's active network. `/session` shows non-direct networks
+  and explicit overrides.
+- For extension-backed model providers, the model picker (`Ctrl+L`) and
+  `/session` show the extension ID as the API label. The picker offers only
+  models with a known provider compatible with the selected Agent. An
+  unconfirmed selected Agent keeps its source unknown instead of assuming
+  `Native`.
 - `/reload` rereads the startup-bound directory without sending a candidate,
   refreshes catalogs, outbound profiles, custom headers and local templates, and
   leaves restart-only changes (logging, listener) untouched until restart.
@@ -212,11 +224,15 @@ one text filter, even if it looks like an option such as `--agy-bin`.
   invalid. Every local dependency must be enabled. Dependencies with a `backend`
   declaration or no local entry must also be ready on Host, including indirect
   dependencies. Set `requires_backend: true` on a panel to require its own
-  backend too (default `false`).
+  backend too (default `false`). The TUI checks the dependency order on load
+  and updates the shared list of runnable panels when Host readiness changes.
+  A ready Host package cannot re-enable a locally disabled dependency.
 - `command` names an executable. Optional `args` is a string array; `cwd` must
   be an existing directory. Only `modal` accepts `width_percent` and
   `height_percent` (10–100, defaults 75 and 70). The child receives a limited
-  environment; configured credential variables are excluded.
+  environment. At each launch the TUI gets the current credential exclusions,
+  including any configured remote key variable, from the embedded Host.
+  Local panels cannot start without that Host.
 - Run `/reload` after edits. Local panels refresh even if Host reload fails.
   A missing file means no local panels. Invalid configuration reports an error;
   changed or unavailable panels stop. `/remote` waits for panel cleanup before
@@ -230,6 +246,9 @@ press Enter again to run it. A running panel receives normal keys including
 close a centered modal. Reopen a workspace to resume it; supplying an argument
 asks to restart it. After exit or failure, `r` restarts. Returning to the Agent
 rearms the 250 ms approval guard; held keys cannot confirm an approval.
+If the PTY input queue is full or closed, the workspace or modal title bar
+warns that input was not sent. Check the panel before entering it again.
+The TUI never retries rejected input automatically.
 
 ## Prompt templates
 
@@ -393,7 +412,8 @@ not trigger `c` or `s`.
   browser, `Alt+↑` recall, `↑/↓` history, inline tool approvals, all `/`
   commands including `/usage`, `/context`, `/diff`, `/tree`, `/session`,
   `/inbox`, `/pause`, `/continue`, `/stop`, `/compact`, `/close`, and `F8`;
-  `Esc` returns from sub-views to Tasks), while reclaimed ephemeral `memory`
+  `Esc` returns from sub-views to Tasks). Tasks lists only delegated
+  `AgentCard` entries with native associations; reclaimed ephemeral `memory`
   children render in a read-only preview fallback. `Ctrl+R ↔ Ctrl+B` switch
   globally at any time; `Alt+X` interrupts the selected child. In list/detail, `Ctrl+T`
   toggles thinking, `Ctrl+I` opens that task's Inbox, `Ctrl+E` closes the
@@ -405,16 +425,23 @@ not trigger `c` or `s`.
   Session targets). `PgUp`/`PgDn` pages, `↑`/`↓` scrolls outside the session
   ranking, `c` copies the summary and `Esc`/`q`/`Ctrl+C` returns. On the `Session` tab, `Main`
   is shown by default; whenever delegated subagents exist (live, persistent, or
-  reclaimed `memory` tasks), a pinned clickable `Agent` switcher strip appears
-  above the body (`[Main]  <subagent-1>  ...  All (+N)`) using the exact same
+  reclaimed `memory` tasks), a pinned clickable `Agent` switcher strip uses an
+  active-anchored contiguous window above the body (`[Main]  <subagent-1>  ...  All`)
+  using the same
   `Session` layout for every target (`←`/`→`, `[`/`]`, `0` Main, `1`–`9`
-  subagents, `a` toggles combined `All (+N)` and Main, or click). `Overall` shows only the Host
-  total for the selected filters. `All (+N)` likewise shows only the Host's
+  subagents, `a` toggles `All` and `Main`, or click). `Overall` shows only the Host
+  total for the selected filters. `All` likewise shows only the Host's
   aggregate for that Session tree. Pending or failed queries show loading or
   an error; they do not substitute locally opened Sessions, the main Session,
   or stale totals. Main and individual subagent totals also use Host queries,
   not transcript scans. `—` means unknown, `0` means confirmed zero, and `+`
-  marks a known subtotal. Output includes reasoning. Failed/interrupted and
+  marks a known subtotal. Unknown totals have no ranking bar. The view renders
+  in a single pass with a fixed 2-column scrollbar reserve, fixed KPI labels
+  (`TOTAL TOK`, `INPUT`, `OUTPUT`, `CACHE READ`, `CACHE WRITE`), a fixed
+  3-cell heatmap stride, and unified ranking alignment across Models, Top Keys
+  (at most five rows; `c` includes every returned key) and Top Sessions.
+  Tool counts reflect actual calls. Use `/session` for model and network
+  settings. Output includes reasoning. Failed/interrupted and
   compaction tokens appear separately when available. For context occupancy and
   its source, see `/context`. The `m` heatmap
   toggle offers tokens or Sessions; cost and request-success placeholders
@@ -499,10 +526,10 @@ original literal unchanged with confirmation.
 
 Host commands run without Session context; Session commands require a loaded
 Session. Fuzzy Enter completes a name before a second Enter runs it. Scroll
-read-only JSON with `↑`/`↓`, `j`/`k`, `Home`/`End` or `PgUp`/`PgDn`. The viewer
-marks truncation at depth 32, 2,000 lines or 128 KiB and flags further pages
-without fetching them. `Esc`/`q` stops local waiting; sent operations may still
-complete on Host.
+read-only JSON with `↑`/`↓`, `j`/`k`, `Home`/`End`, `PgUp`/`PgDn` or the mouse
+wheel. Drag a selection to the top or bottom edge to auto-scroll. The viewer
+marks truncation at depth 32, 2,000 lines or 128 KiB. `Esc`/`q` stops local
+waiting; sent operations may still complete on Host.
 
 | Command | Effect |
 |---|---|
@@ -512,15 +539,15 @@ complete on Host.
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
 | `/new [path]`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), inspect, set default, or rename Sessions |
 | `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
-| `/workspace [path\|clear]` | Open the interactive workspace switcher sheet (also clickable on footer `▸ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
+| `/workspace [path\|clear]` | Open the interactive workspace switcher sheet backed by Host `workspace_roots` (errors when none are configured; clickable on footer `▸ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
 | `/tasks` (`Ctrl+B`) | Open the unified Async Tasks sidebar (2-line cards, full `Ctrl+E` child conversation engine, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
 | `/stop` | Interrupt the active Turn or compaction while keeping queued inputs (terminal-independent alternative to `Alt+X`) |
 | `/close` | Request confirmation to close the current open Session, including but not limited to delegated children |
-| `/model [ref]`, `/reasoning [level]` | Switch Session model (applying target `default_reasoning`) or reasoning preference (omit arg for picker) |
-| `/network [name\|direct\|default]` | Open the filterable outbound network picker (`direct` + configured `network` profiles with descriptions & live availability), switch the active provider to a profile or `direct`, or clear override with `default` |
+| `/model [ref]`, `/reasoning [level]` | Switch Session model by exact ID (applying target `default_reasoning`) or reasoning preference (omit arg for picker with fuzzy filter) |
+| `/network [name\|direct\|default]` | Inspect profiles for the selected model's HTTP provider, set an override by exact profile name or `direct`, or clear it with `default` (fuzzy filtering in picker) |
 | `/search [live\|cached\|off]` | Set hosted web search on supported models. Without an argument, live/cached switches off; otherwise it switches to live. |
 | `/approval [ask\|auto]` | Set Session execution approval policy (`auto` warning / `ask` meta in footer) |
 | `/command`, `/cmd [name] [args]` | Browse or expand local prompt templates |
@@ -529,5 +556,5 @@ complete on Host.
 | `/diff` | Inspect live Git workspace changes and Session tool-write snapshots (`Tab` or click switches `Git` / `Session`; `Ctrl+←`/`Ctrl+→` filters `All`/`Inside`/`Outside` in Session tab) |
 | `/copy`, `/export [path]` | Copy last answer or export complete native history to Markdown |
 | `/theme [dark\|light]`, `/reload` | Switch/save theme (`F4`) or reload Host config, templates and local panels |
-| `/remote [on\|off\|key] [ws(s)://ip:port]` | Expose embedded Host over WSS/WS (IPv4/IPv6, overrides `tui.json` `remote.listen`; `c`, `u`, `s`, `r`, `Esc`/`q`) |
+| `/remote [on\|off\|key] [ws(s)://ip:port]` | Expose embedded Host over explicit `ws://` or `wss://` (IPv4/IPv6, overrides `tui.json` `remote.listen`; `c`, `u`, `s`, `r`, `Esc`/`q`) |
 | `/unconfirmed` (`F8`), `/error`, `/help` (`F1`), `/quit` | Review uncertain sends, full last error, help, or graceful shutdown |

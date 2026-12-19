@@ -1,12 +1,31 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
+> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
-## Unreleased
+## [Unreleased]
 
+## [0.25.0] - 2026-12-19
+
+### Protocol & breaking changes
+- Targeted the `minicore-host` 0.25.0 protocol (`list_agents`, empty-struct variants `MessageSource::User {}` and `CompactionOutcome::{Unchanged, Cancelled} {}`); `Cargo.toml` Host pins still reference `0.23.2` (`baf933f`) pending the paired Host push.
+- `/workspace` directory browsing and directory creation now rely strictly on Host `workspace_roots`, returning an explicit error when none are configured while keeping direct path entry.
+- Tasks sidebar (`Ctrl+B` / `/tasks`) now lists only delegated `AgentCard` entries backed by native associations, removing standalone history-only delegation pseudo-tasks.
+- Deterministic startup and Agent source handling: ordinary startup checks only an eligible `default_session_id` (open, non-delegated, matching workspace; unavailable defaults fail explicitly); `--session` matching multiple Agents errors and requires `--agent-id`; an unconfirmed selected Agent keeps its source unknown (`None`) instead of assuming `Native`.
+- `/model` and `/network` command arguments accept exact IDs or profile names (`direct` / `default` for `/network`); fuzzy filtering lives in the pickers.
+- `/remote` and `tui.json` `remote.listen` require explicit `ws://` or `wss://` schemes; bare `ip:port` addresses are rejected.
+
+### Changes & simplifications
 - Added `extensions.build.toml` for manual build selection. Use `cargo build --release --locked --no-default-features` for a pure TUI or append `--features ext-agy` for the default AGY backend. The standalone `/agy-quota:ui:quota` panel works with either build.
+- Simplified `/usage` to local telemetry with single-pass rendering, a fixed 2-column scrollbar reserve, one KPI label set (`TOTAL TOK`, `INPUT`, `OUTPUT`, `CACHE READ`, `CACHE WRITE`), unified `RankingRow` alignment across Models/Keys/Sessions, a fixed 3-cell heatmap stride, and an active-anchored contiguous `Agent` tab switcher. `All` shows the Host's Session-tree aggregate; Top Keys shows up to five rows while copied summaries retain all returned rows; unknown totals omit bars and partial totals keep `+`.
+- Unified card chrome behind `ui::blocks::CardFrame` across tool, search, user, agent-message, delegated-summary, and `AgentCard` blocks, sharing command-end reason and 8-row error block formatting.
+- Consolidated shared `ui::chrome` helpers (`spans_width`, `layout_hint_bar`, `elide_path_left`, `push_kv_row`), grouped static `help.rs` tables, `Sheet::windowed_rows` in `/tree`, table-driven `TaskCounts`, single-pass Markdown table rendering (header divider only), and explicit-field `tool_call` subject extraction with bounded bash JSON diagnostics.
+- Consolidated `src/app/picker.rs` (merged into `filter_list.rs` with `pub mod picker` removed), `src/app/commands/extension.rs`, `src/app/{keys/overlay,overlay}/extension_view.rs`, and `src/config/{directory,scaffold}.rs`.
+- `/network` changes only the selected model's HTTP provider. Explicit overrides remain visible even when they match the configured default. Models without a matching provider are no longer offered.
+- Local panels now use the embedded Host's live credential exclusions and share one readiness index across discovery, launch and restart. Workspace and modal panels report rejected input when the PTY queue is full or closed.
+- `/remote` waits for handoff before serving connections, ignores events from previous listeners and reports workspace-root lookup failures.
+- Extension commands show one bounded JSON result. Mouse-wheel scrolling and edge scrolling during selection now work in the viewer. Sheet filters and tabs share the same layout for drawing and clicks.
 
 ## [0.24.0] - 2026-12-18
 
