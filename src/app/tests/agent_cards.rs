@@ -767,10 +767,12 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         h.until(|app| card(app, "draft-a").is_some()).await;
 
         // Preload both children so receipt delivery, not loading, controls this test.
-        h.app.open_delegation_for(b.session_id.as_str());
+        h.app
+            .open_tasks_sidebar(None, Some(b.session_id.as_str().to_owned()));
         h.until(|app| app.resident.current().is_some_and(|s| s.address() == b))
             .await;
-        h.app.open_delegation_for(a.session_id.as_str());
+        h.app
+            .open_tasks_sidebar(None, Some(a.session_id.as_str().to_owned()));
         h.until(|app| app.resident.current().is_some_and(|s| s.address() == a))
             .await;
         h.press(KeyCode::Enter);
@@ -844,7 +846,8 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
         // Before the send receipt is consumed, edit A again and move to B.
         h.type_text("Next alpha draft");
         h.press(KeyCode::Esc);
-        h.app.open_delegation_for(b.session_id.as_str());
+        h.app
+            .open_tasks_sidebar(None, Some(b.session_id.as_str().to_owned()));
         h.until(|app| app.resident.current().is_some_and(|s| s.address() == b))
             .await;
         h.press(KeyCode::Enter);
@@ -878,7 +881,8 @@ async fn tasks_draft_target_survives_live_reordering_and_late_receipts() {
             Some(&b)
         );
         assert_eq!(h.app.composer.text(), "Beta draft");
-        h.app.open_delegation_for(a.session_id.as_str());
+        h.app
+            .open_tasks_sidebar(None, Some(a.session_id.as_str().to_owned()));
         assert_eq!(h.app.composer.text(), "Next alpha draft");
         assert_eq!(
             h.app.resident.find(&b).map(|s| s.draft.text()),
@@ -910,7 +914,8 @@ async fn tasks_unavailable_target_keeps_draft_without_falling_back_to_another_ch
     let (parent, working_b, _b) = launch(&mut h, root, "draft-b", "Task beta").await;
     let (parent, working_a, a) = launch(&mut h, parent, "draft-a", "Task alpha").await;
     h.until(|app| card(app, "draft-a").is_some()).await;
-    h.app.open_delegation_for(a.session_id.as_str());
+    h.app
+        .open_tasks_sidebar(None, Some(a.session_id.as_str().to_owned()));
     h.until(|app| app.resident.current().is_some_and(|s| s.address() == a))
         .await;
     h.press(KeyCode::Enter);
@@ -1087,7 +1092,11 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     assert!(h.app.is_tasks_sidebar_visible());
     assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
     h.until(|app| {
-        app.resident.current().is_some_and(|s| s.address() == child) && app.usage_complete(&child)
+        app.resident.current().is_some_and(|s| s.address() == child)
+            && matches!(
+                app.session_usage_summary(&child),
+                crate::app::usage::SessionUsageSummaryState::Ready { .. }
+            )
     })
     .await;
     assert_eq!(
@@ -1122,7 +1131,13 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         Some(&child)
     );
     assert!(h.app.usage_reading(&child));
-    h.until(|app| app.usage_complete(&child)).await;
+    h.until(|app| {
+        matches!(
+            app.session_usage_summary(&child),
+            crate::app::usage::SessionUsageSummaryState::Ready { .. }
+        )
+    })
+    .await;
 
     h.screen(110, 24);
     h.ctrl(KeyCode::Char('f'));
@@ -1374,7 +1389,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     session.transcript.install_history_records(&records);
     let lower_bound = window.lower_bound;
     session.history = Some(window);
-    h.app.usage_cache.sessions.remove(&child);
+    // A forced full read upgrades any outstanding header query for this child.
     h.app.load_session_usage(child.clone(), true);
     h.until(|app| app.usage_complete(&child)).await;
     let session = h.app.resident.current().unwrap();
@@ -1412,31 +1427,15 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     *transcript = crate::transcript::Transcript::default();
     transcript.push(delivered);
 
+    // Unassociated delivered messages stay in the main transcript without
+    // creating synthetic rows in Ctrl+B Tasks.
     h.ctrl(KeyCode::Char('b'));
     h.type_text("routes");
-    let tb = h.app.tasks_sidebar_mut().unwrap();
-    assert!(tb.selected_target.is_none());
-    tb.list.selected = 5;
-    let item = h.app.tasks_selected_item().unwrap();
-    assert_eq!(item.last_activity_at(&h.app), None);
-    assert!(matches!(
-        &item,
-        crate::app::overlay::AsyncTaskItem::StandaloneDelegated { .. }
-    ));
-    assert!(
-        item.copy_text()
-            .contains("Found 3 API routes in src/routes.rs")
-    );
+    assert!(h.app.tasks_selected_item().is_none());
     let list = h.render_text(62, 24);
     assert!(!list.contains("Origin dispatch is in earlier unloaded history"));
-    h.press(KeyCode::Enter);
-    assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Detail));
-    let detail = h.render_text(62, 24);
-    assert!(detail.contains("Origin dispatch is in earlier unloaded history"));
-    assert!(detail.contains("Found 3 API routes"));
-    assert!(h.app.hits.composer_area.is_empty());
-    h.ctrl(KeyCode::Char('e'));
-    assert!(h.app.is_tasks_sidebar_visible());
+    h.ctrl(KeyCode::Char('b'));
+    assert!(!h.app.is_tasks_sidebar_visible());
     assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     h.finish().await;
 }
@@ -1551,9 +1550,7 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
         Some("from main")
     );
     assert_eq!(l2_item.task_name(), Some("helper-b"));
-    let crate::app::overlay::AsyncTaskItem::Agent(l2_card) = l2_item else {
-        panic!("expected the observed grandchild card");
-    };
+    let crate::app::overlay::AsyncTaskItem::Agent(l2_card) = l2_item;
     assert_eq!(l2_card.task, "Check git log");
     assert!(
         l2_item
@@ -1566,15 +1563,14 @@ async fn delegated_sessions_hide_from_sessions_picker_and_flatten_grandchildren_
 
     // Opening L1 in the inspector moves L2's card from its detached observer
     // into L1's resident transcript; the root Tasks list must retain the same card.
-    let crate::app::overlay::AsyncTaskItem::Agent(l2_card) = l2_item else {
-        panic!("expected native L2 card");
-    };
+    let crate::app::overlay::AsyncTaskItem::Agent(l2_card) = l2_item;
     let l2_key = l2_card.key.clone();
     let l1_addr = minicore_host_protocol::SessionRef {
         agent_id: root_addr.agent_id.clone(),
         session_id: l1_session_id.clone(),
     };
-    h.app.open_delegation_for(l1_session_id.as_str());
+    h.app
+        .open_tasks_sidebar(None, Some(l1_session_id.as_str().to_owned()));
     h.until(|app| {
         app.resident
             .current()
@@ -2278,7 +2274,8 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
     parent.finish();
     settle(&mut h).await;
     let root_model = h.app.model_id().unwrap().to_owned();
-    h.app.open_delegation_for(child.session_id.as_str());
+    h.app
+        .open_tasks_sidebar(None, Some(child.session_id.as_str().to_owned()));
     h.until(|app| app.resident.current().is_some_and(|s| s.address() == child))
         .await;
     h.press(KeyCode::Enter);
@@ -2291,6 +2288,7 @@ async fn tasks_model_and_reasoning_use_child_config_not_parent_defaults() {
         }))
         .unwrap()
     };
+    h.app.catalog.providers = vec![crate::testing::http_provider("fixture")];
     h.app.catalog.models = vec![
         describe(&root_model, json!(["auto", "max"]), "max"),
         describe("fixture/child", json!(["low", "medium"]), "medium"),
@@ -2546,10 +2544,10 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
 
 fn browse_sidebar_scrollbar(h: &mut Harness) {
     let before = h.app.sidebar.as_ref().unwrap();
-    let selected = before.list().selected;
-    let focus = before.focus();
+    let selected = before.list.selected;
+    let focus = before.focus;
     let active = h.app.resident.current().unwrap().address();
-    let hit = *before.hit();
+    let hit = before.hit;
     let x = hit.list_area.right() - 1;
     let top = hit.list_area.y + hit.list_header_rows;
     let bottom = hit.list_area.bottom() - 1;
@@ -2565,7 +2563,7 @@ fn browse_sidebar_scrollbar(h: &mut Harness) {
         h.key(crossterm::event::KeyCode::Left, KeyModifiers::SHIFT);
     }
     assert!(h.app.on_mouse(mouse(MouseEventKind::Down(left), x, bottom)));
-    assert!(h.app.sidebar.as_ref().unwrap().list().scroll > hit.list_first);
+    assert!(h.app.sidebar.as_ref().unwrap().list.scroll > hit.list_first);
     assert!(h.app.on_mouse(mouse(MouseEventKind::Up(left), x, bottom)));
     h.screen(110, 24);
     assert!(h.app.on_mouse(mouse(MouseEventKind::Down(left), x, bottom)));
@@ -2577,9 +2575,9 @@ fn browse_sidebar_scrollbar(h: &mut Harness) {
     assert!(h.app.on_mouse(mouse(MouseEventKind::Up(left), x + 4, top)));
     h.screen(110, 24);
     let after = h.app.sidebar.as_ref().unwrap();
-    assert_eq!(after.hit().list_first, 0);
-    assert_eq!(after.list().selected, selected);
-    assert_eq!(after.focus(), focus);
+    assert_eq!(after.hit.list_first, 0);
+    assert_eq!(after.list.selected, selected);
+    assert_eq!(after.focus, focus);
     assert_eq!(h.app.resident.current().unwrap().address(), active);
     assert_eq!(h.app.composer.text(), "unsent draft");
     if focus == crate::app::TaskFocus::Composer {
@@ -2593,15 +2591,36 @@ fn browse_sidebar_scrollbar(h: &mut Harness) {
 async fn tasks_window_keeps_global_selection_and_mouse_identity() {
     let mut h = Harness::opened().await;
     let root = h.app.resident.current().unwrap().address();
+    let incarnation = h.app.resident.current().unwrap().target().incarnation;
     for index in 0..80 {
-        h.app.resident.current_mut().unwrap().transcript.push(Block::User {
-            kind: crate::transcript::UserKind::Delegated,
-            text: format!(
-                "<delegation-result member=\"member-{index:02}\" outcome=\"completed\" session=\"{index:020}\">\nCompleted task {index}\n</delegation-result>"
-            ),
-            at: None,
-            expanded: None,
-        });
+        let origin = ToolCallRef {
+            turn_id: "00000000000000000001".parse().unwrap(),
+            tool_call_id: format!("dispatch-{index:02}").parse().unwrap(),
+        };
+        let association = minicore_host_protocol::DelegationAssociation {
+            parent: root.clone(),
+            root: None,
+            origin: origin.clone(),
+            child: SessionRef {
+                agent_id: root.agent_id.clone(),
+                session_id: format!("000000000000000001{index:02}").parse().unwrap(),
+            },
+            name: Some(format!("member-{index:02}")),
+            task_message_id: format!("000000000000000002{index:02}").parse().unwrap(),
+            outcome: Some(TurnOutcome::Completed),
+            terminal_turn_id: Some("00000000000000000001".parse().unwrap()),
+        };
+        let mut card = AgentCard::new(incarnation.clone(), association);
+        card.task = format!("Completed task {index}");
+        let mut call = crate::transcript::ToolCall::new(origin, "agent");
+        call.set_state(ToolState::Succeeded);
+        call.agent_card = Some(Box::new(card));
+        h.app
+            .resident
+            .current_mut()
+            .unwrap()
+            .transcript
+            .push(Block::Tool(Box::new(call)));
     }
     let mut tb = crate::app::overlay::TasksSidebar::new(root);
     tb.list.selected = 63;
@@ -2759,7 +2778,8 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     );
 
     let outside_scope = h.another_session().await;
-    h.app.open_delegation_for(outside_scope.session_id.as_str());
+    h.app
+        .open_tasks_sidebar(None, Some(outside_scope.session_id.as_str().to_owned()));
     assert!(!h.app.is_tasks_sidebar_visible());
     assert!(h.notices().contains(&"Selected child is unavailable"));
     assert_eq!(h.app.resident.current().unwrap().address(), root_addr);
@@ -2770,7 +2790,8 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     h.app.composer.set_text("Keep alpha's draft during reload");
     h.app.resident.remove(&root_addr);
     h.app.retire_agent_observers();
-    h.app.open_delegation_for(alpha.session_id.as_str());
+    h.app
+        .open_tasks_sidebar(None, Some(alpha.session_id.as_str().to_owned()));
     assert!(matches!(
         &h.app.nav.pending_restore,
         Some((pending, crate::app::ReturnOverlay::Tasks(tb)))
@@ -2807,7 +2828,8 @@ async fn tasks_full_view_esc_returns_to_tasks_preserving_filter_and_selection() 
     assert_eq!(tb.focus, crate::app::TaskFocus::List);
     assert!(!tb.hit.list_area.is_empty() && tb.hit.detail_area.is_empty());
     assert!(tb.hit.list_len >= 2);
-    h.app.open_delegation_for(outside_scope.session_id.as_str());
+    h.app
+        .open_tasks_sidebar(None, Some(outside_scope.session_id.as_str().to_owned()));
     assert_eq!(
         h.app.tasks_sidebar().unwrap().selected_target.as_ref(),
         Some(&alpha)
@@ -2876,7 +2898,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
 
     // The delegated child stays in the detail pane's Tasks count, not the top-level list.
     h.ctrl(KeyCode::Char('r'));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     let initial_screen = h.render_text(120, 26);
     assert!(
         initial_screen.contains("Sessions · 2 sessions"),
@@ -2941,14 +2963,14 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     h.press(KeyCode::Enter);
     assert!(matches!(h.app.overlay, Overlay::Usage(_)));
     h.press(KeyCode::Esc);
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
 
     // Interactive bottom sheets (`/model`) dock inside the right column while keeping the left `/sessions` sidebar visible.
     h.type_text("/model");
     h.press(KeyCode::Enter);
     assert!(matches!(h.app.overlay, Overlay::Models(_)));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     let model_split_screen = h.render_text(120, 26);
     assert!(
         model_split_screen.contains("Sessions · 2 sessions")
@@ -2957,7 +2979,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     );
     h.press(KeyCode::Esc);
     assert!(h.app.overlay.is_none());
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
 
     // Ctrl+B swaps directly from /sessions Composer to /tasks anchored on `root_addr`!
@@ -2990,7 +3012,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     // Inside /tasks, Ctrl+R switches globally back to /sessions anchored on `root_addr`,
     // and Esc closes /sessions staying on `root_addr`.
     h.ctrl(KeyCode::Char('r'));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     assert_eq!(
         h.app
             .selected_session()
@@ -2999,7 +3021,7 @@ async fn sessions_full_screen_split_drill_down_and_multi_level_esc_return() {
     );
     assert_eq!(h.app.active_split_focus(), Some(TaskFocus::List));
     h.press(KeyCode::Esc);
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(!h.app.is_sessions_sidebar_visible());
     assert!(h.app.overlay.is_none());
     assert_eq!(
         h.app.resident.current().map(|s| s.address()),
@@ -3062,10 +3084,10 @@ async fn alt_x_and_stop_interrupt_active_session_while_plain_esc_never_interrupt
     let third = h.next_call().await;
     h.until(active_turn).await;
     h.app.open_panel(Panel::Sessions);
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     assert_sidebar_ctrl_x_is_inert(&mut h);
     h.press(KeyCode::Esc);
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(!h.app.is_sessions_sidebar_visible());
     assert!(!third.context.cancellation.is_cancelled());
 
     h.app.open_panel(Panel::Sessions);
@@ -3206,7 +3228,7 @@ async fn nested_inbox_alt_x_narrow_click_and_fresh_rows_on_restore() {
         row: click_y,
         modifiers: KeyModifiers::NONE,
     }));
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(!h.app.is_sessions_sidebar_visible());
 
     call_a.text("A finished cleanly");
     call_a.finish();
@@ -3358,14 +3380,14 @@ async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
     h.app.open_panel(Panel::Diff);
     assert!(matches!(h.app.overlay, Overlay::Diff(_)));
     h.ctrl(KeyCode::Char('r'));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     assert!(h.app.overlay.is_none());
 
     // Focus /sessions Composer -> Ctrl+R closes /sessions cleanly!
     h.press(KeyCode::Enter);
     assert_eq!(h.app.active_split_focus(), Some(TaskFocus::Composer));
     h.ctrl(KeyCode::Char('r'));
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(!h.app.is_sessions_sidebar_visible());
     assert!(h.app.overlay.is_none());
 
     let parent_target = h.native.target.clone();
@@ -3416,7 +3438,7 @@ async fn global_ctrl_r_ctrl_b_toggle_anywhere_and_tasks_subview_return() {
     // Ctrl+B swaps right back to /tasks, and pressing Ctrl+B once more toggles /tasks closed
     // returning foreground to `parent_target`!
     h.ctrl(KeyCode::Char('r'));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     assert_eq!(h.app.resident.current().unwrap().address(), parent_target);
     assert_eq!(
         h.app

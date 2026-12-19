@@ -217,7 +217,7 @@ async fn compaction_unchanged_cancelled_and_compacted_do_not_report_failure() {
     h.until(|app| {
         matches!(
             compaction_result(app, &target),
-            Some(CompactionOutcome::Unchanged)
+            Some(CompactionOutcome::Unchanged {})
         )
     })
     .await;
@@ -238,7 +238,7 @@ async fn compaction_unchanged_cancelled_and_compacted_do_not_report_failure() {
     h.until(|app| {
         matches!(
             compaction_result(app, &target),
-            Some(CompactionOutcome::Cancelled)
+            Some(CompactionOutcome::Cancelled {})
         )
     })
     .await;
@@ -619,7 +619,7 @@ async fn session_picker_names_stay_stable_after_opening_history() {
         crate::app::Overlay::Confirm { lines, .. } if lines[0].starts_with(PROMPT)
     ));
     h.press(KeyCode::Char('n'));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     h.ctrl(KeyCode::Char('n'));
     assert!(h.render_text(110, 24).contains(PROMPT));
     assert_eq!(rename_buffer(&h.app).as_deref(), Some(""));
@@ -849,7 +849,7 @@ async fn mermaid_preview_click_opens_the_exact_diagram_and_pans_with_mouse_and_k
     let screen = h.render_text(30, 40);
     assert!(screen.contains("RightSide"), "{screen}");
     assert!(matches!(&h.app.overlay, Overlay::Mermaid(view)
-        if view.x == view.width - usize::from(view.body.width) && view.grab.is_none()));
+        if view.x == view.width() - usize::from(view.body.width) && view.grab.is_none()));
     h.press(KeyCode::Char('s'));
     assert!(h.render_text(30, 40).contains("sequenceDiagram"));
     h.press(KeyCode::Esc);

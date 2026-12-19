@@ -332,7 +332,7 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
     }
     h.until(|app| {
         let s = app.resident.current().unwrap();
-        s.history_upper_bound == 66 && !s.history_refreshing
+        s.history_upper_bound == 66 && !s.history_gate.loading
     })
     .await;
     let target = h.native.target.clone();

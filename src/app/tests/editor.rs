@@ -176,14 +176,32 @@ async fn a_multiline_paste_is_draft_text_and_never_runs_a_command() {
     for text in ["/new\r\nhello\n", "first\nsecond\n"] {
         let mut h = Harness::opened().await;
         let client = h.native.client.session(h.native.target.clone());
-        let before_agents = h.native.client.agents(Default::default()).await.unwrap();
+        let before_agents = h
+            .native
+            .client
+            .list_agents(
+                minicore_host_core::AgentListRequest::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .items;
         let before = client.state(Default::default()).await.unwrap();
         let before_history = crate::history::HistoryWindow::tail(&client, 60)
             .await
             .unwrap();
         h.app.on_paste(text);
         assert_eq!(h.app.composer.text(), text.replace("\r\n", "\n"));
-        let agents = h.native.client.agents(Default::default()).await.unwrap();
+        let agents = h
+            .native
+            .client
+            .list_agents(
+                minicore_host_core::AgentListRequest::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .items;
         let state = client.state(Default::default()).await.unwrap();
         let history = crate::history::HistoryWindow::tail(&client, 60)
             .await
@@ -332,7 +350,7 @@ async fn follow_up_alias_preserves_newlines_paste_and_focused_editors() {
     for panel in [Panel::Help, Panel::Sessions, Panel::Find, Panel::Files] {
         h.app.open_panel(panel);
         assert!(h.app.on_key(legacy).is_none());
-        assert!(!h.app.overlay.is_none() || h.app.sessions_sidebar_visible());
+        assert!(!h.app.overlay.is_none() || h.app.is_sessions_sidebar_visible());
         assert_eq!(h.app.composer.text(), "retained draft");
         h.app.close_sessions_sidebar();
     }
@@ -459,7 +477,7 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     // Esc closes the sidebar while staying on the selected session; switching back
     // to the original session restores its saved draft intact.
     h.press(KeyCode::Esc);
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(!h.app.is_sessions_sidebar_visible());
     assert_eq!(h.app.resident.current().unwrap().address(), target);
     h.open(&h.native.target.clone()).await;
     assert_eq!(h.app.composer.text(), "keep this draft");
@@ -485,7 +503,7 @@ async fn session_query_paste_targets_native_identity_and_delete_confirms_that_ta
     );
     // Ctrl+E closes the sidebar into the full-width Ctrl+E view on the selected session.
     h.ctrl(KeyCode::Char('e'));
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(!h.app.is_sessions_sidebar_visible());
     assert_eq!(
         h.app.resident.current().map(|s| s.address()),
         Some(target.clone())
@@ -536,6 +554,7 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
     assert_eq!(h.app.current_agent_id(), Some(&h.native.target.agent_id));
 
     // Native catalog values exercise filtering only; no model execution is claimed.
+    h.app.catalog.providers = vec![crate::testing::http_provider("fixture")];
     h.app.catalog.models = ["fixture/base", "fixture/chat-alt"]
         .into_iter()
         .map(|model| ModelDescription {
@@ -561,7 +580,9 @@ async fn agent_and_model_query_paste_only_selects_the_matching_native_values() {
     let action = h
         .app
         .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(matches!(action, Some(Action::SwitchModel(model)) if model == "fixture/chat-alt"));
+    assert!(
+        matches!(action, Some(Action::SelectModel(model)) if model.as_str() == "fixture/chat-alt")
+    );
     assert_eq!(h.app.composer.text(), "retained draft");
     assert!(h.native.calls.try_recv().is_err());
     h.finish().await;
@@ -1102,7 +1123,7 @@ async fn confirm_and_delete_dialogs_return_to_their_parent_list_or_view() {
     assert!(matches!(h.app.overlay, Overlay::Confirm { .. }));
     h.press(KeyCode::Char('y'));
     assert!(
-        h.app.sessions_sidebar_visible(),
+        h.app.is_sessions_sidebar_visible(),
         "confirming session deletion must return to Sessions list, got {:?}",
         h.app.overlay
     );
@@ -1190,9 +1211,9 @@ async fn case_insensitive_shortcuts_and_audit_fixes() {
 
     h.app
         .on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::CONTROL));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     h.press(KeyCode::Esc);
-    assert!(!h.app.sessions_sidebar_visible());
+    assert!(!h.app.is_sessions_sidebar_visible());
 
     // 4. Literal uppercase typing in composer stays case-preserving.
     h.app

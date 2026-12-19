@@ -12,7 +12,7 @@ async fn remote_command_hands_off_control_rotates_key_and_reclaims_on_escape() {
     // Start plain local WS on an ephemeral loopback port (no TLS paths configured).
     harness
         .app
-        .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
+        .on_action(Action::RemoteStart(Some("ws://127.0.0.1:0".into())));
     harness.until(|app| app.host.remote.is_some()).await;
 
     assert!(matches!(
@@ -77,7 +77,7 @@ async fn fixed_remote_key_survives_restart_and_cannot_be_rotated_in_memory() {
     h.app.host.remote_config.access_key = Some(key.clone());
 
     for _ in 0..2 {
-        h.type_text("/remote 127.0.0.1:0");
+        h.type_text("/remote ws://127.0.0.1:0");
         h.press(KeyCode::Enter);
         h.until(|app| app.host.remote.is_some()).await;
         let screen = h.render_text(100, 28);
@@ -103,7 +103,7 @@ async fn fixed_remote_key_survives_restart_and_cannot_be_rotated_in_memory() {
 async fn missing_remote_key_variable_does_not_start_a_random_listener() {
     let mut h = Harness::opened().await;
     h.app.host.remote_config.access_key = Some("$MINICORE_TEST_MISSING_REMOTE_KEY".into());
-    h.type_text("/remote 127.0.0.1:0");
+    h.type_text("/remote ws://127.0.0.1:0");
     h.press(KeyCode::Enter);
     h.until(|app| app.host.remote_start == RemoteStartup::Idle)
         .await;
@@ -124,10 +124,8 @@ async fn remote_rejects_mismatched_tls_pair() {
 
     harness
         .app
-        .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
-    harness
-        .until(|app| app.host.remote_start == RemoteStartup::Idle)
-        .await;
+        .on_action(Action::RemoteStart(Some("wss://127.0.0.1:0".into())));
+    assert_eq!(harness.app.host.remote_start, RemoteStartup::Idle);
 
     assert!(harness.app.host.remote.is_none());
     assert!(harness.app.can_operate());
@@ -145,36 +143,34 @@ async fn remote_rejects_mismatched_tls_pair() {
 async fn remote_off_cancels_pending_start_before_handoff_and_key_replacement() {
     let mut h = Harness::opened().await;
     let host = h.app.host.client.host().unwrap();
-    h.type_text("/remote 127.0.0.1:0");
+    h.type_text("/remote ws://127.0.0.1:0");
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.host.remote_start, RemoteStartup::Pending);
+    let RemoteStartup::Pending(generation) = h.app.host.remote_start else {
+        panic!("expected pending startup");
+    };
 
     // Hold the completed loopback startup outside the reducer until after /remote off.
-    let result = crate::testing::real_bounded(async {
-        loop {
-            match h.messages.recv().await.unwrap() {
-                Msg::RemoteStarted(result) => break result,
-                message => {
-                    h.app.on_msg(message);
-                }
-            }
-        }
-    })
-    .await;
+    let result = take_start(&mut h, generation).await;
     let cancelled_key = result.as_ref().unwrap().access_key.clone();
     h.type_text("/remote off");
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.host.remote_start, RemoteStartup::Cancelling);
+    assert_eq!(
+        h.app.host.remote_start,
+        RemoteStartup::Cancelling(generation)
+    );
     assert!(h.app.host.remote.is_none());
     assert!(h.app.can_operate());
 
     // Do not overlap startups: dropping the old server revokes its Host key override.
-    h.type_text("/remote 127.0.0.1:0");
+    h.type_text("/remote ws://127.0.0.1:0");
     h.press(KeyCode::Enter);
-    assert_eq!(h.app.host.remote_start, RemoteStartup::Cancelling);
+    assert_eq!(
+        h.app.host.remote_start,
+        RemoteStartup::Cancelling(generation)
+    );
     h.press(KeyCode::F(1));
     assert!(matches!(h.app.overlay, Overlay::Help(_)));
-    h.app.on_msg(Msg::RemoteStarted(result));
+    assert!(h.app.on_msg(Msg::RemoteStarted(generation, result)));
     assert_eq!(h.app.host.remote_start, RemoteStartup::Idle);
     assert!(h.app.host.remote.is_none());
     assert!(matches!(h.app.overlay, Overlay::Help(_)));
@@ -183,7 +179,7 @@ async fn remote_off_cancels_pending_start_before_handoff_and_key_replacement() {
 
     h.press(KeyCode::Esc);
     h.app.host.remote_config.access_key = Some("  ".into());
-    h.type_text("/remote 127.0.0.1:0");
+    h.type_text("/remote ws://127.0.0.1:0");
     h.press(KeyCode::Enter);
     h.until(|app| app.host.remote.is_some()).await;
     let fresh_key = h.app.host.remote.as_ref().unwrap().access_key.clone();
@@ -288,17 +284,73 @@ async fn remote_supports_protocol_config_command_override_external_ipv4_ipv6_and
         assert_ne!(remote.access_key, second_key);
     }
 
-    // Explicit wss:// without TLS cert/key fails clearly after stopping.
-    harness.press(KeyCode::Esc);
-    assert!(harness.app.host.remote.is_none());
+    // Explicit wss:// without TLS cert/key fails before stopping the live listener.
     harness.app.host.remote_config.tls_cert = None;
     harness.app.host.remote_config.tls_key = None;
+    let live_gen = harness.app.host.remote.as_ref().unwrap().generation;
+    let live_key = harness.app.host.remote.as_ref().unwrap().access_key.clone();
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("wss://[::1]:0".into())));
+    assert_eq!(
+        harness.app.host.remote.as_ref().unwrap().access_key,
+        live_key,
+        "invalid TLS override must keep existing remote listener intact"
+    );
+    // Explicit wss:// pointing at nonexistent TLS files also fails before stopping the live WS listener.
+    harness.app.host.remote_config.tls_cert = Some("/nonexistent/cert.pem".into());
+    harness.app.host.remote_config.tls_key = Some("/nonexistent/key.pem".into());
     harness
         .app
         .on_action(Action::RemoteStart(Some("wss://[::1]:0".into())));
     harness
         .until(|app| app.host.remote_start == RemoteStartup::Idle)
         .await;
+    assert!(
+        harness
+            .notices()
+            .last()
+            .is_some_and(|msg| msg.contains("cannot read TLS certificate chain")),
+        "{:?}",
+        harness.notices()
+    );
+    assert_eq!(
+        harness.app.host.remote.as_ref().unwrap().generation,
+        live_gen,
+        "unreadable TLS files must not restart existing remote listener"
+    );
+    assert_eq!(
+        harness.app.host.remote.as_ref().unwrap().access_key,
+        live_key,
+        "unreadable TLS files must keep existing remote listener intact"
+    );
+    let host = harness.app.host.client.host().unwrap();
+    assert!(
+        host.connect_network(&live_key).is_ok(),
+        "existing WS listener must remain usable after failed TLS switch"
+    );
+    harness.app.host.remote_config.tls_cert = None;
+    harness.app.host.remote_config.tls_key = None;
+    harness.press(KeyCode::Esc);
+    assert!(harness.app.host.remote.is_none());
+    // Explicit empty/whitespace remote.listen is rejected rather than defaulting to plain WS.
+    harness.app.host.remote_config.listen = Some("   ".into());
+    harness.app.on_action(Action::RemoteStart(None));
+    assert_eq!(harness.app.host.remote_start, RemoteStartup::Idle);
+    assert!(harness.app.host.remote.is_none());
+    assert!(
+        harness
+            .notices()
+            .iter()
+            .any(|msg| msg.contains("remote listen address is empty")),
+        "{:?}",
+        harness.notices()
+    );
+    harness.app.host.remote_config.listen = None;
+    harness
+        .app
+        .on_action(Action::RemoteStart(Some("wss://[::1]:0".into())));
+    assert_eq!(harness.app.host.remote_start, RemoteStartup::Idle);
     assert!(harness.app.host.remote.is_none());
     assert!(harness.app.can_operate());
     assert!(
@@ -326,7 +378,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
 
     harness
         .app
-        .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
+        .on_action(Action::RemoteStart(Some("ws://127.0.0.1:0".into())));
     harness.until(|app| app.host.remote.is_some()).await;
     let key = harness.app.host.remote.as_ref().unwrap().access_key.clone();
     let host = harness.app.host.client.host().unwrap();
@@ -358,7 +410,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
             .until(|app| {
                 let session = app.resident.current().unwrap();
                 !session.is_busy()
-                    && !session.history_refreshing
+                    && !session.history_gate.loading
                     && session.transcript.blocks().iter().any(|block| {
                         matches!(
                             block,
@@ -407,9 +459,9 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
     harness
         .until(|app| {
             let session = app.resident.current().unwrap();
-            !session.history_refreshing
-                && !session.inputs_loading
-                && !session.context_loading
+            !session.history_gate.loading
+                && !session.inputs_gate.loading
+                && !session.context_gate.loading
                 && session.history_upper_bound == 3
         })
         .await;
@@ -440,7 +492,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
     // Also verify same-length branch switch (anchor_mismatch) when upper_bound stays equal.
     harness
         .app
-        .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
+        .on_action(Action::RemoteStart(Some("ws://127.0.0.1:0".into())));
     harness.until(|app| app.host.remote.is_some()).await;
     let key2 = harness.app.host.remote.as_ref().unwrap().access_key.clone();
     let remote_conn2 = host.connect_network(&key2).unwrap();
@@ -466,7 +518,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         .until(|app| {
             let session = app.resident.current().unwrap();
             !session.is_busy()
-                && !session.history_refreshing
+                && !session.history_gate.loading
                 && session.history_upper_bound == 6
                 && session.transcript.blocks().iter().any(|block| {
                     matches!(
@@ -511,7 +563,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         .until(|app| {
             let session = app.resident.current().unwrap();
             !session.is_busy()
-                && !session.history_refreshing
+                && !session.history_gate.loading
                 && session.transcript.blocks().iter().any(|block| {
                     matches!(
                         block,
@@ -529,9 +581,9 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
     harness
         .until(|app| {
             let session = app.resident.current().unwrap();
-            !session.history_refreshing
-                && !session.inputs_loading
-                && !session.context_loading
+            !session.history_gate.loading
+                && !session.inputs_gate.loading
+                && !session.context_gate.loading
                 && session.history_upper_bound == 6
         })
         .await;
@@ -554,4 +606,78 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         );
     }
     harness.finish().await;
+}
+
+async fn take_start(
+    h: &mut Harness,
+    generation: u64,
+) -> Result<Box<crate::host::RemoteServer>, String> {
+    crate::testing::real_bounded(async {
+        loop {
+            match h.messages.recv().await.unwrap() {
+                Msg::RemoteStarted(id, result) if id == generation => break result,
+                message => {
+                    h.app.on_msg(message);
+                }
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_operator_release_revokes_uninstalled_key() {
+    let mut h = Harness::opened().await;
+    let host = h.app.host.client.host().unwrap();
+    h.app
+        .on_action(Action::RemoteStart(Some("ws://127.0.0.1:0".into())));
+    let RemoteStartup::Pending(id) = h.app.host.remote_start else {
+        panic!("expected pending startup");
+    };
+    let server = take_start(&mut h, id).await.unwrap();
+    let key = server.access_key.clone();
+    h.app.host.client.close();
+    h.app.on_msg(Msg::RemoteStarted(id, Ok(server)));
+    assert_eq!(h.app.host.remote_start, RemoteStartup::Idle);
+    assert!(h.app.host.remote.is_none());
+    assert!(h.app.feedback.last_error.is_some());
+    assert!(host.connect_network(&key).is_err());
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn restart_ignores_late_events_and_accepts_immediate_failure_after_install() {
+    let mut h = Harness::opened().await;
+    let start = Action::RemoteStart(Some("ws://127.0.0.1:0".into()));
+    h.app.on_action(start.clone());
+    h.until(|app| app.host.remote.is_some()).await;
+    let old = h.app.host.remote.as_ref().unwrap().generation;
+    h.app.on_action(start);
+    let RemoteStartup::Pending(id) = h.app.host.remote_start else {
+        panic!("expected pending restart");
+    };
+    assert_ne!(old, id);
+    let stale = || Msg::RemoteStarted(old, Err("stale startup".into()));
+    assert!(!h.app.on_msg(stale()));
+    assert_eq!(h.app.host.remote_start, RemoteStartup::Pending(id));
+    let result = take_start(&mut h, id).await;
+    assert!(h.app.on_msg(Msg::RemoteStarted(id, result)));
+    assert!(!h.app.on_msg(stale()));
+    assert!(!h.app.on_msg(Msg::RemoteStatus(
+        old,
+        NetworkStatus {
+            connections: 10,
+            operator_is_network: true,
+        },
+    )));
+    assert!(!h.app.on_msg(Msg::RemoteFailed(old, "old listener".into())));
+    let server = h.app.host.remote.as_ref().unwrap();
+    assert_eq!(server.generation, id);
+    assert_eq!(server.status.connections, 0);
+    assert!(!h.app.can_operate());
+    h.app.on_msg(Msg::RemoteFailed(id, "early failure".into()));
+    assert!(h.app.host.remote.is_none());
+    assert!(h.app.can_operate());
+    assert!(h.notices().iter().any(|n| n.contains("early failure")));
+    h.finish().await;
 }

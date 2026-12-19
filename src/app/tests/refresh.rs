@@ -17,6 +17,7 @@ async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() 
         native.client.clone(),
         native.target.clone(),
         LaunchSettings::default(),
+        None,
     ))
     .await
     .unwrap();
@@ -28,7 +29,7 @@ async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() 
         context_revision
     );
     assert!(
-        !session.context_loading,
+        !session.context_gate.loading,
         "current open snapshot needs no second query"
     );
     drop(app);
@@ -40,6 +41,7 @@ async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() 
         native.client.clone(),
         native.target.clone(),
         LaunchSettings::default(),
+        None,
     ))
     .await
     .unwrap();
@@ -73,6 +75,7 @@ async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() 
         native.client.clone(),
         native.target.clone(),
         LaunchSettings::default(),
+        None,
     ))
     .await
     .unwrap();
@@ -81,7 +84,7 @@ async fn cold_open_reuses_current_context_and_refreshes_only_a_stale_snapshot() 
     app.nav.pending_states.insert(native.target.clone(), newer);
     let epoch = app.install_opened(*opened, false);
     assert!(
-        app.resident.get(epoch).unwrap().context_loading,
+        app.resident.get(epoch).unwrap().context_gate.loading,
         "newer state still triggers catch-up"
     );
     drop(app);

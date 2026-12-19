@@ -240,15 +240,12 @@ async fn failed_host_workspace_roots_does_not_browse_or_create_locally() {
 }
 
 #[tokio::test]
-async fn clicking_footer_workspace_opens_picker_and_navigates_and_creates_directory() {
+async fn clicking_footer_workspace_reports_empty_roots_and_allows_manual_path() {
     let dir = tempfile::tempdir().unwrap();
     let repo_a = dir.path().join("repo-a");
     let repo_b = dir.path().join("repo-b");
     std::fs::create_dir(&repo_a).unwrap();
     std::fs::create_dir(&repo_b).unwrap();
-    for i in 0..12 {
-        std::fs::create_dir(dir.path().join(format!("extra-{i:02}"))).unwrap();
-    }
     let repo_a_canon = repo_a.canonicalize().unwrap();
     let repo_b_canon = repo_b.canonicalize().unwrap();
 
@@ -281,47 +278,35 @@ async fn clicking_footer_workspace_opens_picker_and_navigates_and_creates_direct
     assert!(matches!(h.app.overlay, Overlay::Workspace(_)));
     picker_loaded(&mut h).await;
 
-    // Left arrow ascends to parent (`dir`), where `repo-b/` is listed.
-    h.press(KeyCode::Left);
-    picker_loaded(&mut h).await;
     let Overlay::Workspace(picker) = &h.app.overlay else {
         panic!("workspace picker should stay open");
     };
+    assert_eq!(picker.roots.as_deref(), Some(&[][..]));
+    assert!(picker.entries.is_empty());
     assert!(
-        picker.entries.iter().any(|entry| entry.name == "repo-b"),
-        "parent listing must contain sibling repo-b: {:?}",
-        picker.entries
+        picker
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("workspace_roots")),
+        "unexpected error: {:?}",
+        picker.error
     );
 
-    // Ctrl+N creates a brand-new folder `repo-c` inside `dir` and opens it.
+    // Ctrl+N refuses to bypass Host with a local mkdir when workspace_roots is empty.
     h.ctrl(KeyCode::Char('n'));
     h.type_text("repo-c");
     h.press(KeyCode::Enter);
     picker_loaded(&mut h).await;
-    assert!(dir.path().join("repo-c").is_dir());
+    assert!(!dir.path().join("repo-c").exists());
+    assert!(matches!(
+        &h.app.overlay,
+        Overlay::Workspace(picker)
+            if picker.error.as_deref().is_some_and(|error| error.contains("workspace_roots"))
+    ));
 
-    // Filtering still finds folders outside the initial window.
-    h.press(KeyCode::Left);
-    picker_loaded(&mut h).await;
-    h.type_text("repo-b");
-    assert!(h.render_text(80, 20).contains("repo-b/"));
-
-    // Page to the end, then select the intended folder using its scrolled row.
-    h.ctrl(KeyCode::Char('u'));
-    h.press(KeyCode::PageDown);
-    h.press(KeyCode::PageDown);
-    let screen = h.render_text(80, 20);
-    let row = screen
-        .lines()
-        .position(|line| line.contains("repo-b/"))
-        .unwrap();
-    assert!(h.app.hits.sheet_hit.first > 0);
-    assert!(h.app.on_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: h.app.hits.sheet_hit.area.x + 1,
-        row: row as u16,
-        modifiers: KeyModifiers::NONE,
-    }));
+    // Dismiss folder-creation prompt, then enter a path directly.
+    h.press(KeyCode::Esc);
+    h.type_text(&repo_b.to_string_lossy());
     h.press(KeyCode::Enter);
     confirm_workspace_update(&mut h).await;
     h.until(|app| {
@@ -707,7 +692,14 @@ async fn workspace_reply_cannot_close_or_write_errors_into_a_replacement_picker(
             panic!("workspace reply closed the replacement picker");
         };
         assert_ne!(replacement.id, original);
-        assert!(replacement.error.is_none());
+        assert!(
+            replacement
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("workspace_roots")),
+            "unexpected error: {:?}",
+            replacement.error
+        );
         assert!(replacement.pending.is_none());
         if !exists {
             assert!(
@@ -768,9 +760,14 @@ async fn closed_or_removed_origin_rejects_delayed_workspace_change() {
     let (tx, mut messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
     let mut app = App::new(client.clone(), tx, dir.path().to_path_buf());
     app.adopt(
-        *tasks::open(client.clone(), session_b.clone(), LaunchSettings::default())
-            .await
-            .unwrap(),
+        *tasks::open(
+            client.clone(),
+            session_b.clone(),
+            LaunchSettings::default(),
+            None,
+        )
+        .await
+        .unwrap(),
     );
 
     for remove in [false, true] {
@@ -785,9 +782,14 @@ async fn closed_or_removed_origin_rejects_delayed_workspace_change() {
         let before = origin.info(tasks::options()).await.unwrap();
         assert_eq!(before.mode, StorageMode::Persistent);
         app.adopt(
-            *tasks::open(client.clone(), target.clone(), LaunchSettings::default())
-                .await
-                .unwrap(),
+            *tasks::open(
+                client.clone(),
+                target.clone(),
+                LaunchSettings::default(),
+                None,
+            )
+            .await
+            .unwrap(),
         );
         app.open_workspace_picker();
         let listed = take_app_msg(&mut app, &mut messages, |msg| {

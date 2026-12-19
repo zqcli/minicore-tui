@@ -472,7 +472,7 @@ async fn switching_sessions_saves_inbox_edit_and_sends_new_draft_only_to_selecte
     h.app.composer.set_text(EDITED_BODY);
 
     h.ctrl(KeyCode::Char('r'));
-    assert!(h.app.sessions_sidebar_visible());
+    assert!(h.app.is_sessions_sidebar_visible());
     h.app.on_paste(b.session_id.as_str());
     h.ctrl(KeyCode::Char('e'));
     h.until(|app| app.current_ref().as_ref() == Some(&b) && !app.nav.loading_session)

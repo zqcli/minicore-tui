@@ -149,7 +149,14 @@ async fn embedded_host_probe() {
         Hosted::open(&launch).await.is_err(),
         "a second owner must not acquire the same persistent root"
     );
-    let agents = client.agents(CallOptions::default()).await.unwrap();
+    let agents = client
+        .list_agents(
+            minicore_host_core::AgentListRequest::default(),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap()
+        .items;
     assert_eq!(agents.len(), 1);
     let target = SessionRef {
         agent_id: agents[0].id.clone(),
@@ -384,7 +391,14 @@ async fn reopen(root: &Path) {
     assert_eq!(reopened.models.len(), loaded.host.models.len());
     assert_eq!(reopened.models[0].model, loaded.host.models[0].model);
     let target: SessionRef = serde_json::from_value(saved["target"].clone()).unwrap();
-    let agents = client.agents(CallOptions::default()).await.unwrap();
+    let agents = client
+        .list_agents(
+            minicore_host_core::AgentListRequest::default(),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap()
+        .items;
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].id, target.agent_id);
     assert_eq!(agents[0].name, "Renamed declared Agent");
@@ -691,7 +705,14 @@ async fn reload_frontend(root: &Path) {
 
     let loaded = minicore_host_core::config::load_config_directory(home.dir()).unwrap();
     let mut candidate = loaded.host;
-    let agents = client.agents(CallOptions::default()).await.unwrap();
+    let agents = client
+        .list_agents(
+            minicore_host_core::AgentListRequest::default(),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap()
+        .items;
     let agent_id = agents[0].id.clone();
     let session = client.session(SessionRef {
         agent_id: agent_id.clone(),
@@ -733,11 +754,9 @@ async fn reload_frontend(root: &Path) {
         defaults
     );
     let reloaded_session = session.info(CallOptions::default()).await.unwrap().config;
-    // Declared role/agent instructions never rewrite existing Sessions, while a
-    // model removed from host.json safely falls back to the resolved default.
-    let mut expected_session = existing_session.clone();
-    expected_session.model = candidate.models[0].model.clone();
-    assert_eq!(reloaded_session, expected_session);
+    // Declared role/agent instructions never rewrite existing Sessions, and
+    // removing a model from host.json preserves the Session's recorded model.
+    assert_eq!(reloaded_session, existing_session);
     assert_eq!(app.catalog.templates[0].name, "review-fixture");
     while app.catalog.models.is_empty() {
         app.on_msg(messages.recv().await.unwrap());
@@ -846,11 +865,9 @@ async fn reload_frontend(root: &Path) {
         defaults
     );
     let reloaded_session = session.info(CallOptions::default()).await.unwrap().config;
-    // Declared role/agent instructions never rewrite existing Sessions, while a
-    // model removed from host.json safely falls back to the resolved default.
-    let mut expected_session = existing_session.clone();
-    expected_session.model = candidate.models[0].model.clone();
-    assert_eq!(reloaded_session, expected_session);
+    // Declared role/agent instructions never rewrite existing Sessions, and
+    // removing a model from host.json preserves the Session's recorded model.
+    assert_eq!(reloaded_session, existing_session);
     assert!(
         app.feedback
             .notices

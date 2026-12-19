@@ -9,7 +9,7 @@ use std::time::Duration;
 use minicore_host::HostClient;
 use minicore_host_core::{
     BoundResources, Host, PreparedTurnBinding, ResourceFuture, ResourceResolver,
-    tools::{AgentTool, ScopeManager},
+    team::{AgentTool, TeamManager},
 };
 use minicore_host_protocol::{
     AgentConfig, AgentCreate, CallOptions, Fault, FaultKind, HostLifecycle, HostShutdownRequest,
@@ -159,7 +159,7 @@ impl Model for GatedModelDouble {
 
 struct TestResourcesDouble {
     model: Arc<GatedModelDouble>,
-    scopes: Arc<ScopeManager>,
+    scopes: Arc<TeamManager>,
     enable_agent_tool: bool,
 }
 impl ResourceResolver for TestResourcesDouble {
@@ -245,7 +245,7 @@ impl NativeHost {
         };
         let host = Host::memory(Arc::new(TestResourcesDouble {
             model: Arc::new(model),
-            scopes: ScopeManager::new(),
+            scopes: TeamManager::new(),
             enable_agent_tool: agent,
         }))
         .unwrap();
@@ -309,4 +309,16 @@ pub(crate) async fn finish_host(host: &Arc<Host>, client: &HostClient) {
     })
     .await;
     client.close();
+}
+
+pub(crate) fn http_provider(name: &str) -> minicore_host_core::ProviderDescription {
+    minicore_host_core::ProviderDescription {
+        name: name.into(),
+        api: minicore_host_core::ProviderApi::Responses,
+        stream: None,
+        request_timeout_ms: None,
+        default_network: Some(minicore_host_core::DIRECT_NETWORK.into()),
+        active_network: None,
+        custom_header_count: 0,
+    }
 }

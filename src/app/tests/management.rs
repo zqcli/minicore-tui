@@ -32,9 +32,14 @@ async fn opening_from_subscription_baseline_preserves_newer_state_and_buffered_e
             .pause(OperationId::new().unwrap(), tasks::options())
             .await
             .unwrap();
-        let opened = tasks::open(native.client.clone(), target.clone(), Default::default())
-            .await
-            .unwrap();
+        let opened = tasks::open(
+            native.client.clone(),
+            target.clone(),
+            Default::default(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(opened.state.data.scheduling, Scheduling::Paused);
         assert!(
             opened
@@ -702,18 +707,25 @@ async fn network_selection_preserves_the_last_snapshot_when_its_refresh_fails() 
     let mut app = App::new(client.clone(), tx.clone(), std::env::temp_dir());
     tasks::bootstrap(client.clone(), tx, None).await;
     until(&mut app, &mut messages, |app| app.feedback.ready).await;
-    assert_eq!(
-        app.effective_network(),
-        "edge",
-        "Host default without a model"
-    );
-    app.catalog.launch.model = Some(model);
+    assert_eq!(app.effective_network(), None, "no selected model");
     app.on_action(Action::SetNetwork(Some("edge".into())));
+    let notice = app.feedback.notices.back().unwrap();
+    assert!(notice.text.contains("Select a model"));
+    app.catalog.launch.model = Some(model);
+    assert_eq!(app.effective_network(), Some("direct"));
+    assert!(!app.has_network_override());
+    app.on_action(Action::SetNetwork(Some("direct".into())));
     until(&mut app, &mut messages, |app| app.has_network_override()).await;
+    assert_eq!(app.effective_network(), Some("direct"));
+    app.on_action(Action::SetNetwork(Some("edge".into())));
+    until(&mut app, &mut messages, |app| {
+        app.effective_network() == Some("edge")
+    })
+    .await;
     let known = client.config(tasks::options()).await.unwrap();
     assert_eq!(known.selected_network, "edge");
-    assert_eq!(app.model_default_network(), "direct");
-    assert_eq!(app.effective_network(), "edge");
+    assert_eq!(app.model_default_network(), Some("direct"));
+    assert_eq!(app.effective_network(), Some("edge"));
 
     // Close the connection between a confirmed native mutation and its read.
     let result = client
@@ -891,7 +903,7 @@ async fn workspace_reads_coalesce_and_follow_only_the_current_workspace_config()
             .is_none()
     );
     h.app.refresh_workspace_for(epoch);
-    assert!(!h.app.resident.current().unwrap().workspace_loading);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.loading);
 
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
@@ -914,7 +926,7 @@ async fn workspace_reads_coalesce_and_follow_only_the_current_workspace_config()
         ..SessionConfigPatch::default()
     });
     let old = take_workspace(&mut h).await;
-    assert!(h.app.resident.current().unwrap().workspace_loading);
+    assert!(h.app.resident.current().unwrap().workspace_gate.loading);
     h.app.update_session(SessionConfigPatch {
         model: Some("fixture/during-read".parse().unwrap()),
         ..SessionConfigPatch::default()
@@ -923,11 +935,11 @@ async fn workspace_reads_coalesce_and_follow_only_the_current_workspace_config()
         app.resident.current().unwrap().info.config.model.as_str() == "fixture/during-read"
     })
     .await;
-    assert!(!h.app.resident.current().unwrap().workspace_due);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.due);
     h.app.on_msg(old);
     assert!(h.app.resident.current().unwrap().branch.is_none());
-    assert!(h.app.resident.current().unwrap().workspace_due);
-    assert!(!h.app.resident.current().unwrap().workspace_loading);
+    assert!(h.app.resident.current().unwrap().workspace_gate.due);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.loading);
     let refreshed = take_workspace(&mut h).await;
     h.app.on_msg(refreshed);
     assert_eq!(
@@ -940,7 +952,7 @@ async fn workspace_reads_coalesce_and_follow_only_the_current_workspace_config()
     for _ in 0..4 {
         h.app.refresh_workspace_for(epoch);
     }
-    assert!(h.app.resident.current().unwrap().workspace_due);
+    assert!(h.app.resident.current().unwrap().workspace_gate.due);
 
     h.app.update_session(SessionConfigPatch {
         workspace: NullablePatch::Set(WorkspaceRef {
@@ -963,15 +975,15 @@ async fn workspace_reads_coalesce_and_follow_only_the_current_workspace_config()
     .await;
     h.app.on_msg(old);
     assert!(h.app.resident.current().unwrap().branch.is_none());
-    assert!(!h.app.resident.current().unwrap().workspace_loading);
-    assert!(h.app.resident.current().unwrap().workspace_due);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.loading);
+    assert!(h.app.resident.current().unwrap().workspace_gate.due);
     let current = take_workspace(&mut h).await;
     h.app.on_msg(current);
     assert_eq!(
         h.app.resident.current().unwrap().branch.as_deref(),
         Some("second")
     );
-    assert!(!h.app.resident.current().unwrap().workspace_loading);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.loading);
 
     h.app.update_session(SessionConfigPatch {
         model: Some("fixture/changed".parse().unwrap()),
@@ -983,7 +995,7 @@ async fn workspace_reads_coalesce_and_follow_only_the_current_workspace_config()
         h.app.resident.current().unwrap().branch.as_deref(),
         Some("second")
     );
-    assert!(!h.app.resident.current().unwrap().workspace_loading);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.loading);
 
     h.app.update_session(SessionConfigPatch {
         workspace: NullablePatch::Clear,
@@ -1001,8 +1013,8 @@ async fn workspace_reads_coalesce_and_follow_only_the_current_workspace_config()
     .await;
     h.app.refresh_workspace_for(epoch);
     assert!(h.app.resident.current().unwrap().branch.is_none());
-    assert!(!h.app.resident.current().unwrap().workspace_loading);
-    assert!(!h.app.resident.current().unwrap().workspace_due);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.loading);
+    assert!(!h.app.resident.current().unwrap().workspace_gate.due);
     h.finish().await;
 }
 

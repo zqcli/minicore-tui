@@ -6,7 +6,7 @@
  ▎ PEAK RPM     PEAK TPM        AVG TTFT     SPEED          CACHE HIT
  ▎ 14 / min     612k / m        1.12s        64.5 tok/s     84.6%
 
- ACTIVITY HEATMAP (24 WEEKS)                         110 sessions · 7d streak
+ ACTIVITY HEATMAP (24 WEEKS)     110 sessions (42 main, 68 tasks) · 7d streak
       Jun      Jul         Aug            Sep         Oct         Nov
  Mon  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
       ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██
@@ -18,9 +18,9 @@
  Metric: Tokens · Range: All-Time        No date ██  Less ██ ██ ██ ██ ██ More
  ────────────────────────────────────────────────────────────────────────────
  BY MODEL  [k]                         │  ACTIVE HOURS (TODAY · NOV 28)
- gpt-6.1-sol     ████████████   8.60M  │  ▁▁▁▁▁▁▁▁▂▅█▄▂▂▁▁▁▁▁▁▁▁▁▁
- sonnet-4-5      ██████░░░░░░   4.60M  │  00    06    12    18  23
- gpt-5.4         ██░░░░░░░░░░   1.62M  │                ▲ 14:00 (now)
+ gpt-6.1-sol          ████████  8.60M  │  ▁▁▁▁▁▁▁▁▂▅█▄▂▂▁▁▁▁▁▁▁▁▁▁
+ sonnet-4-5           ████░░░░  4.60M  │  00    06    12    18  23
+ gpt-5.4              ██░░░░░░  1.62M  │                ▲ 14:00 (now)
                                        │  Today: 2.40M tok
 
 

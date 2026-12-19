@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::usage::{OverallScope, ScanScope};
+use crate::usage::UsageRange;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 fn host_usage(fields: Value) -> minicore_host_core::UsageQueryResult {
@@ -148,15 +150,7 @@ fn usage_fixture() -> Fixture {
     fixture
         .catalog
         .providers
-        .push(minicore_host_core::ProviderDescription {
-            name: "openai".into(),
-            api: minicore_host_core::ProviderApi::Responses,
-            stream: None,
-            request_timeout_ms: None,
-            default_network: minicore_host_core::DIRECT_NETWORK.into(),
-            active_network: minicore_host_core::DIRECT_NETWORK.into(),
-            custom_header_count: 0,
-        });
+        .push(crate::testing::http_provider("openai"));
     install_session_usage(&mut fixture, target, session_usage);
 
     fixture
@@ -373,10 +367,79 @@ fn overall_fixture() -> minicore_host_core::UsageQueryResult {
 }
 
 fn complete_overall_fixture(app: &mut App) {
-    app.on_msg(Msg::UsageOverallLoaded {
+    let Overlay::Usage(state) = &app.overlay else {
+        panic!("expected Usage overlay");
+    };
+    let scope = OverallScope {
+        range: state.range,
+        include_delegated: state.include_delegated,
+    };
+    app.on_msg(Msg::UsageScanLoaded {
         generation: app.usage_cache.generation,
+        scope: ScanScope::Overall(scope),
         result: Ok(Box::new(overall_fixture())),
     });
+}
+
+#[test]
+fn top_keys_and_other_use_visible_known_max_but_export_all_rows() {
+    use crate::usage::{
+        UsageMetric, UsageRange, format_overall_summary_text, format_usage_total,
+        overall_stats_from_host,
+    };
+    use minicore_host_core::UsageTotalCoverage::{Partial, Unknown};
+
+    let mut result = overall_fixture();
+    let mut model = result.by_model.remove(0);
+    let mut key = result.by_key.remove(0);
+    result.by_model.clear();
+    result.by_key.clear();
+    for (i, total) in [100, 90, 80, 70, 60, 50].into_iter().enumerate() {
+        let coverage = match i {
+            0 | 5 => Some(Unknown),
+            3 => Some(Partial),
+            _ => None,
+        };
+        model.model = format!("model-{i}");
+        model.total = total;
+        model.total_coverage = coverage;
+        result.by_model.push(model.clone());
+        key.key_profile = format!("profile-{i}");
+        key.total = total;
+        key.total_coverage = coverage;
+        result.by_key.push(key.clone());
+    }
+    let project = |result: &minicore_host_core::UsageQueryResult| {
+        overall_stats_from_host(
+            result,
+            UsageMetric::Tokens,
+            1,
+            "2026-11-28T10:30:00Z".parse().unwrap(),
+            &jiff::tz::TimeZone::UTC,
+        )
+    };
+    let stats = project(&result);
+    assert_eq!(stats.keys.len(), 5);
+    assert_eq!(stats.keys[0].share, None);
+    assert_eq!(stats.keys[1].share, Some(1.0));
+    assert_eq!(stats.models[0].share, None);
+    assert_eq!(stats.models[1].share, Some(90.0 / 130.0));
+    let other = &stats.models[3];
+    assert_eq!(other.label, "other");
+    assert_eq!(other.share, Some(1.0));
+    assert_eq!(
+        format_usage_total(Some(other.tokens), other.total_coverage),
+        "130+"
+    );
+    let text = format_overall_summary_text(&result, UsageMetric::Tokens, UsageRange::AllTime);
+    assert!(text.contains("profile-5  —"));
+    assert!(text.contains("model-5  —"));
+    for row in &mut result.by_model {
+        row.total_coverage = Some(Unknown);
+    }
+    let unknown = project(&result);
+    assert!(unknown.models.iter().all(|row| row.share.is_none()));
+    assert_eq!(unknown.models[3].total_coverage, Some(Unknown));
 }
 
 #[test]
@@ -390,7 +453,7 @@ fn usage_session_view_120x34() {
 }
 
 #[test]
-fn usage_session_shows_model_provider_extension_id() {
+fn session_info_shows_model_provider_extension_id() {
     let mut app = usage_fixture();
     let _rt = app._runtime.enter();
     let provider = app
@@ -400,11 +463,12 @@ fn usage_session_shows_model_provider_extension_id() {
         .find(|p| p.name == "openai")
         .unwrap();
     provider.api = minicore_host_core::ProviderApi::Extension("custom-api".parse().unwrap());
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
+    app.overlay = Overlay::SessionInfo { scroll: 0 };
     let rendered = render(&mut app, 120, 34);
-    assert!(rendered.contains("gpt-6-luna (custom-api)"), "{rendered}");
+    assert!(
+        rendered.contains("gpt-6-luna") && rendered.contains("custom-api"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -452,6 +516,160 @@ fn usage_overall_view_64x28() {
     app.open_usage(crate::usage::UsageTab::Overall);
     complete_overall_fixture(&mut app);
     snapshot("usage-overall-64x28", render(&mut app, 64, 28));
+}
+
+#[test]
+fn usage_rankings_keep_partial_totals_and_wide_counts_inside_their_column() {
+    use crate::usage::{OverallPane, UsageTab};
+    use minicore_host_core::UsageTotalCoverage::Partial;
+
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(UsageTab::Overall);
+    let mut result = overall_fixture();
+    result.by_model[0].total = 14_820_000;
+    result.by_model[0].total_coverage = Some(Partial);
+    result.by_model[1].total = 14_800_000;
+    result.by_key[0].total = 14_820_000;
+    result.by_key[0].total_coverage = Some(Partial);
+    result.by_key[0].requests = 123_456;
+    result.by_key[1].total = 14_000_000;
+    result.by_key[1].requests = 900;
+    result.top_sessions[0].total = 14_820_000;
+    result.top_sessions[0].total_coverage = Some(Partial);
+    result.top_sessions[0].requests = 123_456;
+    result.top_sessions[1].total = 14_000_000;
+    result.top_sessions[1].requests = 900;
+    app.on_msg(Msg::UsageScanLoaded {
+        generation: app.usage_cache.generation,
+        scope: ScanScope::Overall(OverallScope {
+            range: UsageRange::AllTime,
+            include_delegated: true,
+        }),
+        result: Ok(Box::new(result)),
+    });
+    for (pane, title) in [
+        (OverallPane::Models, "BY MODEL"),
+        (OverallPane::Keys, "TOP KEYS"),
+        (OverallPane::Sessions, "TOP SESSIONS"),
+    ] {
+        let Overlay::Usage(state) = &mut app.overlay else {
+            panic!()
+        };
+        state.pane = pane;
+        state.reveal_session = false;
+        state.scroll = usize::MAX;
+        for (width, height) in [(60, 60), (80, 60), (120, 60), (60, 18), (120, 18)] {
+            let screen = render(&mut app, width, height);
+            let mut lines = screen.lines().skip_while(|line| !line.contains(title));
+            let heading = lines.next().expect("visible ranking");
+            let row = lines.next().unwrap();
+            let lower = lines.next().unwrap();
+            assert!(row.contains("14.82M+"), "{screen}");
+            let lower_total = if pane == OverallPane::Models {
+                "14.80M"
+            } else {
+                "14.00M"
+            };
+            assert!(lower.contains(lower_total), "{screen}");
+            let end = |line: &str, value: &str| {
+                crate::wrap::width(line.split_once(value).unwrap().0) + crate::wrap::width(value)
+            };
+            assert_eq!(end(row, "14.82M+"), end(lower, lower_total), "{screen}");
+            let bar = |line: &str, total: &str| {
+                let left = line.split_once(total).unwrap().0;
+                let solid = left.matches('█').count();
+                (solid, solid + left.matches('░').count())
+            };
+            let (high_fill, high_width) = bar(row, "14.82M+");
+            let (low_fill, low_width) = bar(lower, lower_total);
+            assert_eq!(high_width, low_width, "{screen}");
+            assert!(low_fill <= high_fill, "{screen}");
+            assert!(high_fill > 0, "{screen}");
+            if width != 80 && pane != OverallPane::Models {
+                assert!(row.contains("123456r"), "{screen}");
+                assert!(lower.contains("900r"), "{screen}");
+                assert_eq!(end(row, "123456r"), end(lower, "900r"), "{screen}");
+            }
+            if width >= 80 {
+                let divider = |line: &str| crate::wrap::width(line.split_once('│').unwrap().0);
+                assert_eq!(divider(row), divider(heading), "{screen}");
+                assert_eq!(divider(lower), divider(heading), "{screen}");
+            }
+            let surface = app.view.view_surface.as_ref().unwrap();
+            assert_eq!(surface.scroll > 0, height == 18);
+        }
+    }
+}
+
+#[test]
+fn usage_drag_scroll_starts_at_the_painted_session_and_copies_visible_rows() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.open_usage(crate::usage::UsageTab::Overall);
+    complete_overall_fixture(&mut app);
+    for code in [
+        KeyCode::Char('k'),
+        KeyCode::Char('k'),
+        KeyCode::Down,
+        KeyCode::Down,
+    ] {
+        app.on_key(code.into());
+    }
+    let first = render(&mut app, 64, 8);
+    assert!(first.contains("Usage Dashboard"), "{first}");
+    let (requested, painted) = app.usage_cache.layout.painted_scroll.unwrap();
+    assert!(painted > requested);
+    assert!(matches!(&app.overlay, Overlay::Usage(u) if u.reveal_session));
+    let area = app.view.view_surface.as_ref().unwrap().area;
+    let mouse = |kind, row| MouseEvent {
+        kind,
+        column: area.right() - 1,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), area.y)));
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    assert!(app.on_mouse(mouse(drag, area.y - 1)));
+    assert!(
+        matches!(&app.overlay, Overlay::Usage(u) if !u.reveal_session && u.scroll == painted - 1)
+    );
+    let screen = render(&mut app, 64, 8);
+    assert_eq!(app.view.view_surface.as_ref().unwrap().scroll, painted - 1);
+    let copied = app.selected_text(app.view.selection.unwrap()).unwrap();
+    let visible = screen
+        .lines()
+        .skip(usize::from(area.y))
+        .take(2)
+        .map(|row| {
+            row.chars()
+                .skip(usize::from(area.x))
+                .take(usize::from(area.width))
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(copied, visible.trim_end());
+}
+
+#[test]
+fn usage_session_without_a_target_is_empty_and_does_not_retry() {
+    let Fixture { mut app, _runtime } = usage_fixture();
+    let _rt = _runtime.enter();
+    app.resident.select(None);
+    app.open_usage(crate::usage::UsageTab::Overall);
+    app.on_key(KeyCode::Tab.into());
+    let empty = render(&mut app, 80, 16);
+    assert!(empty.contains("No active session"), "{empty}");
+    assert!(!empty.contains("r retry") && !empty.contains("c copy"));
+    let generation = app.usage_cache.generation;
+    app.on_key(KeyCode::Char('r').into());
+    assert_eq!(app.usage_cache.generation, generation);
+    assert_eq!(render(&mut app, 80, 16), empty);
 }
 
 #[test]
@@ -555,16 +773,12 @@ fn usage_view_narrow_no_color_and_interactions() {
     assert!(narrow_session.contains("BY MODEL"), "{narrow_session}");
     assert!(narrow_session.contains("TOP TOOLS"), "{narrow_session}");
     assert!(
-        narrow_session.contains("ACTIVE FEATURES"),
+        !narrow_session.contains("ACTIVE FEATURES"),
         "{narrow_session}"
     );
     assert!(
-        narrow_session.contains("ENABLED TOOLS (6)"),
+        !narrow_session.contains("ENABLED TOOLS"),
         "{narrow_session}"
-    );
-    assert!(
-        narrow_session.contains("trigger 95%") && narrow_session.contains("target 50%"),
-        "compaction must display both trigger and target percentages:\n{narrow_session}"
     );
     // On shorter 52x28 terminals, Down/PageDown scrolls cleanly to the stacked panes.
     app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
@@ -632,7 +846,7 @@ fn usage_view_narrow_no_color_and_interactions() {
     // `k` cycles Models -> Keys -> Sessions -> Models.
     app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
     let keys_view = render(&mut app, 80, 28);
-    assert!(keys_view.contains("BY KEY · PROVIDER"), "{keys_view}");
+    assert!(keys_view.contains("TOP KEYS"), "{keys_view}");
     app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
     let sessions_view = render(&mut app, 80, 28);
     assert!(sessions_view.contains("TOP SESSIONS"), "{sessions_view}");
@@ -658,8 +872,8 @@ fn usage_view_narrow_no_color_and_interactions() {
         .expect("wide heatmap Sunday row");
     assert_eq!(
         wide_sun.matches("██").count(),
-        58,
-        "wide 180-col heatmap must fill full width (58 weeks): {wide_sun:?}"
+        57,
+        "wide 180-col heatmap fills width with fixed 2-col scrollbar reserve (57 weeks): {wide_sun:?}"
     );
 
     // NO_COLOR plain palette renders cleanly without colors using shade blocks.
@@ -709,8 +923,12 @@ fn usage_scroll_shares_offscreen_copy_text_until_width_or_snapshot_changes() {
     app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
     let mut refreshed = overall_fixture();
     refreshed.tokens.total = Some(42_000);
-    app.on_msg(Msg::UsageOverallLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation: app.usage_cache.generation,
+        scope: ScanScope::Overall(OverallScope {
+            range: UsageRange::AllTime,
+            include_delegated: true,
+        }),
         result: Ok(Box::new(refreshed)),
     });
     let _ = render(&mut app, 52, 12);
@@ -735,8 +953,12 @@ fn usage_overall_uses_only_the_requested_host_snapshot() {
 
     app.on_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
-    app.on_msg(Msg::UsageOverallLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation: all_time,
+        scope: ScanScope::Overall(OverallScope {
+            range: UsageRange::AllTime,
+            include_delegated: true,
+        }),
         result: Ok(Box::new(overall_fixture())),
     });
     let pending = render(&mut app, 100, 30);
@@ -744,8 +966,12 @@ fn usage_overall_uses_only_the_requested_host_snapshot() {
     assert!(pending.contains("Loading usage from Host…"), "{pending}");
     assert!(!pending.contains("TOTAL TOK"), "{pending}");
 
-    app.on_msg(Msg::UsageOverallLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation: app.usage_cache.generation,
+        scope: ScanScope::Overall(OverallScope {
+            range: UsageRange::Days7,
+            include_delegated: false,
+        }),
         result: Err("test query fault".into()),
     });
     let failed = render(&mut app, 100, 30);
@@ -756,8 +982,12 @@ fn usage_overall_uses_only_the_requested_host_snapshot() {
     let mut filtered = overall_fixture();
     filtered.tokens.total = Some(42_000);
     filtered.top_sessions.clear();
-    app.on_msg(Msg::UsageOverallLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation: app.usage_cache.generation,
+        scope: ScanScope::Overall(OverallScope {
+            range: UsageRange::Days7,
+            include_delegated: false,
+        }),
         result: Ok(Box::new(filtered)),
     });
     let retried = render(&mut app, 100, 30);
@@ -904,7 +1134,7 @@ fn dump_usage_frames_for_visual_qa() {
         std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
     }
 
-    // Also dump the new 0.13.4 Host-backed Overall `BY KEY · PROVIDER` and `TOP SESSIONS` panes.
+    // Also dump the new 0.13.4 Host-backed Overall `TOP KEYS` and `TOP SESSIONS` panes.
     let mut host_app = usage_fixture();
     let _rt = host_app._runtime.enter();
     host_app.open_usage(crate::usage::UsageTab::Overall);
@@ -950,58 +1180,6 @@ fn dump_usage_frames_for_visual_qa() {
         );
         std::fs::write(format!("{out_dir}/{name}.json"), json).unwrap();
     }
-}
-
-#[test]
-fn usage_session_renders_active_outbound_and_custom_header_count() {
-    use minicore_host_core::{
-        ModelDescription, NetworkDescription, ProviderApi, ProviderDescription,
-    };
-
-    let mut app = usage_fixture();
-    let _rt = app._runtime.enter();
-    let active_model = app.resident.current().unwrap().info.config.model.clone();
-    app.catalog.models = vec![ModelDescription {
-        model: active_model,
-        provider: "edge".into(),
-        context_window: 200_000,
-        supported_reasoning: vec![minicore_host_protocol::ReasoningPreference::Auto],
-        default_reasoning: None,
-        supports_tools: true,
-        supports_web_search: true,
-        web_search: None,
-        stream: None,
-    }];
-    app.catalog.providers = vec![ProviderDescription {
-        name: "edge".into(),
-        api: ProviderApi::Responses,
-        stream: None,
-        request_timeout_ms: None,
-        default_network: "edge_socks".into(),
-        active_network: "edge_socks".into(),
-        custom_header_count: 2,
-    }];
-    app.catalog.networks = vec![NetworkDescription {
-        name: "edge_socks".into(),
-        description: None,
-        is_default: false,
-        proxy: Some("$EDGE_SOCKS_PROXY".into()),
-        no_proxy: None,
-        has_ca_cert: false,
-        connect_timeout_ms: None,
-        available: true,
-        unavailable_reason: None,
-    }];
-    app.overlay = Overlay::Usage(crate::app::usage::UsageOverlay::new(
-        crate::usage::UsageTab::Session,
-    ));
-
-    let rendered = render(&mut app, 120, 36);
-    assert!(
-        rendered.contains("Network")
-            && rendered.contains("edge_socks ($EDGE_SOCKS_PROXY) · 2 headers"),
-        "expected network and header count in /usage Session:\n{rendered}"
-    );
 }
 
 #[test]
@@ -1125,18 +1303,18 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     };
     app.open_usage(crate::usage::UsageTab::Session);
     let original_generation = app.usage_cache.generation;
-    app.on_msg(Msg::UsageSessionTreeLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation: original_generation,
-        root: main_ref.clone(),
+        scope: ScanScope::Tree(main_ref.clone()),
         result: Ok(Box::new(tree.clone())),
     });
 
-    // Default selection is Main, with switcher strip listing Main, subagents, and All (+2).
+    // Default selection is Main, with switcher strip listing Main, subagents, and All.
     let main_screen = render(&mut app, 120, 36);
     assert!(main_screen.contains("[Main]"), "{main_screen}");
     assert!(main_screen.contains("edge_audit"), "{main_screen}");
     assert!(main_screen.contains("reviewer"), "{main_screen}");
-    assert!(main_screen.contains("All (+2)"), "{main_screen}");
+    assert!(main_screen.contains("All"), "{main_screen}");
     assert!(main_screen.contains("←/→ agent"), "{main_screen}");
     let narrow = render(&mut app, 60, 20);
     assert!(narrow.contains("[Main]"), "{narrow}");
@@ -1162,31 +1340,32 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     let child_b_screen = render(&mut app, 120, 36);
     assert!(child_b_screen.contains("[reviewer]"), "{child_b_screen}");
     assert!(child_b_screen.contains("(memory)"), "{child_b_screen}");
+    assert!(child_b_screen.contains("unavailable"), "{child_b_screen}");
     assert!(child_b_screen.contains("9k"), "{child_b_screen}");
     assert!(child_b_screen.contains("read"), "{child_b_screen}");
 
-    // `a` jumps to combined `All (+2)` rollup and labels context window as Main.
+    // `a` jumps to combined `All` rollup and labels context window as Main.
     app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-    app.on_msg(Msg::UsageSessionTreeLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation: original_generation,
-        root: main_ref.clone(),
+        scope: ScanScope::Tree(main_ref.clone()),
         result: Ok(Box::new(tree.clone())),
     });
     let loading = render(&mut app, 120, 36);
-    assert!(loading.contains("[All (+2)]"), "{loading}");
+    assert!(loading.contains("[All]"), "{loading}");
     assert!(loading.contains("Loading usage from Host"), "{loading}");
     assert!(!loading.contains("88k"), "{loading}");
     assert!(!loading.contains("MAIN CONTEXT WINDOW"), "{loading}");
 
     let generation = app.usage_cache.generation;
-    app.on_msg(Msg::UsageSessionTreeLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation,
-        root: main_ref.clone(),
+        scope: ScanScope::Tree(main_ref.clone()),
         result: Err("ledger unavailable".into()),
     });
     let failed = render(&mut app, 120, 36);
     assert!(failed.contains("ledger unavailable"), "{failed}");
-    assert!(failed.contains("[All (+2)]"), "{failed}");
+    assert!(failed.contains("[All]"), "{failed}");
     assert!(!failed.contains("88k"), "{failed}");
     assert!(!failed.contains("MAIN CONTEXT WINDOW"), "{failed}");
     app.feedback.notices.clear();
@@ -1202,13 +1381,13 @@ fn usage_session_switches_between_main_subagents_and_combined() {
 
     app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
     let generation = app.usage_cache.generation;
-    app.on_msg(Msg::UsageSessionTreeLoaded {
+    app.on_msg(Msg::UsageScanLoaded {
         generation,
-        root: main_ref,
+        scope: ScanScope::Tree(main_ref),
         result: Ok(Box::new(tree)),
     });
     let combined_screen = render(&mut app, 120, 36);
-    assert!(combined_screen.contains("[All (+2)]"), "{combined_screen}");
+    assert!(combined_screen.contains("[All]"), "{combined_screen}");
     assert!(
         combined_screen.contains("MAIN CONTEXT WINDOW (LAST REQ)"),
         "{combined_screen}"
@@ -1216,7 +1395,7 @@ fn usage_session_switches_between_main_subagents_and_combined() {
     assert!(combined_screen.contains("88k"), "{combined_screen}");
 
     // Drawing Overall must not replace the Session target, even when too small for a body.
-    for (height, expected) in [(36, "[All (+2)]"), (3, "[reviewer]")] {
+    for (height, expected) in [(36, "[All]"), (3, "[reviewer]")] {
         app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         render(&mut app, 120, height);
         app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));

@@ -83,7 +83,7 @@ mod real {
             panels::{PanelCatalogState, PanelState},
         },
         config::ConfigDirectory,
-        pty::{PanelInstanceId, PanelKey, PtySignal},
+        pty::{LaunchStage, PanelInstanceId, PanelKey, PtySignal},
         testing::{production::with_approval_tool, real_bounded},
     };
     use crossterm::event::{
@@ -105,6 +105,12 @@ mod real {
             return;
         }
         let args: Vec<_> = args.collect();
+        if let Some(path) = args.first().and_then(|arg| arg.strip_prefix("stamp:")) {
+            std::fs::write(path, "started").unwrap();
+        }
+        if std::env::var_os("PATH").is_none() {
+            println!("\nPATH absent");
+        }
         println!("\nREADY {} {}", 1 + args.len(), args.join(" "));
         assert!(std::io::stdin().read_line(&mut String::new()).unwrap() > 0);
         std::process::exit(7);
@@ -153,6 +159,78 @@ mod real {
         })
         .await;
         h.app.focused_panel().unwrap()
+    }
+
+    fn exclude_path_at(h: &mut Harness, stage: LaunchStage) {
+        let host = h.app.host.client.host().unwrap();
+        let ui = std::thread::current().id();
+        h.app.panels.launch_hook = Some(std::sync::Arc::new(move |at| {
+            if stage == at {
+                assert_ne!(std::thread::current().id(), ui);
+                // Do not let the worker continue until publication has completed.
+                std::thread::scope(|scope| {
+                    scope.spawn(|| host.exclude_tool_environment_variable("PATH"));
+                });
+            }
+        }));
+    }
+
+    #[tokio::test]
+    async fn worker_filters_live_host_exclusions_without_reading_host_json() {
+        let mut h = Harness::opened().await;
+        let temp = setup(&mut h);
+        std::fs::write(temp.path().join("host.json"), "{").unwrap();
+        h.app.reload_panels();
+        assert_eq!(h.app.panels.choice_count(), 3);
+        exclude_path_at(&mut h, LaunchStage::BeforeEnvironment);
+        run(&mut h, "/agy:ui:desk");
+        ready(&mut h).await;
+        assert!(h.render_text(100, 25).contains("PATH absent"));
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn changed_exclusions_before_spawn_reject_the_launch_and_show_the_error() {
+        let mut h = Harness::opened().await;
+        let temp = setup(&mut h);
+        let stamp = temp.path().join("started");
+        exclude_path_at(&mut h, LaunchStage::BeforeSpawn);
+        run(&mut h, &format!("/agy:ui:desk stamp:{}", stamp.display()));
+        let id = h.app.focused_panel().unwrap();
+        let panel = &h.app.panels.instances[&id];
+        assert!(matches!(panel.state, PanelState::Failed(_)));
+        assert!(panel.handle.is_none());
+        assert!(h.render_text(120, 25).contains("exclusions changed"));
+        h.app.shutdown_panels().await.unwrap();
+        assert!(!stamp.try_exists().unwrap());
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn panel_write_errors_are_visible_without_moving_the_viewport_or_exit_target() {
+        for command in ["/agy:ui:desk", "/agy:ui:quota"] {
+            let mut h = Harness::opened().await;
+            let _temp = setup(&mut h);
+            run(&mut h, command);
+            let id = ready(&mut h).await;
+            h.render_text(100, 25);
+            let viewport = h.app.hits.pty_viewport;
+            let exit = h.app.hits.pty_exit_rect;
+            h.app.panel_write_failed(crate::pty::PtyWriteError::Full);
+            assert!(h.render_text(100, 25).contains("Queue full"));
+            h.app.panels.instances[&id]
+                .handle
+                .as_ref()
+                .unwrap()
+                .request_stop();
+            h.press(KeyCode::Char('x'));
+            assert!(h.render_text(100, 25).contains("Input closed"));
+            assert_eq!(h.app.hits.pty_viewport, viewport);
+            assert_eq!(h.app.hits.pty_exit_rect, exit);
+            h.app.shutdown_panels().await.unwrap();
+            h.finish().await;
+        }
     }
 
     #[tokio::test]
@@ -479,7 +557,7 @@ mod real {
             assert!(h.app.panels.instances.contains_key(&desk));
         }
         h.app
-            .on_action(Action::RemoteStart(Some("127.0.0.1:0".into())));
+            .on_action(Action::RemoteStart(Some("ws://127.0.0.1:0".into())));
         assert!(h.app.can_operate());
         assert!(h.app.panels.instances.is_empty());
         assert!(!h.app.panels.local_ui_allowed);

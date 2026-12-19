@@ -2434,6 +2434,39 @@ fn subagent_final_feedback_renders_as_mirror_tool_step_and_expands_inline() {
             at: None,
             expanded: None,
         });
+        let child = SessionRef {
+            agent_id: native_id(1).parse().unwrap(),
+            session_id: "js4v6g27e0es9cmaksxk".parse().unwrap(),
+        };
+        t.set_delegated_provenance(
+            delegated,
+            minicore_host_protocol::MessageSource::agent_with(
+                child.clone(),
+                minicore_host_protocol::AgentSenderContext {
+                    member: Some("reviewer".into()),
+                    agent_name: None,
+                    role: None,
+                    relation: Some(minicore_host_protocol::AgentMessageRelation::Child),
+                    message_kind: Some(minicore_host_protocol::AgentMessageKind::Result),
+                },
+            ),
+            minicore_host_protocol::DelegationAssociation {
+                parent: SessionRef {
+                    agent_id: native_id(1).parse().unwrap(),
+                    session_id: native_id(2).parse().unwrap(),
+                },
+                root: None,
+                origin: ToolCallRef {
+                    turn_id: turn.clone(),
+                    tool_call_id: "dispatch-reviewer".parse().unwrap(),
+                },
+                child,
+                name: Some("reviewer".into()),
+                task_message_id: native_id(10).parse().unwrap(),
+                outcome: Some(TurnOutcome::Completed),
+                terminal_turn_id: Some(turn.clone()),
+            },
+        );
         t.identify_user(delegated, Some(turn.clone()), None);
         t.push(Block::Assistant {
             key: RequestKey::response(turn.clone(), 1),
@@ -2587,6 +2620,39 @@ fn bidirectional_agent_messages_use_distinct_colors_directions_inside_work_group
             at: None,
             expanded: None,
         });
+        let child = SessionRef {
+            agent_id: native_id(1).parse().unwrap(),
+            session_id: "js4v6g27e0es9cmaksxk".parse().unwrap(),
+        };
+        t.set_delegated_provenance(
+            final_msg,
+            minicore_host_protocol::MessageSource::agent_with(
+                child.clone(),
+                minicore_host_protocol::AgentSenderContext {
+                    member: Some("worker".into()),
+                    agent_name: None,
+                    role: None,
+                    relation: Some(minicore_host_protocol::AgentMessageRelation::Child),
+                    message_kind: Some(minicore_host_protocol::AgentMessageKind::Result),
+                },
+            ),
+            minicore_host_protocol::DelegationAssociation {
+                parent: SessionRef {
+                    agent_id: native_id(1).parse().unwrap(),
+                    session_id: native_id(2).parse().unwrap(),
+                },
+                root: None,
+                origin: ToolCallRef {
+                    turn_id: turn.clone(),
+                    tool_call_id: "dispatch-worker".parse().unwrap(),
+                },
+                child,
+                name: Some("worker".into()),
+                task_message_id: native_id(11).parse().unwrap(),
+                outcome: Some(TurnOutcome::Completed),
+                terminal_turn_id: Some(turn.clone()),
+            },
+        );
         t.identify_user(final_msg, Some(turn.clone()), None);
         t.regroup(&turn);
     }

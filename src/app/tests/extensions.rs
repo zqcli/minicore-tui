@@ -42,9 +42,7 @@ async fn discovered_command_round_trips_through_host_without_session() {
         ) -> futures_util::future::BoxFuture<'_, Result<CommandOutput, Fault>> {
             Box::pin(async move {
                 Ok(CommandOutput {
-                    data: json!({"args":ctx.args, "cursor":ctx.cursor, "session":ctx.session}),
-                    next_cursor: Some("two".into()),
-                    revision_token: None,
+                    data: json!({"args":ctx.args, "session":ctx.session}),
                 })
             })
         }
@@ -77,9 +75,8 @@ async fn discovered_command_round_trips_through_host_without_session() {
     let json = panel.result.as_ref().unwrap().as_ref().unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(json).unwrap(),
-        json!({"args":{"count":4}, "cursor":null, "session":null})
+        json!({"args":{"count":4}, "session":null})
     );
-    assert!(panel.has_next_page);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     terminal
         .draw(|frame| {
@@ -87,7 +84,7 @@ async fn discovered_command_round_trips_through_host_without_session() {
         })
         .unwrap();
     let screen = terminal.backend().to_string();
-    assert!(screen.contains("More results available"));
+    assert!(screen.contains("\"count\": 4"));
     finish_host(app, messages, host, client).await;
 }
 
@@ -242,14 +239,13 @@ async fn f8_blocks_reserved_edits_but_can_retry_the_original_literal() {
     h.finish().await;
 }
 
-fn pending(h: &Harness) -> (u64, u64, ExtensionCallResult) {
+fn pending(h: &Harness) -> (u64, ExtensionCallResult) {
     let Overlay::ExtensionView(panel) = &h.app.overlay else {
         panic!()
     };
     assert!(panel.loading());
     (
         panel.panel_instance_id,
-        panel.request_seq,
         ExtensionCallResult {
             host_incarnation: panel.host_incarnation.clone(),
             config_revision: panel.config_revision,
@@ -257,8 +253,6 @@ fn pending(h: &Harness) -> (u64, u64, ExtensionCallResult) {
             extension_id: panel.extension_id.clone(),
             command: panel.command.clone(),
             data: json!({"count":123, "rows":vec![0; 3000]}),
-            revision_token: None,
-            next_cursor: None,
         },
     )
 }
@@ -277,23 +271,22 @@ async fn host_scope_ignores_selected_session_and_navigation() {
         panic!()
     };
     assert!(panel.session_ref.is_none() && panel.session_revision.is_none());
-    let (instance, seq, result) = pending(&h);
+    let (instance, result) = pending(&h);
     h.app.resident.select(None);
     assert!(
         h.app
-            .on_msg(Msg::ExtensionCalled(instance, seq, Ok(Box::new(result))))
+            .on_msg(Msg::ExtensionCalled(instance, Ok(Box::new(result))))
     );
     let screen = h.render_text(100, 24);
     assert!(screen.contains("\"count\": 123"));
-    assert!(!screen.contains("More results available"));
     h.press(KeyCode::Char('q'));
     h.app.open_extension("fixture", "show", "").unwrap();
-    let (instance, seq, result) = pending(&h);
+    let (instance, result) = pending(&h);
     h.press(KeyCode::Esc);
     assert!(h.notices().iter().any(|n| n.contains("not cancelled")));
     assert!(
         !h.app
-            .on_msg(Msg::ExtensionCalled(instance, seq, Ok(Box::new(result))))
+            .on_msg(Msg::ExtensionCalled(instance, Ok(Box::new(result))))
     );
     assert!(h.app.overlay.is_none());
     h.finish().await;
@@ -317,34 +310,51 @@ async fn session_view_only_shows_current_bounded_json_and_consumes_paste() {
         panel.session_revision,
         Some(h.app.resident.current().unwrap().info.config_revision)
     );
-    let (instance, seq, result) = pending(&h);
-    let reply = |seq| Msg::ExtensionCalled(instance, seq, Ok(Box::new(result.clone())));
-    assert!(!h.app.on_msg(reply(seq - 1)));
+    let (instance, result) = pending(&h);
+    let reply = |id| Msg::ExtensionCalled(id, Ok(Box::new(result.clone())));
+    assert!(!h.app.on_msg(reply(instance - 1)));
     assert!(h.render_text(100, 24).contains("Loading"));
-    assert!(h.app.on_msg(reply(seq)));
-    assert!(!h.app.on_msg(reply(seq)));
+    assert!(h.app.on_msg(reply(instance)));
+    assert!(!h.app.on_msg(reply(instance)));
     h.app.on_paste("ignored");
     assert_eq!(h.app.composer.text(), "");
     assert!(h.render_text(100, 24).contains("\"count\": 123"));
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let area = h.app.view.view_surface.as_ref().unwrap().area;
+    let mouse = |kind, row| MouseEvent {
+        kind,
+        column: area.x + 1,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(h.app.on_mouse(mouse(MouseEventKind::ScrollDown, area.y)));
+    h.render_text(100, 24);
+    assert!(matches!(&h.app.overlay, Overlay::ExtensionView(panel) if panel.scroll == 1));
+    let down = MouseEventKind::Down(MouseButton::Left);
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    assert!(h.app.on_mouse(mouse(down, area.y)));
+    assert!(h.app.on_mouse(mouse(drag, area.bottom())));
+    assert!(matches!(&h.app.overlay, Overlay::ExtensionView(panel) if panel.scroll == 2));
+    h.app.view.clear_selection();
     h.press(KeyCode::End);
     assert!(h.render_text(100, 24).contains("JSON truncated"));
     h.press(KeyCode::Esc);
     h.app.open_extension("fixture", "show", "").unwrap();
-    assert!(!h.app.on_msg(reply(seq)));
-    let (next, seq, mut result) = pending(&h);
+    assert!(!h.app.on_msg(reply(instance)));
+    let (next, mut result) = pending(&h);
     result.operation_id = OperationId::new().unwrap();
     assert!(
         h.app
-            .on_msg(Msg::ExtensionCalled(next, seq, Ok(Box::new(result))))
+            .on_msg(Msg::ExtensionCalled(next, Ok(Box::new(result))))
     );
     assert!(h.render_text(100, 24).contains("context mismatch"));
     h.press(KeyCode::Esc);
     h.app.open_extension("fixture", "show", "").unwrap();
-    let (next, seq, result) = pending(&h);
+    let (next, result) = pending(&h);
     h.app.resident.select(None);
     assert!(
         h.app
-            .on_msg(Msg::ExtensionCalled(next, seq, Ok(Box::new(result))))
+            .on_msg(Msg::ExtensionCalled(next, Ok(Box::new(result))))
     );
     assert!(h.app.overlay.is_none());
     h.finish().await;

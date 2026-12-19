@@ -12,17 +12,17 @@
  ▎ SPEED              CACHE HIT                               ┃
  ▎ 64.5 tok/s         84.6%                                   ┃
                                                               ┃
- ACTIVITY HEATMAP (18 WEEKS)       110 sessions · 7d streak   ┃
+ ACTIVITY HEATMAP (18 WEEKS)                                  ┃
+ 110 sessions (42 main, 68 tasks) · 7d streak                 ┃
          Aug            Sep         Oct         Nov           ┃
  Mon  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   ┃
-      ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   ┃
- Wed  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   ┃
+      ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   │
+ Wed  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   │
       ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   │
  Fri  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   │
       ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   │
  Sun  ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██   │
- Metric: Tokens · Range: All-Time  Less ██ ██ ██ ██ ██ More   │
- ──────────────────────────────────────────────────────────── │
- BY MODEL  [k]                                                │
+ Metric: Tokens · Range: All-Time                             │
+ No date ██  Less ██ ██ ██ ██ ██ More                         │
  tab switch  k view  1-5 range  d tasks  m metric  esc back
  ▸ minicore-tui · gpt-6-luna/max · ask · +1  68.4k/200k (34.2%)

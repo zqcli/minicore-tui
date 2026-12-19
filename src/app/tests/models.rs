@@ -9,7 +9,7 @@ use minicore_host_core::{
     BoundExternalAgentResources, BoundResources, DIRECT_NETWORK, ExternalAgentResourceFuture,
     ExternalAgentRunner, ExternalAgentTurnRequest, Host, ModelDescription, PreparedTurnBinding,
     ProviderApi, ProviderDescription, ResourceFuture, ResourceResolver,
-    tools::{AgentTool, ScopeManager},
+    team::{AgentTool, TeamManager},
 };
 use minicore_host_protocol::{
     AgentConfig, AgentCreate, AgentId, AgentSource, CallOptions, Fault, HostLifecycle,
@@ -42,11 +42,11 @@ fn install_mixed_catalog(app: &mut App) {
     .into_iter()
     .map(|(name, api)| ProviderDescription {
         name: name.into(),
+        default_network: api.uses_http().then(|| DIRECT_NETWORK.into()),
         api,
         stream: None,
         request_timeout_ms: None,
-        default_network: DIRECT_NETWORK.into(),
-        active_network: DIRECT_NETWORK.into(),
+        active_network: None,
         custom_header_count: 0,
     })
     .collect();
@@ -207,7 +207,7 @@ impl ExternalAgentRunner for LocalExternalAgent {
 struct DelegationResources {
     model: Arc<DelegatingModel>,
     external_agent: Arc<LocalExternalAgent>,
-    scopes: Arc<ScopeManager>,
+    scopes: Arc<TeamManager>,
 }
 
 impl DelegationResources {
@@ -316,7 +316,7 @@ async fn tasks_model_sheet_and_completion_use_the_child_backend() {
     let host = Host::memory(Arc::new(DelegationResources {
         model: model.clone(),
         external_agent: Arc::new(LocalExternalAgent(descriptor("agy/fast", false))),
-        scopes: ScopeManager::new(),
+        scopes: TeamManager::new(),
     }))
     .unwrap();
     let client = HostClient::in_process(host.clone()).unwrap();
@@ -367,7 +367,7 @@ async fn tasks_model_sheet_and_completion_use_the_child_backend() {
     assert_eq!(child.info.delegated_by.as_ref(), Some(&root));
     assert_eq!(
         app.active_agent_source(),
-        AgentSource::External("agy".parse().unwrap())
+        Some(&AgentSource::External("agy".parse().unwrap()))
     );
     assert_eq!(
         app.resident.find(&root).unwrap().info.config.source,

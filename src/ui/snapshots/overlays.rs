@@ -133,7 +133,7 @@ fn pending_and_submitted_interactions_allow_session_navigation_without_losing_th
             app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
                 .is_none()
         );
-        assert!(app.sessions_sidebar_visible());
+        assert!(app.is_sessions_sidebar_visible());
         let list = render(app, 120, 34);
         let top = app.view.layout.viewport.origin;
         assert!(
@@ -153,7 +153,7 @@ fn pending_and_submitted_interactions_allow_session_navigation_without_losing_th
         );
         app.on_key(KeyEvent::from(KeyCode::Esc));
         app.on_key(KeyEvent::from(KeyCode::Esc));
-        assert!(!app.sessions_sidebar_visible());
+        assert!(!app.is_sessions_sidebar_visible());
         let session = app.resident.current().unwrap();
         let pending = session.interaction.as_ref().unwrap();
         assert_eq!(session.address(), original);
@@ -428,7 +428,7 @@ fn session_picker_identity_and_confirmation_include_the_owning_agent() {
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     assert_eq!(confirmed(app), original);
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert!(app.sessions_sidebar_visible());
+    assert!(app.is_sessions_sidebar_visible());
     app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     let switching = render(app, 110, 24);
     assert!(switching.contains("Loading conversation…"), "{switching}");
@@ -497,7 +497,7 @@ fn busy_child_session_shows_cancel_hint_alongside_esc_back() {
     app.resident.insert(child);
     app.resident.select(Some(2));
     let mut tasks = crate::app::overlay::TasksSidebar::new(parent.clone());
-    tasks.selected_target = Some(child_target.clone()).into();
+    tasks.selected_target = Some(child_target.clone());
     app.nav.return_stack.push(crate::app::ReturnEntry {
         active: child_target,
         host_session: parent,
@@ -813,6 +813,16 @@ fn network_picker_shows_direct_and_configured_profiles_with_descriptions_and_fil
     use minicore_host_core::NetworkDescription;
 
     let mut app = app();
+    app.catalog.models.push(
+        serde_json::from_value(json!({
+            "model":"gpt-6-luna", "provider":"fixture", "context_window":8192,
+            "supported_reasoning":["auto"], "supports_tools":true, "supports_web_search":false
+        }))
+        .unwrap(),
+    );
+    let mut provider = crate::testing::http_provider("fixture");
+    provider.default_network = Some("hk_socks".into());
+    app.catalog.providers.push(provider);
     app.catalog.networks = vec![
         NetworkDescription {
             name: "direct".into(),
