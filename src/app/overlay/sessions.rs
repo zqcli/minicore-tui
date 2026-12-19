@@ -167,8 +167,7 @@ impl App {
     pub(crate) fn selected_session(&self) -> Option<&SessionSummary> {
         let sb = self.sessions_sidebar()?;
         let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter);
-        let index =
-            self.session_sidebar_index(&shown, sb.list.selected, sb.selected_target.as_ref())?;
+        let index = sb.selected_index(&shown)?;
         shown.get(index).copied()
     }
 

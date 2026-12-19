@@ -338,8 +338,8 @@ impl App {
         }
         let rows = self.task_sidebar_rows();
         let shown = self.shown_tasks(&rows);
-        let index = self
-            .tasks_sidebar_index(&shown, tb.list.selected, tb.selected_target.as_ref())
+        let index = tb
+            .selected_index(&shown)
             .or_else(|| (filter_changed && !shown.is_empty()).then_some(0));
         let picked = index.and_then(|i| shown[i].open_target());
         let selection = picked.as_ref().map(|(target, _)| target.clone());
@@ -429,20 +429,6 @@ impl App {
         self.close_sessions_sidebar();
     }
 
-    pub(crate) fn session_sidebar_index(
-        &self,
-        shown: &[&minicore_host_core::SessionSummary],
-        selected: usize,
-        target: Option<&SessionRef>,
-    ) -> Option<usize> {
-        if let Some(target) = target {
-            return shown
-                .iter()
-                .position(|info| info.agent_id == target.agent_id && info.id == target.session_id);
-        }
-        (!shown.is_empty()).then(|| selected.min(shown.len() - 1))
-    }
-
     /// A passive catalog refresh can add or remove rows but must not rerank
     /// existing ones, including when coming back from a nested view.
     pub(in crate::app) fn sync_sessions_catalog(&mut self) {
@@ -478,8 +464,8 @@ impl App {
         let prev_target = sb.selected_target.clone();
         let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter);
         // Only an explicit filter change may replace an excluded selection.
-        let next_index = self
-            .session_sidebar_index(&shown, sb.list.selected, prev_target.as_ref())
+        let next_index = sb
+            .selected_index(&shown)
             .or_else(|| (filter_changed && !shown.is_empty()).then_some(0));
         let next_target = next_index.map(|idx| overlay::session_target(shown[idx]));
         if let Some(sb) = self.sessions_sidebar_mut() {

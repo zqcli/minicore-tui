@@ -49,6 +49,11 @@ pub const MIN_SPLIT_WIDTH: u16 = 96;
 /// Terminals shorter than this also switch between list and detail.
 pub const MIN_SPLIT_HEIGHT: u16 = 12;
 
+/// Width in cells of the left list column in wide split views (`/sessions`, `/tasks`).
+pub(crate) fn list_column_width(viewport_width: u16) -> u16 {
+    ((u32::from(viewport_width) * 24) / 100).clamp(28, 36) as u16
+}
+
 /// Active pane inside a two-pane workspace (used by `/diff` and mirrored by `TaskFocus`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PaneFocus {

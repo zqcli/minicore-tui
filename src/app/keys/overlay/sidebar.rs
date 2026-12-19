@@ -6,6 +6,11 @@ use crate::app::keys::{ascii_key, is_alt, is_ctrl, is_plain};
 use crate::app::overlay::{SessionScope, Sidebar, TaskFocus, session_target};
 use crate::app::{Action, App, Overlay, ReturnEntry, ReturnOverlay, filter_list};
 
+/// An explicit move from a missing anchor selects the first visible row.
+fn sidebar_step(current: Option<usize>, delta: isize, len: usize) -> Option<usize> {
+    (len > 0).then(|| current.map_or(0, |index| filter_list::step(index, delta, len)))
+}
+
 impl App {
     pub(in crate::app::keys) fn on_sidebar_key(&mut self, key: KeyEvent) -> Option<Action> {
         if self
@@ -187,12 +192,9 @@ impl App {
             return;
         };
         let shown = self.picker_sessions_scoped(&sb.rows, sb.scope, &sb.list.filter);
-        if shown.is_empty() {
+        let Some(next) = sidebar_step(sb.selected_index(&shown), delta, shown.len()) else {
             return;
-        }
-        let next = self
-            .session_sidebar_index(&shown, sb.list.selected, sb.selected_target.as_ref())
-            .map_or(0, |current| filter_list::step(current, delta, shown.len()));
+        };
         let target = session_target(shown[next]);
         if let Some(sb) = self.sessions_sidebar_mut() {
             sb.list.select(next);
@@ -207,14 +209,9 @@ impl App {
         };
         let all = self.task_sidebar_rows();
         let matched = self.shown_tasks(&all);
-        if matched.is_empty() {
+        let Some(next) = sidebar_step(tb.selected_index(&matched), delta, matched.len()) else {
             return;
-        }
-        let next = self
-            .tasks_sidebar_index(&matched, tb.list.selected, tb.selected_target.as_ref())
-            .map_or(0, |current| {
-                filter_list::step(current, delta, matched.len())
-            });
+        };
         let target = matched[next].open_target().map(|(t, _)| t);
         if let Some(tb) = self.tasks_sidebar_mut() {
             tb.list.select(next);

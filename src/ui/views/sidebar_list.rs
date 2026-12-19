@@ -1,22 +1,72 @@
-//! Sessions and Tasks share the same filter, tabs, viewport and two-line rows.
+//! Shared Sessions and Tasks panes, list rows, detail header and pointer targets.
 
 use minicore_host_core::SessionSummary;
+use minicore_host_protocol::{Residency, StorageMode};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::app::overlay::{AsyncTaskItem, SessionScope, SessionScopeCounts, session_target};
+use crate::app::usage::SessionUsageSummaryState;
 use crate::app::{App, Sidebar, TaskFocus};
 use crate::ui::chrome;
+use crate::ui::panel::Tone;
 use crate::ui::sheets::{self, agent_label, session_label, short_session_id};
 use crate::ui::theme::Styles;
+use crate::usage::format_compact_tokens;
 use crate::wrap;
 
-use super::{sessions::tone_style, split};
+use super::split;
 
-pub(super) const ITEM_HEIGHT: usize = 2;
-pub(super) const LIST_HEADER_ROWS: u16 = 3;
+const ITEM_HEIGHT: usize = 2;
+const LIST_HEADER_ROWS: u16 = 3;
+
+/// Reset the previous frame's targets even when a narrow pane disappears.
+pub(super) fn sidebar_panes(
+    frame: &mut Frame,
+    area: Rect,
+    styles: Styles,
+    sidebar: &mut Sidebar,
+    reserve: u16,
+) -> split::SplitRegions {
+    sidebar.hit.reset_with_header(ITEM_HEIGHT, LIST_HEADER_ROWS);
+    sidebar.inbox_hit = None;
+    sidebar.tasks_hit = None;
+    sidebar.tab_hits.clear();
+    let top = super::top_chrome_rows(area.height);
+    let detail_focused = sidebar.focus != TaskFocus::List;
+    let renaming = matches!(sidebar, Sidebar::Sessions(sb) if sb.renaming.is_some());
+    let panes = split::layout_panes_with_detail_bottom(
+        frame,
+        Rect {
+            y: area.y + top,
+            height: area.height.saturating_sub(top),
+            ..area
+        },
+        split::list_column_width(area.width),
+        !renaming && (sidebar.detail_open || detail_focused),
+        detail_focused,
+        reserve,
+        styles,
+    );
+    sidebar.hit.detail_area = panes.detail.unwrap_or_default();
+    panes
+}
+
+type ListHits = (Rect, usize, usize, Vec<(Rect, SessionScope)>);
+
+pub(super) fn record_list(app: &mut App, list: Option<ListHits>) {
+    if let Some((area, first, len, tabs)) = list
+        && let Some(sb) = &mut app.sidebar
+    {
+        sb.list.scroll = first;
+        sb.hit.list_area = area;
+        sb.hit.list_len = len;
+        sb.hit.list_first = first;
+        sb.tab_hits = tabs;
+    }
+}
 
 pub(super) enum Rows<'a> {
     Sessions(&'a [&'a SessionSummary]),
@@ -287,4 +337,137 @@ fn list_item(
     }
     meta.push(Span::styled(short_id.to_owned(), styles.dim()));
     [title_line, Line::from(meta)]
+}
+
+pub(super) fn tone_style(tone: Tone, styles: Styles) -> Style {
+    match tone {
+        Tone::Plain => styles.text(),
+        Tone::Dim => styles.dim(),
+        Tone::Faint => styles.faint(),
+        Tone::Accent => styles.accent(),
+        Tone::Success => styles.success(),
+        Tone::Failure => styles.failure(),
+        Tone::Warning => styles.warning(),
+    }
+}
+
+pub(super) type UsageActionsLine = (
+    Line<'static>,
+    Option<(usize, usize)>,
+    Option<(usize, usize)>,
+);
+
+/// Reserve the same title, optional metadata pair and focus rule for both sidebars.
+pub(super) fn draw_detail_header(
+    frame: &mut Frame,
+    mut body: Rect,
+    styles: Styles,
+    title: &Line<'_>,
+    focused: bool,
+    metadata: impl FnOnce(usize) -> (Line<'static>, UsageActionsLine),
+) -> (Rect, Option<Rect>, Option<Rect>) {
+    if body.is_empty() {
+        return (body, None, None);
+    }
+    draw_row(frame, &mut body, title);
+    let mut tasks_hit = None;
+    let mut inbox_hit = None;
+    if body.height >= 4 {
+        let (identity, (usage, tasks, inbox)) = metadata(usize::from(body.width));
+        draw_row(frame, &mut body, &identity);
+        let row = draw_row(frame, &mut body, &usage);
+        let hit = |(start, end): (usize, usize)| {
+            let end = end.min(usize::from(row.width));
+            (start < end).then(|| Rect::new(row.x + start as u16, row.y, (end - start) as u16, 1))
+        };
+        tasks_hit = tasks.and_then(hit);
+        inbox_hit = inbox.and_then(hit);
+    }
+    if body.height > 0 {
+        chrome::draw_rule(
+            frame.buffer_mut(),
+            body.x,
+            body.y,
+            body.width,
+            focused,
+            styles,
+        );
+        body.y += 1;
+        body.height -= 1;
+    }
+    (body, tasks_hit, inbox_hit)
+}
+
+fn draw_row(frame: &mut Frame, area: &mut Rect, line: &Line<'_>) -> Rect {
+    let row = Rect { height: 1, ..*area };
+    frame.buffer_mut().set_line(row.x, row.y, line, row.width);
+    area.y += 1;
+    area.height = area.height.saturating_sub(1);
+    row
+}
+
+pub(super) fn focus_badge(focus: TaskFocus) -> &'static str {
+    match focus {
+        TaskFocus::List => "",
+        TaskFocus::Detail => " · scrolling",
+        TaskFocus::Composer => " · messaging",
+    }
+}
+
+pub(super) fn runtime_tags(
+    mode: Option<StorageMode>,
+    residency: Option<Residency>,
+) -> Vec<&'static str> {
+    let mut tags = Vec::new();
+    if mode == Some(StorageMode::Memory) {
+        tags.push("mem");
+    }
+    match residency {
+        Some(Residency::Unloaded) => tags.push("unloaded"),
+        Some(Residency::Loading) => tags.push("loading"),
+        Some(Residency::Unloading) => tags.push("unloading"),
+        Some(Residency::Loaded) | None => {}
+    }
+    tags
+}
+
+pub(super) fn usage_text(summary: SessionUsageSummaryState, sep: &str) -> Option<String> {
+    match summary {
+        SessionUsageSummaryState::Ready {
+            input,
+            generated_output,
+            cache_read,
+        } => Some(format!(
+            "In {}{sep}Out {}{sep}Cache {}",
+            format_compact_tokens(input),
+            format_compact_tokens(generated_output),
+            format_compact_tokens(cache_read)
+        )),
+        SessionUsageSummaryState::Failed => Some("Usage unavailable".to_owned()),
+        SessionUsageSummaryState::Loading => Some("Loading…".to_owned()),
+        SessionUsageSummaryState::None => None,
+    }
+}
+
+/// Formats an inline clickable inbox badge (`⚠ 1⇥ 2↳ · ctrl+i`).
+pub(super) fn inline_inbox_spans(
+    counts: (usize, usize),
+    reason: &str,
+    styles: Styles,
+) -> Vec<Span<'static>> {
+    let mut parts = Vec::new();
+    if counts.0 > 0 {
+        parts.push(format!("{}⇥", counts.0));
+    }
+    if counts.1 > 0 {
+        parts.push(format!("{}↳", counts.1));
+    }
+    let mut label = format!("⚠ {}", parts.join(" "));
+    if !reason.is_empty() && reason != "queued" {
+        label.push_str(&format!(" ({reason})"));
+    }
+    vec![
+        Span::styled(label, styles.warning()),
+        Span::styled(" · ctrl+i", styles.accent()),
+    ]
 }

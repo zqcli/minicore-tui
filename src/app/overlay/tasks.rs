@@ -241,21 +241,6 @@ impl App {
         )
     }
 
-    /// Locate a selected task by identity when anchored, without jumping to another row.
-    pub(crate) fn tasks_sidebar_index(
-        &self,
-        matched: &[&AsyncTaskItem<'_>],
-        selected: usize,
-        target: Option<&SessionRef>,
-    ) -> Option<usize> {
-        if let Some(target) = target {
-            return matched.iter().position(|item| {
-                matches!(item, AsyncTaskItem::Agent(card) if &card.association.child == target)
-            });
-        }
-        (!matched.is_empty()).then(|| selected.min(matched.len() - 1))
-    }
-
     /// Resolve an anchored child directly without building the list on each keystroke.
     pub(crate) fn tasks_selected_item(&self) -> Option<AsyncTaskItem<'_>> {
         let tb = self.tasks_sidebar()?;

@@ -1,7 +1,9 @@
 //! Persistent left sidebar shells (`/sessions` and `/tasks`) and sidebar predicates.
 
+use minicore_host_core::SessionSummary;
 use minicore_host_protocol::{SessionRef, Timestamp};
 
+use super::AsyncTaskItem;
 use crate::app::filter_list::FilterList;
 use crate::app::{App, Scroll};
 
@@ -71,6 +73,21 @@ pub struct SidebarShell {
     pub inbox_hit: Option<ratatui::layout::Rect>,
 }
 
+impl SidebarShell {
+    /// A filtered or vanished anchor must not redirect a draft to a neighbour.
+    fn selected_index<T>(
+        &self,
+        rows: &[&T],
+        anchor: Option<&SessionRef>,
+        matches: impl Fn(&T, &SessionRef) -> bool,
+    ) -> Option<usize> {
+        match anchor {
+            Some(target) => rows.iter().position(|row| matches(row, target)),
+            None => self.list.selected_clamped(rows.len()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionsSidebar {
     shell: SidebarShell,
@@ -81,6 +98,13 @@ pub struct SessionsSidebar {
 }
 
 impl SessionsSidebar {
+    pub(crate) fn selected_index(&self, rows: &[&SessionSummary]) -> Option<usize> {
+        self.shell
+            .selected_index(rows, self.selected_target.as_ref(), |info, target| {
+                info.agent_id == target.agent_id && info.id == target.session_id
+            })
+    }
+
     pub fn new(rows: Vec<SessionRef>, current: Option<SessionRef>) -> Self {
         let selected = current
             .as_ref()
@@ -210,6 +234,13 @@ pub struct TasksSidebar {
 }
 
 impl TasksSidebar {
+    pub(crate) fn selected_index(&self, rows: &[&AsyncTaskItem<'_>]) -> Option<usize> {
+        self.shell
+            .selected_index(rows, self.selected_target.as_ref(), |item, target| {
+                matches!(item, AsyncTaskItem::Agent(card) if &card.association.child == target)
+            })
+    }
+
     pub fn new(root: SessionRef) -> Self {
         Self {
             shell: SidebarShell::default(),

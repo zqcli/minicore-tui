@@ -91,7 +91,7 @@ fn draw_agent(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Position> 
     }
     let (dock_x, dock_width) = if split_dock {
         let list_w =
-            views::tasks::list_column_width(inner_width).min(inner_width.saturating_sub(24));
+            views::split::list_column_width(inner_width).min(inner_width.saturating_sub(24));
         (
             inner.x.saturating_add(list_w + 3),
             inner_width.saturating_sub(list_w + 3),
