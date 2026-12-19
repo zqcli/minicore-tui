@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.24.0` · **Updated**: `2026-12-18`
+> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -10,11 +10,19 @@ same executable and calls its typed Rust client through `HostClient::in_process`
 Host owns Agents, Sessions, execution, tools, credentials, history and
 persistence; the TUI owns terminal interaction and presentation.
 
+Use `/agents` to preview switching the current Session to another Agent or
+start a separate Session. Use `--session <ID>` or `--continue` to open an
+existing Session at startup.
+
 Run `/remote` inside the TUI to expose the embedded Host over
 WSS or authenticated local WS for `minicore-web`. Each start generates a fresh
 access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
+
+This source targets Host and Extension 0.26.1. The original Git pins still
+need the [paired release](docs/development.md#paired-release-with-minicore-host)
+before the locked builds below can use those APIs.
 
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.

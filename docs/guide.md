@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -33,7 +33,7 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 | `--data-root <DIR>` | Runtime storage directory (independently defaults to `~/.minicore/data`) |
 | `--agent-id <ID>` | Select an existing Host Agent |
 | `--workspace <DIR>`, `[WORKSPACE]` | Workspace override for a newly created Session (e.g. `minicore-tui .`); defaults to CWD |
-| `--session <ID>` | Open this Session (an explicit `--agent-id` must match its owner; matching multiple Agents errors and requires `--agent-id`) |
+| `--session <ID>` | Open this Session by stable ID; an explicit `--agent-id` must match its current Agent |
 | `--continue` | Open the most recently active Session in the workspace |
 | `--model <REF>` | Full native model reference, applied once to the startup Session or new draft |
 | `--reasoning <LEVEL>` | `auto`, `disabled`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
@@ -43,9 +43,8 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 `--session` and `--continue` cannot be combined. Legacy options (`--home`,
 `--host-config`, `--agent`, `--agent-config`, `--profile`, `--remote`, `agent`
 subcommand) are rejected.
-Ordinary startup checks only the selected Agent's `default_session_id` (open,
-non-delegated, and matching the workspace); an unavailable default Session
-fails explicitly.
+Ordinary startup does not open an existing Session automatically. Use
+`--session`, `--continue` or the Sessions picker to return to one.
 
 When `host.json` is missing, startup scaffolds only missing starter files
 (`host.json`, `prompts/`, `roles/`, `agents/`, `tui.json`, `commands/`), prints
@@ -369,7 +368,16 @@ not trigger `c` or `s`.
 - **Context, Session and Error:** scroll as in Remote; `q`/`Esc` returns.
   `c` copies the view (Session: ID only); `r` refreshes Context or retries
   recovery in Session/Error. In Session, `l` loads, `u` unloads, `x` requests close.
-- **F8 local queue** (`/unconfirmed`): `↑`/`↓` or `Tab` selects, `c` copies,
+- **Switch Agent** (`/agents`): with a Session open, select another Agent to
+  preview the change. A compatible same-adapter switch can preserve the model
+  and history. Review any warning about sending history to another backend.
+  Use `m` to preview a suggested compatible model, `t` to review team retirement,
+  `r` to reconcile an uncertain switch or refresh a stale preview, and `Enter`
+  to confirm when eligible. `n` starts a separate Session; `Esc` goes back.
+- **F8 local queue** (`/unconfirmed`): only inputs without confirmed Host
+  acceptance belong here. Resends check the captured binding revision. An
+  interrupted remote Turn after acceptance is reported separately.
+  `↑`/`↓` or `Tab` selects, `c` copies,
   `Esc`/`q` closes. Once no longer sending, `Enter`/`e` edits a separate copy
   (`Enter` previews), `r` reviews resend and `d` reviews forgetting the entry.
   `y` confirms; `n`, `Esc` or `Enter` cancels the confirmation. Check the
@@ -537,7 +545,7 @@ waiting; sent operations may still complete on Host.
 | `/<extension>:<command> [args]` | Run a qualified extension command; there is no standalone `/ext` |
 | `//` | Escape any leading slash, e.g. `//stop` sends `/stop` as text |
 | `/agents`, `/agent-new <name>`, `/agent-start`, `/agent-stop`, `/agent-delete` | Select, copy into a dynamic Agent, start, stop, or review exact-scope deletion of an Agent |
-| `/new [path]`, `/session`, `/default-session`, `/rename [title]` | Create (optionally bound to a workspace path), inspect, set default, or rename Sessions |
+| `/new [path]`, `/session`, `/rename [title]` | Create (optionally bound to a workspace path), inspect or rename Sessions |
 | `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
 | `/workspace [path\|clear]` | Open the interactive workspace switcher sheet backed by Host `workspace_roots` (errors when none are configured; clickable on footer `▸ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |

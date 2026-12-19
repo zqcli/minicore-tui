@@ -1,17 +1,14 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`), pinned to Host 0.23.2 (`baf933f`) in `Cargo.toml`
-and `Cargo.lock`. The source targets the Host 0.25.0 protocol (`list_agents`,
-empty-struct `MessageSource::User {}` and
-`CompactionOutcome::{Unchanged, Cancelled} {}`) plus updated provider,
-extension and environment APIs pending the [paired release](development.md#paired-release-with-minicore-host).
+dev `minicore-host-provider`). Source targets Host and Extension 0.26.1;
+the [paired release](development.md#paired-release-with-minicore-host) is pending.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
@@ -85,7 +82,7 @@ with remote key exclusions for `Host::open_directory_configured`. Host alone par
 business files and retains the exclusive data-root lease for its lifetime.
 
 Host reconciles file declarations at startup and explicit directory reload.
-Stable declaration keys preserve Agent IDs and default Sessions across restart,
+Stable declaration keys preserve Agent IDs across restart,
 renaming and reintroduction. Bootstrap only reads native catalogs. Explicit
 `/agent-new` reads the selected Agent's native configuration and copies it into
 a dynamic Agent without source metadata, Session overrides or history. There
@@ -101,9 +98,8 @@ its fault identity. Text printed after terminal restoration is sanitized.
 Selection uses full Agent and Session identities and actual `last_activity_at`
 values. The current directory overrides newly created Sessions, not an opened
 Session's workspace. The shared starter records the initialization workspace
-for its default Agent. Ordinary startup checks only `agent.default_session_id`
-(open, non-delegated, matching workspace; unavailable defaults fail explicitly),
-and `--session` matching multiple Agents errors and asks for `--agent-id`.
+for its default Agent. Only `--continue` or `--session` selects an existing
+Session at startup. An explicit `--agent-id` must match the Session binding.
 Startup model/reasoning overrides are consumed once. Later navigation reads the
 selected Session's saved settings.
 
@@ -127,11 +123,22 @@ remains owned by Host.
 
 ## State and identity
 
-A resident view has a native `SessionRef { agent_id, session_id }`, Host identity,
-Host incarnation and local epoch. A new load may replace the runner within the
-same Session; it does not replace the Session address. Asynchronous reads and
-mutations retain their original client/epoch and full native object references.
-Navigation never retargets an in-flight request.
+A resident view tracks stable `SessionId`, Host identity and incarnation,
+local epoch and `binding_revision`. `SessionMembershipChanged` invalidates stale
+membership; reads, pending actions and `F8` retries must respect their captured
+binding. Navigation never retargets an in-flight request. First input and
+post-creation settings use the original Agent and initial revision (zero).
+Inbox waits for an authoritative binding before reading an unopened queue;
+cache entries, scoped views and confirmations expire on a revision change.
+Append-only history is keyed by Host, incarnation and Session, so late pages
+can still enrich earlier turns with execution and remote delivery facts.
+Reconciliation clears only the pending operation named by the request.
+
+`Overlay::AgentRebind` separates preview from confirmation. The reducer checks
+the epoch, Session ID and preview generation, then commits against the Host
+preview. A conflict needs a fresh preview; an uncertain outcome requires
+`session.reconcile`. Neither path replays the mutation automatically. `F8`
+tracks missing Host acceptance only, independently of remote continuity.
 
 Controller revision and runner revision are different dimensions. Controller
 facts advance only with their own revision. Runner facts advance only within

@@ -1,10 +1,17 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.1] - 2026-12-19
+
+- `/agents` previews switching the active Session in place, including model compatibility, history disclosure and team blockers. You can create a separate Session instead.
+- Removed default Session selection, badges and automatic opening. `--session` addresses one stable ID; an explicit `--agent-id` must match its current binding.
+- Guarded resident updates and `F8` retries against stale bindings. Remote interruption and reconciliation have separate notices. History keeps the executing Agent's identity.
+- Source targets Host and Extension 0.26.1; Git revisions await the paired release.
 
 ## [0.25.0] - 2026-12-19
 

@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -181,6 +181,15 @@ badge and activity line identify the wait in every focus; no separate banner
 is inserted above the conversation. Hide sidebar hints under overlays. Other
 shortcuts live in `/help` (`F1`).
 
+The Agent picker has no default Session badge or action. Selecting another
+Agent with a Session open shows a `Switch Agent` sheet. Identify the Session
+and both Agents. Show the compact model-preserved, same-adapter, no-reset
+summary only when the preview supports all three facts. Otherwise show the
+effective or suggested model, history coverage and any cross-backend warning.
+Only a current, compatible, unblocked preview offers confirmation. Keep
+remote interruption and reconciliation notices separate from `F8`; historical
+execution labels use the Agent recorded for that Turn.
+
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
 tiles using a fixed 3-cell stride (distinct shades for no-date/future, quiet
 dates and 4 active levels); visible weeks derive directly from available width,
@@ -236,7 +245,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.25.0
+██▄  ▄██  MiniCore  v0.26.1
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```

@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.25.0` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -113,6 +113,11 @@ revision, the Rust compiler version, and the pinned `minicore-host` revision
 from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
+
+Source targets Host and Extension 0.26.1. Pending authorized publication,
+`Cargo.toml` retains the original Git revisions (`baf933f` and `0a32762`)
+without `[patch]`. For local integration use an external Cargo configuration
+covering both sibling repositories; verify the locked builds again after pinning.
 
 `extensions.build.toml` is a manual checklist. Editing `enabled` alone has no
 effect on Cargo. After pairing the revisions and refreshing the lockfile, verify
