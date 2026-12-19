@@ -303,13 +303,14 @@ fn generic_result_previews_keep_the_actual_json_tail() {
     assert!(call.truncated);
     let unicode = serde_json::json!({"text": format!("{}last", "日本語".repeat(5000))});
     for value in [&value, &unicode] {
-        let (tail, truncated) = json_tail(value);
+        let (tail, truncated, dropped_lines) = json_tail(value);
         let full = serde_json::to_string_pretty(value).unwrap();
         assert!(truncated);
         assert_eq!(
             tail,
             super::super::agent_card::tail(&full, super::super::agent_card::PREVIEW_BYTES)
         );
+        assert_eq!(dropped_lines + tail.split('\n').count(), json_lines(value));
     }
 }
 
@@ -418,4 +419,128 @@ fn unrecognized_bash_json_keeps_the_pretty_result_tail() {
         expected[expected.len() - call.output.len()..]
     );
     assert!(call.output.len() > 1);
+}
+
+#[test]
+fn huge_unrecognized_bash_json_stays_bounded_to_output_tail_budget() {
+    let value = serde_json::json!({
+        "rows": (0..10_000).map(|i| format!("row-{i}-中")).collect::<Vec<_>>()
+    });
+    let mut call = card();
+    call.apply_result(&result(&value));
+    assert!(call.truncated);
+    assert!(call.output.iter().map(|line| line.len() + 1).sum::<usize>() <= OUTPUT_TAIL_BYTES);
+    let joined = call.output.join("\n");
+    assert!(joined.contains("row-9999-中"));
+    assert!(joined.ends_with('}'));
+    assert!(!joined.contains('\u{fffd}'));
+    assert_eq!(call.output_lines, Some(10_004));
+    assert_eq!(call.output_dropped, 9_804);
+    assert_eq!(
+        call.output_dropped + call.output.len(),
+        call.output_lines.unwrap()
+    );
+    // Preview path shares the exact trailing-empty-line rule and counts dropped prefix lines.
+    let mut preview_call = card();
+    preview_call.apply_preview_result(&result(&value));
+    assert_eq!(preview_call.output_lines, Some(10_004));
+    assert_eq!(preview_call.output_content().len(), EXPANDED_ROWS);
+    assert_eq!(preview_call.output_dropped, 9_804);
+    assert_eq!(
+        preview_call.output_dropped + preview_call.output_content().len(),
+        preview_call.output_lines.unwrap()
+    );
+    // Plain bash output with and without a trailing newline preserves line-count conservation.
+    let with_trailing = (0..250).map(|i| format!("line-{i}\n")).collect::<String>();
+    let without_trailing = (0..250)
+        .map(|i| format!("line-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (text, has_sentinel) in [(with_trailing, true), (without_trailing, false)] {
+        let mut plain = card();
+        let raw = ToolResultData {
+            outcome: ToolResultOutcome::Success,
+            output: minicore_host_runtime::tools::ToolOutput::new(text).unwrap(),
+        };
+        plain.apply_result(&raw);
+        assert_eq!(plain.output_content().len(), EXPANDED_ROWS);
+        assert_eq!(
+            plain.output.len(),
+            EXPANDED_ROWS + usize::from(has_sentinel)
+        );
+        assert_eq!(plain.output_dropped, 50);
+        assert_eq!(
+            plain.output_dropped + plain.output_content().len(),
+            plain.output_lines.unwrap()
+        );
+    }
+}
+
+#[test]
+fn argument_subject_uses_explicit_tool_fields_and_leaves_unknown_empty() {
+    for (name, args, expected) in [
+        (
+            "bash",
+            serde_json::json!({"command": "echo hi\nnext", "path": "ignored"}),
+            "echo hi",
+        ),
+        (
+            "read",
+            serde_json::json!({"path": "src/main.rs", "command": "ignored"}),
+            "src/main.rs",
+        ),
+        ("write", serde_json::json!({"path": "out.txt"}), "out.txt"),
+        (
+            "edit",
+            serde_json::json!({"path": "a.rs", "old_text": "a", "new_text": "b"}),
+            "a.rs",
+        ),
+        ("search", serde_json::json!({"query": "rust"}), "rust"),
+        (
+            "custom_tool",
+            serde_json::json!({"command": "secret", "path": "foo", "description": "bar"}),
+            "",
+        ),
+    ] {
+        let mut full = card();
+        full.name = name.into();
+        full.set_arguments(&args);
+        assert_eq!(full.detail, expected, "{name}");
+
+        let mut preview = card();
+        preview.name = name.into();
+        preview.set_preview_arguments(&args);
+        assert_eq!(preview.detail, expected, "preview {name}");
+    }
+}
+
+#[test]
+fn failed_status_without_message_preserves_structured_diagnostics() {
+    let mut call = card();
+    call.name = "read".into();
+    call.apply_result(&result(serde_json::json!({
+        "status": "failed",
+        "error": { "code": "eacces", "path": "/restricted" }
+    })));
+    let err = call.result_error.as_deref().unwrap();
+    assert!(err.contains("eacces"), "{err}");
+    assert!(err.contains("/restricted"), "{err}");
+    assert_ne!(err, "failed");
+    let body = call.output.join("\n");
+    assert!(
+        body.contains("eacces") && body.contains("/restricted"),
+        "{body}"
+    );
+}
+
+#[test]
+fn agent_wait_result_keeps_actual_body_without_detail_prefix_guessing() {
+    let mut call = card();
+    call.name = "agent".into();
+    call.set_arguments(&serde_json::json!({"action": "wait", "members": ["w1"]}));
+    let payload = serde_json::json!({"status": "input_available", "messages": 2});
+    call.apply_result(&result(&payload));
+    let body = call.output.join("\n");
+    assert!(body.contains("\"input_available\""), "{body}");
+    assert!(body.contains("\"messages\": 2"), "{body}");
 }

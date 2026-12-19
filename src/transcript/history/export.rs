@@ -78,9 +78,6 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
                 )?;
                 write_fenced(writer, result.output.content().as_str(), "text")?;
             }
-            HistoryItemData::Summary { text } => {
-                writeln!(writer, "---\n\n**Context summary**\n\n{text}\n")?
-            }
             HistoryItemData::Compaction {
                 text,
                 source_position,

@@ -174,7 +174,16 @@ fn a_partial_is_neither_a_complete_response_nor_a_tool_execution() {
 fn summaries_and_compactions_keep_all_prior_transcript_content() {
     let records = [
         record(0, json!({"kind":"user","text":"keep me"})),
-        record(1, json!({"kind":"summary","text":"literal summary"})),
+        record(
+            1,
+            json!({
+                "kind": "external_compaction",
+                "compaction": {
+                    "compaction_id": "ext-cmp-1",
+                    "summary": "external summary"
+                }
+            }),
+        ),
         record(
             2,
             json!({"kind":"compaction","text":"replacement context","source_position":2,"covered_items":2}),
@@ -183,7 +192,14 @@ fn summaries_and_compactions_keep_all_prior_transcript_content() {
     let transcript = Transcript::from_history(&records);
     assert_eq!(transcript.len(), 3);
     assert!(matches!(transcript.blocks()[0], Block::User { .. }));
-    assert!(matches!(transcript.blocks()[1], Block::Summary { .. }));
+    assert!(matches!(
+        &transcript.blocks()[1],
+        Block::Compaction {
+            scope: CompactionScope::External { compaction_id },
+            summary,
+            ..
+        } if compaction_id == "ext-cmp-1" && summary == "external summary"
+    ));
     assert!(matches!(
         transcript.blocks()[2],
         Block::Compaction {
@@ -345,7 +361,10 @@ fn history_completes_the_response_identity_missing_from_a_tool_finish_event() {
 fn overlapping_pages_preserve_anchors_revisions_and_canonical_bodies() {
     let tail = [
         record(4, json!({"kind":"user","text":"same"})),
-        record(5, json!({"kind":"summary","text":"keep me"})),
+        record(
+            5,
+            json!({"turn_id":null,"kind":"compaction","text":"keep me","source_position":5,"covered_items":1}),
+        ),
     ];
     let mut transcript = Transcript::from_history(&tail);
     let anchors: Vec<_> = (0..2)

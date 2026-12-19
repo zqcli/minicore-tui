@@ -302,8 +302,8 @@ fn a_working_fold_survives_an_older_run_and_head_being_prepended() {
 #[test]
 fn inter_agent_messages_fold_inside_work_groups_while_human_steer_and_child_task_split() {
     use minicore_host_protocol::{
-        AgentId, AgentMessageKind, AgentMessageRelation, AgentSenderContext, MessageMode,
-        MessageSource, SessionId, SessionRef,
+        AgentId, AgentMessageKind, AgentMessageRelation, AgentSenderContext, DelegationAssociation,
+        MessageMode, MessageSource, SessionId, SessionRef, TurnOutcome,
     };
 
     let turn: TurnId = "00000000000000000001".parse().unwrap();
@@ -374,6 +374,36 @@ fn inter_agent_messages_fold_inside_work_groups_while_human_steer_and_child_task
         at: None,
         expanded: None,
     });
+    let parent_ref = SessionRef {
+        agent_id: "00000000000000000002".parse::<AgentId>().unwrap(),
+        session_id: "00000000000000000001".parse::<SessionId>().unwrap(),
+    };
+    transcript.set_delegated_provenance(
+        delegated,
+        MessageSource::agent_with(
+            child_ref.clone(),
+            AgentSenderContext {
+                member: Some("worker".into()),
+                agent_name: Some("Coder".into()),
+                role: None,
+                relation: Some(AgentMessageRelation::Child),
+                message_kind: Some(AgentMessageKind::Result),
+            },
+        ),
+        DelegationAssociation {
+            parent: parent_ref,
+            root: None,
+            origin: ToolCallRef {
+                turn_id: turn.clone(),
+                tool_call_id: "dispatch-1".parse().unwrap(),
+            },
+            child: child_ref.clone(),
+            name: Some("worker".into()),
+            task_message_id: "00000000000000000010".parse().unwrap(),
+            outcome: Some(TurnOutcome::Completed),
+            terminal_turn_id: Some(turn.clone()),
+        },
+    );
     transcript.identify_user(delegated, Some(turn.clone()), None);
     transcript.push(tool("b"));
     // A human steer still splits a new run.

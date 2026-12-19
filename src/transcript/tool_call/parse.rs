@@ -8,8 +8,10 @@ use minicore_host_protocol::Timestamp;
 use minicore_host_runtime::tools::ToolResultOutcome;
 use serde_json::Value;
 
-use super::format::{agent_subject, json_display, json_lines, json_tail};
-use super::{AgentReceipt, EXPANDED_ROWS, ToolCall, ToolState};
+use super::format::{
+    argument_subject, json_display, json_head, json_lines, json_tail, json_tail_bounded,
+};
+use super::{AgentReceipt, EXPANDED_ROWS, OUTPUT_TAIL_BYTES, ToolCall, ToolState};
 use crate::transcript::agent_card;
 
 impl ToolCall {
@@ -18,20 +20,7 @@ impl ToolCall {
         self.arguments = Some(arguments.clone());
         self.arguments_display = Some(json_display(arguments));
         let string = |key: &str| arguments.get(key).and_then(Value::as_str);
-        self.detail = if self.name == "agent" {
-            agent_subject(arguments)
-        } else {
-            string("path")
-                .or_else(|| string("command"))
-                .or_else(|| string("query"))
-                .or_else(|| string("pattern"))
-                .or_else(|| string("description"))
-                .unwrap_or("")
-                .lines()
-                .next()
-                .unwrap_or("")
-                .to_owned()
-        };
+        self.detail = argument_subject(&self.name, arguments);
         self.edit_input = if self.name == "edit" {
             string("old_text")
                 .zip(string("new_text"))
@@ -73,19 +62,6 @@ impl ToolCall {
         }
     }
 
-    /// What an `agent` wait returned, in words; other results keep their body.
-    fn agent_wait_text(&self, content: &str) -> Option<&'static str> {
-        if !(self.name == "agent" && self.detail.starts_with("wait")) {
-            return None;
-        }
-        let value: Value = serde_json::from_str(content).ok()?;
-        match value["status"].as_str()? {
-            "input_available" => Some("A delegated result or new input arrived\n"),
-            "timed_out" => Some("Nothing arrived before the wait timed out\n"),
-            _ => None,
-        }
-    }
-
     pub fn apply_invocation(&mut self, invocation: &ToolInvocationData) {
         self.name.clone_from(&invocation.name);
         self.set_arguments(&invocation.arguments);
@@ -114,15 +90,7 @@ impl ToolCall {
     }
 
     pub fn set_preview_arguments(&mut self, arguments: &Value) {
-        if self.name == "agent" {
-            self.detail = agent_card::head(&agent_subject(arguments), 512).to_owned();
-            return;
-        }
-        self.detail = ["command", "path", "query", "pattern", "description"]
-            .iter()
-            .find_map(|key| arguments.get(key).and_then(Value::as_str))
-            .map(|text| agent_card::head(text.lines().next().unwrap_or(""), 512).to_owned())
-            .unwrap_or_default();
+        self.detail = agent_card::head(&argument_subject(&self.name, arguments), 512).to_owned();
     }
 
     pub fn apply_preview_result(&mut self, result: &ToolResultData) {
@@ -145,7 +113,6 @@ impl ToolCall {
             .duration
             .or_else(|| self.started_at.map(|start| start.elapsed()));
         let content = result.output.content().as_str();
-        let content = self.agent_wait_text(content).unwrap_or(content);
         let command = (self.name == "bash")
             .then(|| serde_json::from_str::<CommandResult>(content).ok())
             .flatten();
@@ -165,8 +132,12 @@ impl ToolCall {
             self.result_error = parsed
                 .as_ref()
                 .filter(|value| value["status"] == "failed")
-                .and_then(|value| value["error"]["message"].as_str())
-                .map(str::to_owned);
+                .map(|value| {
+                    value["error"]["message"]
+                        .as_str()
+                        .filter(|msg| !msg.trim().is_empty())
+                        .map_or_else(|| json_head(value, 512).0, str::to_owned)
+                });
         }
         if self.name == "agent" {
             self.agent_receipt = parsed
@@ -243,9 +214,11 @@ impl ToolCall {
                     let readable = parsed.as_ref().and_then(|value| {
                         if value["status"] == "failed" {
                             let error = &value["error"];
+                            let message = error["message"]
+                                .as_str()
+                                .filter(|msg| !msg.trim().is_empty())?;
                             return Some(format!(
-                                "{}{}\n",
-                                error["message"].as_str().unwrap_or("failed"),
+                                "{message}{}\n",
                                 error["code"]
                                     .as_str()
                                     .map(|code| format!(" ({code})"))
@@ -270,35 +243,41 @@ impl ToolCall {
                     });
                     let read_text = read_text.or(readable.as_deref());
                     let formatted = parsed.as_ref().filter(|_| read_text.is_none());
-                    let display =
-                        formatted
-                            .filter(|_| self.name != "bash" || preview)
-                            .map(|value| {
-                                if preview {
-                                    json_tail(value)
-                                } else {
-                                    json_display(value)
-                                }
-                            });
-                    // An unrecognized bash result keeps its existing pretty-JSON tail.
-                    let bash_json =
-                        formatted
-                            .filter(|_| self.name == "bash" && !preview)
-                            .map(|value| {
-                                serde_json::to_string_pretty(value).expect("JSON values serialize")
-                            });
+                    let mut dropped_prefix_lines = 0;
+                    let display = formatted.map(|value| match (self.name == "bash", preview) {
+                        (_, true) => {
+                            let (text, truncated, dropped) = json_tail(value);
+                            dropped_prefix_lines = dropped;
+                            (text, truncated)
+                        }
+                        (true, false) => {
+                            let (text, truncated, dropped) =
+                                json_tail_bounded(value, OUTPUT_TAIL_BYTES);
+                            dropped_prefix_lines = dropped;
+                            (text, truncated)
+                        }
+                        (false, false) => json_display(value),
+                    });
                     self.truncated |= display.as_ref().is_some_and(|(_, truncated)| *truncated);
                     let body = read_text
                         .or(display.as_ref().map(|(text, _)| text.as_str()))
-                        .or(bash_json.as_deref())
                         .unwrap_or(content);
                     self.output_lines =
                         Some(formatted.map_or_else(|| body.lines().count(), json_lines));
                     if preview {
                         self.truncated |= body.len() > agent_card::PREVIEW_BYTES;
-                        self.push_output(agent_card::tail(body, agent_card::PREVIEW_BYTES));
+                        let tail = agent_card::tail(body, agent_card::PREVIEW_BYTES);
+                        if tail.len() < body.len() {
+                            dropped_prefix_lines += body[..body.len() - tail.len()]
+                                .bytes()
+                                .filter(|&b| b == b'\n')
+                                .count();
+                        }
+                        self.push_output(tail);
+                        self.output_dropped += dropped_prefix_lines;
                     } else if self.name == "bash" {
                         self.push_output(body);
+                        self.output_dropped += dropped_prefix_lines;
                     } else {
                         self.push_head(body);
                     }
@@ -307,9 +286,7 @@ impl ToolCall {
             self.output_from_result = true;
         }
         if preview {
-            let drop = self.output.len().saturating_sub(EXPANDED_ROWS + 1);
-            self.output.drain(..drop);
-            self.output_dropped += drop;
+            self.trim_tail_to_expanded();
             self.output.shrink_to_fit();
         } else {
             self.settle();

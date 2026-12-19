@@ -148,17 +148,9 @@ impl Transcript {
                     kind: UserKind::Delegated,
                     ..
                 } => {
-                    // Match the full native child and task when present. Older records
-                    // without provenance can still link via the envelope session.
-                    let card = match self.metadata[index].delegated.as_deref() {
-                        Some(facts) => match &facts.association {
-                            Some(task) => by_task.get(&(&task.child, &task.task_message_id)),
-                            None => by_session.get(facts.child().session_id.as_str()).filter(|&&at| {
-                                matches!(&self.blocks[at], Block::Tool(call) if call.agent_card.as_ref().is_some_and(|card| &card.key.child == facts.child()))
-                            }),
-                        },
-                        None => self.delegated_session(index).and_then(|id| by_session.get(id)),
-                    };
+                    let card = self.metadata[index].delegated.as_deref().and_then(|facts| {
+                        by_task.get(&(&facts.association.child, &facts.association.task_message_id))
+                    });
                     if let Some(&card) = card {
                         settled.insert(card);
                         results.insert(card, index);

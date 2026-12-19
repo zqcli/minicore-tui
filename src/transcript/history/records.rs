@@ -31,7 +31,7 @@ pub(super) fn append_record(
                 crate::delegated::result_association(source, &record.delegations, None)
             });
             let at = if let Some(sender) = sender
-                && (association.is_some() || crate::delegated::result_source(sender, text))
+                && let Some(association) = association
             {
                 let at = transcript.push(Block::User {
                     text: text.clone(),
@@ -41,7 +41,7 @@ pub(super) fn append_record(
                 });
                 transcript.metadata[at].delegated = Some(Box::new(crate::delegated::Provenance {
                     sender: sender.clone(),
-                    association: association.cloned(),
+                    association: association.clone(),
                 }));
                 at
             } else if let Some(sender @ MessageSource::Agent { .. }) = sender {
@@ -102,10 +102,6 @@ pub(super) fn append_record(
             }
             index.source(transcript, at, source(record, 0));
             backfill_tool_duration(transcript, at);
-        }
-        HistoryItemData::Summary { text } => {
-            let at = transcript.push(Block::Summary { text: text.clone() });
-            index.source(transcript, at, source(record, 0));
         }
         HistoryItemData::Compaction {
             text,

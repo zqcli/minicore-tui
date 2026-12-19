@@ -353,35 +353,38 @@ impl Transcript {
     }
 
     pub(crate) fn delegated_summary(&self, index: usize) -> Option<crate::delegated::Summary<'_>> {
-        let facts = self.metadata.get(index)?.delegated.as_deref();
+        let facts = self.metadata.get(index)?.delegated.as_deref()?;
         let text = match &self.blocks[index] {
             Block::User {
                 text,
                 kind: UserKind::Delegated,
                 ..
-            } => text,
-            Block::AgentMessage { text, .. } if facts.is_some() => text,
+            }
+            | Block::AgentMessage { text, .. } => text,
             _ => return None,
         };
-        match facts {
-            Some(facts) => {
-                crate::delegated::sourced_summary(text, &facts.sender, facts.association.as_ref())
-            }
-            None => crate::delegated::summary(text),
-        }
+        crate::delegated::sourced_summary(text, &facts.sender, &facts.association)
     }
 
     pub(crate) fn delegated_session(&self, index: usize) -> Option<&str> {
-        match &self.metadata.get(index)?.delegated {
-            Some(facts) => Some(facts.child().session_id.as_str()),
-            None => self
-                .delegated_summary(index)
-                .map(|summary| summary.session_id),
-        }
+        self.metadata
+            .get(index)?
+            .delegated
+            .as_deref()
+            .map(|facts| facts.child().session_id.as_str())
     }
 
-    pub fn user_identity(&self, index: usize) -> Option<&UserIdentity> {
-        self.metadata[index].user.as_ref()
+    #[cfg(test)]
+    pub(crate) fn set_delegated_provenance(
+        &mut self,
+        index: usize,
+        sender: minicore_host_protocol::MessageSource,
+        association: minicore_host_protocol::DelegationAssociation,
+    ) {
+        self.metadata[index].delegated = Some(Box::new(crate::delegated::Provenance {
+            sender,
+            association,
+        }));
     }
 
     pub fn tool_calls(&self) -> impl DoubleEndedIterator<Item = &ToolCall> {

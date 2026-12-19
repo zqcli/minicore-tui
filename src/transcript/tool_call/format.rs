@@ -58,14 +58,21 @@ impl ToolCall {
             return;
         }
         if self.name == "bash" {
-            let drop = self.output.len().saturating_sub(EXPANDED_ROWS + 1);
-            self.output.drain(..drop);
-            self.output_dropped += drop;
+            self.trim_tail_to_expanded();
         } else {
             self.output_lines = Some(self.output_lines.unwrap_or(0).max(content));
             self.output.truncate(EXPANDED_ROWS);
         }
         self.output.shrink_to_fit();
+    }
+
+    /// Trims buffered tail lines to `EXPANDED_ROWS`, reserving one extra slot
+    /// only when the final element is the empty sentinel from a trailing `\n`.
+    pub(super) fn trim_tail_to_expanded(&mut self) {
+        let limit = EXPANDED_ROWS + usize::from(self.output.last().is_some_and(String::is_empty));
+        let drop = self.output.len().saturating_sub(limit);
+        self.output.drain(..drop);
+        self.output_dropped += drop;
     }
 
     pub(super) fn push_head(&mut self, content: &str) {
@@ -123,13 +130,18 @@ impl ToolCall {
 }
 
 pub(super) fn json_display(value: &Value) -> (String, bool) {
+    json_head(value, OUTPUT_TAIL_BYTES)
+}
+
+pub(super) fn json_head(value: &Value, limit: usize) -> (String, bool) {
     struct DisplayWriter {
         bytes: Vec<u8>,
+        limit: usize,
         truncated: bool,
     }
     impl std::io::Write for DisplayWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let remaining = OUTPUT_TAIL_BYTES.saturating_sub(self.bytes.len());
+            let remaining = self.limit.saturating_sub(self.bytes.len());
             let count = bytes.len().min(remaining);
             self.bytes.extend_from_slice(&bytes[..count]);
             if count < bytes.len() {
@@ -146,6 +158,7 @@ pub(super) fn json_display(value: &Value) -> (String, bool) {
     }
     let mut writer = DisplayWriter {
         bytes: Vec::new(),
+        limit,
         truncated: false,
     };
     let formatted = serde_json::to_writer_pretty(&mut writer, value);
@@ -159,27 +172,44 @@ pub(super) fn json_display(value: &Value) -> (String, bool) {
     )
 }
 
-pub(super) fn json_tail(value: &Value) -> (String, bool) {
-    #[derive(Default)]
+pub(super) fn json_tail(value: &Value) -> (String, bool, usize) {
+    json_tail_bounded(value, PREVIEW_BYTES)
+}
+
+pub(super) fn json_tail_bounded(value: &Value, limit: usize) -> (String, bool, usize) {
     struct TailWriter {
         bytes: VecDeque<u8>,
+        limit: usize,
         truncated: bool,
+        dropped_lines: usize,
     }
     impl std::io::Write for TailWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let discard = (self.bytes.len() + bytes.len()).saturating_sub(PREVIEW_BYTES);
-            self.truncated |= discard > 0;
-            let previous = self.bytes.len();
-            self.bytes.drain(..discard.min(previous));
-            self.bytes
-                .extend(&bytes[discard.saturating_sub(previous)..]);
+            let discard = (self.bytes.len() + bytes.len()).saturating_sub(self.limit);
+            if discard > 0 {
+                self.truncated = true;
+                let from_buf = discard.min(self.bytes.len());
+                self.dropped_lines += self.bytes.drain(..from_buf).filter(|&b| b == b'\n').count();
+                let from_in = discard - from_buf;
+                if from_in > 0 {
+                    self.dropped_lines += bytes[..from_in].iter().filter(|&&b| b == b'\n').count();
+                }
+                self.bytes.extend(&bytes[from_in..]);
+            } else {
+                self.bytes.extend(bytes);
+            }
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    let mut writer = TailWriter::default();
+    let mut writer = TailWriter {
+        bytes: VecDeque::new(),
+        limit,
+        truncated: false,
+        dropped_lines: 0,
+    };
     serde_json::to_writer_pretty(&mut writer, value).expect("JSON values serialize");
     let bytes = writer
         .bytes
@@ -189,6 +219,7 @@ pub(super) fn json_tail(value: &Value) -> (String, bool) {
     (
         String::from_utf8(bytes).expect("JSON tail starts at a UTF-8 boundary"),
         writer.truncated,
+        writer.dropped_lines,
     )
 }
 
@@ -266,6 +297,27 @@ impl ToolCall {
     pub(crate) fn agent_send_parts(&self) -> (&str, &'static str, Option<&str>) {
         send_parts(self.arguments.as_ref().expect("agent send has arguments"))
     }
+}
+
+/// Extracts the display subject from explicit per-tool fields; unknown tools
+/// keep an empty detail and show only their name plus expanded arguments.
+pub(super) fn argument_subject(name: &str, arguments: &Value) -> String {
+    if name == "agent" {
+        return agent_subject(arguments);
+    }
+    let key = match name {
+        "bash" => "command",
+        "read" | "write" | "edit" => "path",
+        "apply_patch" => return String::new(),
+        "web_search" | "search" => "query",
+        _ => return String::new(),
+    };
+    arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|text| text.lines().next())
+        .unwrap_or("")
+        .to_owned()
 }
 
 /// The same subject appears on the tool, the approval and the Working preview.

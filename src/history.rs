@@ -237,8 +237,11 @@ mod tests {
                         recorded_at: Timestamp::from_unix_milliseconds(position as i64).unwrap(),
                         turn_id: None,
                         response_index: None,
-                        item: HistoryItemData::Summary {
+                        item: HistoryItemData::Compaction {
                             text: format!("summary {position}"),
+                            source_position: position,
+                            covered_items: 1,
+                            context_tokens: None,
                         },
                     })
                     .collect(),
@@ -273,6 +276,18 @@ mod tests {
     }
 
     #[test]
+    fn repeated_cursor_or_changed_source_is_rejected() {
+        let mut window =
+            HistoryWindow::from_page(page(0..2, 6, Some("next-2")), HistoryDirection::Forward)
+                .unwrap();
+        assert!(window.accept_page(page(2..4, 6, Some("next-2"))).is_err());
+        let mut wrong_source = page(2..4, 6, Some("next-4"));
+        wrong_source.source.session_id = "00000000000000000009".parse().unwrap();
+        assert!(window.accept_page(wrong_source).is_err());
+        assert_eq!(window.next_cursor.as_deref(), Some("next-2"));
+    }
+
+    #[test]
     fn a_gap_or_reversed_page_is_not_accepted_as_coverage() {
         let mut window =
             HistoryWindow::from_page(page(0..2, 6, Some("next-2")), HistoryDirection::Forward)
@@ -281,6 +296,10 @@ mod tests {
         let mut reversed = page(2..4, 6, Some("next-4"));
         reversed.data.items.reverse();
         assert!(window.accept_page(reversed).is_err());
+        assert!(window.accept_page(page(2..6, 6, Some("extra"))).is_err());
+        assert!(window.accept_page(page(2..4, 6, None)).is_err());
+        assert!(window.accept_page(page(2..2, 6, Some("empty"))).is_err());
+        assert_eq!(window.next_cursor.as_deref(), Some("next-2"));
         assert_eq!(window.boundary, 2);
     }
 
