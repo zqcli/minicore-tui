@@ -97,7 +97,7 @@ impl App {
             tz_offset_minutes: self.usage_tz_offset_minutes(),
             date: None,
             top_sessions_limit: Some(200),
-            root_session: Some(root.clone()),
+            root_session: Some(root.session_id.clone()),
             session: None,
         };
         self.spawn_usage_query(ScanScope::Tree(root), request);
@@ -171,7 +171,7 @@ impl App {
                 .usage_query(
                     UsageQueryRequest {
                         range: minicore_host_core::UsageRangeKind::AllTime,
-                        session: Some(dest.clone()),
+                        session: Some(dest.session_id.clone()),
                         top_sessions_limit: Some(1),
                         ..UsageQueryRequest::default()
                     },

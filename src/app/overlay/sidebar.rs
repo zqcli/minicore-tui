@@ -77,7 +77,7 @@ pub struct SessionsSidebar {
     pub selected_target: Option<SessionRef>,
     /// Display order, refreshed on open and scope changes.
     pub rows: Vec<SessionRef>,
-    pub renaming: Option<(SessionRef, String)>,
+    pub renaming: Option<(crate::app::resident::Target, String)>,
 }
 
 impl SessionsSidebar {

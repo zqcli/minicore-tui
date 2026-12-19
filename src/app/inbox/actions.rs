@@ -44,7 +44,11 @@ impl App {
             return;
         }
         let target_scope = match &tab {
-            InboxTab::Target { session, label } => Some((session.clone(), label.clone())),
+            InboxTab::Target { session, label } => Some((
+                session.clone(),
+                label.clone(),
+                self.capture_target(session).map(|t| t.binding_revision),
+            )),
             _ => None,
         };
         self.overlay = Overlay::Inbox {
@@ -55,7 +59,7 @@ impl App {
             confirm_delete: None,
             return_to,
         };
-        self.refresh_inbox_queues(target_scope.as_ref().map(|(s, _)| s));
+        self.refresh_inbox_queues(target_scope.as_ref().map(|(s, _, _)| s));
     }
 
     /// Refreshes native `session.inputs()` across the current session and every
@@ -71,7 +75,7 @@ impl App {
             targets.push(extra.clone());
         }
         for target in targets {
-            if let Some(epoch) = self.resident.find(&target).map(|s| s.epoch) {
+            if let Some(epoch) = self.resident.find_exact(&target).map(|s| s.epoch) {
                 self.refresh_inputs(epoch);
             } else {
                 self.refresh_inbox_target(target);
@@ -79,22 +83,51 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn refresh_inbox_target(&self, target: SessionRef) {
-        let client = self.host.client.session(target.clone());
+    pub(in crate::app) fn resume_inbox_reads(&mut self) {
+        for target in std::mem::take(&mut self.dock.inbox_waiting) {
+            if self.capture_target(&target).is_some() {
+                self.refresh_inbox_target(target);
+            } else if self.catalog.due {
+                self.dock.inbox_waiting.insert(target);
+            }
+        }
+    }
+
+    pub(in crate::app) fn refresh_inbox_target(&mut self, target: SessionRef) {
+        let Some(revision) = self.capture_target(&target).map(|t| t.binding_revision) else {
+            if self.dock.inbox_waiting.insert(target) {
+                self.refresh_catalogs();
+            }
+            return;
+        };
+        if let Overlay::Inbox {
+            target_scope: Some((address, _, expected)),
+            ..
+        } = &mut self.overlay
+            && *address == target
+            && expected.is_none()
+        {
+            *expected = Some(revision);
+        }
+        let client = self.host.client.session(&target.session_id);
         self.spawn_msg(async move {
             let result = client
                 .inputs(tasks::options())
                 .await
                 .map_err(|error| crate::fault::call_error(&error));
-            Msg::InboxInputs(target, result)
+            Msg::InboxInputs(target, revision, result)
         });
     }
 
     pub(in crate::app) fn on_inbox_inputs(
         &mut self,
         target: SessionRef,
+        revision: minicore_host_protocol::BindingRevision,
         result: Result<InputList, String>,
     ) {
+        if self.capture_target(&target).map(|t| t.binding_revision) != Some(revision) {
+            return;
+        }
         match result {
             Ok(list) => {
                 let host = self.host.client.initial_info();
@@ -102,15 +135,15 @@ impl App {
                     || list.host_incarnation != host.host_incarnation
                     || list.agent_id != target.agent_id
                     || list.session_id != target.session_id
-                    || self
-                        .dock
-                        .inbox_queues
-                        .get(&target)
-                        .is_some_and(|old| old.controller_revision > list.controller_revision)
+                    || self.dock.inbox_queues.get(&target).is_some_and(|old| {
+                        old.binding_revision == revision
+                            && old.list.controller_revision > list.controller_revision
+                    })
                 {
                     return;
                 }
                 if let Some(session) = self.resident.find_mut(&target)
+                    && session.info.agent_id == target.agent_id
                     && session
                         .queue
                         .as_ref()
@@ -118,7 +151,13 @@ impl App {
                 {
                     session.queue = Some(list.clone());
                 }
-                self.dock.inbox_queues.insert(target, list);
+                self.dock.inbox_queues.insert(
+                    target,
+                    super::CachedInboxQueue {
+                        binding_revision: revision,
+                        list,
+                    },
+                );
                 self.reconcile_inbox_confirmation();
             }
             Err(error) => {
@@ -172,6 +211,14 @@ impl App {
         if !self.require_control() {
             return;
         }
+        let Some(delivery) = self.capture_target(&target) else {
+            self.notice(
+                NoticeLevel::Error,
+                "Refresh Sessions before removing this input",
+            );
+            self.refresh_catalogs();
+            return;
+        };
         if edit.is_some() {
             if matches!(
                 self.dock.inbox_edit_handoff,
@@ -187,37 +234,25 @@ impl App {
                 self.notice(NoticeLevel::Info, "Finish the current Inbox edit first");
                 return;
             }
-            let delivery = self.resident.find(&target).map_or_else(
-                || {
-                    let host = self.host.client.initial_info();
-                    Target {
-                        session: target.clone(),
-                        host_id: host.host_id.clone(),
-                        incarnation: host.host_incarnation.clone(),
-                        epoch: None,
-                    }
-                },
-                crate::app::Session::target,
-            );
             self.dock.inbox_edit_handoff = Some(InboxEditHandoff::Removing {
-                target: delivery,
+                target: delivery.clone(),
                 composer_epoch: self.resident.current().map(|session| session.epoch),
                 draft_version: self.composer.version(),
                 navigation: self.nav.open_generation,
             });
         }
-        let client = self.host.client.session(target.clone());
+        let client = self.host.client.session(&target.session_id);
         let id = message_id.clone();
         self.spawn_msg(async move {
             let result = match tasks::operation_id() {
                 Ok(operation_id) => client
-                    .remove_input(operation_id, id, None, tasks::options())
+                    .remove_input(delivery.binding(), operation_id, id, None, tasks::options())
                     .await
                     .map(|_| ()),
                 Err(error) => Err(CallError::Protocol { message: error }),
             };
             Msg::InboxRemoved {
-                target,
+                target: delivery,
                 message_id,
                 edit,
                 result,
@@ -227,11 +262,13 @@ impl App {
 
     pub(in crate::app) fn on_inbox_removed(
         &mut self,
-        target: SessionRef,
+        submitted: Target,
         message_id: MessageId,
         edit: Option<PendingInboxEdit>,
         result: Result<(), CallError>,
     ) {
+        let current = self.target_matches(&submitted);
+        let target = submitted.session;
         let edit = edit.map(|pending| {
             let Some(InboxEditHandoff::Removing {
                 target: delivery,
@@ -243,7 +280,8 @@ impl App {
                 unreachable!("Inbox edit removal owns its in-flight context");
             };
             debug_assert_eq!(delivery.session, target);
-            let can_attach = composer_epoch == self.resident.current().map(|session| session.epoch)
+            let can_attach = current
+                && composer_epoch == self.resident.current().map(|session| session.epoch)
                 && navigation == self.nav.open_generation
                 && draft_version == self.composer.version();
             (pending, delivery, can_attach)
@@ -259,13 +297,18 @@ impl App {
                     list.agent_next_turn
                         .retain(|r| r.input.message_id != message_id);
                 };
-                if let Some(session) = self.resident.find_mut(&target)
+                if current
+                    && let Some(session) = self.resident.find_mut(&target)
+                    && session.info.agent_id == target.agent_id
                     && let Some(queue) = session.queue.as_mut()
                 {
                     prune(queue);
                 }
-                if let Some(queue) = self.dock.inbox_queues.get_mut(&target) {
-                    prune(queue);
+                if current
+                    && let Some(queue) = self.dock.inbox_queues.get_mut(&target)
+                    && queue.binding_revision == submitted.binding_revision
+                {
+                    prune(&mut queue.list);
                 }
                 if let Some((pending, delivery, can_attach)) = edit {
                     let mut editor = composer::Composer::new();

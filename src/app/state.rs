@@ -14,7 +14,7 @@ use minicore_host_core::{
 };
 use minicore_host_protocol::{
     AgentId, ExtensionCommandDescription, ExtensionHealthState, ExtensionPackageDescription,
-    HostExtensionsSnapshot, InputList, MessageMode, ModelRef, NullablePatch, ReasoningPreference,
+    HostExtensionsSnapshot, MessageMode, ModelRef, NullablePatch, ReasoningPreference,
     SessionConfigPatch, SessionIdentity, SessionOverrides, SessionRef, Timestamp, WebSearchMode,
     WorkspaceRef,
 };
@@ -214,7 +214,7 @@ pub struct CatalogState {
     pub extensions: ExtensionsState,
     pub agents: Vec<AgentSummary>,
     pub selected_agent: Option<AgentId>,
-    pub(super) loading: bool,
+    pub(crate) loading: bool,
     // Only events racing an in-flight catalog read need replay against its reply.
     pub(super) pending_activity: HashMap<SessionRef, Timestamp>,
     pub(super) due: bool,
@@ -302,6 +302,7 @@ pub struct NavState {
     /// Session only changes `workspace`.
     pub launch_workspace: Option<PathBuf>,
     pub(super) workspace_requests: Arc<WorkspaceRequests>,
+    pub(super) workspace_target: Option<super::resident::Target>,
     pub return_stack: Vec<ReturnEntry>,
     pub(super) pending_restore: Option<(SessionRef, ReturnOverlay)>,
     pub loading_session: bool,
@@ -317,6 +318,7 @@ impl NavState {
             launch_workspace: Some(workspace.clone()),
             workspace,
             workspace_requests: Arc::default(),
+            workspace_target: None,
             return_stack: Vec::new(),
             pending_restore: None,
             loading_session: false,
@@ -349,7 +351,8 @@ pub struct DockState {
     pub local_inputs: VecDeque<unconfirmed::LocalInput>,
     pub unconfirmed_editor: composer::Composer,
     pub(super) pending_creations: HashMap<u64, PendingCreation>,
-    pub inbox_queues: HashMap<SessionRef, InputList>,
+    pub inbox_queues: HashMap<SessionRef, super::inbox::CachedInboxQueue>,
+    pub inbox_waiting: std::collections::HashSet<SessionRef>,
     pub inbox_edit: Option<inbox::InboxEditTarget>,
     pub(super) inbox_edit_handoff: Option<inbox::InboxEditHandoff>,
     pub edit_request: Option<String>,

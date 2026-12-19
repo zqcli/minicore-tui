@@ -4,11 +4,12 @@ mod agent;
 mod extension;
 mod host;
 mod input;
+mod rebind;
 mod session;
 
 use minicore_host_protocol::*;
 
-use super::{App, Msg, NoticeLevel, tasks};
+use super::{App, Msg, NoticeLevel, resident::Target, tasks};
 use crate::config::ThemeKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,10 +39,10 @@ pub enum Action {
     OpenSession(SessionRef),
     Rename(String),
     RenameSession {
-        target: SessionRef,
+        target: Target,
         title: String,
     },
-    DeleteSession(SessionRef),
+    DeleteSession(Target),
     SwitchModel(String),
     SelectModel(ModelRef),
     CycleModel {
@@ -70,7 +71,7 @@ pub enum Action {
     Resume,
     Load,
     Unload,
-    CloseSession,
+    CloseSession(Target),
     ConfirmClose,
     StartAgent,
     StopAgent,
@@ -78,7 +79,13 @@ pub enum Action {
         agent_id: AgentId,
         session_ids: Vec<SessionId>,
     },
-    SetDefaultSession,
+    PreviewRebind(AgentId),
+    ConfirmRebind,
+    NewSessionForAgent(AgentId),
+    RetireTeamScope,
+    ReconcileSession,
+    ResetRemote,
+    TrimNext,
     SetApproval(ApprovalMode),
     OpenUsage(crate::usage::UsageTab),
     OpenInbox(super::inbox::InboxTab),
@@ -106,7 +113,7 @@ impl App {
             Action::CreateAgent(name) => self.create_agent(name),
             Action::OpenSession(target) => self.open_session(target),
             Action::Rename(title) => {
-                if let Some(target) = self.resident.current().map(|s| s.address()) {
+                if let Some(target) = self.resident.current().map(|s| s.target()) {
                     self.rename_target(target, title);
                 }
             }
@@ -176,14 +183,23 @@ impl App {
             Action::Resume => self.session_control("resume"),
             Action::Load => self.session_control("load"),
             Action::Unload => self.session_control("unload"),
-            Action::CloseSession => self.close_session(),
+            Action::CloseSession(target) => self.close_session(target),
             Action::StartAgent => self.control_agent(true),
             Action::StopAgent => self.control_agent(false),
             Action::DeleteAgent {
                 agent_id,
                 session_ids,
             } => self.delete_agent(agent_id, session_ids),
-            Action::SetDefaultSession => self.set_default_session(),
+            Action::PreviewRebind(id) => self.preview_rebind(id),
+            Action::NewSessionForAgent(id) => {
+                self.close_overlay();
+                self.create_for_agent(Some(id), None, MessageMode::Steer, None)
+            }
+            Action::ConfirmRebind => self.submit_rebind(false),
+            Action::RetireTeamScope => self.submit_rebind(true),
+            Action::ReconcileSession => self.reconcile_session(),
+            Action::ResetRemote => self.reset_remote(),
+            Action::TrimNext => self.trim_next(),
             Action::SetApproval(approval) => {
                 if let Some(session) = self.resident.current() {
                     let mut execution = session.info.config.execution.clone();

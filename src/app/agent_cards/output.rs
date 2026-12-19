@@ -62,7 +62,7 @@ impl App {
             output.buffer.retain_tail(PREVIEW_BYTES);
             if let Some(request) = output.next_read(OUTPUT_PAGE_BYTES) {
                 let source = output.buffer.source().clone();
-                let client = self.host.client.session(key.child.clone());
+                let client = self.host.client.session(&key.child.session_id);
                 let key = key.clone();
                 self.spawn_msg(async move {
                     let channel = request.channel.clone();

@@ -123,6 +123,8 @@ pub enum PageFocus {
 pub struct TreeState {
     pub id: u64,
     pub target: SessionRef,
+    pub(in crate::app) frozen: Option<crate::app::resident::Target>,
+    pub(in crate::app) origin: Option<crate::app::resident::Target>,
     pub mode: TreeMode,
     pub view_filter: TreeFilter,
     pub source: Option<SessionForkOrigin>,
@@ -153,6 +155,8 @@ impl TreeState {
     pub(crate) fn for_view_test(target: SessionRef, mode: TreeMode, data: SessionTreeData) -> Self {
         let mut tree = Self {
             id: 1,
+            frozen: None,
+            origin: None,
             target,
             mode,
             view_filter: if mode == TreeMode::Browse {

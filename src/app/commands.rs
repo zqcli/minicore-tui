@@ -149,9 +149,19 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Close this session permanently (history stays readable)",
     },
     Command {
-        name: "default-session",
+        name: "reset-remote",
         args: "",
-        description: "Set this session as its Agent's default",
+        description: "Reset external continuity before the next turn",
+    },
+    Command {
+        name: "trim-next",
+        args: "",
+        description: "Allow trimming tool outputs then oldest history for the next send only",
+    },
+    Command {
+        name: "reconcile",
+        args: "",
+        description: "Resolve an uncertain Agent switch",
     },
     Command {
         name: "agents",
@@ -350,7 +360,9 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         "agent-start" => Executed::Action(Action::StartAgent),
         "agent-stop" => Executed::Action(Action::StopAgent),
         "agent-delete" => Executed::Panel(super::Panel::AgentDelete),
-        "default-session" => Executed::Action(Action::SetDefaultSession),
+        "reset-remote" => Executed::Action(Action::ResetRemote),
+        "trim-next" => Executed::Action(Action::TrimNext),
+        "reconcile" => Executed::Action(Action::ReconcileSession),
         "approval" => match arg {
             "" => Executed::Prefill("/approval ".into()),
             "ask" => Executed::Action(Action::SetApproval(ApprovalMode::Ask)),
@@ -616,7 +628,7 @@ mod tests {
         assert_eq!(names("mo")[0], "model");
         assert_eq!(names("conti")[0], "continue");
         assert_eq!(names("re")[..2], ["rename", "reasoning"]);
-        assert_eq!(names("sess"), ["sessions", "session", "default-session"]);
+        assert_eq!(names("sess"), ["sessions", "session"]);
         assert_eq!(names("new")[0], "new");
     }
 
@@ -782,7 +794,9 @@ mod tests {
         for (name, action) in [
             ("agent-start", Action::StartAgent),
             ("agent-stop", Action::StopAgent),
-            ("default-session", Action::SetDefaultSession),
+            ("reset-remote", Action::ResetRemote),
+            ("trim-next", Action::TrimNext),
+            ("reconcile", Action::ReconcileSession),
             ("pause", Action::Pause),
             ("continue", Action::Resume),
         ] {

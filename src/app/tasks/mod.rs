@@ -12,11 +12,11 @@ use tokio::sync::mpsc;
 use super::{App, Msg};
 use crate::history::HistoryWindow;
 
-#[cfg(test)]
-pub use catalog::catalogs;
 pub use catalog::{
     AgentWait, bootstrap, create_agent, create_session, observe_agent, select_network,
 };
+#[cfg(test)]
+pub(in crate::app) use catalog::{apply_initial_settings, catalogs};
 pub use io::{export, update};
 pub use session::open;
 #[cfg(test)]
@@ -70,6 +70,13 @@ pub enum OutputRead {
 }
 
 pub enum SessionOp {
+    Preview(u64, Result<Box<SessionRebindPreview>, CallError>),
+    Rebound(Result<Box<SessionRebindResult>, CallError>),
+    Retired(Result<(), CallError>),
+    Reconciled {
+        reconciled_operation_id: OperationId,
+        result: Result<SessionReconcileResult, CallError>,
+    },
     Observed {
         generation: u64,
         event: Box<ObservationEvent>,
@@ -85,8 +92,8 @@ pub enum SessionOp {
         resync: bool,
     },
     State(Result<SessionSnapshot, CallError>),
-    Info(Result<SessionInfo, CallError>),
-    Inputs(Result<InputList, CallError>),
+    Info(u64, ControllerRevision, Result<SessionInfo, CallError>),
+    Inputs(BindingRevision, Result<InputList, CallError>),
     Context(Result<Box<SessionContextSnapshot>, CallError>),
     Workspace {
         revision: ConfigRevision,
@@ -106,6 +113,7 @@ pub enum SessionOp {
         result: Result<OutputRead, CallError>,
     },
     Mutation {
+        binding_revision: BindingRevision,
         label: String,
         result: Result<(), String>,
     },

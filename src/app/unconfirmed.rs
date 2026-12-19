@@ -104,19 +104,11 @@ impl App {
 
     pub(super) fn push_local_input(
         &mut self,
-        epoch: u64,
+        target: Target,
         entry: Entry,
         mode: MessageMode,
         retry_of: Option<u64>,
     ) -> bool {
-        let Some(target) = self.resident.get(epoch).map(super::Session::target) else {
-            self.composer.restore_submission(entry);
-            self.notice(
-                NoticeLevel::Error,
-                "The original input target is unavailable; the draft is retained",
-            );
-            return false;
-        };
         let message_id = match MessageId::new() {
             Ok(message_id) => message_id,
             Err(error) => {
@@ -165,7 +157,11 @@ impl App {
             text: entry.text().to_owned(),
             in_reply_to: None,
         };
-        let client = self.host.client.session(target.session.clone());
+        let client = self.host.client.session(target.session.session_id.clone());
+        let binding = minicore_host_protocol::BindingExpectation::Revision {
+            binding_revision: target.binding_revision,
+        };
+        let (scope, fit) = self.take_send_options(&target);
         let draft_version = (!refresh_inbox && retry_of.is_none()).then(|| self.composer.version());
         self.dock.local_inputs.push_back(LocalInput {
             id,
@@ -179,7 +175,12 @@ impl App {
             refresh_inbox,
         });
         self.spawn_msg(async move {
-            Msg::LocalPushed(id, client.send(message, super::tasks::options()).await)
+            Msg::LocalPushed(
+                id,
+                client
+                    .send_message(binding, message, scope, fit, super::tasks::options())
+                    .await,
+            )
         });
         Ok(())
     }
@@ -279,7 +280,7 @@ impl App {
                     let input = self.remove_settled_input(index);
                     self.composer.restore_submission(input.entry);
                 }
-                let summary = crate::fault::summary(&error);
+                let summary = crate::fault::send_rejection(&error);
                 let detail =
                     super::tasks::session_error(&target.session, crate::fault::details(&error));
                 self.with_notice_for(&target.session, |app| {
@@ -359,6 +360,16 @@ impl App {
             self.notice(
                 NoticeLevel::Error,
                 "The original input target is unavailable; the unconfirmed input is retained",
+            );
+            return;
+        }
+        if self
+            .target_revision(&target.session)
+            .is_some_and(|rev| rev != target.binding_revision)
+        {
+            self.notice(
+                NoticeLevel::Error,
+                "Session binding changed · resend blocked; copy your input to a new draft",
             );
             return;
         }
@@ -611,7 +622,6 @@ mod tests {
                         name: "Paused receipt fixture".into(),
                         mode: StorageMode::Memory,
                         config: AgentConfig::default(),
-                        default_session: None,
                         initial_message: None,
                     },
                     CallOptions::default(),
@@ -625,7 +635,11 @@ mod tests {
             };
             let session = client.session(address);
             session
-                .pause(OperationId::new().unwrap(), CallOptions::default())
+                .pause(
+                    minicore_host_protocol::BindingExpectation::Current {},
+                    OperationId::new().unwrap(),
+                    CallOptions::default(),
+                )
                 .await
                 .unwrap();
             let info = session.info(CallOptions::default()).await.unwrap();
@@ -646,9 +660,10 @@ mod tests {
         fn submit(&mut self, text: &str) -> u64 {
             self.app.composer.set_text(text);
             let entry = self.app.composer.take_submission();
+            let target = self.app.session_mut(1).target();
             assert!(
                 self.app
-                    .push_local_input(1, entry, MessageMode::FollowUp, None)
+                    .push_local_input(target, entry, MessageMode::FollowUp, None)
             );
             self.app.dock.local_inputs.back().unwrap().id
         }
@@ -708,7 +723,8 @@ mod tests {
             Default::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .session;
         let opened = super::super::tasks::open(
             fixture.app.host.client.clone(),
             other.clone(),

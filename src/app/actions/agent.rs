@@ -1,4 +1,4 @@
-//! Agent selection, creation, lifecycle control, deletion, and default-session actions.
+//! Agent selection, creation, lifecycle control, and deletion.
 
 use minicore_host_protocol::*;
 
@@ -6,21 +6,8 @@ use crate::app::{App, LaunchSettings, Msg, NoticeLevel, tasks};
 
 impl App {
     pub(super) fn select_agent(&mut self, id: AgentId) {
-        self.clear_return_stack();
-        self.catalog.selected_agent = Some(id.clone());
-        self.select_session(None);
-        if let Some(session_id) = self
-            .catalog
-            .agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .and_then(|a| a.default_session_id.clone())
-        {
-            self.open_session(SessionRef {
-                agent_id: id,
-                session_id,
-            });
-        }
+        self.catalog.selected_agent = Some(id);
+        self.close_overlay();
     }
 
     pub(super) fn create_agent(&mut self, name: String) {
@@ -62,16 +49,18 @@ impl App {
         });
     }
 
-    pub(super) fn delete_session(&mut self, target: SessionRef) {
-        if !self.require_control() {
+    pub(super) fn delete_session(&mut self, target: crate::app::resident::Target) {
+        if !self.require_target(&target) {
             return;
         }
+        let binding = target.binding();
+        let target = target.session;
         let client = self.host.client.clone();
         self.spawn_msg(async move {
             let result = async {
                 client
-                    .session(target.clone())
-                    .delete(tasks::operation_id()?, true, tasks::options())
+                    .session(&target.session_id)
+                    .delete(binding, tasks::operation_id()?, true, tasks::options())
                     .await
                     .map(drop)
                     .map_err(|e| crate::fault::call_error_details(&e))
@@ -168,38 +157,5 @@ impl App {
                     .map_err(|e| crate::fault::call_error_details(&e))
             },
         );
-    }
-
-    pub(super) fn set_default_session(&mut self) {
-        if !self.require_control() {
-            return;
-        }
-        let Some(target) = self.resident.current().map(|s| s.address()) else {
-            return;
-        };
-        let client = self.host.client.clone();
-        self.spawn_msg(async move {
-            let result = async {
-                let agent = AgentRef {
-                    host_id: client.initial_info().host_id.clone(),
-                    agent_id: target.agent_id.clone(),
-                };
-                client
-                    .set_default_session(
-                        AgentSetDefaultSessionRequest {
-                            target: agent,
-                            operation_id: tasks::operation_id()?,
-                            session_id: Some(target.session_id.clone()),
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                    .map(drop)
-                    .map_err(|e| crate::fault::call_error_details(&e))
-            }
-            .await
-            .map_err(|error| tasks::session_error(&target, error));
-            Msg::RefreshCatalogs(result)
-        });
     }
 }

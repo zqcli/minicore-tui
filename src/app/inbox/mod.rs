@@ -4,13 +4,21 @@
 mod actions;
 
 use minicore_host_protocol::{
-    DelegationAssociation, InputChannel, InputList, InputQueue, MessageId, MessageMode,
-    MessageSource, QueuedInputRecord, SessionRef,
+    BindingRevision, DelegationAssociation, InputChannel, InputList, InputQueue, MessageId,
+    MessageMode, MessageSource, QueuedInputRecord, SessionRef,
 };
 
 use super::overlay::{AsyncTaskItem, Overlay, async_tasks, short_session_id};
 use super::resident::Target;
 use super::{App, composer};
+
+/// The revision stays unknown only until the catalog resolves an unopened target.
+pub type InboxScope = (SessionRef, String, Option<BindingRevision>);
+
+pub struct CachedInboxQueue {
+    pub binding_revision: BindingRevision,
+    pub list: InputList,
+}
 
 /// Scope tab inside the unified bottom `Inbox` sheet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +36,7 @@ pub enum InboxTab {
 /// Unique key identifying one queued inbox message on Host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxEntryKey {
+    pub(in crate::app) binding_revision: Option<minicore_host_protocol::BindingRevision>,
     pub target: SessionRef,
     pub message_id: MessageId,
 }
@@ -35,6 +44,7 @@ pub struct InboxEntryKey {
 /// One queued input projected from Host's `InputList` for display in `/inbox`.
 #[derive(Clone, Debug)]
 pub struct InboxItem<'a> {
+    binding_revision: Option<minicore_host_protocol::BindingRevision>,
     pub target: SessionRef,
     pub target_label: String,
     pub record: &'a QueuedInputRecord,
@@ -43,11 +53,14 @@ pub struct InboxItem<'a> {
 
 impl InboxItem<'_> {
     pub fn matches_key(&self, key: &InboxEntryKey) -> bool {
-        self.target == key.target && self.record.input.message_id == key.message_id
+        self.binding_revision == key.binding_revision
+            && self.target == key.target
+            && self.record.input.message_id == key.message_id
     }
 
     pub fn key(&self) -> InboxEntryKey {
         InboxEntryKey {
+            binding_revision: self.binding_revision,
             target: self.target.clone(),
             message_id: self.record.input.message_id.clone(),
         }
@@ -155,11 +168,15 @@ pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
         out.push((addr, label));
     }
     if let Some(tb) = app.tasks_sidebar()
+        && app
+            .resident
+            .find(&tb.root)
+            .is_none_or(|s| s.info.agent_id == tb.root.agent_id)
         && seen.insert(tb.root.clone())
     {
         let label = app
             .resident
-            .find(&tb.root)
+            .find_exact(&tb.root)
             .and_then(|s| s.info.title.as_deref())
             .filter(|t| !t.trim().is_empty())
             .map(|t| format!("main ({})", t.trim()))
@@ -169,6 +186,10 @@ pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
     for task in async_tasks(app) {
         if let Some((target, unavailable)) = task.open_target()
             && !unavailable
+            && app
+                .resident
+                .find(&target)
+                .is_none_or(|s| s.info.agent_id == target.agent_id)
             && seen.insert(target.clone())
         {
             let label = task
@@ -183,7 +204,7 @@ pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
 
 /// Human-readable reason why queued inputs on `target` have not yet been bound.
 pub fn wait_reason_for(app: &App, target: &SessionRef) -> &'static str {
-    if let Some(session) = app.resident.find(target) {
+    if let Some(session) = app.resident.find_exact(target) {
         if session.paused() {
             return "paused";
         }
@@ -259,7 +280,7 @@ fn child_agent_inbox_counts(
     target: &SessionRef,
     card_state: Option<&minicore_host_core::SessionSnapshot>,
 ) -> (usize, usize) {
-    if let Some(session) = app.resident.find(target) {
+    if let Some(session) = app.resident.find_exact(target) {
         return resident_agent_counts(session);
     }
     if let Some(list) = nonresident_queue(app, target, card_state) {
@@ -284,7 +305,7 @@ pub fn session_pending_counts(
     target: &SessionRef,
     card_state: Option<&minicore_host_core::SessionSnapshot>,
 ) -> (usize, usize) {
-    if let Some(session) = app.resident.find(target) {
+    if let Some(session) = app.resident.find_exact(target) {
         return resident_total_counts(session);
     }
     if let Some(list) = nonresident_queue(app, target, card_state) {
@@ -314,30 +335,37 @@ fn nonresident_queue<'a>(
     target: &SessionRef,
     card_state: Option<&minicore_host_core::SessionSnapshot>,
 ) -> Option<&'a InputList> {
-    app.dock.inbox_queues.get(target).filter(|list| {
-        card_state.is_none_or(|state| list.controller_revision >= state.data.controller_revision)
-    })
+    let cached = app.dock.inbox_queues.get(target)?;
+    let revision = app.capture_target(target)?.binding_revision;
+    (cached.binding_revision == revision
+        && card_state.is_none_or(|state| {
+            state.binding_revision == revision
+                && cached.list.controller_revision >= state.data.controller_revision
+        }))
+    .then_some(&cached.list)
 }
 
 /// Collects all queued items from Host `InputList` caches across the active
 /// collaboration scope (plus an optional extra `target_scope` if not already included).
-pub fn collect_items<'a>(
-    app: &'a App,
-    target_scope: Option<&(SessionRef, String)>,
-) -> Vec<InboxItem<'a>> {
+pub fn collect_items<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> Vec<InboxItem<'a>> {
     let mut scopes = scope_sessions(app);
-    if let Some((target, label)) = target_scope
+    if let Some((target, label, Some(revision))) = target_scope
+        && app
+            .capture_target(target)
+            .is_some_and(|t| t.binding_revision == *revision)
         && !scopes.iter().any(|(existing, _)| existing == target)
     {
         scopes.push((target.clone(), label.clone()));
     }
     let mut items = Vec::new();
     for (target, target_label) in scopes {
-        let list = app
-            .resident
-            .find(&target)
-            .and_then(|s| s.queue.as_ref())
-            .or_else(|| app.dock.inbox_queues.get(&target));
+        let list = match app.resident.find(&target) {
+            Some(session) if session.info.agent_id != target.agent_id => continue,
+            Some(session) => session.queue.as_ref(),
+            None => nonresident_queue(app, &target, None),
+        }
+        .filter(|list| list.agent_id == target.agent_id && list.session_id == target.session_id);
+        let binding_revision = app.capture_target(&target).map(|t| t.binding_revision);
         let Some(list) = list else {
             continue;
         };
@@ -350,6 +378,7 @@ pub fn collect_items<'a>(
             .chain(&list.agent_next_turn)
         {
             items.push(InboxItem {
+                binding_revision,
                 target: target.clone(),
                 target_label: target_label.clone(),
                 record,
@@ -415,10 +444,10 @@ pub fn filter_items<'a, 'record>(
 /// Available tabs in cycle order along with their label and unfiltered count.
 pub fn tabs_for(
     items: &[InboxItem<'_>],
-    target_scope: Option<&(SessionRef, String)>,
+    target_scope: Option<&InboxScope>,
 ) -> Vec<(InboxTab, String, usize)> {
     let mut tabs = Vec::with_capacity(4);
-    if let Some((session, label)) = target_scope {
+    if let Some((session, label, _)) = target_scope {
         let count = items.iter().filter(|i| &i.target == session).count();
         tabs.push((
             InboxTab::Target {

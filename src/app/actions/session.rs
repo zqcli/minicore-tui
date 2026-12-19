@@ -3,7 +3,7 @@
 use minicore_host::SessionClient;
 use minicore_host_protocol::*;
 
-use super::Action;
+use super::{Action, Target};
 use crate::app::workspace::WorkspaceChange;
 use crate::app::{App, Msg, NoticeLevel, Overlay, Session, SessionOp, Sidebar, overlay, tasks};
 
@@ -39,8 +39,14 @@ impl App {
         work: impl Future<Output = Result<(), String>> + Send + 'static,
     ) {
         let label = label.to_owned();
+        let binding_revision = self
+            .resident
+            .get(epoch)
+            .expect("resident mutation")
+            .binding_revision();
         self.spawn_for(epoch, async move {
             SessionOp::Mutation {
+                binding_revision,
                 label,
                 result: work.await,
             }
@@ -62,17 +68,21 @@ impl App {
         if !self.require_control() {
             return;
         }
-        let Some(client) = self.resident.get(epoch).map(|s| s.client.clone()) else {
+        let Some((client, binding)) = self
+            .resident
+            .get(epoch)
+            .map(|s| (s.client.clone(), s.binding()))
+        else {
             self.notice(NoticeLevel::Usage, format!("No active session to {kind}"));
             return;
         };
         self.mutate(epoch, kind, async move {
             let operation_id = tasks::operation_id()?;
             match kind {
-                "pause" => client.pause(operation_id, tasks::options()).await,
-                "resume" => client.resume(operation_id, tasks::options()).await,
-                "load" => client.load(operation_id, tasks::options()).await,
-                "unload" => client.unload(operation_id, tasks::options()).await,
+                "pause" => client.pause(binding, operation_id, tasks::options()).await,
+                "resume" => client.resume(binding, operation_id, tasks::options()).await,
+                "load" => client.load(binding, operation_id, tasks::options()).await,
+                "unload" => client.unload(binding, operation_id, tasks::options()).await,
                 _ => unreachable!("terminal control action"),
             }
             .map(drop)
@@ -80,18 +90,20 @@ impl App {
         });
     }
 
-    pub(super) fn close_session(&mut self) {
-        if !self.require_control() {
+    pub(super) fn close_session(&mut self, target: Target) {
+        if !self.require_target(&target) {
             return;
         }
-        let Some(session) = self.resident.current() else {
+        let Some(session) = self.resident.current().filter(|s| s.target() == target) else {
+            self.notice(NoticeLevel::Error, "Session changed · close cancelled");
             return;
         };
         let epoch = session.epoch;
+        let binding = target.binding();
         let client = session.client.clone();
         self.mutate(epoch, "close", async move {
             client
-                .close(tasks::operation_id()?, tasks::options())
+                .close(binding, tasks::operation_id()?, tasks::options())
                 .await
                 .map(drop)
                 .map_err(|e| crate::fault::call_error_details(&e))
@@ -117,7 +129,7 @@ impl App {
                     "A closed session cannot run again; its history stays readable.".into(),
                     "/new starts a new session.".into(),
                 ],
-                action: Action::CloseSession,
+                action: Action::CloseSession(session.target()),
                 return_to,
             };
         }
@@ -146,11 +158,13 @@ impl App {
             live.interrupting = true;
         }
         let epoch = session.epoch;
+        let binding = session.binding();
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
             let result = async {
                 client
                     .cancel_turn(
+                        binding,
                         tasks::operation_id()?,
                         turn_id.clone(),
                         true,
@@ -168,13 +182,16 @@ impl App {
     fn interrupt_target_session(&self) -> Option<&Session> {
         match &self.overlay {
             Overlay::Inbox {
-                target_scope: Some((target, _)),
+                target_scope: Some((target, _, revision)),
                 ..
-            } => self.resident.find(target),
+            } => self
+                .resident
+                .find_exact(target)
+                .filter(|s| Some(s.binding_revision()) == *revision),
             Overlay::Confirm {
                 action: Action::DeleteSession(target),
                 ..
-            } => self.resident.find(target),
+            } => self.resident.find_exact(&target.session),
             _ => match &self.sidebar {
                 Some(Sidebar::Sessions(_)) => self
                     .selected_session()
@@ -214,6 +231,7 @@ impl App {
         else {
             return;
         };
+        let binding = session.binding();
         let client = session.client.clone();
         if !self.require_control() {
             return;
@@ -221,6 +239,7 @@ impl App {
         self.mutate(epoch, "cancel compaction", async move {
             client
                 .cancel_compact(
+                    binding,
                     tasks::operation_id()?,
                     target_operation_id,
                     tasks::options(),
@@ -253,27 +272,31 @@ impl App {
             );
             return;
         }
+        let binding = session.binding();
         let client = session.client.clone();
         self.mutate(epoch, "compact", async move {
             client
-                .compact(tasks::operation_id()?, tasks::options())
+                .compact(binding, tasks::operation_id()?, tasks::options())
                 .await
                 .map(drop)
                 .map_err(|e| crate::fault::call_error_details(&e))
         });
     }
 
-    pub(in crate::app) fn rename_target(&mut self, target: SessionRef, title: String) {
-        if !self.require_control() {
+    pub(in crate::app) fn rename_target(&mut self, target: Target, title: String) {
+        if !self.require_target(&target) {
             return;
         }
+        let binding = target.binding();
+        let target = target.session;
         let client = self.host.client.clone();
         self.spawn_msg(async move {
-            let session = client.session(target.clone());
+            let session = client.session(&target.session_id);
             let result = async {
                 let revision = read_config_revision(&session).await?;
                 tasks::update(
                     &session,
+                    binding,
                     revision,
                     SessionUpdateChanges {
                         title: if title.trim().is_empty() {
@@ -291,11 +314,9 @@ impl App {
         });
     }
 
-    pub(in crate::app) fn update_workspace_target(
-        &self,
-        target: SessionRef,
-        change: WorkspaceChange,
-    ) {
+    pub(in crate::app) fn update_workspace_target(&self, target: Target, change: WorkspaceChange) {
+        let binding = target.binding();
+        let target = target.session;
         let client = self.host.client.clone();
         let tx = self.host.tx.clone();
         let requests = self.nav.workspace_requests.clone();
@@ -305,7 +326,7 @@ impl App {
                 if !requests.is_current(change.request) {
                     return;
                 }
-                let session = client.session(target.clone());
+                let session = client.session(&target.session_id);
                 let workspace = change.path.as_ref().map_or(NullablePatch::Clear, |path| {
                     NullablePatch::Set(WorkspaceRef {
                         path: path.to_string_lossy().into_owned(),
@@ -334,7 +355,7 @@ impl App {
                     return;
                 }
                 match prepared {
-                    Ok((revision, busy)) => tasks::update(&session, revision, changes)
+                    Ok((revision, busy)) => tasks::update(&session, binding, revision, changes)
                         .await
                         .map(|()| busy),
                     Err(error) => Err(error),
@@ -364,13 +385,16 @@ impl App {
         let Some(session) = self.resident.get(epoch) else {
             return;
         };
+        let binding = session.binding();
         let client = session.client.clone();
         let revision = session.info.config_revision;
         self.mutate(epoch, "update Session", async move {
             tasks::update(
                 &client,
+                binding,
                 revision,
                 SessionUpdateChanges {
+                    reset_remote: false,
                     title: NullablePatch::Unchanged,
                     config,
                 },

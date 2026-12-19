@@ -21,6 +21,7 @@ use crate::transcript::RequestKey;
 
 pub(super) fn session_snapshot(source: SessionIdentity, data: SessionStateData) -> SessionSnapshot {
     SessionSnapshot {
+        binding_revision: data.binding_revision,
         host_id: source.host_id,
         host_incarnation: source.host_incarnation,
         agent_id: source.agent_id,

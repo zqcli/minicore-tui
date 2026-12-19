@@ -49,7 +49,7 @@ impl App {
             if !sb.rows.contains(&cur) {
                 sb.rows.push(cur.clone());
             }
-            sb.renaming.take_if(|(target, _)| *target != cur);
+            sb.renaming.take_if(|(target, _)| target.session != cur);
             sb.selected_target = Some(cur.clone());
         }
         let idx = self.sessions_sidebar().and_then(|sb| {
@@ -484,7 +484,7 @@ impl App {
         let next_target = next_index.map(|idx| overlay::session_target(shown[idx]));
         if let Some(sb) = self.sessions_sidebar_mut() {
             sb.renaming
-                .take_if(|(target, _)| next_target.as_ref() != Some(&*target));
+                .take_if(|(target, _)| next_target.as_ref() != Some(&target.session));
             sb.list.selected = next_index.unwrap_or(0);
             if next_target.is_some() {
                 sb.selected_target.clone_from(&next_target);

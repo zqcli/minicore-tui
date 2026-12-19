@@ -100,14 +100,20 @@ impl App {
         let Some(info) = self.selected_session() else {
             return;
         };
-        let target = session_target(info);
+        let Some(target) = self.capture_target(&session_target(info)) else {
+            self.notice(
+                crate::app::NoticeLevel::Error,
+                "Session binding changed · action cancelled",
+            );
+            return;
+        };
         let label = session_label(info).to_owned();
         let parent = std::mem::replace(&mut self.overlay, Overlay::None);
         let return_to = (!parent.is_none()).then(|| Box::new(parent));
         self.overlay = Overlay::Confirm {
             title: "Delete Session".into(),
             lines: vec![
-                format!("{label} · {}", target.session_id),
+                format!("{label} · {}", target.session.session_id),
                 "Its stored history is deleted permanently.".into(),
             ],
             action: Action::DeleteSession(target),
@@ -203,6 +209,7 @@ impl App {
                 None
             }
             review @ (Overlay::Unconfirmed { .. }
+            | Overlay::AgentRebind(_)
             | Overlay::PtyModal(_)
             | Overlay::PtyPasteConfirm { .. }
             | Overlay::AgentDelete { .. }
@@ -234,9 +241,22 @@ impl App {
             Overlay::Network(list) => matching_networks(self.network_choices(), &list.filter)
                 .nth(list.selected)
                 .map(|choice| Action::SetNetwork(Some(choice.name.clone()))),
-            Overlay::Agents(list) => matching_agents(&self.catalog.agents, &list.filter)
-                .get(list.selected)
-                .map(|agent| Action::SelectAgent(agent.id.clone())),
+            Overlay::Agents(list) => {
+                let id = matching_agents(&self.catalog.agents, &list.filter)
+                    .get(list.selected)?
+                    .id
+                    .clone();
+                if self
+                    .resident
+                    .current()
+                    .is_some_and(|s| s.info.agent_id != id)
+                {
+                    self.overlay = Overlay::Agents(list);
+                    Some(Action::PreviewRebind(id))
+                } else {
+                    Some(Action::SelectAgent(id))
+                }
+            }
             Overlay::Reasoning { selected } => self
                 .reasoning_levels()
                 .get(selected)

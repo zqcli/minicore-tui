@@ -3,12 +3,12 @@
 use minicore_host::SessionClient;
 use minicore_host_protocol::{ConfigRevision, SessionUpdateChanges};
 
-use super::{PAGE, operation_id, options, session_error};
+use super::{PAGE, operation_id, options};
 use crate::app::{Msg, NoticeLevel};
 use crate::history::HistoryWindow;
 
 pub async fn export(client: SessionClient, path: Option<String>) -> Msg {
-    let target = client.target().clone();
+    let target = client.target();
     let path = path.unwrap_or_else(|| {
         format!(
             "minicore-{}-{}.md",
@@ -32,17 +32,21 @@ pub async fn export(client: SessionClient, path: Option<String>) -> Msg {
     .and_then(|result| result);
     match result {
         Ok(()) => Msg::Notice(NoticeLevel::Info, format!("Exported to {path}")),
-        Err(error) => Msg::Notice(NoticeLevel::Error, session_error(&target, error)),
+        Err(error) => Msg::Notice(
+            NoticeLevel::Error,
+            format!("Session: {}\n\n{error}", target.session_id),
+        ),
     }
 }
 
 pub async fn update(
     client: &SessionClient,
+    binding: minicore_host_protocol::BindingExpectation,
     revision: ConfigRevision,
     changes: SessionUpdateChanges,
 ) -> Result<(), String> {
     client
-        .update(operation_id()?, revision, changes, options())
+        .update(binding, operation_id()?, revision, changes, options())
         .await
         .map(drop)
         .map_err(|e| crate::fault::call_error_details(&e))

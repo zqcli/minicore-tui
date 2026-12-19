@@ -9,7 +9,8 @@ mod task_item;
 mod tasks;
 
 use minicore_host_protocol::{
-    AgentId, ConfigRevision, ExtensionId, HostIncarnation, OperationId, SessionId, SessionRef,
+    AgentId, ConfigRevision, ExtensionId, HostIncarnation, ModelRef, OperationId, SessionId,
+    SessionRebindPreview, SessionRef,
 };
 
 use super::diff::DiffState;
@@ -39,7 +40,32 @@ pub struct PanelSwitcherState {
 }
 
 #[derive(Debug)]
+pub struct AgentRebindOverlay {
+    pub scroll: usize,
+    pub confirm_retire: bool,
+    pub session_id: SessionId,
+    pub current_agent_id: AgentId,
+    pub target_agent_id: AgentId,
+    pub target_agent_name: String,
+    pub loading: bool,
+    pub submitting: bool,
+    pub preview: Option<SessionRebindPreview>,
+    pub error: Option<String>,
+    pub model_override: Option<ModelRef>,
+    pub return_to: Option<Box<Overlay>>,
+}
+impl AgentRebindOverlay {
+    pub fn team_active(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| {
+            p.blocking_reasons
+                .iter()
+                .any(|reason| reason.contains("active team scope"))
+        })
+    }
+}
+#[derive(Debug)]
 pub enum Overlay {
+    AgentRebind(Box<AgentRebindOverlay>),
     None,
     PtyModal(crate::pty::PanelInstanceId),
     PanelSwitcher(PanelSwitcherState),
@@ -115,7 +141,7 @@ pub enum Overlay {
     /// Unified bottom sheet for queued User & Agent inbox messages.
     Inbox {
         tab: super::inbox::InboxTab,
-        target_scope: Option<(SessionRef, String)>,
+        target_scope: Option<super::inbox::InboxScope>,
         list: FilterList,
         filtering: bool,
         confirm_delete: Option<super::inbox::InboxEntryKey>,

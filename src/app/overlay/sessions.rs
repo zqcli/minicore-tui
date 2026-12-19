@@ -186,7 +186,9 @@ impl App {
             return;
         };
         let title = info.title.clone().unwrap_or_default();
-        let target = session_target(info);
+        let Some(target) = self.capture_target(&session_target(info)) else {
+            return;
+        };
         if let Some(sb) = self.sessions_sidebar_mut() {
             sb.focus = crate::app::TaskFocus::List;
             sb.detail_open = false;
@@ -199,7 +201,7 @@ impl App {
     pub(in crate::app) fn on_rename_key(&mut self, key: KeyEvent) -> Option<Action> {
         if key.code == KeyCode::Enter {
             let (target, title) = self.sessions_sidebar_mut()?.renaming.take()?;
-            return (session_target(self.selected_session()?) == target)
+            return (session_target(self.selected_session()?) == target.session)
                 .then_some(Action::RenameSession { target, title });
         }
         let sb = self.sessions_sidebar_mut()?;

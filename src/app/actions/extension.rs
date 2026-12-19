@@ -35,12 +35,15 @@ impl App {
             command: command.name.clone(),
             args: (!args.is_empty())
                 .then(|| serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.into()))),
-            session: session.map(Session::address),
+            session: session.map(|s| ExtensionCallSession {
+                session_id: s.info.id.clone(),
+                binding: s.binding(),
+            }),
         };
         let mut panel = ExtensionViewState {
             host_incarnation: catalog.host_incarnation.clone(),
             config_revision: catalog.config_revision,
-            session_ref: request.session.clone(),
+            session_ref: session.map(Session::address),
             session_revision: request.expected_session_revision,
             operation_id: request.operation_id.clone(),
             panel_instance_id: self.host.next_operation(),

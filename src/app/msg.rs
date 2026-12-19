@@ -39,8 +39,12 @@ pub enum Msg {
         source: SessionRef,
         result: Result<tree::TreeOpened, String>,
     },
-    Created(u64, Result<SessionRef, String>),
-    CreationOpened(u64, SessionRef, Result<Box<tasks::Opened>, String>),
+    Created(u64, Result<super::resident::Target, String>),
+    CreationOpened(
+        u64,
+        super::resident::Target,
+        Result<Box<tasks::Opened>, String>,
+    ),
     AgentCreated(u64, Result<SessionRef, String>),
     Reloaded(Result<Box<Reloaded>, String>),
     Session(u64, Box<SessionOp>),
@@ -86,9 +90,9 @@ pub enum Msg {
         result: Result<Box<UsageQueryResult>, String>,
         target: SessionRef,
     },
-    InboxInputs(SessionRef, Result<InputList, String>),
+    InboxInputs(SessionRef, BindingRevision, Result<InputList, String>),
     InboxRemoved {
-        target: SessionRef,
+        target: super::resident::Target,
         message_id: MessageId,
         edit: Option<inbox::PendingInboxEdit>,
         result: Result<(), CallError>,
@@ -168,6 +172,9 @@ impl App {
                     Ok(ready) => self.install_catalogs(ready),
                     Err(error) => {
                         self.catalog.pending_activity.clear();
+                        if !self.catalog.due {
+                            self.dock.inbox_waiting.clear();
+                        }
                         if matches!(self.catalog.extensions, ExtensionsState::Loading) {
                             self.catalog.extensions = ExtensionsState::Failed(error.clone());
                             self.reconcile_panels_with_host();
@@ -277,9 +284,13 @@ impl App {
                     self.refresh_catalogs();
                     let client = self.host.client.clone();
                     self.spawn_msg(async move {
-                        let result =
-                            tasks::open(client, target.clone(), LaunchSettings::default(), None)
-                                .await;
+                        let result = tasks::open(
+                            client,
+                            target.session.clone(),
+                            LaunchSettings::default(),
+                            None,
+                        )
+                        .await;
                         Msg::CreationOpened(generation, target, result)
                     });
                 }
@@ -287,28 +298,11 @@ impl App {
             },
             Msg::CreationOpened(generation, target, result) => match result {
                 Ok(opened) => {
-                    let creation = self
-                        .dock
-                        .pending_creations
-                        .remove(&generation)
-                        .expect("creation owns its opened result");
-                    let select = generation == self.nav.open_generation;
-                    if select {
-                        self.clear_return_stack();
-                        self.nav.loading_session = false;
-                    }
-                    let epoch = self.install_opened(*opened, select);
-                    debug_assert_eq!(self.resident.get(epoch).unwrap().address(), target);
-                    if let Some((request, path)) = creation.workspace {
-                        self.on_workspace_session_created(request, path, select);
-                    }
-                    if let Some(entry) = creation.entry {
-                        self.push_local_input(epoch, entry, creation.mode, None);
-                    }
+                    self.install_creation(generation, target, *opened);
                 }
-                Err(error) => {
-                    self.with_notice_for(&target, |app| app.creation_failed(generation, error))
-                }
+                Err(error) => self.with_notice_for(&target.session, |app| {
+                    app.creation_failed(generation, error)
+                }),
             },
             Msg::AgentCreated(generation, result) => match result {
                 Ok(target) => {
@@ -345,7 +339,9 @@ impl App {
             Msg::Notice(level, text) => self.notice(level, text),
             Msg::DraftEdited(draft) => self.composer.restore_text(&draft),
             Msg::Flash(text) => self.flash_text(text),
-            Msg::InboxInputs(target, result) => self.on_inbox_inputs(target, result),
+            Msg::InboxInputs(target, revision, result) => {
+                self.on_inbox_inputs(target, revision, result)
+            }
             Msg::InboxRemoved {
                 target,
                 message_id,
@@ -440,7 +436,7 @@ impl App {
                             {
                                 let cause = [
                                     ("Agent", &receipt.result.steps.agent),
-                                    ("default Session", &receipt.result.steps.session),
+                                    ("initial Session", &receipt.result.steps.session),
                                 ]
                                 .into_iter()
                                 .find_map(|(step, result)| match result {
@@ -450,7 +446,7 @@ impl App {
                                     _ => None,
                                 })
                                 .unwrap_or_else(|| {
-                                    "Agent or default Session creation is incomplete".into()
+                                    "Agent or initial Session creation is incomplete".into()
                                 });
                                 Some(format!("{key}: {cause}"))
                             }
@@ -510,7 +506,8 @@ impl App {
         {
             self.install_configuration(*config);
         }
-        self.catalog.agents = ready.agents;
+        self.install_catalog_bindings(ready.agents);
+        self.resume_inbox_reads();
         for (target, at) in std::mem::take(&mut self.catalog.pending_activity) {
             self.catalog.advance_activity(&target, at);
         }

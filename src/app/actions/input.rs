@@ -111,12 +111,12 @@ impl App {
                 );
                 return;
             }
-            let epoch = session.epoch;
+            let target = session.target();
             if !session.is_busy() {
                 self.view.scroll = Scroll::Follow;
             }
             self.push_local_input(
-                epoch,
+                target,
                 entry,
                 if follow {
                     MessageMode::FollowUp
@@ -156,6 +156,15 @@ impl App {
         mode: MessageMode,
         workspace: Option<WorkspaceLaunch>,
     ) {
+        self.create_for_agent(None, entry, mode, workspace);
+    }
+    pub(super) fn create_for_agent(
+        &mut self,
+        agent: Option<AgentId>,
+        entry: Option<composer::Entry>,
+        mode: MessageMode,
+        workspace: Option<WorkspaceLaunch>,
+    ) {
         if !self.require_control() {
             if let Some(entry) = entry {
                 self.restore_creation_entry(entry);
@@ -171,7 +180,7 @@ impl App {
                 path,
             }) => (agent_id, launch, Some((request, path)), Some(generation)),
             None => (
-                self.current_agent_id().cloned(),
+                agent.or_else(|| self.current_agent_id().cloned()),
                 self.catalog.launch.clone(),
                 None,
                 None,
@@ -230,6 +239,50 @@ impl App {
         });
     }
 
+    pub(in crate::app) fn install_creation(
+        &mut self,
+        generation: u64,
+        mut target: crate::app::resident::Target,
+        opened: tasks::Opened,
+    ) {
+        let changed = "Session binding changed before initial send · input retained";
+        if opened.info.agent_id != target.session.agent_id
+            || opened.info.id != target.session.session_id
+            || opened.info.binding_revision != target.binding_revision
+            || self
+                .target_revision(&target.session)
+                .is_some_and(|known| known > target.binding_revision)
+            || self.nav.pending_states.values().any(|state| {
+                state.session_id == target.session.session_id
+                    && state.binding_revision > target.binding_revision
+            })
+        {
+            self.creation_failed(generation, changed.into());
+            return;
+        }
+        let select = generation == self.nav.open_generation;
+        target.epoch = Some(self.install_opened(opened, select));
+        if !self.target_matches(&target) {
+            self.creation_failed(generation, changed.into());
+            return;
+        }
+        let creation = self
+            .dock
+            .pending_creations
+            .remove(&generation)
+            .expect("creation owns its opened result");
+        if select {
+            self.clear_return_stack();
+            self.nav.loading_session = false;
+        }
+        if let Some((request, path)) = creation.workspace {
+            self.on_workspace_session_created(request, path, select);
+        }
+        if let Some(entry) = creation.entry {
+            self.push_local_input(target, entry, creation.mode, None);
+        }
+    }
+
     pub(in crate::app) fn creation_failed(&mut self, generation: u64, error: String) {
         if generation == self.nav.open_generation {
             self.nav.loading_session = false;
@@ -286,10 +339,12 @@ impl App {
         let interaction_id = pending.data.interaction_id.clone();
         pending.submitted = true;
         let epoch = session.epoch;
+        let binding = session.binding();
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
             let result = client
                 .answer_interaction(
+                    binding,
                     operation_id,
                     interaction_id.clone(),
                     decision,
@@ -322,6 +377,7 @@ impl App {
             return;
         };
         let epoch = session.epoch;
+        let binding = session.binding();
         let client = session.client.clone();
         self.spawn_for(epoch, async move {
             let mut removed = Vec::new();
@@ -338,6 +394,7 @@ impl App {
                 {
                     client
                         .remove_input(
+                            binding,
                             tasks::operation_id()?,
                             input.input.message_id.clone(),
                             None,

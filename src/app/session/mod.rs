@@ -45,6 +45,14 @@ impl RefreshGate {
 
 pub struct Session {
     pub info: SessionInfo,
+    pub pending_reconcile: Option<(HostIncarnation, OperationId)>,
+    pub pending_bootstrap_fit: Option<BootstrapFitPolicy>,
+    pub pending_history_scope: Option<HistoryScope>,
+    pub last_external_delivery: Option<RemoteDeliveryState>,
+    pub(super) last_delivery_position: Option<u64>,
+    pub(super) binding_pending: bool,
+    pub(super) preview_generation: u64,
+    pub(super) info_generation: u64,
     pub epoch: u64,
     pub client: SessionClient,
     pub state: SessionSnapshot,
@@ -169,6 +177,9 @@ pub enum LiveStatus {
 }
 
 impl Session {
+    pub fn binding_revision(&self) -> BindingRevision {
+        self.state.binding_revision
+    }
     pub(super) fn take_draft(&mut self) -> Entry {
         std::mem::take(&mut self.draft).with_returned(std::mem::take(&mut self.returned))
     }
@@ -180,6 +191,18 @@ impl Session {
         client: SessionClient,
     ) -> Self {
         let mut session = Self {
+            pending_reconcile: info
+                .pending_reconcile_operation_id
+                .clone()
+                .or_else(|| state.data.pending_reconcile_operation_id.clone())
+                .map(|id| (state.host_incarnation.clone(), id)),
+            info_generation: 0,
+            pending_bootstrap_fit: None,
+            pending_history_scope: None,
+            last_external_delivery: None,
+            last_delivery_position: None,
+            binding_pending: false,
+            preview_generation: 0,
             info,
             state,
             epoch,
@@ -383,11 +406,50 @@ impl Session {
                 })
     }
 
+    pub(super) fn sync_reconcile(&mut self, operation: Option<OperationId>) {
+        self.info.pending_reconcile_operation_id = operation.clone();
+        self.pending_reconcile = operation.map(|id| (self.state.host_incarnation.clone(), id));
+    }
+    pub(super) fn install_binding(&mut self, agent: AgentId, revision: BindingRevision) {
+        if revision <= self.info.binding_revision || revision < self.state.binding_revision {
+            return;
+        }
+        self.sync_reconcile(None);
+        self.state.data.pending_reconcile_operation_id = None;
+        self.info.agent_id = agent.clone();
+        self.info.binding_revision = revision;
+        if let Some(window) = &mut self.history {
+            window.source.agent_id = agent.clone();
+        }
+        self.state.agent_id = agent;
+        self.state.binding_revision = revision;
+        self.state.data.binding_revision = revision;
+        self.info.external_continuity = ExternalContinuity::None {};
+        self.state.data.external_continuity = ExternalContinuity::None {};
+        self.pending_bootstrap_fit = None;
+        self.pending_history_scope = None;
+        self.branch = None;
+        self.context = None;
+        self.queue = None;
+    }
+
     pub fn apply_state(&mut self, snapshot: SessionSnapshot) -> bool {
+        let previous_controller = self.state.data.controller_revision;
         let previous_load = self.state.data.load_id.clone();
         if !merge_snapshot(&mut self.state, snapshot) {
             return false;
         }
+        if self.state.binding_revision > self.info.binding_revision {
+            let continuity = self.state.data.external_continuity.clone();
+            let pending = self.state.data.pending_reconcile_operation_id.clone();
+            self.install_binding(self.state.agent_id.clone(), self.state.binding_revision);
+            self.state.data.external_continuity = continuity;
+            self.state.data.pending_reconcile_operation_id = pending;
+        }
+        if self.state.data.controller_revision > previous_controller {
+            self.sync_reconcile(self.state.data.pending_reconcile_operation_id.clone());
+        }
+        self.info.external_continuity = self.state.data.external_continuity.clone();
         if self.state.data.load_id != previous_load {
             self.context = None;
         }
@@ -445,7 +507,10 @@ impl Session {
 pub(super) fn merge_snapshot(current: &mut SessionSnapshot, incoming: SessionSnapshot) -> bool {
     if incoming.host_id != current.host_id
         || incoming.host_incarnation != current.host_incarnation
-        || incoming.agent_id != current.agent_id
+        || incoming.binding_revision < current.binding_revision
+        || incoming.binding_revision != incoming.data.binding_revision
+        || (incoming.binding_revision == current.binding_revision
+            && incoming.agent_id != current.agent_id)
         || incoming.session_id != current.session_id
     {
         return false;
@@ -456,8 +521,15 @@ pub(super) fn merge_snapshot(current: &mut SessionSnapshot, incoming: SessionSna
     let same_load = next.load_id == old.load_id;
     let runner =
         (same_load && next.runner_revision > old.runner_revision) || (!same_load && controller);
+    let rebound = incoming.binding_revision > current.binding_revision;
+    if rebound {
+        current.agent_id = incoming.agent_id;
+        current.binding_revision = incoming.binding_revision;
+        current.data.binding_revision = incoming.binding_revision;
+        current.data.external_continuity = incoming.data.external_continuity.clone();
+    }
     if !controller && !runner {
-        return false;
+        return rebound;
     }
     if controller && runner {
         current.data = incoming.data;
@@ -523,7 +595,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "host_id":"00000000000000000001", "host_incarnation":"00000000000000000002",
             "agent_id":"00000000000000000003", "session_id":"00000000000000000004",
-            "data": {
+            "binding_revision":0, "data": {"binding_revision":0,"external_continuity":{"kind":"none"},
                 "owned_work":{"model":turn.is_some(),"tools":[],"preparing":false,"compaction":null,"tool_cleanup":false,"scope_cleanup":false,"result_handoff":false},
                 "end_reason":null,"mode":"memory","controller_revision":controller,"lifecycle":"open","status":status,"scheduling":scheduling,"pause_reasons":[],
                 "residency":"loaded","load_id":load,"runner_revision":runner,"active_turn_id":turn,"pending_interactions":[],"next_step":[],"next_turn":[],

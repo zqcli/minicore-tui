@@ -10,8 +10,137 @@ use super::{session_snapshot, source_is_canonical};
 use crate::app::{App, NoticeLevel, Overlay, Scroll, ops::compaction_key, session};
 
 impl App {
+    pub(in crate::app) fn install_info(
+        &mut self,
+        epoch: u64,
+        generation: u64,
+        controller: ControllerRevision,
+        mut info: SessionInfo,
+    ) {
+        let session = self.session_mut(epoch);
+        if info.id == session.info.id && info.binding_revision > session.binding_revision() {
+            self.refresh_control_for(epoch);
+            return;
+        }
+        if info.id == session.info.id
+            && info.binding_revision == session.binding_revision()
+            && info.agent_id == session.info.agent_id
+            && info.config_revision >= session.info.config_revision
+        {
+            let workspace_changed = session.info.config.workspace != info.config.workspace;
+            if generation == session.info_generation
+                && controller == session.state.data.controller_revision
+            {
+                session.sync_reconcile(info.pending_reconcile_operation_id.clone());
+            } else {
+                info.pending_reconcile_operation_id
+                    .clone_from(&session.info.pending_reconcile_operation_id);
+            }
+            session.info = info;
+            if workspace_changed {
+                session.branch = None;
+                session.transcript.bump_first();
+            }
+            let new_workspace = session
+                .info
+                .config
+                .workspace
+                .as_ref()
+                .map(|ws| std::path::PathBuf::from(&ws.path));
+            if workspace_changed || (session.workspace_gate.due && !session.workspace_gate.loading)
+            {
+                session.workspace_gate.clear();
+                self.refresh_workspace_for(epoch);
+            }
+            if workspace_changed
+                && self.resident.is_current(epoch)
+                && let Some(path) = new_workspace
+            {
+                self.nav.workspace = path;
+            }
+        }
+    }
+    pub(in crate::app) fn install_catalog_bindings(&mut self, mut agents: Vec<AgentSummary>) {
+        let mut known: HashMap<_, _> = self
+            .catalog
+            .sessions()
+            .map(|row| (row.id.clone(), row.binding_revision))
+            .collect();
+        for state in self
+            .nav
+            .pending_states
+            .values()
+            .chain(self.resident.iter().map(|s| &s.state))
+        {
+            let revision = known.entry(state.session_id.clone()).or_default();
+            *revision = (*revision).max(state.binding_revision);
+        }
+        for agent in &mut agents {
+            agent.sessions.retain(|row| {
+                if known
+                    .get(&row.id)
+                    .is_some_and(|&rev| rev > row.binding_revision)
+                {
+                    return false;
+                }
+                if row.binding_revision > 0
+                    && (known.get(&row.id) != Some(&row.binding_revision)
+                        || self
+                            .resident
+                            .find(&crate::app::overlay::session_target(row))
+                            .is_some_and(|s| s.binding_revision() < row.binding_revision))
+                {
+                    self.observe_binding(
+                        &crate::app::overlay::session_target(row),
+                        row.binding_revision,
+                    );
+                }
+                true
+            });
+        }
+        self.catalog.agents = agents;
+    }
+    fn on_membership(&mut self, event: SessionMembershipChanged) {
+        let initial = self.host.client.initial_info();
+        if initial.host_id != event.host_id || initial.host_incarnation != event.host_incarnation {
+            return;
+        }
+        let agent_id = match event.change {
+            SessionMembershipChangeKind::Entered { .. } => event.agent_id,
+            SessionMembershipChangeKind::Left { to_agent_id } => to_agent_id,
+        };
+        let target = SessionRef {
+            agent_id,
+            session_id: event.session_id,
+        };
+        if self
+            .target_revision(&target)
+            .is_some_and(|rev| rev > event.binding_revision)
+        {
+            return;
+        }
+        self.observe_binding(&target, event.binding_revision);
+        if let Some(mut row) = self.catalog.agents.iter_mut().find_map(|agent| {
+            let i = agent.sessions.iter().position(|row| {
+                row.id == target.session_id && row.binding_revision < event.binding_revision
+            })?;
+            Some(agent.sessions.remove(i))
+        }) && let Some(agent) = self
+            .catalog
+            .agents
+            .iter_mut()
+            .find(|a| a.id == target.agent_id)
+        {
+            row.agent_id = target.agent_id;
+            row.binding_revision = event.binding_revision;
+            agent.sessions.push(row);
+        }
+        self.sync_sessions_catalog();
+        self.refresh_catalogs();
+    }
     pub(in crate::app) fn on_host_state(&mut self, event: StateEvent) {
         match event {
+            StateEvent::Membership(event) => self.on_membership(event),
             StateEvent::Host {
                 host_id,
                 host_incarnation,
@@ -47,7 +176,7 @@ impl App {
                     agent_id: source.agent_id.clone(),
                     session_id: source.session_id.clone(),
                 };
-                let snapshot = session_snapshot(source, data);
+                let snapshot = session_snapshot(source, *data);
                 if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
                     self.apply_snapshot(epoch, snapshot);
                 } else {
@@ -63,6 +192,23 @@ impl App {
                     };
                     if changed {
                         let snapshot = self.nav.pending_states[&target].clone();
+                        if snapshot.binding_revision > 0
+                            && self
+                                .target_revision(&target)
+                                .is_none_or(|known| known < snapshot.binding_revision)
+                        {
+                            self.invalidate_binding(
+                                &target.session_id,
+                                snapshot.binding_revision,
+                                &target.agent_id,
+                            );
+                            self.catalog.agents.iter_mut().for_each(|agent| {
+                                agent.sessions.retain(|row| {
+                                    row.id != target.session_id
+                                        || row.binding_revision >= snapshot.binding_revision
+                                })
+                            });
+                        }
                         if settled_compaction_key(previous_compaction, &snapshot).is_some() {
                             self.refresh_usage_for(&target);
                         }
@@ -132,6 +278,7 @@ impl App {
     pub(in crate::app) fn apply_snapshot(&mut self, epoch: u64, snapshot: SessionSnapshot) {
         let previous = self.resident.get(epoch).map(|session| &session.state);
         let old_catalog = previous.map(catalog_facts);
+        let old_binding = previous.map(|state| state.binding_revision);
         let old_revision = previous.map(|state| state.data.controller_revision);
         let previous_compaction_key = previous.and_then(active_compaction_key);
         let previous_interaction = self
@@ -146,6 +293,18 @@ impl App {
             return;
         }
         let snapshot = self.session_mut(epoch).state.clone();
+        if old_binding != Some(snapshot.binding_revision) {
+            self.invalidate_binding(
+                &snapshot.session_id,
+                snapshot.binding_revision,
+                &snapshot.agent_id,
+            );
+            if self.resident.is_current(epoch) {
+                self.catalog.selected_agent = Some(snapshot.agent_id.clone());
+            }
+            self.refresh_session_details_for(epoch);
+            self.refresh_catalogs();
+        }
         if let Some(key) = settled_compaction_key(previous_compaction_key, &snapshot)
             && self.session_mut(epoch).reported_compaction.as_ref() != Some(&key)
         {
@@ -224,7 +383,7 @@ impl App {
                     target.agent_id == snapshot.agent_id && target.session_id == snapshot.session_id
                 };
                 sb.rows.retain(|row| !removed(row));
-                sb.renaming.take_if(|(target, _)| removed(target));
+                sb.renaming.take_if(|(target, _)| removed(&target.session));
                 sb.selected_target.take_if(|target| removed(target));
             }
         } else if let Some(row) = sessions.and_then(|sessions| {
@@ -272,7 +431,7 @@ impl App {
                     .get(&(&target.agent_id, &target.session_id))
                     .is_some_and(|state| is_removed(state))
             };
-            sb.renaming.take_if(|(target, _)| removed(target));
+            sb.renaming.take_if(|(target, _)| removed(&target.session));
             sb.selected_target.take_if(|target| removed(target));
         }
     }

@@ -45,7 +45,7 @@ impl App {
             opened.info,
             opened.state,
             epoch,
-            self.host.client.session(target.clone()),
+            self.host.client.session(&target.session_id),
         );
         session.history_upper_bound = opened.history.upper_bound;
         session.queue = Some(opened.inputs);
@@ -57,6 +57,7 @@ impl App {
         session.context = Some(opened.context);
         let records = std::mem::take(&mut opened.history.items);
         session.history = Some(opened.history);
+        let opened_binding = session.binding_revision();
         if let Some(newer) = self.nav.pending_states.remove(&target) {
             session.apply_state(newer);
         }
@@ -67,10 +68,11 @@ impl App {
         }
         self.pump_subscription(epoch, opened.subscription);
         let session = self.session_mut(epoch);
-        let info_stale = session
-            .context
-            .as_ref()
-            .is_some_and(|context| context.data.config_revision > session.info.config_revision);
+        let info_stale = session.binding_revision() != opened_binding
+            || session
+                .context
+                .as_ref()
+                .is_some_and(|context| context.data.config_revision > session.info.config_revision);
         let context_stale = session.context.as_ref().is_none_or(|context| {
             context.data.load_id != session.state.data.load_id
                 || context.data.controller_revision < session.state.data.controller_revision
@@ -86,6 +88,13 @@ impl App {
     }
     pub(super) fn on_op(&mut self, epoch: u64, op: SessionOp) {
         match op {
+            SessionOp::Preview(generation, result) => self.on_preview(epoch, generation, result),
+            SessionOp::Rebound(result) => self.on_rebound(epoch, result),
+            SessionOp::Retired(result) => self.on_retired(epoch, result),
+            SessionOp::Reconciled {
+                reconciled_operation_id,
+                result,
+            } => self.on_reconciled(epoch, reconciled_operation_id, result),
             SessionOp::Tree(id, focus, result) => self.on_tree(id, focus, result),
             SessionOp::Observed { generation, event } => {
                 if self.session_mut(epoch).subscription_generation == generation {
@@ -137,48 +146,17 @@ impl App {
                 Ok(state) => self.apply_snapshot(epoch, state),
                 Err(error) => self.report_read_error(epoch, &error),
             },
-            SessionOp::Info(result) => match result {
-                Ok(info) => {
-                    let session = self.session_mut(epoch);
-                    if info.id == session.info.id
-                        && info.agent_id == session.info.agent_id
-                        && info.config_revision >= session.info.config_revision
-                    {
-                        let workspace_changed =
-                            session.info.config.workspace != info.config.workspace;
-                        session.info = info;
-                        if workspace_changed {
-                            session.branch = None;
-                            session.transcript.bump_first();
-                        }
-                        let new_workspace = session
-                            .info
-                            .config
-                            .workspace
-                            .as_ref()
-                            .map(|ws| std::path::PathBuf::from(&ws.path));
-                        if workspace_changed
-                            || (session.workspace_gate.due && !session.workspace_gate.loading)
-                        {
-                            session.workspace_gate.clear();
-                            self.refresh_workspace_for(epoch);
-                        }
-                        if workspace_changed
-                            && self.resident.is_current(epoch)
-                            && let Some(path) = new_workspace
-                        {
-                            self.nav.workspace = path;
-                        }
-                    }
-                }
+            SessionOp::Info(generation, controller, result) => match result {
+                Ok(info) => self.install_info(epoch, generation, controller, info),
                 Err(error) => self.report_read_error(epoch, &error),
             },
-            SessionOp::Inputs(result) => {
+            SessionOp::Inputs(revision, result) => {
                 let session = self.session_mut(epoch);
                 let due = session.inputs_gate.finish();
                 match result {
                     Ok(inputs) => {
-                        if inputs.host_id == session.state.host_id
+                        if revision == session.binding_revision()
+                            && inputs.host_id == session.state.host_id
                             && inputs.host_incarnation == session.state.host_incarnation
                             && inputs.agent_id == session.info.agent_id
                             && inputs.session_id == session.info.id
@@ -205,6 +183,7 @@ impl App {
                             && context.source.host_incarnation == session.state.host_incarnation
                             && context.source.agent_id == session.info.agent_id
                             && context.source.session_id == session.info.id
+                            && context.data.config_revision >= session.info.config_revision
                             && context.data.load_id == session.state.data.load_id
                             && session.context.as_ref().is_none_or(|old| {
                                 context.data.controller_revision >= old.data.controller_revision
@@ -289,10 +268,9 @@ impl App {
             SessionOp::History(result) => {
                 let due = self.session_mut(epoch).history_gate.finish();
                 match result {
+                    Ok(window) if !window.same_log(&self.session_mut(epoch).identity()) => {}
                     Ok(mut window) => {
-                        if !self.session_mut(epoch).identity_matches(&window.source) {
-                            return;
-                        }
+                        window.source.agent_id = self.session_mut(epoch).info.agent_id.clone();
                         let (shrunk, anchor_mismatch) = {
                             let session = self.session_mut(epoch);
                             let previous_upper = session.history_upper_bound;
@@ -353,10 +331,12 @@ impl App {
                     self.error(error);
                 }
             },
-            SessionOp::Older { window, result } => {
-                if !self.session_mut(epoch).identity_matches(&window.source) {
+            SessionOp::Older { mut window, result } => {
+                let session = self.session_mut(epoch);
+                if !window.same_log(&session.identity()) {
                     return;
                 }
+                window.source.agent_id = session.info.agent_id.clone();
                 let has_more = window.has_more();
                 {
                     let session = self.session_mut(epoch);
@@ -444,7 +424,17 @@ impl App {
                 channel,
                 result,
             } => self.output_read_result(epoch, source, channel, result),
-            SessionOp::Mutation { label, result } => {
+            SessionOp::Mutation {
+                binding_revision,
+                label,
+                result,
+            } => {
+                if self.session_mut(epoch).binding_revision() != binding_revision {
+                    if let Err(error) = result {
+                        self.error(format!("{label}: {error}"));
+                    }
+                    return;
+                }
                 let skip_memory_refresh = (result.is_ok()
                     && label == "close"
                     && self.session_mut(epoch).info.mode == StorageMode::Memory)

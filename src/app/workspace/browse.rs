@@ -24,7 +24,7 @@ pub(in crate::app) async fn list_entries(
         path,
         hidden: false,
         include_files,
-        workspace_session,
+        workspace_session: workspace_session.map(|s| s.session_id),
         cursor: None,
         // Both pickers filter the complete result; only remote reads need bounded wire pages.
         limit: if client.host().is_some() {
@@ -85,6 +85,7 @@ impl App {
         let id = self.next_operation();
         let recent = self.recent_workspaces();
         self.overlay = Overlay::Workspace(Box::new(WorkspacePicker {
+            target: self.resident.current().map(crate::app::Session::target),
             id,
             directory: start.clone(),
             recent,

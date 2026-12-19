@@ -313,7 +313,7 @@ mod tests {
     async fn committed_session_settings_and_the_native_model_catalog_control_the_picker() {
         use minicore_host_core::ModelDescription;
         let fixture = NativeHost::new().await;
-        let client = fixture.client.session(fixture.target.clone());
+        let client = fixture.client.session(&fixture.target.session_id);
         let info = client.info(CallOptions::default()).await.unwrap();
         let state = client.state(CallOptions::default()).await.unwrap();
         let model = info.config.model.clone();
@@ -480,7 +480,6 @@ mod tests {
             mode: StorageMode::Memory,
             lifecycle: AgentLifecycle::Active,
             config_revision: ConfigRevision::default(),
-            default_session_id: None,
             deletion: None,
             sessions: Vec::new(),
         }];
@@ -500,7 +499,6 @@ mod tests {
             mode: StorageMode::Memory,
             lifecycle: AgentLifecycle::Active,
             config_revision: ConfigRevision::default(),
-            default_session_id: None,
             deletion: None,
             sessions: Vec::new(),
         }];
@@ -560,6 +558,10 @@ mod tests {
                 external_agent: Some(ExternalAgentCapabilityDescription {
                     id: custom_id,
                     supports_compaction: false,
+                    resume_capability: ExternalResumeCapability::None,
+                    structured_history_replay: false,
+                    chunked_history_import: false,
+                    separate_session_prepare: false,
                 }),
             }],
         });

@@ -279,7 +279,8 @@ impl App {
                         }
                         self.move_tree(delta.signum());
                     }
-                    Overlay::Error { .. }
+                    Overlay::AgentRebind(_)
+                    | Overlay::Error { .. }
                     | Overlay::ExtensionView(_)
                     | Overlay::Help(_)
                     | Overlay::Context { .. }

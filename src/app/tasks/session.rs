@@ -25,7 +25,6 @@ pub(in crate::app) async fn native_session_subscription(
         .subscribe(
             SubscribeRequest {
                 scope: SubscriptionScope::Session {
-                    agent_id: target.agent_id,
                     session_id: target.session_id,
                 },
                 categories: [
@@ -48,18 +47,16 @@ pub async fn open(
     launch: LaunchSettings,
     model_desc: Option<ModelDescription>,
 ) -> Result<Box<Opened>, String> {
-    let session = client.session(target.clone());
+    let session = client.session(&target.session_id);
     let subscription = subscribe_session(&client, target.clone()).await?;
     let state = subscription
         .result()
         .initial_states
         .iter()
         .find_map(|state| match state {
-            StateEvent::Session { source, data }
-                if source.agent_id == target.agent_id && source.session_id == target.session_id =>
-            {
-                Some(control::session_snapshot(source.clone(), data.clone()))
-            }
+            StateEvent::Session { source, data } if source.session_id == target.session_id => Some(
+                control::session_snapshot(source.clone(), data.as_ref().clone()),
+            ),
             _ => None,
         })
         .ok_or_else(|| session_error(&target, "Session subscription has no initial state"))?;
@@ -70,6 +67,12 @@ pub async fn open(
             .info(options())
             .await
             .map_err(|e| crate::fault::call_error_details(&e))?;
+        if info.binding_revision != state.binding_revision || info.agent_id != target.agent_id {
+            return Err(session_error(
+                &target,
+                "Session binding changed before applying launch settings",
+            ));
+        }
         let reasoning = if launch.reasoning.is_some() {
             launch.reasoning
         } else if launch
@@ -85,8 +88,12 @@ pub async fn open(
         };
         io::update(
             &session,
+            BindingExpectation::Revision {
+                binding_revision: info.binding_revision,
+            },
             info.config_revision,
             SessionUpdateChanges {
+                reset_remote: false,
                 title: NullablePatch::Unchanged,
                 config: SessionConfigPatch {
                     model: launch.model,
@@ -123,6 +130,12 @@ pub async fn open(
                 .map_err(|e| crate::fault::call_error_details(&e))
         },
     )?;
+    if info.binding_revision != state.binding_revision || info.agent_id != state.agent_id {
+        return Err(session_error(
+            &target,
+            "Session binding changed while opening · open again",
+        ));
+    }
     Ok(Box::new(Opened {
         info,
         state,
@@ -250,8 +263,9 @@ impl App {
             return;
         }
         let client = session.client.clone();
+        let revision = session.binding_revision();
         self.spawn_for(epoch, async move {
-            SessionOp::Inputs(client.inputs(options()).await)
+            SessionOp::Inputs(revision, client.inputs(options()).await)
         });
     }
     pub fn refresh_context(&mut self) {
@@ -274,9 +288,13 @@ impl App {
         self.refresh_context_for(epoch);
     }
     pub(in crate::app) fn refresh_session_info_for(&mut self, epoch: u64) {
-        let client = self.session_mut(epoch).client.clone();
+        let session = self.session_mut(epoch);
+        session.info_generation += 1;
+        let generation = session.info_generation;
+        let controller = session.state.data.controller_revision;
+        let client = session.client.clone();
         self.spawn_for(epoch, async move {
-            SessionOp::Info(client.info(options()).await)
+            SessionOp::Info(generation, controller, client.info(options()).await)
         });
     }
     pub(in crate::app) fn refresh_workspace_for(&mut self, epoch: u64) {

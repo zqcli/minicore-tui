@@ -33,6 +33,7 @@ impl App {
             Overlay::ExtensionView(panel) if !panel.loading() => {
                 panel.scroll = panel.scroll.saturating_add_signed(delta);
             }
+            Overlay::AgentRebind(panel) => panel.scroll = panel.scroll.saturating_add_signed(delta),
             Overlay::Diff(diff) => diff.scroll = diff.scroll.saturating_add_signed(delta),
             Overlay::Help(list) => list.scroll = list.scroll.saturating_add_signed(delta),
             Overlay::Error { scroll, .. }

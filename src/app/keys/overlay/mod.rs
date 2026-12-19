@@ -128,6 +128,63 @@ impl App {
         let ctrl = super::is_ctrl(key);
         let plain = super::is_plain(key);
         let code = super::ascii_key(key.code);
+        if let Overlay::Agents(list) = &self.overlay
+            && ((list.filter.is_empty() && plain && key.code == KeyCode::Char('n'))
+                || (ctrl && code == KeyCode::Char('n')))
+        {
+            return crate::app::overlay::matching_agents(&self.catalog.agents, &list.filter)
+                .get(list.selected)
+                .map(|a| Action::NewSessionForAgent(a.id.clone()));
+        }
+        if let Overlay::AgentRebind(panel) = &mut self.overlay {
+            if !plain || panel.submitting {
+                return None;
+            }
+            let scroll = match code {
+                KeyCode::Up => Some(-1),
+                KeyCode::Down => Some(1),
+                KeyCode::PageUp => Some(-10),
+                KeyCode::PageDown => Some(10),
+                _ => None,
+            };
+            if let Some(delta) = scroll {
+                self.scroll_view(delta);
+                return None;
+            }
+            if panel.confirm_retire {
+                return match code {
+                    KeyCode::Char('y') => Some(Action::RetireTeamScope),
+                    KeyCode::Char('n') | KeyCode::Esc => {
+                        panel.confirm_retire = false;
+                        panel.scroll = 0;
+                        None
+                    }
+                    _ => None,
+                };
+            }
+            return match code {
+                KeyCode::Esc => {
+                    let parent = panel.return_to.take();
+                    self.restore_parent_overlay(parent);
+                    None
+                }
+                KeyCode::Enter | KeyCode::Char('y') => Some(Action::ConfirmRebind),
+                KeyCode::Char('n') => {
+                    Some(Action::NewSessionForAgent(panel.target_agent_id.clone()))
+                }
+                KeyCode::Char('t') if panel.team_active() => {
+                    panel.confirm_retire = true;
+                    panel.scroll = 0;
+                    None
+                }
+                KeyCode::Char('m') => {
+                    self.use_suggested_model();
+                    None
+                }
+                KeyCode::Char('r') => Some(Action::ReconcileSession),
+                _ => None,
+            };
+        }
         // Typing in help narrows it, like every other list that can be searched.
         if matches!(self.overlay, Overlay::Help(_)) && code == KeyCode::F(1) && plain {
             self.overlay = Overlay::None;

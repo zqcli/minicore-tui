@@ -22,6 +22,7 @@ impl App {
         session.clear_read_error(recovered);
         let project = |record| match record {
             TurnRecordData::Item(record) => HistoryRecordData {
+                execution: None,
                 delegations: record.delegations,
                 position: record.position,
                 recorded_at: record.recorded_at,
@@ -30,6 +31,7 @@ impl App {
                 item: record.item,
             },
             TurnRecordData::Partial(partial) => HistoryRecordData {
+                execution: None,
                 delegations: Vec::new(),
                 position: partial.position,
                 recorded_at: partial.recorded_at,
@@ -51,12 +53,14 @@ impl App {
                 records,
             } => {
                 let terminal = HistoryRecordData {
+                    execution: None,
                     delegations: Vec::new(),
                     position: saved.position,
                     recorded_at: saved.recorded_at,
                     turn_id: Some(result.turn_id),
                     response_index: None,
                     item: HistoryItemData::TurnFinished {
+                        remote_delivery: None,
                         terminal: saved.terminal,
                     },
                 };
@@ -172,6 +176,17 @@ impl App {
             live.bound_at = session.transcript.turn_started_at(&live.turn_id);
         }
         for record in records {
+            if let HistoryItemData::TurnFinished {
+                remote_delivery: Some(delivery),
+                ..
+            } = &record.item
+                && session
+                    .last_delivery_position
+                    .is_none_or(|last| last <= record.position)
+            {
+                session.last_external_delivery = Some(*delivery);
+                session.last_delivery_position = Some(record.position);
+            }
             if matches!(record.item, HistoryItemData::TurnFinished { .. })
                 && let Some(turn) = &record.turn_id
             {

@@ -101,10 +101,6 @@ pub async fn create_agent(
                 name,
                 mode: StorageMode::Persistent,
                 config,
-                default_session: Some(SessionOptions {
-                    mode: None,
-                    overrides: Some(overrides),
-                }),
                 initial_message: None,
             },
             options(),
@@ -114,35 +110,67 @@ pub async fn create_agent(
     if let CreateStep::Failed { error } = &receipt.result.steps.agent {
         return Err(crate::fault::details(error));
     }
+    let id = receipt
+        .agent_id
+        .ok_or_else(|| "Agent creation did not publish an Agent".to_owned())?;
     if let CreateStep::Failed { error } = &receipt.result.steps.session {
         return Err(format!(
-            "Agent {} was created, but its default Session failed:\n{}",
-            receipt.agent_id.as_ref().map_or("unknown", AgentId::as_str),
+            "Agent {id} created, but Session creation failed: {}",
             crate::fault::details(error)
         ));
     }
+    let session_id = receipt
+        .session_id
+        .ok_or_else(|| format!("Agent {id} created without an initial Session"))?;
+    apply_initial_settings(client, &id, &session_id, overrides).await?;
     Ok(SessionRef {
-        agent_id: receipt
-            .agent_id
-            .ok_or_else(|| "Agent creation did not publish an Agent".to_owned())?,
-        session_id: receipt
-            .session_id
-            .ok_or_else(|| "Agent creation did not publish its default Session".to_owned())?,
+        agent_id: id,
+        session_id,
     })
+}
+
+// Host creates both memory and persistent Sessions at revision zero. Neither
+// creation receipt contains a revision; a subsequent info read can already be rebound.
+const INITIAL_BINDING_REVISION: BindingRevision = 0;
+
+pub(in crate::app) async fn apply_initial_settings(
+    client: &HostClient,
+    id: &AgentId,
+    session_id: &SessionId,
+    overrides: SessionOverrides,
+) -> Result<(), String> {
+    if !overrides.0.is_empty() {
+        let session = client.session(session_id.clone());
+        let info = session
+            .info(options())
+            .await
+            .map_err(|e| crate::fault::call_error_details(&e))?;
+        let binding = BindingExpectation::Revision {
+            binding_revision: INITIAL_BINDING_REVISION,
+        };
+        let changes = SessionUpdateChanges {
+            config: overrides.0,
+            ..Default::default()
+        };
+        super::update(&session, binding, info.config_revision, changes).await.map_err(|error| {
+            format!("Agent {id} and Session {session_id} created; applying launch settings failed: {error}")
+        })?;
+    }
+    Ok(())
 }
 
 pub async fn create_session(
     client: &HostClient,
     agent_id: AgentId,
     overrides: SessionOverrides,
-) -> Result<SessionRef, String> {
+) -> Result<crate::app::resident::Target, String> {
     let receipt = client
         .create_session(
             SessionCreate {
                 operation_id: operation_id()?,
                 target: AgentRef {
                     host_id: client.initial_info().host_id.clone(),
-                    agent_id,
+                    agent_id: agent_id.clone(),
                 },
                 mode: None,
                 overrides: Some(overrides),
@@ -158,9 +186,15 @@ pub async fn create_session(
     let session_id = receipt
         .session_id
         .ok_or_else(|| "Session creation did not publish a Session".to_owned())?;
-    Ok(SessionRef {
-        agent_id: receipt.agent_id,
-        session_id,
+    Ok(crate::app::resident::Target {
+        session: SessionRef {
+            agent_id,
+            session_id,
+        },
+        binding_revision: INITIAL_BINDING_REVISION,
+        host_id: receipt.host_id,
+        incarnation: receipt.host_incarnation,
+        epoch: None,
     })
 }
 

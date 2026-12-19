@@ -94,7 +94,8 @@ impl App {
                 .cloned()
                 .collect();
             for key in matching_keys {
-                let snapshot = crate::app::control::session_snapshot(source.clone(), data.clone());
+                let snapshot =
+                    crate::app::control::session_snapshot(source.clone(), data.as_ref().clone());
                 self.edit_agent_card(&key, |_, _, card| {
                     card.historical = false;
                     card.history_unavailable = false;
@@ -139,7 +140,7 @@ impl App {
                         if let Some(last) = data.requests.checked_sub(1) {
                             advance_model_floor(observer, &source.turn_id, last);
                         }
-                        card.turn = Some((source.clone(), data.clone()));
+                        card.turn = Some((source.clone(), data.as_ref().clone()));
                         if data.state == TurnState::Finished {
                             if data.outcome != Some(TurnOutcome::Completed) {
                                 mark_streaming_partial(card, &source.turn_id);

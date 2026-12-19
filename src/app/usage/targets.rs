@@ -144,7 +144,7 @@ impl App {
                 | SessionOp::HistoryReopened(_)
                 | SessionOp::Older { .. }
                 | SessionOp::State(_)
-                | SessionOp::Info(_)
+                | SessionOp::Info(..)
                 | SessionOp::Tool(..)
                 | SessionOp::Turn(..) => true,
                 _ => false,

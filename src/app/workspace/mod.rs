@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use minicore_host_protocol::{AgentId, DirectoryEntry, MessageMode, SessionRef};
 
 use crate::app::filter_list::{self, FilterList};
-use crate::app::{App, LaunchSettings, Msg, Overlay};
+use crate::app::{App, LaunchSettings, Msg, Overlay, resident::Target};
 
 /// Ownership captured when an asynchronous workspace validation starts.
 pub enum WorkspaceOrigin {
     Draft,
-    Session(SessionRef),
+    Session(Target),
     NewSession {
         generation: u64,
         agent_id: Option<AgentId>,
@@ -70,6 +70,7 @@ impl<'a> WorkspaceRow<'a> {
 
 #[derive(Debug, Default)]
 pub struct WorkspacePicker {
+    pub(in crate::app) target: Option<Target>,
     pub id: u64,
     pub directory: String,
     pub parent: Option<String>,
@@ -195,7 +196,15 @@ impl App {
         }
     }
 
+    fn workspace_target(&self) -> Option<Target> {
+        if let Overlay::Workspace(picker) = &self.overlay {
+            picker.target.clone()
+        } else {
+            self.resident.current().map(crate::app::Session::target)
+        }
+    }
     fn begin_workspace_change(&mut self) -> (u64, Option<u64>) {
+        self.nav.workspace_target = None;
         let request = self.next_operation();
         self.nav.workspace_requests.begin(request);
         let picker_id = if let Overlay::Workspace(picker) = &mut self.overlay {
@@ -271,7 +280,7 @@ impl App {
                 launch: self.catalog.launch.clone(),
             }
         } else {
-            self.current_ref()
+            self.workspace_target()
                 .map_or(WorkspaceOrigin::Draft, WorkspaceOrigin::Session)
         };
         let base = if let Overlay::Workspace(picker) = &self.overlay
@@ -295,6 +304,9 @@ impl App {
             }
         };
         let (request, origin_picker_id) = self.begin_workspace_change();
+        if let WorkspaceOrigin::Session(target) = &origin {
+            self.nav.workspace_target = Some(target.clone());
+        }
         let embedded = self.host.client.host().is_some();
         self.spawn_msg(async move {
             let result = if embedded {
@@ -338,9 +350,10 @@ impl App {
             Ok(path) => path,
             Err(error) => {
                 let target = match &origin {
-                    WorkspaceOrigin::Session(target) => Some(target),
+                    WorkspaceOrigin::Session(target) => Some(&target.session),
                     _ => None,
                 };
+                self.nav.workspace_target = None;
                 self.workspace_error(request, picker_id, target, error);
                 return;
             }
@@ -414,6 +427,7 @@ impl App {
         if !self.current_workspace_response(change.request, change.picker_id) {
             return;
         }
+        self.nav.workspace_target = None;
         match result {
             Ok(busy) => {
                 self.close_workspace_picker_for(change.request, change.picker_id);
@@ -462,7 +476,8 @@ impl App {
             picker_id,
             path: None,
         };
-        if let Some(target) = self.current_ref() {
+        if let Some(target) = self.workspace_target() {
+            self.nav.workspace_target = Some(target.clone());
             // A plain /new uses the cleared default even while the Host write is pending.
             self.nav.launch_workspace = None;
             self.update_workspace_target(target, change);

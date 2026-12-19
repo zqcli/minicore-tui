@@ -27,7 +27,7 @@ impl App {
             return;
         };
         observer.history_reading = true;
-        let client = self.host.client.session(key.child.clone());
+        let client = self.host.client.session(&key.child.session_id);
         let key = key.clone();
         let task_message_id = key.task_message_id.clone();
         self.spawn_msg(async move {

@@ -22,6 +22,8 @@ mod ops;
 pub mod overlay;
 pub mod panels;
 pub mod paste;
+#[cfg(test)]
+mod rebind_tests;
 pub(crate) mod resident;
 pub mod scrollbar;
 pub mod selection;

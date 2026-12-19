@@ -20,6 +20,12 @@ impl App {
         self.overlay = Overlay::Tree(Box::new(TreeState {
             id,
             target: session.address(),
+            frozen: Some(session.target()),
+            origin: session
+                .info
+                .forked_from
+                .as_ref()
+                .and_then(|source| self.capture_target(&source.session)),
             mode,
             view_filter: if mode == TreeMode::Browse {
                 TreeFilter::All
@@ -178,9 +184,10 @@ impl App {
         tree.pending = true;
         let id = tree.id;
         let source = tree.target.clone();
+        let binding = tree.frozen.as_ref().expect("resident tree").binding();
         let work_source = source.clone();
         self.spawn_tree_change(id, source, move |client| async move {
-            let session = client.session(work_source);
+            let session = client.session(work_source.session_id);
             let selected = session
                 .tree(
                     SessionTreeRequest {
@@ -196,6 +203,7 @@ impl App {
             let target = session
                 .fork_session(
                     SessionForkRequest {
+                        binding,
                         operation_id: tasks::operation_id()?,
                         turn_id: selected,
                         placement: SessionForkPlacement::Sibling,
@@ -222,16 +230,36 @@ impl App {
         let Overlay::Tree(tree) = &mut self.overlay else {
             return;
         };
-        tree.pending = true;
-        tree.error = None;
+        let Some(frozen) = tree
+            .frozen
+            .iter()
+            .chain(tree.origin.iter())
+            .find(|f| f.session == target)
+            .cloned()
+        else {
+            tree.error =
+                Some("Session binding unavailable · refresh Sessions and reopen tree".into());
+            return;
+        };
         let id = tree.id;
         let source = tree.target.clone();
+        if !self.require_target(&frozen) {
+            self.close_overlay();
+            return;
+        }
+        let Overlay::Tree(tree) = &mut self.overlay else {
+            return;
+        };
+        tree.pending = true;
+        tree.error = None;
+        let binding = frozen.binding();
         self.spawn_tree_change(id, source, move |client| async move {
-            let session = client.session(target.clone());
+            let session = client.session(&target.session_id);
             if let Some(placement) = placement {
                 let forked = session
                     .fork_session(
                         SessionForkRequest {
+                            binding,
                             operation_id: tasks::operation_id()?,
                             turn_id,
                             placement,
@@ -246,6 +274,8 @@ impl App {
                 let selection = session
                     .tree_select(
                         SessionTreeSelectRequest {
+                            binding,
+                            reset_remote: false,
                             turn_id,
                             edit_prompt,
                         },

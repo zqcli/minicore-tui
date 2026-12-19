@@ -14,6 +14,9 @@ impl App {
         };
         let matches = match event_turn(&event) {
             Some(source) => session.turn_matches(source),
+            None if matches!(&event,ObservationEvent::State(StateEvent::Session{source,..}) if source.session_id==session.info.id) => {
+                true
+            }
             None => event_session(&event).is_none_or(|source| session.identity_matches(source)),
         };
         if !matches {
@@ -29,12 +32,13 @@ impl App {
         }
         let restarted = self.observe_output(epoch, &event);
         match event {
+            ObservationEvent::State(event @ StateEvent::Membership(_)) => self.on_host_state(event),
             ObservationEvent::State(StateEvent::Host { .. }) => {}
             ObservationEvent::State(StateEvent::Session { source, data }) => {
-                self.apply_snapshot(epoch, session_snapshot(source, data))
+                self.apply_snapshot(epoch, session_snapshot(source, *data))
             }
             ObservationEvent::State(StateEvent::Turn { source, data }) => {
-                self.apply_turn_state(epoch, source, data)
+                self.apply_turn_state(epoch, source, *data)
             }
             ObservationEvent::State(StateEvent::Toolcall { source, data }) => {
                 self.apply_tool_state(epoch, source, &data, None)
@@ -62,6 +66,7 @@ impl App {
                     self.install_records(
                         epoch,
                         &[HistoryRecordData {
+                            execution: None,
                             delegations: data.delegations,
                             position,
                             recorded_at,
@@ -122,6 +127,7 @@ impl App {
                 self.install_records(
                     epoch,
                     &[HistoryRecordData {
+                        execution: None,
                         delegations: Vec::new(),
                         position: data.history_position,
                         recorded_at: data.recorded_at,
@@ -163,6 +169,7 @@ impl App {
                     self.install_records(
                         epoch,
                         &[HistoryRecordData {
+                            execution: None,
                             delegations: Vec::new(),
                             position: data.history_position,
                             recorded_at: data.recorded_at,
@@ -182,10 +189,10 @@ impl App {
                 }
             }
             ObservationEvent::Activity(ActivityEvent::TurnFinished { source, data }) => {
-                self.apply_turn_state(epoch, source, data)
+                self.apply_turn_state(epoch, source, *data)
             }
             ObservationEvent::Activity(ActivityEvent::SessionClosed { source, data }) => {
-                self.apply_snapshot(epoch, session_snapshot(source, data))
+                self.apply_snapshot(epoch, session_snapshot(source, *data))
             }
             ObservationEvent::Activity(
                 ActivityEvent::InteractionRequested { .. }
@@ -294,12 +301,14 @@ impl App {
                 .history_position
                 .zip(data.recorded_at.zip(data.finished_at))
                 .map(|(position, (recorded_at, finished_at))| HistoryRecordData {
+                    execution: None,
                     delegations: Vec::new(),
                     position,
                     recorded_at,
                     turn_id: Some(source.turn_id.clone()),
                     response_index: None,
                     item: HistoryItemData::TurnFinished {
+                        remote_delivery: None,
                         terminal: TurnTerminalData {
                             finished_at,
                             requests: data.requests,
