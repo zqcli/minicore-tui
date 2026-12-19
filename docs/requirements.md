@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -121,6 +121,7 @@ Each item states the observed behavior and the required outcome. See the [combin
 
 ## Completed Milestones
 
+- [x] **0.26.2** — Feature-selected extensions, accurate Inbox loading and failure states, and less work on streaming output.
 - [x] **0.26.1** — Stable Session identity, explicit startup selection, `/agents` rebind preview and confirmation, team retirement and reconciliation. Binding-aware retries and frozen execution labels keep historical and current Agents distinct.
 These entries record changes at the time they landed. The [current guide](guide.md)
 supersedes earlier bindings, sidebar layouts and scope names.

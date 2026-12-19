@@ -1,10 +1,19 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.2] - 2026-12-19
+
+- Removed the unused extension build manifest. Select plugins with `Cargo.toml` features; `Cargo.lock` pins dependencies. Use `--no-default-features` for a pure TUI, add `--features ext-agy` for AGY or comma-separate multiple declared features.
+- Inbox now distinguishes loading and failed reads from an empty queue for known non-resident bindings without cached data. Shared queue validation and installation prevent stale snapshots from resurfacing after resident eviction.
+- Streaming output reuses delegation card keys. Compaction state compares typed values directly without JSON serialization, and `/usage` skips target recomputation for body-only `Read::Output` updates.
+- Removed the Sessions/Tasks view dependency cycle, folded headers into their view modules and consolidated Session and panel code in `src/app/session.rs` and `src/app/panels.rs`.
+- Corrected the architecture guide: the App channel is bounded; Host queues each subscription without a capacity limit.
+- Source targets Host and Extension 0.26.2; Git pins await the paired release.
 
 ## [0.26.1] - 2026-12-19
 

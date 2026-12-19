@@ -1,5 +1,5 @@
 
- ██▄  ▄██  MiniCore  v0.26.1
+ ██▄  ▄██  MiniCore  v0.26.2
  ██ ▀▀ ██  /work/minicore-tui
  ██    ██  ctrl+r sessions   f1 help
 

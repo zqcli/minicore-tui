@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -114,13 +114,16 @@ from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
 
-Source targets Host and Extension 0.26.1. Pending authorized publication,
+Source targets Host and Extension 0.26.2. Pending authorized publication,
 `Cargo.toml` retains the original Git revisions (`baf933f` and `0a32762`)
 without `[patch]`. For local integration use an external Cargo configuration
 covering both sibling repositories; verify the locked builds again after pinning.
 
-`extensions.build.toml` is a manual checklist. Editing `enabled` alone has no
-effect on Cargo. After pairing the revisions and refreshing the lockfile, verify
+`[features]` in `Cargo.toml` is the only build-time extension selector. Disable
+defaults for a pure TUI, then add only the features you want. For multiple
+extensions use comma-separated names (`--no-default-features --features ext-a,ext-b`;
+only `ext-agy` is currently declared). `Cargo.lock` pins the resolved dependency
+graph; keep `--locked` on builds. After pairing and refreshing the lockfile, verify
 both builds:
 
 ```bash
@@ -136,7 +139,7 @@ cargo build --release --locked --no-default-features --features ext-agy # AGY (d
    `Cargo.toml` to that exact pushed `minicore-host` commit SHA (never commit
    local `[patch]` path overrides in `.cargo/config.toml`).
    Pin `minicore-ext-agy` to its pushed version and revision. Record both full
-   40-character SHAs in `Cargo.toml` and `extensions.build.toml`.
+   40-character SHAs in `Cargo.toml`.
 3. Refresh `Cargo.lock` against GitHub. Inspect `git diff Cargo.lock` for the
    five direct Host dependencies and the optional direct `minicore-ext-agy`;
    verify one pushed Host revision and investigate unrelated changes. Update

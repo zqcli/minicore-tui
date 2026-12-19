@@ -1,13 +1,13 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`). Source targets Host and Extension 0.26.1;
+dev `minicore-host-provider`). Source targets Host and Extension 0.26.2;
 the [paired release](development.md#paired-release-with-minicore-host) is pending.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
@@ -35,8 +35,8 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | `src/host.rs`, `src/host/` (`diagnostics.rs`, `remote.rs`), `src/fault.rs` | Embedded directory Host startup, production resources, diagnostics lifetime, `Scope::Client` error logging, unified `Fault`/`CallError`/`HistoryError` formatting (codes in [`minicore-host/docs/error-codes.md`](../../minicore-host/docs/error-codes.md)), `/remote` via WSS or authenticated WS |
 | `src/config/` (`mod.rs`, `settings.rs`, `extensions.rs`) | Shared config directory resolution, `tui.json` preferences, local `extensions.json` catalog and initial config scaffolding |
 | `src/editor.rs`, `src/prompt_history.rs`, `src/wrap.rs`, `src/title.rs` | Multiline editor buffer, accepted-input history, Unicode wrapping cache and terminal title |
-| `src/app/mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `ops.rs`, `actions/`, `tasks/` | Domain `App` reducer, message dispatch, shared `FilterList` navigation for pickers and sheets, captured user intents, async Host reads/mutations and bounded subscription pumps |
-| `src/app/resident.rs`, `live/`, `session/`, `control/` (`mod.rs`, `events.rs`, `output.rs`, `records.rs`, `catalog.rs`), `unconfirmed.rs` | Session addresses, local epochs, native snapshot/catalog projection, revisions, tool approvals and `F8` unconfirmed queue |
+| `src/app/mod.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `ops.rs`, `actions/`, `tasks/` | Domain `App` reducer, message dispatch, shared `FilterList` navigation for pickers and sheets, captured user intents, async Host reads/mutations and subscription pumps feeding the bounded App channel |
+| `src/app/resident.rs`, `live/`, `src/app/session.rs`, `control/` (`mod.rs`, `events.rs`, `output.rs`, `records.rs`, `catalog.rs`), `unconfirmed.rs` | Session addresses, local epochs, native snapshot/catalog projection, revisions, tool approvals and `F8` unconfirmed queue |
 | `src/app/composer/` (`mod.rs`, `edit.rs`, `motion.rs`, `history.rs`), `draft.rs`, `keys/` (`mod.rs`, `composer.rs`, `completion.rs`, `overlay/`), `mouse/`, `selection.rs`, `scrollbar.rs`, `find.rs` | Key/mouse dispatch, multiline composer, per-Session drafts, text selection, scrollbar dragging and transcript search |
 | `src/app/paste.rs`, `src/clipboard.rs` | Explicit native clipboard reads, temporary screenshot PNGs and original-editor delivery |
 | `src/app/commands.rs`, `filter_list.rs`, `overlay/` (`mod.rs`, `sidebar.rs`, `sessions.rs`, `tasks.rs`, `task_item.rs`, `pickers.rs`, `panel.rs`), `diff/`, `tree/`, `inbox/`, `workspace/`, `files.rs`, `local_files.rs`, `templates.rs`, `notify.rs` | Slash commands, shared `FilterList`, unified `Sidebar` (`Sessions` / `Tasks`), pickers/sheets, tabbed `/diff` (`Git`/`Session`), demand-paged `/tree` & `/fork`, `/inbox`, `/workspace`, `@` `workspace.list` browser, local preference writes, prompt templates and toasts |
@@ -48,11 +48,11 @@ High-level map of `src/` and `tests/` grouped by responsibility:
 | `src/ui/` (`transcript/`, `blocks/` (`mod.rs` with `CardFrame`, `user.rs`, `assistant.rs`, `turn_end.rs`, `group.rs`, `search.rs`, `tool/`), `composer.rs`, `markdown/` (`mod.rs`, `blocks.rs`, `inline.rs`, `stream.rs`)) | Transcript viewport, shared `CardFrame` message/tool/delegation cards, 4-row Composer and single-pass Markdown table/stream renderer |
 | `src/app/actions/extension.rs`, `src/app/overlay/mod.rs`, `src/app/keys/overlay/views.rs`, `src/ui/views/extension_view.rs` | Scoped extension requests, read-only JSON viewer and key routing |
 | `src/app/mouse/drag.rs`, `src/app/mouse/selection.rs` | Pointer capture, selection and edge scrolling across views and transcripts |
-| `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/panels/`, `src/app/keys/panels.rs`, `src/app/mouse/mod.rs` | Local catalog, dependency gating, panel lifecycle and input ownership |
+| `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/keys/panels.rs`, `src/app/mouse/mod.rs` | Local catalog, dependency gating, panel lifecycle and input ownership |
 | `src/pty/`, `src/ui/views/pty_panel.rs` | Shared PTY session, Unix PTY / Windows ConPTY workers, immutable VT snapshots and pure rendering |
 | `src/app/mermaid.rs`, `src/ui/views/mermaid.rs` | Diagram preview, source toggle and two-axis navigation |
 | `src/ui/views/tree.rs`, `src/ui/views/sidebar_list.rs`, `src/ui/chrome.rs` | `/tree` bottom sheet, shared Sessions/Tasks rows and `chrome::LaidOutLines` for measured scrollable content |
-| `src/ui/views/` (`help.rs`, `diff.rs`, `context.rs`, `sessions/`, `tasks/`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & unified split sidebar views (`/help`, `/diff`, `/context`, `/sessions`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
+| `src/ui/views/` (`help.rs`, `diff.rs`, `context.rs`, `sessions/mod.rs`, `tasks/mod.rs`, `usage/`, `remote.rs`, `error.rs`, `page.rs`, `split.rs`) | Full-screen views & unified split sidebar views (`/help`, `/diff`, `/context`, `/sessions`, `/tasks`, `/usage`, `/remote`, error & split/page primitives) |
 | `src/terminal.rs`, `src/terminal/` (`input.rs`, `windows_frames.rs`) | Raw-mode restoration, platform key/paste decoding and Windows frame batching |
 | `src/testing.rs`, `src/testing/`, `src/app/tests/`, `src/ui/snapshots/`, `src/ui/perf_tests.rs`, `tests/` | Real in-process Host reducer tests, golden snapshots, perf benches and production Host integration (`built_in_host.rs`, `local_timezone.rs`) |
 
@@ -253,12 +253,12 @@ completed cleanup and data deletion.
 
 ## Observations and recovery
 
-The App message channel is bounded. A slow terminal can backpressure the
-subscription reader instead of accumulating an unlimited frontend event queue.
-Host's own subscription overflow produces its native `ResyncRequired` signal.
-That signal starts a new subscription and reads fresh state/history. Manual
-Refreshing the Session view uses the same observation path. Replacing a subscription aborts and
-drops the old frontend pump; it does not cancel a Turn.
+The App channel holds 256 messages. A slow terminal can stall the frontend
+subscription reader. Host uses an unbounded queue per subscription, so ordinary
+slow consumption can grow that queue but does not cause capacity-based drops
+or trigger a resync. On a transport or protocol `ResyncRequired` notification
+or a manual Session refresh, the TUI resubscribes and reads fresh state and
+history. Replacing the frontend pump leaves the Turn running.
 
 `OutputBuffer` is the native SDK implementation. It tracks source/channel byte
 positions, overlap, UTF-8 boundaries, gaps and fixed final positions. Missing

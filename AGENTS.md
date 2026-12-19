@@ -1,7 +1,7 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)
@@ -9,12 +9,12 @@ embedding `minicore-host` in-process via `HostClient::in_process`. Host owns
 execution, Agents, Sessions, tools, credentials, persistence and workspace
 operations; TUI owns terminal interaction and presentation. Current package
 version and pinned Host revision live in `Cargo.toml`. The source targets the
-Host and Extension 0.26.1 APIs; Git pins remain `baf933f` and `0a32762`
+Host and Extension 0.26.2 APIs; Git pins remain `baf933f` and `0a32762`
 pending the [paired release](docs/development.md#paired-release-with-minicore-host).
 
 ## Commands
 
-- Build: `cargo build --release --locked --no-default-features` (pure TUI); append `--features ext-agy` for AGY (default). Keep `extensions.build.toml` in sync manually.
+- Build: `cargo build --release --locked --no-default-features` (pure TUI); use `--no-default-features --features ext-agy` for AGY (default). Combine declared `Cargo.toml` features with commas (`--features ext-a,ext-b` is illustrative).
 - Format: `cargo fmt --all -- --check`
 - Lint: `cargo clippy --locked --all-targets -- -D warnings`
 - Test: `cargo test --locked --all-targets`
@@ -28,12 +28,12 @@ pending the [paired release](docs/development.md#paired-release-with-minicore-ho
 |---|---|
 | `src/main.rs`, `src/main/`, `src/host.rs`, `src/host/`, `src/fault.rs` | Startup & CLI session selection, terminal loop, frame pacing, embedded Host wiring, `Scope::Client` diagnostics, unified `Fault`/`CallError` formatting, shutdown |
 | `src/config/` (`mod.rs`, `settings.rs`, `extensions.rs`), `src/cli.rs` | Shared config paths, local `tui.json` preferences, `extensions.json` catalog, CLI flags |
-| `src/app/` (`mod.rs`, `commands.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `overlay/`, `actions/`, `agent_cards/`, `control/`, `composer/`, `keys/`, `mouse/`, `tasks/`, `tree/`, `diff/`, `inbox/`, `live/`, `workspace/`, `session/`) | Domain `App` reducer, slash commands, `SidebarShell` for Sessions and Tasks, shared `FilterList`, async Host operations, session projection, input & overlays |
+| `src/app/` (`mod.rs`, `commands.rs`, `state.rs`, `msg.rs`, `filter_list.rs`, `overlay/`, `actions/`, `agent_cards/`, `control/`, `composer/`, `keys/`, `mouse/`, `tasks/`, `tree/`, `diff/`, `inbox/`, `live/`, `workspace/`, `src/app/session.rs`) | Domain `App` reducer, slash commands, `SidebarShell` for Sessions and Tasks, shared `FilterList`, async Host operations, session projection, input & overlays |
 | `src/delegated.rs`, `src/app/control/output.rs`, `src/ui/delegated.rs` | Delegation result provenance and summaries, shared `OutputChannel` for Sessions and Agent cards, result rendering |
 | `src/history.rs`, `src/transcript/` (`mod.rs`, `group.rs`, `insert.rs`, `tokens.rs`, `history/`, `tool_call/`, `layout.rs`, `block.rs`, `agent_card.rs`, `web_search.rs`) | Native paged history/export, positioned blocks, tools, grouping & layout cache |
 | `src/app/state.rs`, `src/app/actions/extension.rs`, `src/app/overlay/mod.rs`, `src/app/keys/overlay/views.rs`, `src/ui/views/extension_view.rs` | Host package discovery, scoped command dispatch, read-only JSON results and scrolling |
 | `src/app/mouse/drag.rs`, `src/app/mouse/selection.rs` | Pointer capture, selection and edge scrolling in views and transcripts |
-| `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/panels/`, `src/app/keys/panels.rs`, `src/app/mouse/mod.rs` | Local `extensions.json`, dependency checks, panel supervision, focus and input |
+| `src/config/extensions.rs`, `src/app/panels.rs`, `src/app/keys/panels.rs`, `src/app/mouse/mod.rs` | Local `extensions.json`, dependency checks, panel supervision, focus and input |
 | `src/pty/`, `src/ui/views/pty_panel.rs` | PTY lifecycle, VT snapshots and pure workspace/modal rendering |
 | `src/usage/`, `src/app/usage/targets.rs`, `src/app/usage/cache.rs`, `src/app/usage/query.rs`, `src/ui/views/usage/view.rs` | Local Host `usage_query` projections, Session target selection, summary and snapshot lifetimes, and `/usage` layout |
 | `src/ui/` (`panel/`, `sheets/`, `status/`, `blocks/` (`CardFrame`), `markdown/`, `transcript/`, `views/{sessions,tasks,usage}/`, `chrome.rs`, `theme.rs`) | Rendering, shared `CardFrame`, theme, sheets, full-screen & sidebar views, Markdown (pure — no I/O) |

@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.26.1` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -20,7 +20,7 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 
-This source targets Host and Extension 0.26.1. The original Git pins still
+This source targets Host and Extension 0.26.2. The original Git pins still
 need the [paired release](docs/development.md#paired-release-with-minicore-host)
 before the locked builds below can use those APIs.
 
@@ -35,9 +35,10 @@ cargo build --release --locked --no-default-features --features ext-agy
 target/release/minicore-tui --config-dir ./config --workspace ./project
 ```
 
-[extensions.build.toml](extensions.build.toml) records the manual selection.
-Cargo features control the build. These locked builds await the [paired
-dependency updates](docs/development.md#paired-release-with-minicore-host).
+Choose extensions from `[features]` in [Cargo.toml](Cargo.toml). Currently only
+`ext-agy` is available. To compile multiple extensions, list their feature names
+with commas (replace the placeholders in `cargo build --release --locked
+--no-default-features --features ext-a,ext-b`). `Cargo.lock` pins dependencies.
 
 On first run in a fresh configuration directory, the TUI writes starter files
 (`host.json`, `roles/`, `agents/`, `prompts/`, `tui.json`, `commands/`) and exits with code `1` so
