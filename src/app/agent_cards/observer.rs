@@ -15,17 +15,24 @@ use crate::transcript::agent_card::{self, AgentCard, DelegationKey};
 use crate::transcript::{RequestKey, WebSearchKey};
 
 impl App {
-    pub(in crate::app) fn host_observed(&mut self, event: ObservationEvent) {
+    pub(in crate::app) fn host_observed(&mut self, event: ObservationEvent) -> bool {
         let initial = self.host.client.initial_info();
         if let Some(source) = crate::app::control::event_session(&event)
             && (source.host_id != initial.host_id
                 || source.host_incarnation != initial.host_incarnation)
         {
-            return;
+            return false;
         }
         self.observe_usage_event(&event);
-        self.observe_agent_event(&event);
+        let card_output = self.observe_agent_event(&event);
         match event {
+            // Only child cards consume Host-wide output. Resident Sessions
+            // receive their own output through their Session subscriptions.
+            ObservationEvent::Activity(
+                ActivityEvent::ModelOutput { .. }
+                | ActivityEvent::WebSearch { .. }
+                | ActivityEvent::ToolOutput { .. },
+            ) => return card_output,
             ObservationEvent::State(state) => self.on_host_state(state),
             ObservationEvent::Activity(ActivityEvent::MessageAccepted { source, data, .. }) => {
                 self.catalog.note_activity(source, data.received_at);
@@ -37,6 +44,7 @@ impl App {
             }
             _ => {}
         }
+        true
     }
 
     pub(in crate::app) fn host_baseline(&mut self, baseline: SubscribeResult<StateEvent>) {
@@ -77,7 +85,7 @@ impl App {
         self.feedback.ready = true;
     }
 
-    fn observe_agent_event(&mut self, event: &ObservationEvent) {
+    fn observe_agent_event(&mut self, event: &ObservationEvent) -> bool {
         if let ObservationEvent::State(StateEvent::Session { source, data }) = event {
             if let Some(association) = &data.delegation {
                 self.register_delegation(association);
@@ -116,11 +124,10 @@ impl App {
                 self.register_delegation(association);
             }
         }
-        let Some(source) = crate::app::control::event_turn(event) else {
-            return;
-        };
-        let Some(key) = self.agent_key(source) else {
-            return;
+        let Some(key) =
+            crate::app::control::event_turn(event).and_then(|turn| self.agent_key(turn))
+        else {
+            return false;
         };
         self.edit_agent_card(&key, |app, observer, card| {
             match event {
@@ -230,6 +237,7 @@ impl App {
             }
             app.sync_agent_card(&key, observer, card, true);
         });
+        true
     }
 
     pub(super) fn sync_agent_card(

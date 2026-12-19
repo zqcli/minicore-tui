@@ -48,7 +48,6 @@ impl App {
             self.host.client.session(&target.session_id),
         );
         session.history_upper_bound = opened.history.upper_bound;
-        session.queue = Some(opened.inputs);
         if let Some(activity) = opened.context.data.compaction.as_ref()
             && matches!(activity.state, CompactionState::Finished { .. })
         {
@@ -61,7 +60,24 @@ impl App {
         if let Some(newer) = self.nav.pending_states.remove(&target) {
             session.apply_state(newer);
         }
+        let owner = session.target();
+        // Promotion retires pending nonresident replies, even after a later eviction.
+        self.dock.inbox_reads.remove(&target);
+        let waiting = self.dock.inbox_waiting.remove(&target);
+        let cached = self.dock.inbox_queues.remove(&target);
         self.resident.insert(session);
+        if let Some(cached) = cached.filter(|q| q.binding_revision == owner.binding_revision) {
+            self.install_inbox_queue(&owner, cached.list);
+        }
+        if opened_binding == owner.binding_revision {
+            self.install_inbox_queue(&owner, opened.inputs);
+        }
+        if waiting {
+            self.refresh_inbox_target(owner.session);
+        } else if self.session_mut(epoch).queue.is_none() {
+            self.refresh_inputs(epoch);
+        }
+        self.reconcile_inbox_confirmation();
         self.install_records(epoch, &records);
         if select {
             self.select_session(Some(epoch));
@@ -153,22 +169,13 @@ impl App {
             SessionOp::Inputs(revision, result) => {
                 let session = self.session_mut(epoch);
                 let due = session.inputs_gate.finish();
-                match result {
-                    Ok(inputs) => {
-                        if revision == session.binding_revision()
-                            && inputs.host_id == session.state.host_id
-                            && inputs.host_incarnation == session.state.host_incarnation
-                            && inputs.agent_id == session.info.agent_id
-                            && inputs.session_id == session.info.id
-                            && session.queue.as_ref().is_none_or(|old| {
-                                inputs.controller_revision >= old.controller_revision
-                            })
-                        {
-                            session.queue = Some(inputs);
-                            self.reconcile_inbox_confirmation();
-                        }
-                    }
-                    Err(error) => self.report_read_error(epoch, &error),
+                let target = session.address();
+                let result = match result {
+                    Ok(list) => Some(Ok(list)),
+                    Err(error) => session.read_error(&error).map(Err),
+                };
+                if let Some(result) = result {
+                    self.on_inbox_inputs(target, revision, result);
                 }
                 if due && !self.session_mut(epoch).is_reclaimed_memory() {
                     self.refresh_inputs(epoch);

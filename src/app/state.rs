@@ -13,10 +13,10 @@ use minicore_host_core::{
     SessionSnapshot, SessionSummary,
 };
 use minicore_host_protocol::{
-    AgentId, ExtensionCommandDescription, ExtensionHealthState, ExtensionPackageDescription,
-    HostExtensionsSnapshot, MessageMode, ModelRef, NullablePatch, ReasoningPreference,
-    SessionConfigPatch, SessionIdentity, SessionOverrides, SessionRef, Timestamp, WebSearchMode,
-    WorkspaceRef,
+    AgentId, BindingRevision, ControllerRevision, ExtensionCommandDescription,
+    ExtensionHealthState, ExtensionPackageDescription, HostExtensionsSnapshot, MessageMode,
+    ModelRef, NullablePatch, ReasoningPreference, SessionConfigPatch, SessionIdentity,
+    SessionOverrides, SessionRef, Timestamp, WebSearchMode, WorkspaceRef,
 };
 use ratatui::layout::Rect;
 
@@ -351,7 +351,10 @@ pub struct DockState {
     pub local_inputs: VecDeque<unconfirmed::LocalInput>,
     pub unconfirmed_editor: composer::Composer,
     pub(super) pending_creations: HashMap<u64, PendingCreation>,
-    pub inbox_queues: HashMap<SessionRef, super::inbox::CachedInboxQueue>,
+    pub inbox_queues: HashMap<SessionRef, inbox::CachedInboxQueue>,
+    pub(super) inbox_reads: HashMap<SessionRef, (BindingRevision, inbox::InboxRead)>,
+    /// A removal receipt can precede both the state event and the next inputs read.
+    pub(super) inbox_floors: HashMap<SessionRef, (BindingRevision, ControllerRevision)>,
     pub inbox_waiting: std::collections::HashSet<SessionRef>,
     pub inbox_edit: Option<inbox::InboxEditTarget>,
     pub(super) inbox_edit_handoff: Option<inbox::InboxEditHandoff>,

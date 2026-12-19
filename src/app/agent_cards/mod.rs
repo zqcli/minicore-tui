@@ -450,7 +450,7 @@ impl App {
         }
     }
 
-    pub(super) fn agent_key(&self, source: &TurnIdentity) -> Option<DelegationKey> {
+    fn agent_key(&self, source: &TurnIdentity) -> Option<DelegationKey> {
         let mut fallback = None;
         for (key, observer) in &self.agent_cards.observers {
             if key.child.agent_id != source.session.agent_id

@@ -3,6 +3,7 @@
 
 mod actions;
 
+use minicore_host_core::SessionSnapshot;
 use minicore_host_protocol::{
     BindingRevision, DelegationAssociation, InputChannel, InputList, InputQueue, MessageId,
     MessageMode, MessageSource, QueuedInputRecord, SessionRef,
@@ -18,6 +19,20 @@ pub type InboxScope = (SessionRef, String, Option<BindingRevision>);
 pub struct CachedInboxQueue {
     pub binding_revision: BindingRevision,
     pub list: InputList,
+}
+
+/// Ready reads live only in the owning Session or the nonresident queue.
+pub(super) enum InboxRead {
+    Loading(u64),
+    Failed(String),
+}
+
+#[derive(Default)]
+pub(crate) struct InboxProjection<'a> {
+    pub items: Vec<InboxItem<'a>>,
+    pub loading: bool,
+    pub waiting_for_binding: bool,
+    pub failure: Option<String>,
 }
 
 /// Scope tab inside the unified bottom `Inbox` sheet.
@@ -152,7 +167,7 @@ pub struct PendingInboxEdit {
 
 /// Sessions included in the active collaboration Inbox scope: the current
 /// session plus all active delegated children in `async_tasks(app)`.
-pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
+fn scope_sessions(app: &App) -> Vec<(SessionRef, String, Option<&SessionSnapshot>)> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     if let Some(current) = app.resident.current() {
@@ -165,7 +180,7 @@ pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
             .filter(|t| !t.trim().is_empty())
             .map(|t| format!("current ({})", t.trim()))
             .unwrap_or_else(|| "current".to_owned());
-        out.push((addr, label));
+        out.push((addr, label, None));
     }
     if let Some(tb) = app.tasks_sidebar()
         && app
@@ -181,7 +196,7 @@ pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
             .filter(|t| !t.trim().is_empty())
             .map(|t| format!("main ({})", t.trim()))
             .unwrap_or_else(|| "main".to_owned());
-        out.push((tb.root.clone(), label));
+        out.push((tb.root.clone(), label, None));
     }
     for task in async_tasks(app) {
         if let Some((target, unavailable)) = task.open_target()
@@ -196,7 +211,8 @@ pub fn scope_sessions(app: &App) -> Vec<(SessionRef, String)> {
                 .task_name()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("#{}", task.short_id()));
-            out.push((target, label));
+            let AsyncTaskItem::Agent(card) = task;
+            out.push((target, label, card.state.as_ref()));
         }
     }
     out
@@ -230,44 +246,16 @@ pub fn wait_reason_for(app: &App, target: &SessionRef) -> &'static str {
     "queued"
 }
 
-fn resident_agent_counts(session: &super::session::Session) -> (usize, usize) {
-    if let Some(queue) = session.queue.as_ref()
-        && queue.controller_revision >= session.state.data.controller_revision
-    {
-        return (queue.agent_next_step.len(), queue.agent_next_turn.len());
-    }
-    (
-        session.state.data.agent_next_step.len(),
-        session.state.data.agent_next_turn.len(),
-    )
-}
-
-fn resident_total_counts(session: &super::session::Session) -> (usize, usize) {
-    if let Some(queue) = session.queue.as_ref()
-        && queue.controller_revision >= session.state.data.controller_revision
-    {
-        return (
-            queue.next_step.len() + queue.agent_next_step.len(),
-            queue.next_turn.len() + queue.agent_next_turn.len(),
-        );
-    }
-    let d = &session.state.data;
-    (
-        d.next_step.len() + d.agent_next_step.len(),
-        d.next_turn.len() + d.agent_next_turn.len(),
-    )
-}
-
-/// Live counts `(agent_steer, agent_follow_up)` across the current session and
-/// all delegated children in its already deduplicated task projection.
+/// Live counts across the current Session and its deduplicated task projection.
 pub(crate) fn agent_inbox_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> (usize, usize) {
-    let current = app.resident.current();
-    let current_addr = current.map(super::Session::address);
-    let (mut steer, mut follow) = current.map_or((0, 0), resident_agent_counts);
+    let current = app.current_ref();
+    let (mut steer, mut follow) = current
+        .as_ref()
+        .map_or((0, 0), |target| queue_counts(app, target, None, false));
     for item in items {
         let AsyncTaskItem::Agent(card) = item;
-        if current_addr.as_ref() != Some(&card.key.child) {
-            let (s, f) = child_agent_inbox_counts(app, &card.key.child, card.state.as_ref());
+        if current.as_ref() != Some(&card.key.child) {
+            let (s, f) = queue_counts(app, &card.key.child, card.state.as_ref(), false);
             steer += s;
             follow += f;
         }
@@ -275,98 +263,179 @@ pub(crate) fn agent_inbox_counts(app: &App, items: &[AsyncTaskItem<'_>]) -> (usi
     (steer, follow)
 }
 
-fn child_agent_inbox_counts(
-    app: &App,
-    target: &SessionRef,
-    card_state: Option<&minicore_host_core::SessionSnapshot>,
-) -> (usize, usize) {
-    if let Some(session) = app.resident.find_exact(target) {
-        return resident_agent_counts(session);
-    }
-    if let Some(list) = nonresident_queue(app, target, card_state) {
-        return (list.agent_next_step.len(), list.agent_next_turn.len());
-    }
-    if let Some(state) = card_state {
-        return (
-            state.data.agent_next_step.len(),
-            state.data.agent_next_turn.len(),
-        );
-    }
-    if let Some(summary) = app.session_summary(target) {
-        return (summary.agent_next_step, summary.agent_next_turn);
-    }
-    (0, 0)
-}
-
-/// Pending counts `(total_steer, total_follow_up)` for a single session across
-/// BOTH Agent and User channels (used in `Ctrl+B` Tasks badges & detail).
+/// Tasks badges include both Agent and User channels.
 pub fn session_pending_counts(
     app: &App,
     target: &SessionRef,
-    card_state: Option<&minicore_host_core::SessionSnapshot>,
+    card_state: Option<&SessionSnapshot>,
 ) -> (usize, usize) {
-    if let Some(session) = app.resident.find_exact(target) {
-        return resident_total_counts(session);
-    }
-    if let Some(list) = nonresident_queue(app, target, card_state) {
-        return (
-            list.next_step.len() + list.agent_next_step.len(),
-            list.next_turn.len() + list.agent_next_turn.len(),
-        );
-    }
-    if let Some(state) = card_state {
-        let d = &state.data;
-        return (
-            d.next_step.len() + d.agent_next_step.len(),
-            d.next_turn.len() + d.agent_next_turn.len(),
-        );
-    }
-    if let Some(summary) = app.session_summary(target) {
-        return (
-            summary.next_step + summary.agent_next_step,
-            summary.next_turn + summary.agent_next_turn,
-        );
-    }
-    (0, 0)
+    queue_counts(app, target, card_state, true)
 }
 
-fn nonresident_queue<'a>(
+fn queue_counts(
+    app: &App,
+    target: &SessionRef,
+    card_state: Option<&SessionSnapshot>,
+    include_user: bool,
+) -> (usize, usize) {
+    let counts = |step, turn, agent_step, agent_turn| {
+        if include_user {
+            (step + agent_step, turn + agent_turn)
+        } else {
+            (agent_step, agent_turn)
+        }
+    };
+    let state = queue_state(app, target, card_state);
+    if let Some(list) = current_queue(app, target, state) {
+        counts(
+            list.next_step.len(),
+            list.next_turn.len(),
+            list.agent_next_step.len(),
+            list.agent_next_turn.len(),
+        )
+    } else if let Some(snapshot) = state
+        && covers_removal(
+            app,
+            target,
+            snapshot.binding_revision,
+            snapshot.data.controller_revision,
+        )
+    {
+        let d = &snapshot.data;
+        counts(
+            d.next_step.len(),
+            d.next_turn.len(),
+            d.agent_next_step.len(),
+            d.agent_next_turn.len(),
+        )
+    } else if !app.dock.inbox_floors.contains_key(target)
+        && let Some(row) = app.session_summary(target)
+    {
+        counts(
+            row.next_step,
+            row.next_turn,
+            row.agent_next_step,
+            row.agent_next_turn,
+        )
+    } else {
+        (0, 0)
+    }
+}
+
+fn queue_state<'a>(
     app: &'a App,
     target: &SessionRef,
-    card_state: Option<&minicore_host_core::SessionSnapshot>,
+    card_state: Option<&'a SessionSnapshot>,
+) -> Option<&'a SessionSnapshot> {
+    app.resident
+        .find_exact(target)
+        .map(|session| &session.state)
+        .or_else(|| app.nav.pending_states.get(target))
+        .into_iter()
+        .chain(card_state)
+        .max_by_key(|s| (s.binding_revision, s.data.controller_revision))
+}
+
+fn covers_removal(
+    app: &App,
+    target: &SessionRef,
+    binding: BindingRevision,
+    revision: minicore_host_protocol::ControllerRevision,
+) -> bool {
+    app.dock
+        .inbox_floors
+        .get(target)
+        .is_none_or(|&floor| (binding, revision) >= floor)
+}
+
+fn covers_state(
+    app: &App,
+    target: &SessionRef,
+    binding: BindingRevision,
+    list: &InputList,
+    state: Option<&SessionSnapshot>,
+) -> bool {
+    covers_removal(app, target, binding, list.controller_revision)
+        && state.is_none_or(|state| {
+            state.binding_revision < binding
+                || (state.binding_revision == binding
+                    && list.controller_revision >= state.data.controller_revision)
+        })
+}
+
+fn current_queue<'a>(
+    app: &'a App,
+    target: &SessionRef,
+    state: Option<&SessionSnapshot>,
 ) -> Option<&'a InputList> {
-    let cached = app.dock.inbox_queues.get(target)?;
-    let revision = app.capture_target(target)?.binding_revision;
-    (cached.binding_revision == revision
-        && card_state.is_none_or(|state| {
-            state.binding_revision == revision
-                && cached.list.controller_revision >= state.data.controller_revision
-        }))
-    .then_some(&cached.list)
+    let (revision, list) = if let Some(session) = app.resident.find_exact(target) {
+        (session.binding_revision(), session.queue.as_ref()?)
+    } else {
+        let cached = app.dock.inbox_queues.get(target)?;
+        if app.session_summary(target)?.binding_revision != cached.binding_revision {
+            return None;
+        }
+        (cached.binding_revision, &cached.list)
+    };
+    (list.session_id == target.session_id
+        && list.agent_id == target.agent_id
+        && !app.dock.inbox_reads.contains_key(target)
+        && covers_state(app, target, revision, list, state))
+    .then_some(list)
+}
+
+impl App {
+    pub(crate) fn inbox_queue(&self, target: &SessionRef) -> Option<&InputList> {
+        current_queue(self, target, queue_state(self, target, None))
+    }
 }
 
 /// Collects all queued items from Host `InputList` caches across the active
 /// collaboration scope (plus an optional extra `target_scope` if not already included).
 pub fn collect_items<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> Vec<InboxItem<'a>> {
+    project(app, target_scope).items
+}
+
+pub(crate) fn project<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> InboxProjection<'a> {
     let mut scopes = scope_sessions(app);
-    if let Some((target, label, Some(revision))) = target_scope
-        && app
-            .capture_target(target)
-            .is_some_and(|t| t.binding_revision == *revision)
-        && !scopes.iter().any(|(existing, _)| existing == target)
+    if let Some((target, label, _)) = target_scope
+        && !scopes.iter().any(|(existing, _, _)| existing == target)
     {
-        scopes.push((target.clone(), label.clone()));
+        scopes.push((target.clone(), label.clone(), None));
     }
-    let mut items = Vec::new();
-    for (target, target_label) in scopes {
-        let list = match app.resident.find(&target) {
-            Some(session) if session.info.agent_id != target.agent_id => continue,
-            Some(session) => session.queue.as_ref(),
-            None => nonresident_queue(app, &target, None),
-        }
-        .filter(|list| list.agent_id == target.agent_id && list.session_id == target.session_id);
+    let mut view = InboxProjection::default();
+    for (target, target_label, card_state) in scopes {
         let binding_revision = app.capture_target(&target).map(|t| t.binding_revision);
-        let Some(list) = list else {
+        if binding_revision.is_none()
+            || target_scope
+                .is_some_and(|(addr, _, rev)| addr == &target && *rev != binding_revision)
+        {
+            if app.dock.inbox_waiting.contains(&target) {
+                view.waiting_for_binding = true;
+            } else {
+                view.failure
+                    .get_or_insert_with(|| format!("{target_label}: Session binding unavailable"));
+            }
+            continue;
+        }
+        let state = queue_state(app, &target, card_state);
+        let Some(list) = current_queue(app, &target, state) else {
+            let read = app.dock.inbox_reads.get(&target);
+            if matches!(read, Some((_, InboxRead::Loading(_))))
+                || app
+                    .resident
+                    .find_exact(&target)
+                    .is_some_and(|s| s.inputs_gate.loading)
+            {
+                view.loading = true;
+            } else {
+                let reason = match read {
+                    Some((_, InboxRead::Failed(error))) => error.as_str(),
+                    _ => "Queue unavailable · reopen Inbox to refresh",
+                };
+                view.failure
+                    .get_or_insert_with(|| format!("{target_label}: {reason}"));
+            }
             continue;
         };
         let wait_reason = wait_reason_for(app, &target);
@@ -377,7 +446,7 @@ pub fn collect_items<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> Vec
             .chain(&list.agent_next_step)
             .chain(&list.agent_next_turn)
         {
-            items.push(InboxItem {
+            view.items.push(InboxItem {
                 binding_revision,
                 target: target.clone(),
                 target_label: target_label.clone(),
@@ -387,7 +456,7 @@ pub fn collect_items<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> Vec
         }
     }
     // Order: steers first, then follow-ups; newest/highest-priority sessions natural order.
-    items.sort_by_key(|item| {
+    view.items.sort_by_key(|item| {
         (
             item.record.queue == InputQueue::NextTurn,
             item.record.source.is_agent(),
@@ -395,7 +464,7 @@ pub fn collect_items<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> Vec
             item.record.order,
         )
     });
-    items
+    view
 }
 
 /// Filters collected items by active `InboxTab` and free-text query.

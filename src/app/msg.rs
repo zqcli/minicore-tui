@@ -2,15 +2,13 @@
 
 use std::path::PathBuf;
 
-use minicore_host_core::{
-    ActivityEvent, AgentSummary, ObservationEvent, StateEvent, UsageQueryResult,
-};
+use minicore_host_core::{AgentSummary, ObservationEvent, StateEvent, UsageQueryResult};
 use minicore_host_protocol::*;
 
 use super::state::ExtensionsState;
 use super::{
     App, Fatal, LaunchSettings, NoticeLevel, Overlay, ReturnEntry, Session, SessionOp, TaskFocus,
-    agent_cards, control, inbox, overlay, paste, tasks, templates, tree, workspace,
+    agent_cards, inbox, overlay, paste, tasks, templates, tree, workspace,
 };
 
 pub enum Msg {
@@ -90,12 +88,12 @@ pub enum Msg {
         result: Result<Box<UsageQueryResult>, String>,
         target: SessionRef,
     },
-    InboxInputs(SessionRef, BindingRevision, Result<InputList, String>),
+    InboxInputs(SessionRef, BindingRevision, u64, Result<InputList, String>),
     InboxRemoved {
         target: super::resident::Target,
         message_id: MessageId,
         edit: Option<inbox::PendingInboxEdit>,
-        result: Result<(), CallError>,
+        result: Result<ControllerRevision, CallError>,
     },
     NetworkSelected(Result<Box<NetworkSelected>, String>),
 }
@@ -124,21 +122,6 @@ pub struct Reloaded {
 impl App {
     /// Applies a message and reports whether a frame may have changed.
     pub fn on_msg(&mut self, msg: Msg) -> bool {
-        // The Host-wide subscription observes child cards. Ordinary output for
-        // every other Session is handled by its own subscription, if resident.
-        if let Msg::HostObserved(event) = &msg
-            && matches!(
-                event.as_ref(),
-                ObservationEvent::Activity(
-                    ActivityEvent::ModelOutput { .. }
-                        | ActivityEvent::WebSearch { .. }
-                        | ActivityEvent::ToolOutput { .. },
-                )
-            )
-            && control::event_turn(event).is_some_and(|source| self.agent_key(source).is_none())
-        {
-            return false;
-        }
         let sync_usage = self.usage_targets_affected(&msg);
         let panel = self.focused_panel();
         match msg {
@@ -205,7 +188,11 @@ impl App {
                 }
                 self.refresh_catalogs();
             }
-            Msg::HostObserved(event) => self.host_observed(*event),
+            Msg::HostObserved(event) => {
+                if !self.host_observed(*event) {
+                    return false;
+                }
+            }
             Msg::HostBaseline(baseline) => {
                 if self.feedback.ready {
                     self.refresh_configuration_catalogs();
@@ -339,8 +326,11 @@ impl App {
             Msg::Notice(level, text) => self.notice(level, text),
             Msg::DraftEdited(draft) => self.composer.restore_text(&draft),
             Msg::Flash(text) => self.flash_text(text),
-            Msg::InboxInputs(target, revision, result) => {
-                self.on_inbox_inputs(target, revision, result)
+            Msg::InboxInputs(target, revision, read, result) => {
+                if matches!(self.dock.inbox_reads.get(&target), Some((binding, inbox::InboxRead::Loading(id))) if *binding == revision && *id == read)
+                {
+                    self.on_inbox_inputs(target, revision, result);
+                }
             }
             Msg::InboxRemoved {
                 target,
@@ -388,6 +378,9 @@ impl App {
             self.sync_usage_targets();
         }
         self.resolve_agent_location();
+        // Card availability can shift the selected Inbox row without a queue read.
+        // This only projects rows while a delete confirmation is pending.
+        self.reconcile_inbox_confirmation();
         // Session navigation can finish in the background and reset its overlay.
         // A still-live local modal must not disappear or leak input to Agent.
         if let Some(id) = panel

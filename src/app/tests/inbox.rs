@@ -8,7 +8,7 @@ use serde_json::json;
 use super::harness::Harness;
 use crate::app::inbox::{self, InboxTab};
 use crate::app::unconfirmed::{MAX_BYTES, MAX_OPERATIONS, ReviewMode, Status};
-use crate::app::{Action, Msg, Overlay, Panel, PendingCreation, composer::Entry, tasks};
+use crate::app::{Action, Msg, Overlay, Panel, PendingCreation, SessionOp, composer::Entry, tasks};
 use crate::testing::{ModelCall, NativeHost, real_bounded};
 use crate::transcript::Block;
 
@@ -240,6 +240,236 @@ async fn open_paused_user_inbox(h: &mut Harness, messages: &[&str]) -> Vec<Messa
     })
     .await;
     ids
+}
+
+fn assert_no_inbox_confirmation(h: &Harness) {
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Inbox {
+            confirm_delete: None,
+            ..
+        }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn card_availability_changes_cannot_revive_an_all_inbox_delete_confirmation() {
+    use crate::app::agent_cards::Read;
+    use minicore_host_protocol::{
+        BindingExpectation, DelegationAssociation, Fault, Timestamp, ToolCallRef, TurnId,
+    };
+
+    let mut h = Harness::opened().await;
+    let epoch = h.app.resident.current().unwrap().epoch;
+    for label in ["one", "two", "three"] {
+        let child = h.another_session().await;
+        let client = h.native.client.session(&child.session_id);
+        client
+            .pause(
+                BindingExpectation::Current {},
+                tasks::operation_id().unwrap(),
+                tasks::options(),
+            )
+            .await
+            .unwrap();
+        queue_follow_up(&client, label).await;
+        h.app.register_delegation(&DelegationAssociation {
+            root: None,
+            parent: h.native.target.clone(),
+            child,
+            name: Some(label.into()),
+            origin: ToolCallRef {
+                turn_id: TurnId::new().unwrap(),
+                tool_call_id: label.parse().unwrap(),
+            },
+            task_message_id: MessageId::new().unwrap(),
+            outcome: None,
+            terminal_turn_id: None,
+        });
+    }
+    h.app.open_inbox(InboxTab::All, None);
+    h.until(|app| inbox::collect_items(app, None).len() == 3)
+        .await;
+    // Give the three rows a strict order even if Host timestamps tie.
+    for (i, queue) in h.app.dock.inbox_queues.values_mut().enumerate() {
+        queue.list.next_turn[0].received_at =
+            Some(Timestamp::from_unix_milliseconds(i as i64).unwrap());
+    }
+    let rows = inbox::collect_items(&h.app, None);
+    let [a, b, c] = [rows[0].key(), rows[1].key(), rows[2].key()];
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Char('d'));
+    assert!(
+        matches!(&h.app.overlay, Overlay::Inbox { confirm_delete: Some(key), .. } if key == &b)
+    );
+
+    let unavailable = |h: &mut Harness, row: &inbox::InboxEntryKey| {
+        let mut keys = h.app.agent_cards.observers.keys();
+        let key = keys.find(|key| key.child == row.target).unwrap().clone();
+        let error = CallError::Business(Fault::new(FaultKind::AgentSessionNotFound, "gone"));
+        h.app.on_msg(Msg::AgentCardRead(
+            key,
+            Box::new(Read::Baseline(epoch, Err(error))),
+        ));
+    };
+    unavailable(&mut h, &a);
+    assert_eq!(h.app.selected_inbox_item().unwrap().key(), c);
+    assert_no_inbox_confirmation(&h);
+    unavailable(&mut h, &c);
+    assert_eq!(h.app.selected_inbox_item().unwrap().key(), b);
+    assert_no_inbox_confirmation(&h);
+    h.press(KeyCode::Char('y'));
+
+    // All three inputs, including the original selection, must still be on Host.
+    for row in [a, c, b] {
+        let client = h.native.client.session(&row.target.session_id);
+        client
+            .remove_input(
+                BindingExpectation::Current {},
+                tasks::operation_id().unwrap(),
+                row.message_id,
+                None,
+                tasks::options(),
+            )
+            .await
+            .unwrap();
+    }
+    h.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn inbox_removal_with_a_revision_gap_waits_for_the_authoritative_queue() {
+    let mut h = Harness::opened().await;
+    let ids = open_paused_user_inbox(&mut h, &["old A"]).await;
+    let owner = h.app.resident.current().unwrap().target();
+    let epoch = owner.epoch.unwrap();
+    let binding = owner.binding_revision;
+    let target = owner.session.clone();
+    let client = h.native.client.session(&target.session_id);
+    let original = h.app.inbox_queue(&target).unwrap().clone();
+    h.press(KeyCode::Char('d'));
+    assert!(h.render_text(110, 24).contains("Remove queued message"));
+
+    // Hold the subscription messages. Deliver the removal receipt before a
+    // read which saw both inputs, then deliver state before the fresh list.
+    let second = queue_follow_up(&client, "new B").await;
+    let intermediate = client.inputs(tasks::options()).await.unwrap();
+    h.app.refresh_inputs(epoch);
+    let receipt = client
+        .remove_input(
+            owner.binding(),
+            tasks::operation_id().unwrap(),
+            ids[0].clone(),
+            None,
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    let revision = receipt.result.controller_revision;
+    assert_eq!(
+        intermediate.controller_revision,
+        original.controller_revision + 1
+    );
+    assert_eq!(revision, original.controller_revision + 2);
+    let latest = client.state(tasks::options()).await.unwrap();
+    let fresh = client.inputs(tasks::options()).await.unwrap();
+    h.app.on_msg(Msg::InboxRemoved {
+        target: owner,
+        message_id: ids[0].clone(),
+        edit: None,
+        result: Ok(revision),
+    });
+    let assert_pending = |h: &mut Harness| {
+        assert!(h.app.inbox_queue(&target).is_none());
+        assert!(h.app.selected_inbox_item().is_none());
+        assert_no_inbox_confirmation(h);
+        let screen = h.render_text(110, 24);
+        assert!(screen.contains("Loading queued messages"), "{screen}");
+        assert!(!screen.contains("No queued messages"), "{screen}");
+        assert!(!screen.contains("old A"), "{screen}");
+        assert!(h.app.hits.user_queue_hit.is_empty());
+    };
+    assert_pending(&mut h);
+    h.app.on_msg(Msg::Session(
+        epoch,
+        Box::new(SessionOp::Inputs(binding, Ok(intermediate))),
+    ));
+    assert_pending(&mut h);
+    assert_eq!(
+        h.app.resident.get(epoch).unwrap().queue.as_ref(),
+        Some(&original)
+    );
+    h.app.apply_snapshot(epoch, latest);
+    assert_pending(&mut h);
+    h.app.on_msg(Msg::Session(
+        epoch,
+        Box::new(SessionOp::Inputs(binding, Ok(fresh.clone()))),
+    ));
+    assert_eq!(h.app.inbox_queue(&target), Some(&fresh));
+    assert_eq!(
+        h.app.selected_inbox_item().unwrap().record.input.message_id,
+        second
+    );
+    let screen = h.render_text(110, 24);
+    assert!(screen.contains("new B · click"), "{screen}");
+    assert!(!screen.contains("old A"), "{screen}");
+    finish_after_removing_paused_inputs(h, &client, [second]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_or_failed_resident_inputs_hide_from_dock_and_cancel_inbox_confirmation() {
+    let mut h = Harness::opened().await;
+    let mut ids = open_paused_user_inbox(&mut h, &["first message"]).await;
+    h.until(|app| !app.resident.current().unwrap().inputs_gate.loading)
+        .await;
+    let owner = h.app.resident.current().unwrap().target();
+    let epoch = owner.epoch.unwrap();
+    let client = h.native.client.session(&owner.session.session_id);
+    h.press(KeyCode::Char('d'));
+    let screen = h.render_text(110, 24);
+    assert!(screen.contains("Remove queued message"), "{screen}");
+    assert!(screen.contains("first message · click"), "{screen}");
+    assert!(!h.app.hits.user_queue_hit.is_empty());
+
+    ids.push(queue_follow_up(&client, "second message").await);
+    h.app
+        .apply_snapshot(epoch, client.state(tasks::options()).await.unwrap());
+    let stale = h.render_text(110, 24);
+    assert!(stale.contains("Loading queued messages"), "{stale}");
+    assert!(!stale.contains("first message"), "{stale}");
+    assert!(h.app.hits.user_queue_hit.is_empty());
+    assert_no_inbox_confirmation(&h);
+
+    let fresh = client.inputs(tasks::options()).await.unwrap();
+    h.app.on_msg(Msg::Session(
+        epoch,
+        Box::new(SessionOp::Inputs(owner.binding_revision, Ok(fresh.clone()))),
+    ));
+    assert_eq!(
+        h.app.selected_inbox_item().unwrap().record.input.message_id,
+        ids[0]
+    );
+    assert!(!h.render_text(110, 24).contains("Remove queued message"));
+    h.press(KeyCode::Char('y'));
+    assert_eq!(client.inputs(tasks::options()).await.unwrap(), fresh);
+
+    h.app.refresh_inputs(epoch);
+    h.app.on_msg(Msg::Session(
+        epoch,
+        Box::new(SessionOp::Inputs(
+            owner.binding_revision,
+            Err(CallError::Protocol {
+                message: "queue unavailable".into(),
+            }),
+        )),
+    ));
+    h.app.feedback.notices.clear();
+    let failed = h.render_text(110, 24);
+    assert!(failed.contains("queue unavailable"), "{failed}");
+    assert!(!failed.contains("second message"), "{failed}");
+    assert!(h.app.hits.user_queue_hit.is_empty());
+    assert!(h.app.selected_inbox_item().is_none());
+    finish_after_removing_paused_inputs(h, &client, ids).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1478,6 +1708,212 @@ async fn inbox_sheet_edits_via_composer_without_auto_resend_and_removes_with_con
     h.finish().await;
 }
 
+fn inbox_read(h: &Harness, target: &SessionRef) -> u64 {
+    let (_, inbox::InboxRead::Loading(read)) = &h.app.dock.inbox_reads[target] else {
+        panic!("expected an in-flight nonresident read");
+    };
+    *read
+}
+
+#[tokio::test(start_paused = true)]
+async fn known_inbox_binding_shows_loading_and_failure_until_a_successful_retry() {
+    let mut h = Harness::opened().await;
+    let target = h.another_session().await;
+    h.app.refresh_catalogs();
+    h.until(|app| app.session_summary(&target).is_some()).await;
+    let revision = h.app.target_revision(&target).unwrap();
+    let tab = InboxTab::Target {
+        session: target.clone(),
+        label: "Unopened".into(),
+    };
+    h.app.open_inbox(tab.clone(), None);
+    let read = inbox_read(&h, &target);
+    let loading = h.render_text(110, 24);
+    assert!(loading.contains("Loading queued messages"), "{loading}");
+    assert!(!loading.contains("No queued messages"), "{loading}");
+    assert!(!loading.contains("0 queued"), "{loading}");
+    h.app.on_msg(Msg::InboxInputs(
+        target.clone(),
+        revision,
+        read,
+        Err("queue read denied".into()),
+    ));
+    h.app.feedback.notices.clear();
+    let failed = h.render_text(110, 24);
+    assert!(failed.contains("Unopened: queue read denied"), "{failed}");
+    assert!(!failed.contains("No queued messages"), "{failed}");
+    assert!(!failed.contains("0 queued"), "{failed}");
+    h.app.open_inbox(tab.clone(), None);
+    assert_ne!(inbox_read(&h, &target), read);
+    h.until(|app| app.dock.inbox_queues.contains_key(&target))
+        .await;
+    h.app.on_msg(Msg::InboxInputs(
+        target.clone(),
+        revision,
+        read,
+        Err("late failure".into()),
+    ));
+    let ready = h.render_text(110, 24);
+    assert!(ready.contains("No queued messages"), "{ready}");
+    assert!(ready.contains("0 queued"), "{ready}");
+
+    // A valid row in another Session must not obscure an incomplete read.
+    let ids = open_paused_user_inbox(&mut h, &["ready message"]).await;
+    let client = h.native.client.session(&h.native.target.session_id);
+    h.app.open_inbox(tab, None);
+    h.press(KeyCode::Tab);
+    let read = inbox_read(&h, &target);
+    let loading = h.render_text(110, 24);
+    assert!(loading.contains("› ready message"), "{loading}");
+    assert!(loading.contains("Loading queued messages"), "{loading}");
+    h.app.on_msg(Msg::InboxInputs(
+        target,
+        revision,
+        read,
+        Err("partial read".into()),
+    ));
+    h.app.feedback.notices.clear();
+    let partial = h.render_text(110, 24);
+    assert!(partial.contains("ready message"), "{partial}");
+    assert!(partial.contains("Unopened: partial read"), "{partial}");
+    finish_after_removing_paused_inputs(h, &client, ids).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_nonresident_refresh_cannot_edit_or_remove_cached_messages() {
+    let mut h = Harness::opened().await;
+    let target = h.another_session().await;
+    let client = h.native.client.session(&target.session_id);
+    client
+        .pause(
+            minicore_host_protocol::BindingExpectation::Current {},
+            tasks::operation_id().unwrap(),
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    let id = queue_follow_up(&client, "cached input").await;
+    h.app.open_inbox(
+        InboxTab::Target {
+            session: target.clone(),
+            label: "Unopened".into(),
+        },
+        None,
+    );
+    h.until(|app| app.inbox_queue(&target).is_some()).await;
+    let cached = h.app.inbox_queue(&target).unwrap().clone();
+    let binding = h.app.target_revision(&target).unwrap();
+    h.press(KeyCode::Char('d'));
+    assert!(h.render_text(110, 24).contains("Remove queued message"));
+    h.app.refresh_inbox_target(target.clone());
+    assert_no_inbox_confirmation(&h);
+    let read = inbox_read(&h, &target);
+    h.app.on_msg(Msg::InboxInputs(
+        target.clone(),
+        binding,
+        read,
+        Err("refresh denied".into()),
+    ));
+    assert_eq!(h.app.dock.inbox_queues[&target].list, cached);
+    assert!(h.app.inbox_queue(&target).is_none());
+    assert!(!h.render_text(110, 24).contains("cached input"));
+    h.press(KeyCode::Char('e'));
+    assert!(h.app.dock.inbox_edit_handoff.is_none());
+    h.press(KeyCode::Char('d'));
+    assert_no_inbox_confirmation(&h);
+    assert_eq!(client.inputs(tasks::options()).await.unwrap(), cached);
+    finish_after_removing_paused_inputs(h, &client, [id]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn resident_promotion_and_eviction_cannot_resurrect_an_older_inbox() {
+    let mut h = Harness::opened().await;
+    let target = h.another_session().await;
+    let client = h.native.client.session(&target.session_id);
+    client
+        .pause(
+            minicore_host_protocol::BindingExpectation::Current {},
+            tasks::operation_id().unwrap(),
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    let id = queue_follow_up(&client, "only in the old snapshot").await;
+    h.app.refresh_catalogs();
+    h.until(|app| app.session_summary(&target).is_some()).await;
+    let binding = h.app.target_revision(&target).unwrap();
+    let scope = (target.clone(), "Unopened".into(), Some(binding));
+    h.app.refresh_inbox_target(target.clone());
+    h.until(|app| app.dock.inbox_queues.contains_key(&target))
+        .await;
+    let old = h.app.dock.inbox_queues[&target].list.clone();
+    assert_eq!(inbox::collect_items(&h.app, Some(&scope)).len(), 1);
+    h.app.refresh_inbox_target(target.clone());
+    let read = inbox_read(&h, &target);
+    assert!(inbox::collect_items(&h.app, Some(&scope)).is_empty());
+    let opened = tasks::open(
+        h.native.client.clone(),
+        target.clone(),
+        Default::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    let epoch = h.app.install_opened(*opened, false);
+    assert!(!h.app.dock.inbox_queues.contains_key(&target));
+    assert!(!h.app.dock.inbox_reads.contains_key(&target));
+    client
+        .remove_input(
+            minicore_host_protocol::BindingExpectation::Current {},
+            tasks::operation_id().unwrap(),
+            id,
+            None,
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    let fresh = client.inputs(tasks::options()).await.unwrap();
+    assert!(fresh.controller_revision > old.controller_revision);
+    h.app.on_msg(Msg::Session(
+        epoch,
+        Box::new(crate::app::SessionOp::Inputs(binding, Ok(fresh.clone()))),
+    ));
+    h.app
+        .on_inbox_inputs(target.clone(), binding, Ok(old.clone()));
+    assert_eq!(
+        h.app.resident.get(epoch).unwrap().queue.as_ref(),
+        Some(&fresh)
+    );
+    assert!(!h.app.dock.inbox_queues.contains_key(&target));
+    h.app.evict_idle_sessions(&[], 1);
+    assert!(h.app.resident.find(&target).is_none());
+    h.app.on_msg(Msg::InboxInputs(
+        target.clone(),
+        binding,
+        read,
+        Ok(old.clone()),
+    ));
+    assert!(!h.app.dock.inbox_queues.contains_key(&target));
+    let latest = client.state(tasks::options()).await.unwrap();
+    h.app.nav.pending_states.insert(target.clone(), latest);
+    h.app.on_inbox_inputs(target.clone(), binding, Ok(old));
+    assert_eq!(inbox::session_pending_counts(&h.app, &target, None), (0, 0));
+    assert!(!h.app.dock.inbox_queues.contains_key(&target));
+    assert!(inbox::collect_items(&h.app, Some(&scope)).is_empty());
+    h.app.open_inbox(
+        InboxTab::Target {
+            session: target.clone(),
+            label: "Reopened".into(),
+        },
+        None,
+    );
+    assert!(h.render_text(110, 24).contains("Loading queued messages"));
+    h.until(|app| app.dock.inbox_queues.contains_key(&target))
+        .await;
+    assert_eq!(h.app.dock.inbox_queues[&target].list, fresh);
+    h.finish().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn unopened_inbox_waits_for_catalog_and_rejects_a_same_agent_revision_jump() {
     let mut h = Harness::opened().await;
@@ -1524,6 +1960,8 @@ async fn unopened_inbox_waits_for_catalog_and_rejects_a_same_agent_revision_jump
     assert!(
         matches!(&h.app.overlay, Overlay::Inbox { target_scope: Some((_, _, Some(r))), confirm_delete: Some(_), .. } if *r == revision)
     );
+    h.app.refresh_inbox_target(target.clone());
+    let read = inbox_read(&h, &target);
     let mut refreshed = tasks::catalogs(&h.native.client, None, false)
         .await
         .unwrap();
@@ -1537,6 +1975,14 @@ async fn unopened_inbox_waits_for_catalog_and_rejects_a_same_agent_revision_jump
     h.app.on_msg(Msg::Catalogs(Ok(refreshed)));
     assert!(h.app.overlay.is_none());
     assert_eq!(h.app.target_revision(&target), Some(revision + 2));
+    assert!(!h.app.dock.inbox_reads.contains_key(&target));
+    h.app.on_msg(Msg::InboxInputs(
+        target.clone(),
+        revision,
+        read,
+        Err("failure from old binding".into()),
+    ));
+    assert!(!h.app.dock.inbox_reads.contains_key(&target));
     h.app.on_inbox_inputs(target.clone(), revision, Ok(old));
     assert!(!h.app.dock.inbox_queues.contains_key(&target));
     finish_after_removing_paused_inputs(h, &client, [id]).await;

@@ -1,4 +1,4 @@
-use minicore_host_protocol::{InputQueue, MessageSource, QueuedInputRecord};
+use minicore_host_protocol::{InputList, InputQueue, MessageSource, QueuedInputRecord};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -156,7 +156,10 @@ pub fn dock_with_footer(
         above.push(activity);
     }
     let mut user_queue_row = None;
-    if let Some(bar) = target_session.and_then(|s| queued_user_bar(s, styles, width)) {
+    if let Some(session) = target_session
+        && let Some(queue) = app.inbox_queue(&session.address())
+        && let Some(bar) = queued_user_bar(queue, styles, width)
+    {
         user_queue_row = Some(above.len());
         above.push(bar);
     }
@@ -236,8 +239,7 @@ fn padded(text: &str, width: u16, style: Style) -> Line<'static> {
 /// Compact 1-line preview of the latest pending User message above the editor.
 /// Agent messages stay completely out of this lane (they live in `/inbox`).
 /// Clicking this line opens the unified `/inbox` sheet pre-filtered to `User`.
-fn queued_user_bar(session: &Session, styles: Styles, width: u16) -> Option<Line<'static>> {
-    let queue = session.queue.as_ref()?;
+fn queued_user_bar(queue: &InputList, styles: Styles, width: u16) -> Option<Line<'static>> {
     let user_items: Vec<&QueuedInputRecord> = queue
         .next_step
         .iter()

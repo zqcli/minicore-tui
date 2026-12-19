@@ -99,6 +99,7 @@ impl App {
             });
         }
         self.catalog.agents = agents;
+        self.reconcile_inbox_confirmation();
     }
     fn on_membership(&mut self, event: SessionMembershipChanged) {
         let initial = self.host.client.initial_info();
@@ -286,9 +287,7 @@ impl App {
             .get(epoch)
             .and_then(|session| session.interaction.as_ref())
             .map(|pending| pending.data.interaction_id.clone());
-        let previous_compaction = previous
-            .and_then(|snapshot| snapshot.data.owned_work.compaction.as_ref())
-            .map(|activity| serde_json::to_value(activity).expect("native compaction serializes"));
+        let previous_compaction = previous.and_then(|s| s.data.owned_work.compaction.clone());
         if !self.session_mut(epoch).apply_state(snapshot) {
             return;
         }
@@ -346,13 +345,7 @@ impl App {
         {
             self.background_approval(epoch);
         }
-        let compaction = snapshot
-            .data
-            .owned_work
-            .compaction
-            .as_ref()
-            .map(|activity| serde_json::to_value(activity).expect("native compaction serializes"));
-        let compaction_changed = compaction != previous_compaction;
+        let compaction_changed = snapshot.data.owned_work.compaction != previous_compaction;
         if controller_changed || compaction_changed {
             self.refresh_context_for(epoch);
         }
@@ -375,6 +368,14 @@ impl App {
             .find(|agent| agent.id == snapshot.agent_id)
             .map(|agent| &mut agent.sessions);
         if is_removed(&snapshot.data) {
+            let target = SessionRef {
+                agent_id: snapshot.agent_id.clone(),
+                session_id: snapshot.session_id.clone(),
+            };
+            self.dock.inbox_floors.remove(&target);
+            self.dock.inbox_queues.remove(&target);
+            self.dock.inbox_reads.remove(&target);
+            self.dock.inbox_waiting.remove(&target);
             if let Some(sessions) = sessions {
                 sessions.retain(|row| row.id != snapshot.session_id);
             }
@@ -393,6 +394,7 @@ impl App {
         }) {
             project_summary(row, &snapshot.data);
         }
+        self.reconcile_inbox_confirmation();
         self.reconcile_sessions_sidebar();
     }
 

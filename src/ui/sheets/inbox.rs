@@ -42,14 +42,24 @@ pub(super) fn inbox_sheet(
     confirm_delete: Option<&InboxEntryKey>,
     styles: Styles,
 ) -> Sheet {
-    let all = inbox::collect_items(app, target_scope);
+    let view = inbox::project(app, target_scope);
+    let all = view.items;
+    let loading = view.loading || view.waiting_for_binding;
+    let incomplete = loading || view.failure.is_some();
     let shown = inbox::filter_items(&all, tab, filter);
     let tabs_data = inbox::tabs_for(&all, target_scope);
 
     let tabs: Vec<TabItem> = tabs_data
         .iter()
         .enumerate()
-        .map(|(idx, (t, label, count))| TabItem::new(idx, format!("{label} ({count})"), t == tab))
+        .map(|(idx, (t, label, count))| {
+            let label = match (incomplete, *count) {
+                (true, 0) => format!("{label} (?)"),
+                (true, _) => format!("{label} ({count}+)"),
+                _ => format!("{label} ({count})"),
+            };
+            TabItem::new(idx, label, t == tab)
+        })
         .collect();
 
     let selected_idx = (!shown.is_empty()).then_some(selected.min(shown.len().saturating_sub(1)));
@@ -101,15 +111,10 @@ pub(super) fn inbox_sheet(
         .collect();
 
     let selected_item = selected_idx.and_then(|idx| shown.get(idx));
-    let notes = match selected_item {
+    let mut notes = match selected_item {
+        None if incomplete => Vec::new(),
         None => vec![Line::styled(
-            if target_scope.is_some_and(|(_, _, revision)| revision.is_none()) {
-                if app.catalog.loading {
-                    "  Loading Session binding…"
-                } else {
-                    "  Session binding unavailable"
-                }
-            } else if all.is_empty() {
+            if all.is_empty() {
                 "  No queued messages"
             } else if !filter.trim().is_empty() {
                 "  No matching queued messages · ctrl+u clears filter"
@@ -159,7 +164,35 @@ pub(super) fn inbox_sheet(
         }
     };
 
-    let status = if shown.len() == all.len() {
+    if let Some(error) = &view.failure {
+        notes.truncate(2);
+        notes.push(Line::styled(
+            format!(
+                "  Inbox incomplete · {}",
+                crate::wrap::sanitize(error).replace('\n', " ")
+            ),
+            styles.failure(),
+        ));
+    } else if loading {
+        notes.truncate(2);
+        notes.push(Line::styled(
+            if view.waiting_for_binding {
+                "  Loading Session binding…"
+            } else {
+                "  Loading queued messages…"
+            },
+            styles.dim(),
+        ));
+    }
+
+    let status = if incomplete {
+        let state = match (loading, view.failure.is_some()) {
+            (true, true) => "Loading · read failed",
+            (true, false) => "Loading…",
+            _ => "Read failed",
+        };
+        format!("{state} · {} shown", shown.len())
+    } else if shown.len() == all.len() {
         format!("{} queued", all.len())
     } else {
         format!("{} of {}", shown.len(), all.len())

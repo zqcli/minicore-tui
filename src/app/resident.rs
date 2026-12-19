@@ -49,6 +49,12 @@ impl App {
         self.dock.inbox_queues.retain(|address, cached| {
             &address.session_id != id || (cached.binding_revision >= revision && !changed(address))
         });
+        self.dock.inbox_reads.retain(|address, (binding, _)| {
+            &address.session_id != id || (*binding >= revision && !changed(address))
+        });
+        self.dock.inbox_floors.retain(|address, (binding, _)| {
+            &address.session_id != id || (*binding >= revision && !changed(address))
+        });
         let mut cancelled = self
             .sessions_sidebar_mut()
             .is_some_and(|sb| sb.renaming.take_if(|(target, _)| stale(target)).is_some());
