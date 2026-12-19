@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
 use minicore_host_protocol::SessionRef;
-use ratatui::style::Style;
 use ratatui::text::Span;
 
 use super::working::spinner;
@@ -37,7 +36,7 @@ pub(in crate::ui) fn sidebar_hints(
         }
     });
     let mut hints = Vec::with_capacity(4);
-    match sidebar.focus() {
+    match sidebar.focus {
         TaskFocus::List => {
             if selected {
                 hints.push(("→/tab", "read"));
@@ -154,64 +153,31 @@ pub(super) fn right_keys(
                 closed,
             } = crate::app::overlay::task_counts(app, &tasks);
             let main_actively_working = session.is_busy() && !waiting_on_tasks;
+            let spin_prefix = (!main_actively_working && running > 0)
+                .then(|| format!("{} ", spinner(app.feedback.started.elapsed())));
+            let entries = [
+                (needs_input, "⚠ ", "needs input", styles.warning()),
+                (
+                    running,
+                    spin_prefix.as_deref().unwrap_or(""),
+                    "running",
+                    styles.accent(),
+                ),
+                (blocked, "", "blocked", styles.failure()),
+                (paused, "", "paused", styles.warning()),
+                (failed, "", "failed", styles.failure()),
+                (idle, "", "idle", styles.dim()),
+                (closed, "", "closed", styles.faint()),
+            ];
             let mut group = vec![Span::styled("Tasks: ", styles.meta())];
-            let mut first_part = true;
-            let mut push_part =
-                |group: &mut Vec<Span<'static>>, text: Cow<'static, str>, style: Style| {
-                    if !first_part {
-                        group.push(Span::styled(" · ", styles.meta()));
-                    }
-                    first_part = false;
-                    group.push(Span::styled(text, style));
-                };
-            if needs_input > 0 {
-                push_part(
-                    &mut group,
-                    format!("⚠ {needs_input} needs input").into(),
-                    styles.warning(),
-                );
-            }
-            if running > 0 {
-                let label = if !main_actively_working {
-                    format!(
-                        "{} {running} running",
-                        spinner(app.feedback.started.elapsed())
-                    )
-                } else {
-                    format!("{running} running")
-                };
-                push_part(&mut group, label.into(), styles.accent());
-            }
-            if blocked > 0 {
-                push_part(
-                    &mut group,
-                    format!("{blocked} blocked").into(),
-                    styles.failure(),
-                );
-            }
-            if paused > 0 {
-                push_part(
-                    &mut group,
-                    format!("{paused} paused").into(),
-                    styles.warning(),
-                );
-            }
-            if failed > 0 {
-                push_part(
-                    &mut group,
-                    format!("{failed} failed").into(),
-                    styles.failure(),
-                );
-            }
-            if idle > 0 {
-                push_part(&mut group, format!("{idle} idle").into(), styles.dim());
-            }
-            if closed > 0 {
-                push_part(
-                    &mut group,
-                    format!("{closed} closed").into(),
-                    styles.faint(),
-                );
+            for (count, prefix, label, style) in entries {
+                if count == 0 {
+                    continue;
+                }
+                if group.len() > 1 {
+                    group.push(Span::styled(" · ", styles.meta()));
+                }
+                group.push(Span::styled(format!("{prefix}{count} {label}"), style));
             }
             keys.push((RightKeyKind::Plain, group));
         }

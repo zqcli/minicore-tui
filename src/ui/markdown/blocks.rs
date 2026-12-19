@@ -4,8 +4,9 @@ use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
-use super::inline::{spans_width, strip_tags};
+use super::inline::strip_tags;
 use super::{Builder, CodeBuf, ListState, Open, PREVIEW, Table, diagram_lines};
+use crate::ui::chrome::spans_width;
 use crate::ui::rails::chrome_span;
 use crate::wrap;
 
@@ -378,50 +379,32 @@ impl Builder<'_> {
                 border,
             ))
         };
-        let mut cell_links = Vec::new();
         let margin = spans_width(&self.margin().1);
-        let rows: Vec<Vec<Vec<Line<'static>>>> = table
-            .rows
-            .iter()
-            .map(|row| {
-                let mut col = margin + 2;
-                let mut links = Vec::new();
-                let cells = (0..columns)
-                    .map(|column| {
-                        let lines = row.get(column).map_or_else(
-                            || wrap::wrap_spans(&[], widths[column]),
-                            |cell| cell.wrap(widths[column], &mut links, 0, col),
-                        );
-                        col += widths[column] + 3;
-                        lines
-                    })
-                    .collect();
-                cell_links.push(links);
-                cells
-            })
-            .collect();
-        let height = |cells: &[Vec<Line<'static>>]| cells.iter().map(Vec::len).max().unwrap_or(1);
-        // A rule under the header; between body rows only when a row wraps,
-        // where it shows where one row ends.
-        let body_start = usize::from(table.header);
-        let ruled = rows.iter().skip(body_start).any(|cells| height(cells) > 1);
         let mut lines = vec![rule("┌", "┬", "┐")];
-        for (index, (cells, links)) in rows.iter().zip(cell_links).enumerate() {
-            for mut link in links {
-                link.shift(self.out.len() + lines.len(), 0);
-                self.links.push(link);
-            }
+        for (index, row) in table.rows.iter().enumerate() {
             let bold = index == 0 && table.header;
-            let height = height(cells);
+            let mut col = margin + 2;
+            let row_top = self.out.len() + lines.len();
+            let mut cells: Vec<Vec<Line<'static>>> = (0..columns)
+                .map(|column| {
+                    let cell_lines = row.get(column).map_or_else(
+                        || wrap::wrap_spans(&[], widths[column]),
+                        |cell| cell.wrap(widths[column], self.links, row_top, col),
+                    );
+                    col += widths[column] + 3;
+                    cell_lines
+                })
+                .collect();
+            let height = cells.iter().map(Vec::len).max().unwrap_or(1);
             for line_index in 0..height {
                 let mut spans = vec![Span::styled("│ ", border)];
-                for (column, cell) in cells.iter().enumerate() {
+                for (column, cell) in cells.iter_mut().enumerate() {
                     if column > 0 {
                         spans.push(Span::styled(" │ ", border));
                     }
                     let content = cell
-                        .get(line_index)
-                        .map(|line| line.spans.clone())
+                        .get_mut(line_index)
+                        .map(|line| std::mem::take(&mut line.spans))
                         .unwrap_or_default();
                     let used = spans_width(&content);
                     for mut span in content {
@@ -435,7 +418,7 @@ impl Builder<'_> {
                 spans.push(Span::styled(" │", border));
                 lines.push(Line::from(spans));
             }
-            if index + 1 < rows.len() && (ruled || index + 1 == body_start) {
+            if table.header && index == 0 && table.rows.len() > 1 {
                 lines.push(rule("├", "┼", "┤"));
             }
         }

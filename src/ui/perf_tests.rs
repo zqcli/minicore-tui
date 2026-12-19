@@ -438,7 +438,7 @@ fn mermaid_view() {
         let mut frames: Vec<_> = (0..350)
             .map(|i| {
                 if let crate::app::Overlay::Mermaid(view) = &mut bench.app.overlay {
-                    view.x = view.width.saturating_sub(140).saturating_sub(i % 32);
+                    view.x = view.width().saturating_sub(140).saturating_sub(i % 32);
                     view.y = i % 75;
                 }
                 bench.draw()

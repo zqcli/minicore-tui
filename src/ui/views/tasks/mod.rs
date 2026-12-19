@@ -138,7 +138,7 @@ pub fn render_with_reserve(
                 card.transcript.token_totals(),
                 card.state.as_ref().map(|state| state.data.mode),
             ),
-            _ => (TokenTotals::default(), None),
+            None => (TokenTotals::default(), None),
         };
         let selected_agent = current.and_then(|item| item.agent_name(app));
         let selected_agent_short = current
@@ -146,21 +146,8 @@ pub fn render_with_reserve(
             .map(str::to_owned);
         let selected_role = current.and_then(|item| item.role_name(app));
         let selected_inbox = current.map_or((0, 0), |item| item.pending_inbox(app));
-        let fallback_lines = current.and_then(|item| match item {
-            // A standalone preview has at least the title and divider above its body.
-            AsyncTaskItem::StandaloneDelegated { summary, .. }
-                if detail_area.is_some_and(|area| area.height > 2) =>
-            {
-                Some(crate::ui::delegated::detail_lines(
-                    summary,
-                    styles,
-                    usize::from(area.width)
-                        .saturating_sub(usize::from(list_col) + 4)
-                        .max(20),
-                ))
-            }
-            _ => None,
-        });
+        let _ = list_col;
+        let fallback_lines = None;
 
         (
             list,

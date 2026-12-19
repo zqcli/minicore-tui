@@ -3,10 +3,10 @@
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
-use super::{meta, one_line, row_spans, tool_glyph};
+use super::{meta, one_line, output, row_spans, tool_glyph};
 use crate::transcript::{EXPANDED_ROWS, ToolCall, ToolState};
-use crate::ui::blocks::{INSET, MIN_WIDTH, clock_label, local_zone, padded, text_width};
-use crate::ui::rails::{chrome, chrome_span, indent, surface_row};
+use crate::ui::blocks::{CardFrame, clock_label, local_zone};
+use crate::ui::rails::chrome_span;
 use crate::ui::theme::Styles;
 use crate::wrap;
 
@@ -59,10 +59,6 @@ pub(super) fn agent_send_header_row(
 /// raw JSON arguments.
 pub(super) fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> Vec<Line<'static>> {
     let mut lines = vec![agent_send_header_row(call, styles, width)];
-    let card_width = width.saturating_sub(INSET);
-    if card_width < MIN_WIDTH {
-        return lines;
-    }
     let (rail, surface) = match (call.state, call.result_error.is_some()) {
         (_, true) | (ToolState::Failed, false) => {
             (styles.card_failure_rail(), styles.card_failure())
@@ -70,11 +66,10 @@ pub(super) fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> 
         (ToolState::Succeeded, false) => (styles.card_success_rail(), styles.card_success()),
         _ => (styles.card_rail(), styles.card()),
     };
-    let row =
-        |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
-    let spacer = || chrome(row(Vec::new()));
-    let inner = text_width(card_width);
-    lines.push(spacer());
+    let Some(frame) = CardFrame::indented(width, rail, surface) else {
+        return lines;
+    };
+    lines.push(frame.spacer());
 
     let (target, mode, text) = call.agent_send_parts();
     let to_text = match call.delegations.first() {
@@ -93,7 +88,7 @@ pub(super) fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> 
         Span::styled(
             format!(
                 "→ To {}",
-                wrap::truncate(&wrap::sanitize(&to_text), inner.saturating_sub(28))
+                wrap::truncate(&wrap::sanitize(&to_text), frame.inner.saturating_sub(28))
             ),
             styles.hunk().add_modifier(Modifier::BOLD),
         ),
@@ -115,47 +110,24 @@ pub(super) fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> 
         header_spans.push(Span::styled(" · ", styles.meta()));
         header_spans.push(Span::styled(status, style));
     }
-    lines.push(row(padded(header_spans)));
+    lines.push(frame.row(header_spans));
 
-    let fallback_error;
-    let error_text = match call.result_error.as_deref() {
-        Some(error) => Some(error),
-        None if call.state == ToolState::Failed && !call.output.is_empty() => {
-            fallback_error = call.output.join("\n");
-            let trimmed = fallback_error.trim();
-            (!trimmed.is_empty()).then_some(trimmed)
-        }
-        None => None,
-    };
-    if let Some(error) = error_text {
-        lines.push(spacer());
-        let wrapped = wrap::wrapped(&wrap::sanitize(error), inner, styles.failure());
-        let clipped = wrapped.len().saturating_sub(8);
-        for line in wrapped.into_iter().take(8) {
-            lines.push(row(padded(line.spans)));
-        }
-        if clipped > 0 {
-            lines.push(chrome(row(padded(vec![Span::styled(
-                format!("… {clipped} more lines · /export for full error"),
-                styles.meta(),
-            )]))));
-        }
+    if let Some(error) = crate::ui::agent_cards::failure_text(call, &mut String::new()) {
+        lines.push(frame.spacer());
+        output::render_error_rows(&mut lines, [error], styles, &frame);
     }
 
     if let Some(text) = text {
-        lines.push(spacer());
-        let wrapped = wrap::wrapped(&wrap::sanitize(text), inner, styles.tool_output());
-        let clipped = wrapped.len().saturating_sub(EXPANDED_ROWS);
-        for line in wrapped.into_iter().take(EXPANDED_ROWS) {
-            lines.push(row(padded(line.spans)));
-        }
-        if clipped > 0 {
-            lines.push(chrome(row(padded(vec![Span::styled(
-                format!("… {} more lines · /export for full message", clipped),
-                styles.meta(),
-            )]))));
-        }
+        lines.push(frame.spacer());
+        frame.push_wrapped(
+            &mut lines,
+            text,
+            styles.tool_output(),
+            EXPANDED_ROWS,
+            "/export for full message",
+            styles.meta(),
+        );
     }
-    lines.push(spacer());
+    lines.push(frame.spacer());
     lines
 }

@@ -68,7 +68,7 @@ pub(super) fn workspace_sheet(
     let entries = picker.rows();
     let total = entries.len();
     let selected = selected.min(total.saturating_sub(1));
-    let window = crate::app::picker::window(selected, total, COMPLETION_ROWS);
+    let window = crate::app::filter_list::window(selected, total, COMPLETION_ROWS);
     let current_cell = || {
         if active == Some(picker.directory.as_str()) {
             Cell::with_glyph("● ", Tone::Accent, "current", Tone::Dim)

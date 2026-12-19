@@ -3,40 +3,19 @@
 mod agent;
 mod output;
 
+use std::borrow::Cow;
+
 use minicore_host_core::local_tools::CommandStatus;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{
-    INSET, MIN_WIDTH, clock_label, format_duration, local_zone, padded, plural, text_width,
-};
+use super::{CardFrame, clock_label, format_duration, local_zone, plural};
 use crate::transcript::{EXPANDED_ROWS, ToolCall, ToolState};
-use crate::ui::rails::{chrome, chrome_span, indent, surface_row};
+use crate::ui::rails::chrome_span;
 use crate::ui::theme::Styles;
 use crate::wrap;
 
 pub(super) use output::card_body;
-
-/// Shared surface geometry for rows inside an expanded tool card.
-pub(super) struct CardFrame {
-    rail: Style,
-    surface: Style,
-    card_width: usize,
-    pub(super) inner: usize,
-}
-
-impl CardFrame {
-    pub(super) fn row(&self, spans: Vec<Span<'static>>) -> Line<'static> {
-        indent(
-            surface_row(self.rail, self.surface, spans, self.card_width),
-            INSET,
-        )
-    }
-
-    pub(super) fn spacer(&self) -> Line<'static> {
-        chrome(self.row(Vec::new()))
-    }
-}
 
 pub(in crate::ui) fn tool(
     call: &ToolCall,
@@ -55,10 +34,6 @@ pub(in crate::ui) fn tool(
         return tool_row(call, styles, width);
     }
     let mut lines = vec![tool_header_row(call, styles, width)];
-    let card_width = width.saturating_sub(INSET);
-    if card_width < MIN_WIDTH {
-        return lines;
-    }
     let (rail, surface) = match (call.state, call.result_error.is_some()) {
         (_, true) | (ToolState::Failed, false) => {
             (styles.card_failure_rail(), styles.card_failure())
@@ -69,16 +44,13 @@ pub(in crate::ui) fn tool(
             false,
         ) => (styles.card_rail(), styles.card()),
     };
-    let frame = CardFrame {
-        rail,
-        surface,
-        card_width,
-        inner: text_width(card_width),
+    let Some(frame) = CardFrame::indented(width, rail, surface) else {
+        return lines;
     };
     let body = card_body(call);
     // A bash call can take seconds to print anything; say it is alive.
     let waiting = call.is_running() && body.lines.is_empty() && body.hidden == 0;
-    let running_row = || chrome(frame.row(padded(vec![Span::styled("running…", styles.meta())])));
+    let running_row = || frame.chrome_row(vec![Span::styled("running…", styles.meta())]);
 
     let bash = call.name == "bash";
     lines.push(frame.spacer());
@@ -97,10 +69,10 @@ pub(in crate::ui) fn tool(
             .take(EXPANDED_ROWS)
             .flat_map(|line| wrap::wrap_line(&wrap::sanitize(line), frame.inner));
         for line in subject_rows {
-            lines.push(frame.row(padded(vec![Span::styled(
+            lines.push(frame.row(vec![Span::styled(
                 line,
                 styles.tool_output().add_modifier(Modifier::BOLD),
-            )])));
+            )]));
         }
     }
 
@@ -110,20 +82,18 @@ pub(in crate::ui) fn tool(
         if lines.len() > 2 {
             lines.push(frame.spacer());
         }
-        lines.push(chrome(
-            frame.row(padded(vec![Span::styled("Arguments", styles.meta())])),
-        ));
+        lines.push(frame.chrome_row(vec![Span::styled("Arguments", styles.meta())]));
         let mut argument_rows = value
             .lines()
             .flat_map(|line| wrap::wrap_line(&wrap::sanitize(line), frame.inner));
         for argument in argument_rows.by_ref().take(EXPANDED_ROWS) {
-            lines.push(frame.row(padded(vec![Span::styled(argument, styles.tool_output())])));
+            lines.push(frame.row(vec![Span::styled(argument, styles.tool_output())]));
         }
         if truncated || argument_rows.next().is_some() {
-            lines.push(chrome(frame.row(padded(vec![Span::styled(
+            lines.push(frame.chrome_row(vec![Span::styled(
                 "… more arguments · /export for full JSON",
                 styles.meta(),
-            )]))));
+            )]));
         }
     }
     for delegation in call.delegations.iter().take(EXPANDED_ROWS) {
@@ -136,18 +106,18 @@ pub(in crate::ui) fn tool(
             format!("Task Message: {}", delegation.task_message_id),
         ] {
             for line in wrap::wrap_line(&detail, frame.inner) {
-                lines.push(frame.row(padded(vec![Span::styled(line, styles.meta())])));
+                lines.push(frame.row(vec![Span::styled(line, styles.meta())]));
             }
         }
     }
     if call.delegations.len() > EXPANDED_ROWS {
-        lines.push(chrome(frame.row(padded(vec![Span::styled(
+        lines.push(frame.chrome_row(vec![Span::styled(
             format!(
                 "{} more child sessions",
                 call.delegations.len() - EXPANDED_ROWS
             ),
             styles.meta(),
-        )]))));
+        )]));
     }
 
     let body_rows = output::render_body_rows(call, &body, styles, &frame);
@@ -264,7 +234,7 @@ pub(in crate::ui) fn row_spans(
 ) -> Vec<Span<'static>> {
     // The last column belongs to the scrollbar.
     let room = width.saturating_sub(1);
-    let right_width = crate::ui::status::spans_width(&right);
+    let right_width = crate::ui::chrome::spans_width(&right);
     let left_room = if right_width > 0 {
         room.saturating_sub(right_width + 2)
     } else {
@@ -300,50 +270,54 @@ fn expanded_title(call: &ToolCall) -> String {
     call.header_detail()
 }
 
+/// Specific abnormal command termination (`timed out`, `signal N`, or non-zero exit).
+pub(super) fn command_end_label(call: &ToolCall) -> Option<Cow<'static, str>> {
+    if call.command_status == Some(CommandStatus::TimedOut) {
+        Some("timed out".into())
+    } else if let Some(sig) = call.signal {
+        Some(format!("signal {sig}").into())
+    } else {
+        call.exit_code
+            .filter(|code| *code != 0)
+            .map(|code| format!("exit {code}").into())
+    }
+}
+
 /// What a card adds right of its title: completed duration, an unusual end, a
 /// failing exit code and the size of a change. Running cards have no spinner or
 /// timer. An expanded `bash` card puts duration and exit code in its footer.
 pub(super) fn meta(call: &ToolCall, styles: Styles) -> Vec<Span<'static>> {
-    let mut items: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut spans = Vec::new();
+    let push_meta = |spans: &mut Vec<Span<'static>>, text: Cow<'static, str>, style: Style| {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", styles.meta()));
+        }
+        spans.push(Span::styled(text, style));
+    };
     if call.agent_action() == Some("send")
         && let Some(at) = call.recorded_at
     {
-        items.push(vec![Span::styled(
-            clock_label(at, local_zone()),
+        push_meta(
+            &mut spans,
+            clock_label(at, local_zone()).into(),
             styles.meta(),
-        )]);
+        );
     }
     // "0.0s" says nothing, so instant tools show no time.
     if let Some(duration) = call.duration.filter(|d| d.as_millis() >= 50) {
-        items.push(vec![Span::styled(format_duration(duration), styles.meta())]);
+        push_meta(&mut spans, format_duration(duration).into(), styles.meta());
     }
-    let has_specific_command_end = call.command_status == Some(CommandStatus::TimedOut)
-        || call.signal.is_some()
-        || call.exit_code.is_some_and(|code| code != 0);
+    let end = command_end_label(call);
     match call.state {
-        ToolState::Denied => items.push(vec![Span::styled("denied", styles.meta())]),
-        ToolState::Cancelled => items.push(vec![Span::styled("cancelled", styles.meta())]),
-        ToolState::Failed if !has_specific_command_end => {
-            items.push(vec![Span::styled("failed", styles.failure())]);
+        ToolState::Denied => push_meta(&mut spans, "denied".into(), styles.meta()),
+        ToolState::Cancelled => push_meta(&mut spans, "cancelled".into(), styles.meta()),
+        ToolState::Failed if end.is_none() => {
+            push_meta(&mut spans, "failed".into(), styles.failure());
         }
         _ => {}
     }
-    if call.command_status == Some(CommandStatus::TimedOut) {
-        items.push(vec![Span::styled("timed out", styles.failure())]);
-    } else if let Some(sig) = call.signal {
-        items.push(vec![Span::styled(
-            format!("signal {sig}"),
-            styles.failure(),
-        )]);
-    } else if let Some(code) = call.exit_code.filter(|code| *code != 0) {
-        items.push(vec![Span::styled(format!("exit {code}"), styles.failure())]);
-    }
-    let mut spans = Vec::new();
-    for (index, item) in items.into_iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(" · ", styles.meta()));
-        }
-        spans.extend(item);
+    if let Some(label) = end {
+        push_meta(&mut spans, label, styles.failure());
     }
     spans
 }

@@ -140,11 +140,9 @@ pub(super) fn render(
                 rows.truncate(MAX_LINES - 1);
                 rows.push(TRUNCATED.to_owned());
             }
-            let lines = panel
-                .has_next_page
-                .then(|| Line::styled("Current page only · More results available", styles.dim()))
+            let lines = rows
                 .into_iter()
-                .chain(rows.into_iter().map(|row| Line::styled(row, style)))
+                .map(|row| Line::styled(row, style))
                 .collect();
             Layout {
                 key,

@@ -5,10 +5,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::tool::{one_line, row_spans};
-use super::{INSET, MIN_WIDTH, format_duration, padded, plural, text_width};
+use super::{CardFrame, INSET, format_duration, plural};
 use crate::transcript::layout::Link;
 use crate::transcript::{EXPANDED_ROWS, WebSearchStep};
-use crate::ui::rails::{chrome, chrome_span, indent, surface_row};
+use crate::ui::rails::chrome_span;
 use crate::ui::theme::Styles;
 use crate::wrap;
 
@@ -28,10 +28,6 @@ pub(in crate::ui) fn web_search(
         return vec![header];
     }
     let mut lines = vec![header];
-    let card_width = width.saturating_sub(INSET);
-    if card_width < MIN_WIDTH {
-        return lines;
-    }
     let (rail, surface) = match step.phase {
         WebSearchPhase::Failed => (styles.card_failure_rail(), styles.card_failure()),
         WebSearchPhase::Completed => (styles.card_success_rail(), styles.card_success()),
@@ -39,10 +35,10 @@ pub(in crate::ui) fn web_search(
             (styles.card_rail(), styles.card())
         }
     };
-    let row =
-        |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
-    let spacer = || chrome(row(Vec::new()));
-    let inner = text_width(card_width);
+    let Some(frame) = CardFrame::indented(width, rail, surface) else {
+        return lines;
+    };
+    let inner = frame.inner;
     let mut url_rows = |lines: &mut Vec<Line<'static>>, url: &str, labels: Vec<String>| {
         let href = crate::ui::markdown::is_web_link(url).then(|| std::sync::Arc::<str>::from(url));
         for label in labels {
@@ -54,10 +50,10 @@ pub(in crate::ui) fn web_search(
                     href: href.clone(),
                 });
             }
-            lines.push(row(padded(vec![Span::styled(label, styles.tool_output())])));
+            lines.push(frame.row(vec![Span::styled(label, styles.tool_output())]));
         }
     };
-    lines.push(spacer());
+    lines.push(frame.spacer());
 
     let (glyph, glyph_style) = search_glyph(step.phase, styles);
     let mut status_spans = vec![
@@ -80,14 +76,14 @@ pub(in crate::ui) fn web_search(
             styles.meta(),
         ));
     }
-    lines.push(row(padded(status_spans)));
+    lines.push(frame.row(status_spans));
 
     if !step.phases.is_empty() {
         let trail = phase_trail(step, styles);
         let prefix = Span::styled(format!("{:<10} ", "Progress"), styles.meta());
         let mut progress_spans = vec![prefix];
         progress_spans.extend(trail);
-        lines.push(chrome(row(padded(progress_spans))));
+        lines.push(frame.chrome_row(progress_spans));
     }
 
     match step.action.as_ref() {
@@ -108,68 +104,65 @@ pub(in crate::ui) fn web_search(
                 WebSearchPhase::Completed => None,
             };
             if let Some((text, style)) = note {
-                lines.push(spacer());
+                lines.push(frame.spacer());
                 for line in wrap::wrap_line(text, inner) {
-                    lines.push(chrome(row(padded(vec![Span::styled(line, style)]))));
+                    lines.push(frame.chrome_row(vec![Span::styled(line, style)]));
                 }
             }
         }
         Some(WebSearchAction::Search { .. }) => {
             let queries = step.queries();
             if !queries.is_empty() {
-                lines.push(spacer());
-                lines.push(chrome(row(padded(vec![Span::styled(
+                lines.push(frame.spacer());
+                lines.push(frame.chrome_row(vec![Span::styled(
                     if queries.len() == 1 {
                         "Query"
                     } else {
                         "Queries"
                     },
                     styles.meta(),
-                )]))));
+                )]));
                 for query in queries.iter().take(EXPANDED_ROWS) {
                     for line in wrap::wrap_line(&wrap::sanitize(query), inner) {
-                        lines.push(row(padded(vec![Span::styled(line, styles.tool_output())])));
+                        lines.push(frame.row(vec![Span::styled(line, styles.tool_output())]));
                     }
                 }
                 if queries.len() > EXPANDED_ROWS {
-                    lines.push(chrome(row(padded(vec![Span::styled(
+                    lines.push(frame.chrome_row(vec![Span::styled(
                         format!(
                             "… {} more queries · /export for full list",
                             queries.len() - EXPANDED_ROWS
                         ),
                         styles.meta(),
-                    )]))));
+                    )]));
                 }
             }
             let sources = step.sources();
             if !sources.is_empty() {
-                lines.push(spacer());
-                lines.push(chrome(row(padded(vec![Span::styled(
+                lines.push(frame.spacer());
+                lines.push(frame.chrome_row(vec![Span::styled(
                     format!("Sources ({})", sources.len()),
                     styles.meta(),
-                )]))));
+                )]));
                 for source in sources.iter().take(EXPANDED_ROWS) {
                     let url = wrap::truncate(&wrap::sanitize(source.url()), inner);
                     url_rows(&mut lines, source.url(), vec![url]);
                 }
                 if sources.len() > EXPANDED_ROWS {
-                    lines.push(chrome(row(padded(vec![Span::styled(
+                    lines.push(frame.chrome_row(vec![Span::styled(
                         format!(
                             "… {} more sources · /export for full list",
                             sources.len() - EXPANDED_ROWS
                         ),
                         styles.meta(),
-                    )]))));
+                    )]));
                 }
             }
         }
         Some(WebSearchAction::OpenPage { url }) => {
             if let Some(url) = url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                lines.push(spacer());
-                lines.push(chrome(row(padded(vec![Span::styled(
-                    "URL",
-                    styles.meta(),
-                )]))));
+                lines.push(frame.spacer());
+                lines.push(frame.chrome_row(vec![Span::styled("URL", styles.meta())]));
                 url_rows(
                     &mut lines,
                     url,
@@ -178,20 +171,14 @@ pub(in crate::ui) fn web_search(
             }
         }
         Some(WebSearchAction::FindInPage { pattern, url }) => {
-            lines.push(spacer());
-            lines.push(chrome(row(padded(vec![Span::styled(
-                "Pattern",
-                styles.meta(),
-            )]))));
+            lines.push(frame.spacer());
+            lines.push(frame.chrome_row(vec![Span::styled("Pattern", styles.meta())]));
             for line in wrap::wrap_line(&wrap::sanitize(pattern), inner) {
-                lines.push(row(padded(vec![Span::styled(line, styles.tool_output())])));
+                lines.push(frame.row(vec![Span::styled(line, styles.tool_output())]));
             }
             if let Some(url) = url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                lines.push(spacer());
-                lines.push(chrome(row(padded(vec![Span::styled(
-                    "URL",
-                    styles.meta(),
-                )]))));
+                lines.push(frame.spacer());
+                lines.push(frame.chrome_row(vec![Span::styled("URL", styles.meta())]));
                 url_rows(
                     &mut lines,
                     url,
@@ -201,7 +188,7 @@ pub(in crate::ui) fn web_search(
         }
     }
 
-    lines.push(spacer());
+    lines.push(frame.spacer());
     lines
 }
 

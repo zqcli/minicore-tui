@@ -85,6 +85,129 @@ pub fn key_hints(hints: &[(&str, &str)], styles: Styles) -> Vec<Span<'static>> {
     spans
 }
 
+/// Total display cell width of `spans`.
+pub fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|span| wrap::width(&span.content)).sum()
+}
+
+/// Allocates a single-row hint bar within `budget` cells, reserving `exit_idx`
+/// first and emitting styled spans together with measured widths in one pass.
+pub(crate) struct HintBarItem {
+    pub spans: Vec<Span<'static>>,
+    pub width: usize,
+}
+
+pub(crate) struct HintBarLayout {
+    pub left: HintBarItem,
+    pub exit: Option<HintBarItem>,
+}
+
+pub(crate) fn layout_hint_bar<T>(
+    items: &[T],
+    exit_idx: Option<usize>,
+    budget: usize,
+    stop_on_overflow: bool,
+    mut render_item: impl FnMut(&T, usize, bool) -> Option<Vec<Span<'static>>>,
+) -> HintBarLayout {
+    let mut exit = exit_idx.and_then(|idx| {
+        let spans = render_item(&items[idx], budget, false)?;
+        let width = spans_width(&spans);
+        (width <= budget).then_some(HintBarItem { spans, width })
+    });
+    let left_budget = exit
+        .as_ref()
+        .map_or(budget, |item| budget.saturating_sub(item.width + 2));
+    let mut left_spans = Vec::new();
+    let mut left_w = 0usize;
+    let mut any = false;
+    for (idx, item) in items.iter().enumerate() {
+        if Some(idx) == exit_idx {
+            continue;
+        }
+        let sep = usize::from(any) * 2;
+        let room = left_budget.saturating_sub(left_w + sep);
+        if let Some(spans) = render_item(item, room, !any) {
+            let width = spans_width(&spans);
+            if width <= room {
+                if any {
+                    left_spans.push(Span::raw("  "));
+                    left_w += 2;
+                }
+                left_w += width;
+                left_spans.extend(spans);
+                any = true;
+                continue;
+            }
+            // A truncated first prompt may use the full `budget` when the exit cannot also fit.
+            if stop_on_overflow && !any && width <= budget {
+                left_w = width;
+                left_spans = spans;
+                exit = None;
+                break;
+            }
+        }
+        if stop_on_overflow {
+            break;
+        }
+    }
+    HintBarLayout {
+        left: HintBarItem {
+            spans: left_spans,
+            width: left_w,
+        },
+        exit,
+    }
+}
+
+/// Sanitizes a filesystem path and elides from the LEFT when it exceeds
+/// `max_cells`, preserving trailing path components (e.g. `…/audit/demo-api`)
+/// and falling back to whole grapheme clusters for an oversized leaf.
+pub fn elide_path_left(path: &str, max_cells: usize) -> String {
+    let clean = wrap::sanitize(path);
+    if max_cells == 0 {
+        return String::new();
+    }
+    if wrap::width(&clean) <= max_cells {
+        return clean.into_owned();
+    }
+    if max_cells == 1 {
+        return "…".to_owned();
+    }
+    let sep = if clean.contains('\\') && !clean.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let segments: Vec<&str> = clean.split(sep).filter(|s| !s.is_empty()).collect();
+    if segments.len() >= 2 {
+        let mut chosen = Vec::new();
+        let mut used = 1usize; // leading `…`
+        for seg in segments.iter().rev() {
+            let add = 1 + wrap::width(seg);
+            if used + add <= max_cells {
+                chosen.push(*seg);
+                used += add;
+            } else {
+                break;
+            }
+        }
+        if !chosen.is_empty() {
+            chosen.reverse();
+            return format!("…{sep}{}", chosen.join(&sep.to_string()));
+        }
+    }
+    let mut cells = 1usize; // leading `…`
+    let tail = clean
+        .grapheme_indices(true)
+        .rev()
+        .find_map(|(index, grapheme)| {
+            cells += wrap::width(grapheme);
+            (cells > max_cells).then_some(&clean[index + grapheme.len()..])
+        })
+        .unwrap_or(&clean);
+    format!("…{tail}")
+}
+
 /// Unified input/filter prompt (`prefix` + `query▌` or faint placeholder).
 pub fn prompt_line(
     prefix: &str,
@@ -207,8 +330,20 @@ pub fn draw_scrollbar(
 pub fn tabs_width(labels: &[&str]) -> u16 {
     labels
         .iter()
-        .map(|label| (wrap::width(label) + 2) as u16)
-        .sum()
+        .map(|label| wrap::width(label) + 2)
+        .sum::<usize>()
+        .min(usize::from(u16::MAX)) as u16
+}
+
+pub(super) fn tab_span(label: &str, active: bool, styles: Styles) -> Span<'static> {
+    if active {
+        Span::styled(
+            format!("[{label}]"),
+            styles.accent().add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(format!(" {label} "), styles.dim())
+    }
 }
 
 /// Renders a unified clickable `[Active]` / ` Inactive ` tab strip starting at
@@ -219,26 +354,18 @@ pub fn render_tabs<T: Copy + Eq>(
     y: u16,
     max_x: u16,
     items: &[(T, &str)],
-    active: T,
+    active: impl Into<Option<T>>,
     styles: Styles,
 ) -> (u16, Vec<(Rect, T)>) {
+    let active = active.into();
     let mut hits = Vec::with_capacity(items.len());
     for &(value, label) in items {
-        let text = if value == active {
-            format!("[{label}]")
-        } else {
-            format!(" {label} ")
-        };
-        let w = (wrap::width(&text) as u16).min(max_x.saturating_sub(x));
-        if w == 0 {
+        if x >= max_x {
             break;
         }
-        let style = if value == active {
-            styles.accent().add_modifier(Modifier::BOLD)
-        } else {
-            styles.dim()
-        };
-        buf.set_line(x, y, &styled(&text, style), w);
+        let span = tab_span(label, Some(value) == active, styles);
+        let w = wrap::width(&span.content).min(usize::from(max_x - x)) as u16;
+        buf.set_span(x, y, &span, w);
         hits.push((Rect::new(x, y, w, 1), value));
         x += w;
     }
@@ -390,6 +517,46 @@ pub fn render_scrollable_lines_selected(
     (start, surface)
 }
 
+/// Appends one `label  value` row using real terminal column width for padding
+/// and hanging-indent wrapping.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_kv_row(
+    out: &mut Vec<Line<'static>>,
+    label: &str,
+    value: &str,
+    col: usize,
+    min_width: usize,
+    width: usize,
+    label_style: Style,
+    value_style: Style,
+) {
+    let clean = wrap::sanitize(value);
+    if width >= min_width {
+        let room = width.saturating_sub(col).max(1);
+        let mut wrapped = wrap::wrap(&clean, room).into_iter();
+        let first = wrapped.next().unwrap_or_default();
+        let pad = " ".repeat(col.saturating_sub(wrap::width(label)));
+        out.push(Line::from(vec![
+            Span::styled(label.to_owned(), label_style),
+            Span::raw(pad),
+            Span::styled(first, value_style),
+        ]));
+        let mut hang = None;
+        for cont in wrapped {
+            let indent = hang.get_or_insert_with(|| " ".repeat(col));
+            out.push(Line::from(vec![
+                Span::raw(indent.clone()),
+                Span::styled(cont, value_style),
+            ]));
+        }
+    } else {
+        out.push(Line::from(Span::styled(label.to_owned(), label_style)));
+        for row in wrap::wrap(&clean, width.saturating_sub(2).max(1)) {
+            out.push(Line::from(Span::styled(format!("  {row}"), value_style)));
+        }
+    }
+}
+
 /// Renders aligned `label  value` rows with clean hanging-indent wrapping.
 pub fn kv_lines(
     rows: &[(&str, String, Option<Style>)],
@@ -405,29 +572,16 @@ pub fn kv_lines(
     let mut out = Vec::with_capacity(rows.len());
     for (label, value, value_style) in rows {
         let style = value_style.unwrap_or_else(|| styles.text());
-        let clean = wrap::sanitize(value);
-        if width >= col + 16 {
-            let room = width - col;
-            let mut wrapped = wrap::wrap(&clean, room).into_iter();
-            let first = wrapped.next().unwrap_or_default();
-            let pad = " ".repeat(col.saturating_sub(wrap::width(label)));
-            out.push(Line::from(vec![
-                Span::styled((*label).to_owned(), styles.dim()),
-                Span::raw(pad),
-                Span::styled(first, style),
-            ]));
-            for cont in wrapped {
-                out.push(Line::from(vec![
-                    Span::raw(" ".repeat(col)),
-                    Span::styled(cont, style),
-                ]));
-            }
-        } else {
-            out.push(Line::from(Span::styled((*label).to_owned(), styles.dim())));
-            for row in wrap::wrap(&clean, width.saturating_sub(2).max(1)) {
-                out.push(Line::from(Span::styled(format!("  {row}"), style)));
-            }
-        }
+        push_kv_row(
+            &mut out,
+            label,
+            value,
+            col,
+            col + 16,
+            width,
+            styles.dim(),
+            style,
+        );
     }
     out
 }

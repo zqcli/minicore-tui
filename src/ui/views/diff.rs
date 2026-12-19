@@ -6,7 +6,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::diff::{DiffFile, DiffLocation, DiffMode, DiffRow, DiffState, sign};
 use minicore_host_core::workspace::{ChangeKind, DiffLineKind as LineKind};
@@ -167,14 +166,7 @@ pub fn render_selected(
     if diff.has_location_tabs() {
         hints.insert(1, ("ctrl+←/→", "scope"));
     }
-    draw_chrome(frame, area, styles, &title, &hints);
-
-    let top = super::top_chrome_rows(area.height);
-    let mut body = Rect {
-        y: area.y + top,
-        height: area.height.saturating_sub(top + 1),
-        ..area
-    };
+    let mut body = draw_chrome(frame, area, styles, &title, &hints);
     if body.height > 0 {
         let buf = frame.buffer_mut();
         let mode_items = [
@@ -390,8 +382,6 @@ fn render_file_list(
     );
     let selected = diff.list.selected.min(matched.len().saturating_sub(1));
     let total_w = usize::from(list_body.width);
-    let span_width =
-        |spans: &[Span<'static>]| spans.iter().map(|s| width(&s.content)).sum::<usize>();
 
     for (slot, (filtered_idx, &real_idx)) in matched
         .iter()
@@ -430,7 +420,7 @@ fn render_file_list(
             styles.text()
         };
         let counts = count_spans(file, styles, is_selected);
-        let counts_w = span_width(&counts);
+        let counts_w = chrome::spans_width(&counts);
         // Layout: `▎ M path          +a −r`
         let mark = if diff.mode == DiffMode::Session {
             format!("{}×", file.change_refs.len())
@@ -448,7 +438,7 @@ fn render_file_list(
                 |path| path.to_string_lossy(),
             );
         let path = if diff.mode == DiffMode::Session {
-            path_label(&label, path_room)
+            chrome::elide_path_left(&label, path_room)
         } else {
             truncate(&label, path_room)
         };
@@ -474,25 +464,6 @@ fn render_file_list(
         buf.set_line(list_body.x, y, &Line::from(spans), list_body.width);
     }
     first
-}
-
-fn path_label(path: &str, room: usize) -> String {
-    let clean = crate::wrap::sanitize(path);
-    let path = clean.as_ref();
-    if width(path) <= room {
-        return path.into();
-    }
-    // Keep the filename visible when an absolute path exceeds the file column.
-    let mut cells = 1;
-    let tail = path
-        .grapheme_indices(true)
-        .rev()
-        .find_map(|(index, grapheme)| {
-            cells += width(grapheme);
-            (cells > room).then_some(&path[index + grapheme.len()..])
-        })
-        .unwrap_or(path);
-    format!("…{tail}")
 }
 
 fn render_hunks(
@@ -1063,7 +1034,7 @@ mod tests {
         assert!(!text[2].contains("Inside"));
         assert!(text[2].contains("not a net diff"));
         assert_eq!(
-            path_label("/very/long/parent/目录/file.rs", 14),
+            chrome::elide_path_left("/very/long/parent/目录/file.rs", 14),
             "…/目录/file.rs"
         );
     }

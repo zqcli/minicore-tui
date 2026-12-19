@@ -267,6 +267,10 @@ fn models_and_agents_sheets_populate_structured_columns() {
         "model":"luna/gpt-6-luna","provider":"luna","context_window":372_000,"supported_reasoning":["auto","high"],"supports_tools":true,"supports_web_search":true,"web_search":"live"
     })).unwrap();
     app.catalog.models.push(model);
+    assert!(app.selectable_models().is_empty());
+    app.catalog
+        .providers
+        .push(crate::testing::http_provider("luna"));
     let models = models_sheet(&app, "", 0, styles());
     assert_eq!(models.title, "Models");
     assert_eq!(models.rows[0].cells[0].text, "luna");

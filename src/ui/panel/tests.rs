@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
 use super::*;
-use crate::app::picker;
+use crate::app::filter_list;
 use crate::ui::theme::{Palette, Styles};
 use crate::wrap::width;
 
@@ -152,7 +152,7 @@ fn windowed_rows_preserve_rendering_selection_and_scrollbar_geometry() {
             .collect();
         for selected in [0, total / 2, total.saturating_sub(1)] {
             let selection = (total > 0).then_some(selected);
-            let window = picker::window(selected, total, 8);
+            let window = filter_list::window(selected, total, 8);
             let full = build(all.clone()).selected(selection);
             let partial = build(Vec::new())
                 .windowed_rows(all[window.clone()].to_vec(), window.start, total)
@@ -249,6 +249,55 @@ fn toolbar_combines_filter_and_clickable_tabs_on_one_row() {
     assert_eq!(hit.list_y, 4);
     let tab1 = hit.tabs[1].0;
     assert_eq!(hit.tab_at(tab1.x + 1, tab1.y), Some(1));
+}
+
+#[test]
+fn toolbar_uses_the_same_cell_budget_for_drawing_and_clicks() {
+    let styles = Styles::of(Palette::dark());
+    let sheet = Sheet::new("Tabs")
+        .filter_bar(FilterBar::filter("", false))
+        .tabs(vec![
+            TabItem::new(0, "宽", false),
+            TabItem::new(9, "X", false),
+        ]);
+    let draw = |sheet: &Sheet, width, height| {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut hit = SheetHitArea::default();
+        terminal
+            .draw(|frame| {
+                hit = render_hit(frame, frame.area(), styles, sheet);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..width).map(|x| buf[(x, 1)].symbol()).collect();
+        (hit, row)
+    };
+    // The labels occupy 4 + 3 cells, including their inactive padding.
+    let (wide, row) = draw(&sheet, 25, 3);
+    assert!(wide.in_filter(15, 1));
+    assert!(!wide.in_filter(16, 1));
+    assert_eq!(wide.tab_at(17, 1), None);
+    assert_eq!(wide.tab_at(18, 1), Some(0));
+    assert_eq!(wide.tab_at(21, 1), Some(0));
+    assert_eq!(wide.tab_at(22, 1), Some(9));
+    assert!(!row.contains('['));
+    assert!(capture(&sheet, 25)[1].ends_with(" 宽  X "));
+
+    let (narrow, _) = draw(&sheet, 24, 3);
+    assert!(narrow.filter.is_none());
+    assert_eq!(narrow.tab_at(2, 1), Some(0));
+    assert_eq!(narrow.tab_at(6, 1), Some(9));
+    let (clipped, _) = draw(&sheet, 7, 3);
+    assert_eq!(clipped.tabs[1].0.width, 1);
+    assert_eq!(clipped.tab_at(7, 1), None);
+
+    let sheet = sheet.search("q");
+    let (filtered, row) = draw(&sheet, 24, 3);
+    assert!(filtered.in_filter(23, 1));
+    assert!(filtered.tabs.is_empty());
+    assert!(!row.contains('宽'));
+    let (hidden, _) = draw(&sheet, 25, 2);
+    assert!(hidden.filter.is_none() && hidden.tabs.is_empty());
 }
 
 #[test]

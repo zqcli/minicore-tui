@@ -4,12 +4,12 @@ use minicore_host_core::local_tools::CommandStatus;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::CardFrame;
 use crate::transcript::{EXPANDED_ROWS, ToolCall, ToolState};
-use crate::ui::blocks::{format_duration, padded, plural};
-use crate::ui::rails::chrome;
+use crate::ui::blocks::{CardFrame, format_duration, plural};
 use crate::ui::theme::Styles;
 use crate::wrap;
+
+const ERROR_ROWS: usize = 8;
 
 /// What an expanded card shows under its title.
 pub(in crate::ui::blocks) struct Body<'a> {
@@ -62,6 +62,40 @@ pub(in crate::ui::blocks) fn card_body(call: &ToolCall) -> Body<'_> {
     }
 }
 
+/// Appends wrapped failure text capped at [`ERROR_ROWS`] with a muted overflow hint.
+pub(super) fn render_error_rows(
+    lines: &mut Vec<Line<'static>>,
+    source: impl IntoIterator<Item = impl AsRef<str>>,
+    styles: Styles,
+    frame: &CardFrame,
+) {
+    let mut count = 0usize;
+    let mut clipped = false;
+    for line in source {
+        for wrapped in wrap::wrapped(
+            &wrap::sanitize(line.as_ref()),
+            frame.inner,
+            styles.failure(),
+        ) {
+            if count >= ERROR_ROWS {
+                clipped = true;
+                break;
+            }
+            lines.push(frame.row(wrapped.spans));
+            count += 1;
+        }
+        if clipped {
+            break;
+        }
+    }
+    if clipped {
+        lines.push(frame.chrome_row(vec![Span::styled(
+            wrap::truncate("… /export for full error", frame.inner),
+            styles.meta(),
+        )]));
+    }
+}
+
 pub(super) fn render_body_rows(
     call: &ToolCall,
     body: &Body<'_>,
@@ -71,28 +105,9 @@ pub(super) fn render_body_rows(
     let inner = frame.inner;
     let bash = call.name == "bash";
     let failed = (call.state == ToolState::Failed || call.result_error.is_some()) && !bash;
-    const ERROR_ROWS: usize = 8;
     let mut body_rows: Vec<Line<'static>> = if failed && !body.patch {
         let mut out = Vec::new();
-        let mut clipped = false;
-        for line in &body.lines {
-            for wrapped in wrap::wrapped(&wrap::sanitize(line), inner, styles.failure()) {
-                if out.len() >= ERROR_ROWS {
-                    clipped = true;
-                    break;
-                }
-                out.push(frame.row(padded(wrapped.spans)));
-            }
-            if clipped {
-                break;
-            }
-        }
-        if clipped {
-            out.push(chrome(frame.row(padded(vec![Span::styled(
-                wrap::truncate("… /export for full error", inner),
-                styles.meta(),
-            )]))));
-        }
+        render_error_rows(&mut out, &body.lines, styles, frame);
         out
     } else {
         body.lines
@@ -106,7 +121,7 @@ pub(super) fn render_body_rows(
                     styles.tool_output()
                 };
                 let text = wrap::truncate(&wrap::sanitize(line), inner);
-                frame.row(padded(vec![Span::styled(text, style)]))
+                frame.row(vec![Span::styled(text, style)])
             })
             .collect()
     };
@@ -115,19 +130,8 @@ pub(super) fn render_body_rows(
     if let Some(error) = call.result_error.as_deref()
         && !body.lines.iter().any(|line| line.contains(error))
     {
-        let mut wrapped = wrap::wrapped(&wrap::sanitize(error), inner, styles.failure());
-        let clipped = wrapped.len() > ERROR_ROWS;
-        wrapped.truncate(ERROR_ROWS);
-        let mut error_rows: Vec<Line<'static>> = wrapped
-            .into_iter()
-            .map(|line| frame.row(padded(line.spans)))
-            .collect();
-        if clipped {
-            error_rows.push(chrome(frame.row(padded(vec![Span::styled(
-                wrap::truncate("… /export for full error", inner),
-                styles.meta(),
-            )]))));
-        }
+        let mut error_rows = Vec::new();
+        render_error_rows(&mut error_rows, [error], styles, frame);
         error_rows.extend(body_rows);
         body_rows = error_rows;
     }
@@ -138,10 +142,10 @@ pub(super) fn render_body_rows(
             (false, false) => "more line",
         };
         let hint = format!("… {}", plural(body.hidden as u64, noun));
-        let hint = chrome(frame.row(padded(vec![Span::styled(
+        let hint = frame.chrome_row(vec![Span::styled(
             wrap::truncate(&hint, inner),
             styles.meta(),
-        )])));
+        )]);
         if body.tail {
             body_rows.insert(0, hint);
         } else {
@@ -149,13 +153,13 @@ pub(super) fn render_body_rows(
         }
     }
     if call.truncated {
-        body_rows.push(chrome(frame.row(padded(vec![Span::styled(
+        body_rows.push(frame.chrome_row(vec![Span::styled(
             wrap::truncate(
                 "… output preview truncated · /export for full result",
                 inner,
             ),
             styles.meta(),
-        )]))));
+        )]));
     }
     body_rows
 }
@@ -173,24 +177,20 @@ pub(super) fn append_bash_footer(
             styles.meta(),
         ));
     }
-    let mut push_footer = |label: String, style: Style| {
+    let mut push_footer = |label: std::borrow::Cow<'static, str>, style: Style| {
         if !footer.is_empty() {
             footer.push(Span::styled(" · ", styles.meta()));
         }
         footer.push(Span::styled(label, style));
     };
-    if call.command_status == Some(CommandStatus::TimedOut) {
-        push_footer("timed out".into(), styles.failure());
-    } else if let Some(sig) = call.signal {
-        push_footer(format!("signal {sig}"), styles.failure());
-    } else if let Some(code) = call.exit_code.filter(|code| *code != 0) {
-        push_footer(format!("exit {code}"), styles.failure());
+    if let Some(label) = super::command_end_label(call) {
+        push_footer(label, styles.failure());
     } else if call.command_status == Some(CommandStatus::Failed) {
         push_footer("failed".into(), styles.failure());
     }
     if !footer.is_empty() {
         lines.push(frame.spacer());
-        lines.push(chrome(frame.row(padded(footer))));
+        lines.push(frame.chrome_row(footer));
     }
     for cleanup in call.cleanup_errors.iter().take(3) {
         for wrapped in wrap::wrapped(
@@ -198,7 +198,7 @@ pub(super) fn append_bash_footer(
             frame.inner,
             styles.failure(),
         ) {
-            lines.push(frame.row(padded(wrapped.spans)));
+            lines.push(frame.row(wrapped.spans));
         }
     }
 }

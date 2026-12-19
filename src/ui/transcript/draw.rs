@@ -13,7 +13,7 @@ use ratatui::widgets::Paragraph;
 use super::{RenderState, animate_live_steps, highlight_selection, inner, welcome};
 use crate::app::scrollbar::{JUMP_LABEL, jump_label, thumb};
 use crate::app::selection;
-use crate::app::{App, Overlay, Scroll, find};
+use crate::app::{App, Overlay, Scroll, Session, ViewState, find};
 use crate::transcript::layout::{Fold, Layout, Rows, Viewport};
 use crate::transcript::{Block, Transcript};
 use crate::ui::blocks;
@@ -32,24 +32,11 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
             .map(|workspace| Path::new(&workspace.path)),
         None => app.nav.launch_workspace.as_deref(),
     };
-    let earlier = app.resident.current().and_then(|session| {
-        if session.loading_older {
-            Some(crate::ui::rails::chrome(crate::ui::rails::indent(
-                Line::styled("↑ Loading earlier history…", styles.meta()),
-                blocks::INSET,
-            )))
-        } else {
-            let hidden = session.hidden_items();
-            (hidden > 0).then(|| {
-                crate::ui::rails::chrome(crate::ui::rails::indent(
-                    Line::styled(
-                        format!("↑ {hidden} earlier items · scroll up or press Home to load"),
-                        styles.meta(),
-                    ),
-                    blocks::INSET,
-                ))
-            })
-        }
+    let earlier = app.resident.current().and_then(earlier_note).map(|note| {
+        crate::ui::rails::chrome(crate::ui::rails::indent(
+            Line::styled(note, styles.meta()),
+            blocks::INSET,
+        ))
     });
     let welcome = || match &earlier {
         Some(row) => vec![row.clone(), crate::ui::rails::chrome(Line::default())],
@@ -74,19 +61,11 @@ pub fn draw(frame: &mut Frame, full_area: Rect, app: &mut App, styles: Styles) {
         return;
     };
     let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
-    Pane {
-        transcript: &session.transcript,
-        layout: &mut app.view.layout,
-        scroll: &mut app.view.scroll,
-        selection: &mut app.view.selection,
-        held: app.view.held,
-        fold: Fold {
-            expanded: app.view.tools_expanded,
-            groups_expanded: app.view.groups_expanded,
-            show_reasoning: app.view.show_reasoning,
-        },
-        elapsed: app.feedback.started.elapsed(),
-    }
+    Pane::current(
+        &session.transcript,
+        &mut app.view,
+        app.feedback.started.elapsed(),
+    )
     .draw(
         frame,
         area,
@@ -132,13 +111,7 @@ pub fn draw_in_pane(
         );
         return;
     };
-    let earlier = if session.loading_older {
-        Some("↑ Loading earlier history…".to_owned())
-    } else {
-        let hidden = session.hidden_items();
-        (hidden > 0).then(|| format!("↑ {hidden} earlier items · scroll up or press Home to load"))
-    };
-    if let Some(note) = earlier
+    if let Some(note) = earlier_note(session)
         && area.height > 1
     {
         frame.buffer_mut().set_line(
@@ -162,19 +135,11 @@ pub fn draw_in_pane(
     }
     let scrollbar_x = area.right().saturating_sub(1);
     let scrollbar = app.scrollbar_glyph(app.view.scrollbar_grab.is_some());
-    Pane {
-        transcript: &session.transcript,
-        layout: &mut app.view.layout,
-        scroll: &mut app.view.scroll,
-        selection: &mut app.view.selection,
-        held: app.view.held,
-        fold: Fold {
-            expanded: app.view.tools_expanded,
-            groups_expanded: app.view.groups_expanded,
-            show_reasoning: app.view.show_reasoning,
-        },
-        elapsed: app.feedback.started.elapsed(),
-    }
+    Pane::current(
+        &session.transcript,
+        &mut app.view,
+        app.feedback.started.elapsed(),
+    )
     .draw(
         frame,
         area,
@@ -186,6 +151,15 @@ pub fn draw_in_pane(
             scrollbar_x,
         },
     );
+}
+
+fn earlier_note(session: &Session) -> Option<String> {
+    if session.loading_older {
+        Some("↑ Loading earlier history…".to_owned())
+    } else {
+        let hidden = session.hidden_items();
+        (hidden > 0).then(|| format!("↑ {hidden} earlier items · scroll up or press Home to load"))
+    }
 }
 
 fn current_match(overlay: &Overlay) -> Option<&find::FindMatch> {
@@ -214,7 +188,27 @@ pub(in crate::ui) struct Pane<'a> {
     pub elapsed: std::time::Duration,
 }
 
-impl Pane<'_> {
+impl<'a> Pane<'a> {
+    fn current(
+        transcript: &'a Transcript,
+        view: &'a mut ViewState,
+        elapsed: std::time::Duration,
+    ) -> Self {
+        Self {
+            transcript,
+            layout: &mut view.layout,
+            scroll: &mut view.scroll,
+            selection: &mut view.selection,
+            held: view.held,
+            fold: Fold {
+                expanded: view.tools_expanded,
+                groups_expanded: view.groups_expanded,
+                show_reasoning: view.show_reasoning,
+            },
+            elapsed,
+        }
+    }
+
     /// A child conversation has no welcome header or Find highlights; its
     /// scrollbar follows the same visibility and grab-thickening contract as
     /// the main transcript and resizing clears its screen-cell selection.

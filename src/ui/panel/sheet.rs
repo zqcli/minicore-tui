@@ -1,12 +1,11 @@
 use ratatui::text::{Line, Span};
 
-use super::chrome::{closing_border, hairline_divider, render_filter_line, tab_spans};
+use super::chrome::{closing_border, hairline_divider, render_filter_line};
 use super::types::{ColumnSpec, FilterBar, FooterItem, Kind, Row, TabItem};
 use super::{MAX_ROWS, POINTER, hint_line_items, title_border};
-use crate::app::{picker, scrollbar};
+use crate::app::{filter_list, scrollbar};
 use crate::ui::chrome as ui_chrome;
 use crate::ui::theme::Styles;
-use crate::wrap::width;
 
 /// Everything a sheet draws; it owns its text, so a picker can rebuild it every frame.
 pub struct Sheet {
@@ -41,9 +40,15 @@ pub struct Sheet {
     pub notes_height: Option<usize>,
 }
 
+pub(super) struct Toolbar {
+    pub row: usize,
+    pub filter_width: u16,
+    pub tabs: std::ops::Range<u16>,
+}
+
 pub(super) struct BuiltLayout {
     pub(super) lines: Vec<Line<'static>>,
-    pub(super) toolbar_offset: Option<usize>,
+    pub(super) toolbar: Option<Toolbar>,
     pub(super) list_offset: usize,
     pub(super) first: usize,
     pub(super) rendered_rows: usize,
@@ -227,7 +232,18 @@ impl Sheet {
 
     /// The sheet as `width` x `height` rows, the list shrunk to fit.
     pub fn lines(&self, styles: Styles, width: u16, height: u16) -> Vec<Line<'static>> {
-        self.build_layout(styles, width, height).lines
+        let mut layout = self.build_layout(styles, width, height);
+        if let Some(toolbar) = layout.toolbar.filter(|bar| !bar.tabs.is_empty()) {
+            let line = &mut layout.lines[toolbar.row];
+            let pad = usize::from(toolbar.tabs.start).saturating_sub(line.width());
+            line.spans.push(Span::raw(" ".repeat(pad)));
+            line.spans.extend(
+                self.tabs
+                    .iter()
+                    .map(|tab| ui_chrome::tab_span(&tab.label, tab.active, styles)),
+            );
+        }
+        layout.lines
     }
 
     fn title_status(&self, list_rows: usize) -> Option<String> {
@@ -269,7 +285,7 @@ impl Sheet {
             (false, false, avail.min(visible))
         };
 
-        let window = picker::window(self.selected.unwrap_or(0), self.len(), list);
+        let window = filter_list::window(self.selected.unwrap_or(0), self.len(), list);
         let first = window.start;
         let thumb = (list > 0)
             .then(|| scrollbar::thumb(list, self.len(), first))
@@ -283,13 +299,17 @@ impl Sheet {
         let status = self.title_status(list);
         let mut lines = vec![title_border(&self.title, status.as_deref(), styles, cells)];
 
-        let toolbar_offset = if self.has_toolbar() {
-            let offset = lines.len();
-            lines.push(self.toolbar_line(styles, cells));
-            Some(offset)
-        } else {
-            None
-        };
+        let toolbar = self.has_toolbar().then(|| {
+            let toolbar = self.toolbar(lines.len(), width);
+            let line = self
+                .filter_bar
+                .as_ref()
+                .filter(|_| toolbar.filter_width > 0)
+                .map(|bar| render_filter_line(bar, usize::from(toolbar.filter_width), styles))
+                .unwrap_or_default();
+            lines.push(line);
+            toolbar
+        });
         if self.has_hints() {
             lines.push(hint_line_items(&self.footer, styles, cells));
         }
@@ -340,68 +360,41 @@ impl Sheet {
         if !needs_notes_div && bottom_pad {
             lines.push(Line::default());
         }
+        lines.truncate(height - usize::from(height > 1));
+        let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
+        let toolbar = toolbar.filter(|bar| bar.row < lines.len());
         if height > 1 {
-            lines.truncate(height - 1);
-            let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
             lines.push(closing_border(styles, cells));
-            BuiltLayout {
-                lines,
-                toolbar_offset,
-                list_offset,
-                first,
-                rendered_rows,
-                row_cells,
-                thumb,
-            }
-        } else {
-            lines.truncate(height);
-            let rendered_rows = lines.len().saturating_sub(list_offset).min(list);
-            BuiltLayout {
-                lines,
-                toolbar_offset,
-                list_offset,
-                first,
-                rendered_rows,
-                row_cells,
-                thumb,
-            }
+        }
+        BuiltLayout {
+            lines,
+            toolbar,
+            list_offset,
+            first,
+            rendered_rows,
+            row_cells,
+            thumb,
         }
     }
 
-    fn toolbar_line(&self, styles: Styles, cells: usize) -> Line<'static> {
-        let tabs_labels: Vec<&str> = self.tabs.iter().map(|t| t.label.as_str()).collect();
-        let tabs_w = if self.tabs.is_empty() {
-            0
+    fn toolbar(&self, row: usize, width: u16) -> Toolbar {
+        let (filter_width, tabs) = if let Some(bar) = &self.filter_bar {
+            let labels: Vec<_> = self.tabs.iter().map(|tab| tab.label.as_str()).collect();
+            let tabs_w = ui_chrome::tabs_width(&labels);
+            if !self.tabs.is_empty() && width.saturating_sub(tabs_w) >= 18 {
+                (width - tabs_w - 2, width - tabs_w..width)
+            } else if self.tabs.is_empty() || bar.active || !bar.query.is_empty() {
+                (width, 0..0)
+            } else {
+                (0, 2..width)
+            }
         } else {
-            usize::from(ui_chrome::tabs_width(&tabs_labels))
+            (0, 2..width)
         };
-        match (&self.filter_bar, self.tabs.is_empty()) {
-            (Some(bar), true) => render_filter_line(bar, cells, styles),
-            (Some(bar), false) => {
-                if cells >= tabs_w + 18 {
-                    let filter_w = cells.saturating_sub(tabs_w + 2);
-                    let mut line = render_filter_line(bar, filter_w, styles);
-                    let used: usize = line.spans.iter().map(|s| width(&s.content)).sum();
-                    let pad = cells.saturating_sub(used + tabs_w);
-                    if pad > 0 {
-                        line.spans.push(Span::raw(" ".repeat(pad)));
-                    }
-                    line.spans.extend(tab_spans(&self.tabs, styles));
-                    line
-                } else if bar.active || !bar.query.is_empty() {
-                    render_filter_line(bar, cells, styles)
-                } else {
-                    let mut spans = vec![Span::raw("  ")];
-                    spans.extend(tab_spans(&self.tabs, styles));
-                    Line::from(spans)
-                }
-            }
-            (None, false) => {
-                let mut spans = vec![Span::raw("  ")];
-                spans.extend(tab_spans(&self.tabs, styles));
-                Line::from(spans)
-            }
-            (None, true) => Line::default(),
+        Toolbar {
+            row,
+            filter_width,
+            tabs,
         }
     }
 }

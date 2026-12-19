@@ -18,18 +18,12 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, view: &mut Mermaid)
         hints.push(("s", "source/diagram"));
     }
     hints.extend([("c", "copy source"), ("esc", "back")]);
-    super::chrome(frame, area, styles, title, &hints);
-
-    let top = super::top_chrome_rows(area.height);
-    let mut body = Rect {
-        y: area.y + top,
-        height: area.height.saturating_sub(top + 1),
-        ..area
-    };
+    let mut body = super::chrome(frame, area, styles, title, &hints);
+    let body_top = body.y - area.y;
     view.back = Rect::new(area.x, area.y, 2.min(area.width), 1.min(area.height));
     view.track = Rect::default();
     let total_rows = view.total_rows();
-    let horizontal = view.width
+    let horizontal = view.width()
         > usize::from(
             body.width
                 .saturating_sub(2 * u16::from(total_rows > usize::from(body.height))),
@@ -41,7 +35,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, view: &mut Mermaid)
     if vertical {
         body.width -= 2;
     }
-    if horizontal && area.height > top + 2 && body.width > 0 {
+    if horizontal && area.height > body_top + 2 && body.width > 0 {
         view.track = Rect::new(body.x, body.bottom(), body.width, 1);
     }
     view.body = body;
@@ -53,7 +47,7 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, view: &mut Mermaid)
     let buf = frame.buffer_mut();
     let width = usize::from(body.width);
     for (y, text) in (body.y..body.bottom()).zip(view.rows().skip(view.y)) {
-        let line = if view.width <= width {
+        let line = if view.width() <= width {
             Line::styled(text, styles.text())
         } else {
             Line::styled(cells(text, view.x, width), styles.text())
@@ -71,7 +65,8 @@ pub fn render(frame: &mut Frame, area: Rect, styles: Styles, view: &mut Mermaid)
             styles,
         );
     }
-    if let Some((start, len)) = scrollbar::thumb(usize::from(view.track.width), view.width, view.x)
+    if let Some((start, len)) =
+        scrollbar::thumb(usize::from(view.track.width), view.width(), view.x)
     {
         for col in 0..view.track.width {
             let on = (start..start + len).contains(&usize::from(col));

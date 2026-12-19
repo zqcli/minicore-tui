@@ -1,6 +1,6 @@
 //! The `/sessions` catalog beside the selected session's live conversation.
 
-mod header;
+pub(super) mod header;
 #[cfg(test)]
 mod tests;
 

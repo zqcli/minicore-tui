@@ -1,7 +1,6 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
 
 use super::sheet::Sheet;
 use super::types::SheetHitArea;
@@ -19,7 +18,7 @@ pub fn render_hit(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) 
     if area.is_empty() {
         return SheetHitArea::default();
     }
-    let layout = sheet.build_layout(styles, area.width, area.height);
+    let mut layout = sheet.build_layout(styles, area.width, area.height);
     let buf = frame.buffer_mut();
 
     let list_y = area.y.saturating_add(layout.list_offset as u16);
@@ -28,7 +27,7 @@ pub fn render_hit(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) 
     // 1. Render every row on the terminal's native background so sheets match
     //    the transcript seamlessly; for the selected list row, paint the
     //    highlight band across `row_cells` only (leaving the scrollbar gutter clear).
-    for (idx, line) in layout.lines.iter().enumerate() {
+    for (idx, line) in layout.lines.iter_mut().enumerate() {
         let y = area.y.saturating_add(idx as u16);
         if y >= area.bottom() {
             break;
@@ -51,87 +50,38 @@ pub fn render_hit(frame: &mut Frame, area: Rect, styles: Styles, sheet: &Sheet) 
             }
         }
         // Paint spans without overriding the area/highlight band's background.
-        let flat = Line::from(line.spans.clone());
-        buf.set_line(area.x, y, &flat, max_w);
+        line.style = Style::default();
+        buf.set_line(area.x, y, line, max_w);
     }
 
-    // 3. Re-render clickable toolbar tabs via `chrome::render_tabs` to record exact hit rects.
+    // 2. Draw only the visible strip and use its exact cell ranges for clicks.
     let mut tabs_hits = Vec::new();
     let mut filter_hit = None;
-    if let Some(tb_off) = layout.toolbar_offset {
-        let tb_y = area.y.saturating_add(tb_off as u16);
-        if tb_y < area.bottom() {
-            let cells = usize::from(area.width);
-            let labels: Vec<&str> = sheet.tabs.iter().map(|t| t.label.as_str()).collect();
-            let tabs_w = if sheet.tabs.is_empty() {
-                0
-            } else {
-                ui_chrome::tabs_width(&labels)
-            };
-            let active_id = sheet
+    if let Some(toolbar) = layout.toolbar {
+        let y = area.y + toolbar.row as u16;
+        if toolbar.filter_width > 0 {
+            filter_hit = Some(Rect::new(area.x, y, toolbar.filter_width, 1));
+        }
+        if !toolbar.tabs.is_empty() {
+            let items: Vec<_> = sheet
                 .tabs
                 .iter()
-                .find(|t| t.active)
-                .map(|t| t.id)
-                .unwrap_or(0);
-            let items: Vec<(usize, &str)> = sheet
-                .tabs
-                .iter()
-                .map(|t| (t.id, t.label.as_str()))
+                .map(|tab| (tab.id, tab.label.as_str()))
                 .collect();
-
-            match (&sheet.filter_bar, sheet.tabs.is_empty()) {
-                (Some(_), true) => {
-                    filter_hit = Some(Rect::new(area.x, tb_y, area.width, 1));
-                }
-                (Some(bar), false) => {
-                    if cells >= usize::from(tabs_w) + 18 {
-                        let filter_w = area.width.saturating_sub(tabs_w + 2);
-                        filter_hit = Some(Rect::new(area.x, tb_y, filter_w, 1));
-                        let start_x = area.right().saturating_sub(tabs_w);
-                        let (_, hits) = ui_chrome::render_tabs(
-                            buf,
-                            start_x,
-                            tb_y,
-                            area.right(),
-                            &items,
-                            active_id,
-                            styles,
-                        );
-                        tabs_hits = hits;
-                    } else if bar.active || !bar.query.is_empty() {
-                        filter_hit = Some(Rect::new(area.x, tb_y, area.width, 1));
-                    } else {
-                        let (_, hits) = ui_chrome::render_tabs(
-                            buf,
-                            area.x.saturating_add(2),
-                            tb_y,
-                            area.right(),
-                            &items,
-                            active_id,
-                            styles,
-                        );
-                        tabs_hits = hits;
-                    }
-                }
-                (None, false) => {
-                    let (_, hits) = ui_chrome::render_tabs(
-                        buf,
-                        area.x.saturating_add(2),
-                        tb_y,
-                        area.right(),
-                        &items,
-                        active_id,
-                        styles,
-                    );
-                    tabs_hits = hits;
-                }
-                (None, true) => {}
-            }
+            let active = sheet.tabs.iter().find(|tab| tab.active).map(|tab| tab.id);
+            (_, tabs_hits) = ui_chrome::render_tabs(
+                buf,
+                area.x + toolbar.tabs.start,
+                y,
+                area.x + toolbar.tabs.end,
+                &items,
+                active,
+                styles,
+            );
         }
     }
 
-    // 4. Draw tracked right-edge scrollbar whenever rows overflow the window.
+    // 3. Draw tracked right-edge scrollbar whenever rows overflow the window.
     let scrollbar_hit = if let Some(thumb) = layout.thumb
         && layout.rendered_rows > 0
     {

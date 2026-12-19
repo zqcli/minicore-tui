@@ -7,12 +7,12 @@ use std::sync::LazyLock;
 use jiff::Timestamp as WallTime;
 use jiff::tz::TimeZone;
 use minicore_host_protocol::Timestamp;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::markdown;
-use super::rails::{chrome, indent};
+use super::rails::{chrome, indent, surface_row};
 use super::theme::Styles;
-use crate::transcript::UserKind;
 use crate::transcript::layout::{Fold, Link, Rows};
 use crate::transcript::{Block, Grouping, StepKind};
 use crate::wrap;
@@ -151,23 +151,6 @@ fn render_block(
     }
     let width = width as usize;
     match block {
-        Block::User {
-            text,
-            kind: UserKind::Delegated,
-            at,
-            expanded,
-        } => super::delegated::render(text, *at, styles, width, expanded.unwrap_or(fold.expanded))
-            .unwrap_or_else(|| {
-                user::user(
-                    text,
-                    UserKind::Prompt,
-                    *at,
-                    styles,
-                    width,
-                    expanded.unwrap_or(fold.expanded),
-                    links,
-                )
-            }),
         Block::User {
             text,
             kind,
@@ -315,6 +298,110 @@ pub(super) fn padded(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
     let mut row = vec![Span::raw(" ")];
     row.extend(spans);
     row
+}
+
+/// Shared surface geometry and row builders for expanded rail cards.
+pub(crate) struct CardFrame {
+    rail: Style,
+    surface: Style,
+    card_width: usize,
+    indent_cols: usize,
+    pub(crate) inner: usize,
+}
+
+impl CardFrame {
+    /// Builds an indented card frame (`INSET` left margin), returning `None`
+    /// when `width` cannot fit the margin plus [`MIN_WIDTH`].
+    pub(crate) fn indented(width: usize, rail: Style, surface: Style) -> Option<Self> {
+        let card_width = width.saturating_sub(INSET);
+        if card_width < MIN_WIDTH {
+            return None;
+        }
+        Some(Self {
+            rail,
+            surface,
+            card_width,
+            indent_cols: INSET,
+            inner: text_width(card_width),
+        })
+    }
+
+    /// Builds a flush card frame spanning the full block `width`.
+    pub(crate) fn flush(width: usize, rail: Style, surface: Style) -> Self {
+        Self {
+            rail,
+            surface,
+            card_width: width,
+            indent_cols: 0,
+            inner: text_width(width),
+        }
+    }
+
+    fn raw_row(&self, spans: Vec<Span<'static>>) -> Line<'static> {
+        let line = surface_row(self.rail, self.surface, spans, self.card_width);
+        if self.indent_cols > 0 {
+            indent(line, self.indent_cols)
+        } else {
+            line
+        }
+    }
+
+    /// Renders `spans` with the standard one-cell inner left padding.
+    pub(crate) fn row(&self, spans: Vec<Span<'static>>) -> Line<'static> {
+        self.raw_row(padded(spans))
+    }
+
+    /// Renders a padded row marked as chrome so selection copy skips it.
+    pub(crate) fn chrome_row(&self, spans: Vec<Span<'static>>) -> Line<'static> {
+        chrome(self.row(spans))
+    }
+
+    /// Empty breathing row on the card surface, excluded from copy selection.
+    pub(crate) fn spacer(&self) -> Line<'static> {
+        chrome(self.raw_row(Vec::new()))
+    }
+
+    /// Appends `text` wrapped to `self.inner`, capped at `max_rows` with a
+    /// muted overflow hint referencing `more_label`.
+    pub(crate) fn push_wrapped(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        text: &str,
+        style: Style,
+        max_rows: usize,
+        more_label: &str,
+        meta_style: Style,
+    ) {
+        let room = self.inner.max(1);
+        let wrapped = wrap::wrapped(&wrap::sanitize(text), room, style);
+        let clipped = wrapped.len().saturating_sub(max_rows);
+        for line in wrapped.into_iter().take(max_rows) {
+            lines.push(self.row(line.spans));
+        }
+        if clipped > 0 {
+            lines.push(self.chrome_row(vec![Span::styled(
+                wrap::truncate(
+                    &format!("… {} · {more_label}", plural(clipped as u64, "more line")),
+                    room,
+                ),
+                meta_style,
+            )]));
+        }
+    }
+
+    /// Appends a child-session inspection hint separated by a blank card row.
+    pub(crate) fn push_inspect_hint(
+        &self,
+        lines: &mut Vec<Line<'static>>,
+        label: &str,
+        style: Style,
+    ) {
+        lines.push(self.spacer());
+        lines.push(self.chrome_row(vec![Span::styled(
+            wrap::truncate(label, self.inner.max(1)),
+            style,
+        )]));
+    }
 }
 
 /// `1 request`, `2 requests`, `2 directories`.

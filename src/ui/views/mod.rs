@@ -32,26 +32,26 @@ use super::theme::Styles;
 pub use ui_chrome::{key_hints, styled};
 
 /// Fit whole actions in priority order, reserving the exit on either bar.
-fn fitted_hints(hints: &[(&str, &str)], mut room: usize, styles: Styles) -> Line<'static> {
-    let hint_width = |&(key, action): &(&str, &str)| {
-        crate::wrap::width(key) + usize::from(!action.is_empty()) + crate::wrap::width(action)
-    };
-    let mut visible_hints = Vec::with_capacity(hints.len());
-    let exit = hints
-        .iter()
-        .find(|item| item.0 == "esc" && hint_width(item) <= room);
-    if let Some(exit) = exit {
-        room = room.saturating_sub(hint_width(exit) + 2);
-    }
-    for item in hints.iter().filter(|item| item.0 != "esc") {
-        let width = hint_width(item);
-        if width <= room {
-            visible_hints.push(*item);
-            room = room.saturating_sub(width + 2);
+fn fitted_hints(hints: &[(&str, &str)], room: usize, styles: Styles) -> Line<'static> {
+    let key_style = styles.dim().add_modifier(ratatui::style::Modifier::BOLD);
+    let exit_idx = hints.iter().position(|item| item.0 == "esc");
+    let ui_chrome::HintBarLayout {
+        left: ui_chrome::HintBarItem { mut spans, .. },
+        exit,
+    } = ui_chrome::layout_hint_bar(hints, exit_idx, room, false, |&(key, action), _, _| {
+        let mut item = vec![Span::styled(key.to_owned(), key_style)];
+        if !action.is_empty() {
+            item.push(Span::styled(format!(" {action}"), styles.faint()));
         }
+        Some(item)
+    });
+    if let Some(exit) = exit {
+        if !spans.is_empty() {
+            spans.push(Span::raw("  "));
+        }
+        spans.extend(exit.spans);
     }
-    visible_hints.extend(exit.copied());
-    Line::from(key_hints(&visible_hints, styles))
+    Line::from(spans)
 }
 
 pub(super) fn draw_bottom_bar(
@@ -69,8 +69,8 @@ pub(super) fn draw_bottom_bar(
         .set_line(area.x, area.bottom() - 1, &line, area.width);
 }
 
-/// Paint the top title row and full-width divider.
-pub(super) fn top_chrome(frame: &mut Frame, area: Rect, styles: Styles, title: &str) {
+/// Paint the top title row and full-width divider, returning the area below them.
+pub(super) fn top_chrome(frame: &mut Frame, area: Rect, styles: Styles, title: &str) -> Rect {
     let (name, context) = title.split_once(" · ").unwrap_or((title, ""));
     let mut spans = vec![
         Span::styled("← ", styles.meta()),
@@ -84,19 +84,29 @@ pub(super) fn top_chrome(frame: &mut Frame, area: Rect, styles: Styles, title: &
     if area.height >= 4 {
         ui_chrome::draw_rule(buffer, area.x, area.y + 1, area.width, false, styles);
     }
+    let top = top_chrome_rows(area.height);
+    Rect {
+        y: area.y + top,
+        height: area.height.saturating_sub(top),
+        ..area
+    }
 }
 
 /// The title row with its context in meta colour, a subtle divider rule below
-/// it when room allows, and the bottom key hints.
+/// it when room allows, and the bottom key hints. Returns the inner body rect.
 pub(super) fn chrome(
     frame: &mut Frame,
     area: Rect,
     styles: Styles,
     title: &str,
     hints: &[(&str, &str)],
-) {
-    top_chrome(frame, area, styles, title);
+) -> Rect {
+    let body = top_chrome(frame, area, styles, title);
     draw_bottom_bar(frame, area, hints, styles);
+    Rect {
+        height: body.height.saturating_sub(1),
+        ..body
+    }
 }
 
 /// Number of header chrome rows painted at the top of a full-screen view.
@@ -230,7 +240,7 @@ pub fn draw_with_reserve(
             ));
         }
         Overlay::Usage(_) => {
-            app.draw_usage_view(frame, area, styles);
+            usage::draw(frame, area, app, styles);
         }
         _ => match app.sidebar {
             Some(crate::app::Sidebar::Sessions(_)) => {
@@ -245,6 +255,16 @@ pub fn draw_with_reserve(
         },
     }
     true
+}
+
+pub(crate) fn provider_api_label(api: &minicore_host_core::ProviderApi) -> &str {
+    use minicore_host_core::ProviderApi;
+    match api {
+        ProviderApi::Responses => "responses",
+        ProviderApi::ChatCompletions => "chat",
+        ProviderApi::Extension(id) => id.as_str(),
+        ProviderApi::External(id) => id.as_str(),
+    }
 }
 
 fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'static>> {
@@ -365,9 +385,23 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
         ),
         None,
     )];
-    let effective_net = app.effective_network();
+    if let Some(description) = app
+        .catalog
+        .models
+        .iter()
+        .find(|m| m.model == info.config.model)
+        && let Some(provider) = app
+            .catalog
+            .providers
+            .iter()
+            .find(|p| p.name == description.provider)
+    {
+        model.push(("API", provider_api_label(&provider.api).to_owned(), None));
+    }
     let has_override = app.has_network_override();
-    if has_override || effective_net != minicore_host_core::DIRECT_NETWORK {
+    if let Some(effective_net) = app.effective_network()
+        && (has_override || effective_net != minicore_host_core::DIRECT_NETWORK)
+    {
         let label = if has_override {
             format!("{effective_net} (override)")
         } else {

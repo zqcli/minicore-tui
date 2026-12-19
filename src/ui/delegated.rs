@@ -7,30 +7,14 @@ use minicore_host_protocol::Timestamp;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
-use super::blocks::{
-    INSET, MIN_WIDTH, clock_label, local_zone, padded, plural, row_spans, text_width,
-};
-use super::markdown;
-use super::rails::{chrome, chrome_span, indent, surface_row};
+use super::blocks::{CardFrame, MIN_WIDTH, clock_label, local_zone, plural, row_spans};
+use super::rails::chrome_span;
 use super::theme::Styles;
 use crate::transcript::EXPANDED_ROWS;
 use crate::wrap;
 
 use crate::delegated::sender_handle;
-pub use crate::delegated::{Summary, copy_text, is_result, preview_line, step_subject, summary};
-
-/// Renders a child Session's final feedback as a top-level incoming
-/// communication row (`✓ ← From <member> [final] · <preview>`) mirroring
-/// outgoing `→ To <member>` sends and expanding in place to a symmetric card.
-pub fn render(
-    text: &str,
-    at: Option<Timestamp>,
-    styles: Styles,
-    width: usize,
-    expanded: bool,
-) -> Option<Vec<Line<'static>>> {
-    Some(render_summary(summary(text)?, at, styles, width, expanded))
-}
+pub use crate::delegated::{Summary, copy_text, payload, preview_line, step_subject};
 
 pub(super) fn render_summary(
     parsed: Summary<'_>,
@@ -115,15 +99,10 @@ pub(super) fn render_summary(
     }
 
     let mut lines = vec![header_row];
-    let card_width = width.saturating_sub(INSET);
-    if card_width < MIN_WIDTH {
+    let Some(frame) = CardFrame::indented(width, rail, surface) else {
         return lines;
-    }
-    let row =
-        |spans: Vec<Span<'static>>| indent(surface_row(rail, surface, spans, card_width), INSET);
-    let spacer = || chrome(row(Vec::new()));
-    let inner = text_width(card_width);
-    lines.push(spacer());
+    };
+    lines.push(frame.spacer());
 
     let short: String = parsed.session_id.chars().take(6).collect();
     let from_text = match parsed.member {
@@ -141,7 +120,7 @@ pub(super) fn render_summary(
         Span::styled(
             format!(
                 "← From {}",
-                wrap::truncate(&from_text, inner.saturating_sub(28))
+                wrap::truncate(&from_text, frame.inner.saturating_sub(28))
             ),
             status_style.add_modifier(Modifier::BOLD),
         ),
@@ -157,95 +136,45 @@ pub(super) fn render_summary(
         wrap::sanitize(parsed.outcome).into_owned(),
         status_style,
     ));
-    lines.push(row(padded(header_spans)));
+    lines.push(frame.row(header_spans));
 
     if let Some(fault) = parsed.fault {
-        lines.push(spacer());
-        for line in wrap::wrapped(&wrap::sanitize(fault), inner, styles.failure())
+        lines.push(frame.spacer());
+        for line in wrap::wrapped(&wrap::sanitize(fault), frame.inner, styles.failure())
             .into_iter()
             .take(8)
         {
-            lines.push(row(padded(line.spans)));
+            lines.push(frame.row(line.spans));
         }
     }
 
     if let Some(answer) = parsed.answer {
-        lines.push(spacer());
-        let wrapped = wrap::wrapped(&wrap::sanitize(answer), inner, styles.tool_output());
-        let clipped = wrapped.len().saturating_sub(EXPANDED_ROWS);
-        for line in wrapped.into_iter().take(EXPANDED_ROWS) {
-            lines.push(row(padded(line.spans)));
-        }
-        if clipped > 0 {
-            lines.push(chrome(row(padded(vec![Span::styled(
-                format!("… {clipped} more lines · ctrl+b full task"),
-                styles.meta(),
-            )]))));
-        }
-    } else if parsed.fault.is_none() {
-        lines.push(spacer());
-        lines.push(chrome(row(padded(vec![Span::styled(
-            "No final answer",
-            styles.dim(),
-        )]))));
-    }
-
-    lines.push(spacer());
-    lines.push(chrome(row(padded(vec![Span::styled(
-        wrap::truncate("Inspect full child session · click or ctrl+b", inner),
-        styles.accent(),
-    )]))));
-    lines.push(spacer());
-    lines
-}
-
-/// Full scrollable detail lines for a standalone delegated result shown inside
-/// the `Ctrl+B` Async Tasks Inspector when its origin dispatch call is unloaded.
-pub fn detail_lines(summary: &Summary<'_>, styles: Styles, width: usize) -> Vec<Line<'static>> {
-    let width = width.max(12);
-    let (glyph, tone) = match summary.outcome {
-        "completed" => ("✓", styles.success()),
-        "failed" => ("✗", styles.failure()),
-        "cancelled" => ("⊘", styles.meta()),
-        _ => ("○", styles.meta()),
-    };
-    let short: String = summary.session_id.chars().take(6).collect();
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(format!("{glyph} "), tone),
-            Span::styled("agent", styles.tool_title()),
-            Span::styled(format!(" · Session {short} · "), styles.meta()),
-            Span::styled(wrap::sanitize(summary.outcome).into_owned(), tone),
-        ]),
-        Line::styled(
-            "Origin dispatch is in earlier unloaded history · showing delivered result",
+        lines.push(frame.spacer());
+        frame.push_wrapped(
+            &mut lines,
+            answer,
+            styles.tool_output(),
+            EXPANDED_ROWS,
+            "ctrl+b full task",
             styles.meta(),
-        ),
-        Line::raw(""),
-        Line::styled("Result", styles.heading()),
-    ];
-    if let Some(fault) = summary.fault {
-        lines.extend(wrap::wrapped(
-            &wrap::sanitize(fault),
-            width,
-            styles.failure(),
-        ));
+        );
+    } else if parsed.fault.is_none() {
+        lines.push(frame.spacer());
+        lines.push(frame.chrome_row(vec![Span::styled("No final answer", styles.dim())]));
     }
-    match summary.answer {
-        Some(answer) => lines.extend(markdown::render(answer, width, &styles, styles.text())),
-        None if summary.fault.is_none() => {
-            lines.push(Line::styled("No final answer", styles.dim()));
-        }
-        None => {}
-    }
+
+    frame.push_inspect_hint(
+        &mut lines,
+        "Inspect full child session · click or ctrl+b",
+        styles.accent(),
+    );
+    lines.push(frame.spacer());
     lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const NOTICE: &str = "<delegation-result outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\n已新增 docs/API.md。\n\n检查结果：23 项通过。\n</delegation-result>";
 
     fn text(lines: &[Line<'_>]) -> Vec<String> {
         lines
@@ -261,8 +190,15 @@ mod tests {
 
     #[test]
     fn a_result_renders_as_mirror_tool_row_and_expanded_card() {
+        let parsed = Summary {
+            member: None,
+            session_id: "js4v6g27e0es9cmaksxk",
+            outcome: "completed",
+            fault: None,
+            answer: Some("已新增 docs/API.md。\n\n检查结果：23 项通过。"),
+        };
         let styles = Styles::of(super::super::theme::Palette::dark());
-        let rows = text(&render(NOTICE, None, styles, 90, false).unwrap());
+        let rows = text(&render_summary(parsed, None, styles, 90, false));
         assert_eq!(
             rows.len(),
             1,
@@ -272,7 +208,14 @@ mod tests {
         assert!(rows[0].contains("已新增 docs/API.md。"));
         assert!(!rows[0].contains("<delegation-result"));
 
-        let expanded = text(&render(NOTICE, None, styles, 90, true).unwrap());
+        let parsed = Summary {
+            member: None,
+            session_id: "js4v6g27e0es9cmaksxk",
+            outcome: "completed",
+            fault: None,
+            answer: Some("已新增 docs/API.md。\n\n检查结果：23 项通过。"),
+        };
+        let expanded = text(&render_summary(parsed, None, styles, 90, true));
         assert!(
             expanded.len() > 4,
             "expanded card shows header + body: {expanded:?}"
@@ -294,34 +237,19 @@ mod tests {
                 .any(|row| row.contains("检查结果：23 项通过。"))
         );
         assert!(expanded.iter().any(|row| row.contains("ctrl+b")));
-
-        let parsed = summary(NOTICE).unwrap();
-        let detail = text(&detail_lines(&parsed, styles, 60));
-        assert!(
-            detail
-                .iter()
-                .any(|row| row.contains("已新增 docs/API.md。"))
-        );
-        assert!(
-            detail
-                .iter()
-                .any(|row| row.contains("检查结果：23 项通过。"))
-        );
-        assert!(
-            !detail
-                .iter()
-                .any(|row| row.contains("<delegation-result")
-                    || row.contains("</delegation-result>"))
-        );
-        assert!(is_result(NOTICE));
-        assert!(!is_result("please review src/http.js"));
     }
 
     #[test]
     fn cancelled_result_uses_meta_tone_not_failure_red() {
-        let cancelled = "<delegation-result outcome=\"cancelled\" session=\"js4v6g27e0es9cmaksxk\">\n</delegation-result>";
+        let parsed = Summary {
+            member: None,
+            session_id: "js4v6g27e0es9cmaksxk",
+            outcome: "cancelled",
+            fault: None,
+            answer: None,
+        };
         let styles = Styles::of(super::super::theme::Palette::dark());
-        let rows = render(cancelled, None, styles, 72, false).unwrap();
+        let rows = render_summary(parsed, None, styles, 72, false);
         assert_eq!(rows.len(), 1);
         assert!(
             rows[0]
@@ -333,111 +261,31 @@ mod tests {
 
     #[test]
     fn member_tagged_result_shows_member_handle_in_banner_and_summary() {
-        let tagged = "<delegation-result member=\"auth-api\" outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\nok\n</delegation-result>";
-        let parsed = summary(tagged).unwrap();
-        assert_eq!(parsed.member, Some("auth-api"));
+        let parsed = Summary {
+            member: Some("auth-api"),
+            session_id: "js4v6g27e0es9cmaksxk",
+            outcome: "completed",
+            fault: None,
+            answer: Some("ok"),
+        };
         let styles = Styles::of(super::super::theme::Palette::dark());
-        let rows = text(&render(tagged, None, styles, 80, false).unwrap());
+        let rows = text(&render_summary(parsed, None, styles, 80, false));
         assert_eq!(rows.len(), 1);
         assert!(rows[0].contains("✓ ← From auth-api [final]"), "{:?}", rows);
         assert!(rows[0].contains("ok"), "{:?}", rows);
     }
 
     #[test]
-    fn non_xml_text_and_removed_legacy_formats_are_not_parsed() {
-        for raw in [
-            "please review src/http.js",
-            r#"{"source":{"agent_id":"a","session_id":"s1"},"status":"ended","results":[{"outcome":"completed","output":["ok"]}]}"#,
-            "[delegation result] member=auth-api outcome=completed session=js4v6g27e0es9cmaksxk\n\nok",
-        ] {
-            assert!(!is_result(raw), "unexpected parse for {raw:?}");
-            assert!(summary(raw).is_none(), "unexpected summary for {raw:?}");
-        }
-    }
-
-    #[test]
-    fn xml_delegation_result_parses_completed_failed_and_not_executed() {
-        let completed = "<delegation-result member=\"auth-api\" outcome=\"completed\" session=\"js4v6g27e0es9cmaksxk\">\n已新增 docs/API.md。\n\n检查结果：23 项通过。\n</delegation-result>";
-        assert!(is_result(completed));
-        let parsed = summary(completed).unwrap();
-        assert_eq!(parsed.member, Some("auth-api"));
-        assert_eq!(parsed.session_id, "js4v6g27e0es9cmaksxk");
-        assert_eq!(parsed.outcome, "completed");
-        assert!(parsed.fault.is_none());
-        assert_eq!(
-            parsed.answer,
-            Some("已新增 docs/API.md。\n\n检查结果：23 项通过。")
-        );
-        let styles = Styles::of(super::super::theme::Palette::dark());
-        let rows = text(&render(completed, None, styles, 80, false).unwrap());
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].contains("✓ ← From auth-api [final]"), "{:?}", rows);
-        assert!(rows[0].contains("已新增 docs/API.md。"), "{:?}", rows);
-
-        let failed = "<delegation-result outcome=\"failed\" session=\"s123456\">\nfault: upstream timeout\n\npartial info\n</delegation-result>";
-        let parsed = summary(failed).unwrap();
-        assert!(parsed.member.is_none());
-        assert_eq!(parsed.session_id, "s123456");
-        assert_eq!(parsed.outcome, "failed");
-        assert_eq!(parsed.fault, Some("upstream timeout"));
-        assert_eq!(parsed.answer, Some("partial info"));
-
-        let not_executed = "<delegation-result member=\"worker-2\" status=\"not_executed\" session=\"s999\">\n</delegation-result>";
-        let parsed = summary(not_executed).unwrap();
-        assert_eq!(parsed.member, Some("worker-2"));
-        assert_eq!(parsed.session_id, "s999");
-        assert_eq!(parsed.outcome, "not executed");
-        assert!(parsed.fault.is_none());
-        assert!(parsed.answer.is_none());
-
-        for incomplete in [
-            "<delegation-result missing=\"fields\">\n</delegation-result>",
-            "<delegation-result session=\"s999\" outcome=\"   \">\n</delegation-result>",
-            "<delegation-result outcome=\"completed\">\n</delegation-result>",
-        ] {
-            assert!(
-                !is_result(incomplete),
-                "unexpected parse for {incomplete:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn legacy_crlf_summary_borrows_trimmed_fields_and_preserves_body() {
-        let payload = String::from(concat!(
-            "<delegation-result member=\" worker \" session=\" s123 \" ",
-            "outcome=\"completed\" status=\" failed \" extra=\"ignored\" >\r\n",
-            "fault: obsolete\r\nfault:  exact problem \r\nfault:  \r\n\r\n",
-            "  partial\r\n\r\n(partial response)\r\n</delegation-result> \r\n",
-        ));
-        let parsed = summary(&payload).unwrap();
-        let body = "  partial\r\n\r\n(partial response)";
-        for (actual, expected) in [
-            (parsed.member.unwrap(), "worker"),
-            (parsed.session_id, "s123"),
-            (parsed.outcome, "failed"),
-            (parsed.fault.unwrap(), "exact problem"),
-            (parsed.answer.unwrap(), body),
-        ] {
-            let start = payload.find(expected).unwrap();
-            assert!(std::ptr::eq(
-                actual,
-                &payload[start..start + expected.len()]
-            ));
-        }
-        assert_eq!(copy_text(&parsed), format!("exact problem\n\n{body}"));
-    }
-
-    #[test]
     fn unknown_outcome_is_displayed_without_a_success_marker() {
-        let notice = "<delegation-result session=\"s999\" status=\"other\">\n</delegation-result>";
-        let parsed = summary(notice).unwrap();
-        assert_eq!(parsed.outcome, "other");
-        assert!(parsed.member.is_none());
-        assert!(parsed.fault.is_none());
-        assert!(parsed.answer.is_none());
+        let parsed = Summary {
+            member: None,
+            session_id: "s999",
+            outcome: "other",
+            fault: None,
+            answer: None,
+        };
         let styles = Styles::of(super::super::theme::Palette::dark());
-        let rows = text(&render(notice, None, styles, 80, false).unwrap());
+        let rows = text(&render_summary(parsed, None, styles, 80, false));
         assert!(rows[0].contains("○ ← From #s999 [final]"), "{rows:?}");
         assert!(rows[0].contains("other"), "{rows:?}");
     }

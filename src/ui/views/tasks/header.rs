@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 
 use crate::app::App;
 use crate::app::overlay::{AsyncTaskItem, TaskFocus};
-use crate::app::usage::UsageQueryState;
 use crate::transcript::TokenTotals;
-use crate::ui::chrome;
 use crate::ui::theme::Styles;
 use crate::usage::format_compact_tokens;
 use crate::wrap;
+
+use super::super::sessions::header::{draw_detail_header, focus_badge, runtime_tags, usage_text};
 
 pub(super) struct DetailHeader<'a> {
     pub(super) header: &'a Line<'static>,
@@ -37,116 +37,71 @@ pub(super) fn render_detail_header(
     app: &App,
     detail: &DetailHeader<'_>,
 ) -> (Rect, Option<Rect>) {
-    let child = detail.target.and_then(|target| app.resident.find(target));
-    let catalog = detail.target.and_then(|target| app.session_summary(target));
-    let config = child
-        .map(|session| {
-            (
-                session.info.config.model.as_str(),
-                session.info.config.reasoning,
-            )
-        })
-        .or_else(|| catalog.map(|session| (session.model.as_str(), session.reasoning)));
-    let (usage, usage_label) = if let Some(target) = detail.target {
-        match app.session_usage_state(target) {
-            Some(UsageQueryState::Ready(result)) => (
-                [
-                    (result.tokens.input, false),
-                    (result.tokens.generated_output, false),
-                    (result.tokens.cache_read, false),
-                ],
-                None,
-            ),
-            Some(UsageQueryState::Failed) => ([(None, false); 3], Some("Usage unavailable")),
-            _ if app.usage_reading(target) => ([(None, false); 3], Some("Loading…")),
-            _ => ([(None, false); 3], None),
-        }
-    } else {
-        (detail.preview_usage.counts(), None)
-    };
-    let state = child
-        .map(|session| (session.state.data.mode, session.state.data.residency))
-        .or_else(|| catalog.map(|session| (session.mode, session.residency)));
-    let mode = (
-        state.map(|(mode, _)| mode).or(detail.preview_mode),
-        state.map(|(_, residency)| residency),
-    );
-    let has_inbox = detail.selected_inbox.0 > 0 || detail.selected_inbox.1 > 0;
-    let inbox_reason = detail
-        .target
-        .map(|t| crate::app::inbox::wait_reason_for(app, t));
-
-    let mut transcript_area = area;
-    let mut inbox_hit = None;
-    let buf = frame.buffer_mut();
-    buf.set_line(
-        transcript_area.x,
-        transcript_area.y,
+    let (body, _, inbox_hit) = draw_detail_header(
+        frame,
+        area,
+        styles,
         detail.header,
-        transcript_area.width,
+        detail.detail_focused,
+        |width| {
+            let child = detail.target.and_then(|target| app.resident.find(target));
+            let catalog = detail.target.and_then(|target| app.session_summary(target));
+            let config = child
+                .map(|session| {
+                    (
+                        session.info.config.model.as_str(),
+                        session.info.config.reasoning,
+                    )
+                })
+                .or_else(|| catalog.map(|session| (session.model.as_str(), session.reasoning)));
+            let usage = if let Some(target) = detail.target {
+                usage_text(app.session_usage_summary(target), " · ")
+                    .unwrap_or_else(|| "In — · Out — · Cache —".to_owned())
+            } else {
+                let [input, output, cache] =
+                    detail.preview_usage.counts().map(|(count, missing)| {
+                        let mut formatted = format_compact_tokens(count);
+                        if missing && count.is_some() {
+                            formatted.push('+');
+                        }
+                        formatted
+                    });
+                format!("In {input} · Out {output} · Cache {cache}")
+            };
+            let state = child
+                .map(|session| (session.state.data.mode, session.state.data.residency))
+                .or_else(|| catalog.map(|session| (session.mode, session.residency)));
+            let mode = (
+                state.map(|(mode, _)| mode).or(detail.preview_mode),
+                state.map(|(_, residency)| residency),
+            );
+            let has_inbox = detail.selected_inbox.0 > 0 || detail.selected_inbox.1 > 0;
+            let inbox_reason = detail
+                .target
+                .map(|t| crate::app::inbox::wait_reason_for(app, t));
+
+            let identity_line = compact_identity_line(
+                (
+                    detail.selected_agent,
+                    detail.selected_agent_short,
+                    detail.selected_role,
+                ),
+                config,
+                detail.dispatched_by,
+                mode,
+                width,
+                styles,
+            );
+            let (usage_line, inbox_cols) = compact_usage_and_inbox_line(
+                &usage,
+                has_inbox.then_some((detail.selected_inbox, inbox_reason.unwrap_or("queued"))),
+                width,
+                styles,
+            );
+            (identity_line, (usage_line, None, inbox_cols))
+        },
     );
-    transcript_area.y += 1;
-    transcript_area.height = transcript_area.height.saturating_sub(1);
-
-    if transcript_area.height >= 4 {
-        let identity_line = compact_identity_line(
-            (
-                detail.selected_agent,
-                detail.selected_agent_short,
-                detail.selected_role,
-            ),
-            config,
-            detail.dispatched_by,
-            mode,
-            usize::from(transcript_area.width),
-            styles,
-        );
-        buf.set_line(
-            transcript_area.x,
-            transcript_area.y,
-            &identity_line,
-            transcript_area.width,
-        );
-        transcript_area.y += 1;
-        transcript_area.height = transcript_area.height.saturating_sub(1);
-
-        let (usage_line, inbox_cols) = compact_usage_and_inbox_line(
-            (usage, usage_label),
-            has_inbox.then_some((detail.selected_inbox, inbox_reason.unwrap_or("queued"))),
-            usize::from(transcript_area.width),
-            styles,
-        );
-        buf.set_line(
-            transcript_area.x,
-            transcript_area.y,
-            &usage_line,
-            transcript_area.width,
-        );
-        if let Some((c0, c1)) = inbox_cols
-            && c1 > c0
-        {
-            let x = transcript_area.x.saturating_add(c0 as u16);
-            let w = ((c1 - c0) as u16).min(transcript_area.right().saturating_sub(x));
-            inbox_hit = Some(Rect::new(x, transcript_area.y, w, 1));
-        }
-        transcript_area.y += 1;
-        transcript_area.height = transcript_area.height.saturating_sub(1);
-    }
-
-    if transcript_area.height > 0 {
-        chrome::draw_rule(
-            buf,
-            transcript_area.x,
-            transcript_area.y,
-            transcript_area.width,
-            detail.detail_focused,
-            styles,
-        );
-        transcript_area.y += 1;
-        transcript_area.height = transcript_area.height.saturating_sub(1);
-    }
-
-    (transcript_area, inbox_hit)
+    (body, inbox_hit)
 }
 
 /// Single-line compact identity & runtime row for `/tasks` detail header:
@@ -182,22 +137,7 @@ fn compact_identity_line(
     if let Some(by) = dispatched_by {
         parts.push(wrap::sanitize(by).into_owned());
     }
-    if mode.0 == Some(StorageMode::Memory) {
-        parts.push("mem".to_owned());
-    }
-    if let Some(res) = mode.1
-        && res != Residency::Loaded
-    {
-        let label = match res {
-            Residency::Unloaded => "unloaded",
-            Residency::Loading => "loading",
-            Residency::Unloading => "unloading",
-            Residency::Loaded => "",
-        };
-        if !label.is_empty() {
-            parts.push(label.to_owned());
-        }
-    }
+    parts.extend(runtime_tags(mode.0, mode.1).into_iter().map(str::to_owned));
     Line::styled(wrap::truncate(&parts.join(" · "), width), styles.dim())
 }
 
@@ -226,32 +166,14 @@ pub(in crate::ui::views) fn inline_inbox_spans(
 }
 
 fn compact_usage_and_inbox_line(
-    usage: ([(Option<u64>, bool); 3], Option<&str>),
+    usage_text: &str,
     inbox: Option<((usize, usize), &str)>,
     width: usize,
     styles: Styles,
 ) -> (Line<'static>, Option<(usize, usize)>) {
-    let (totals, status_label) = usage;
-    let usage_text = if let Some(label) = status_label {
-        label.to_owned()
-    } else {
-        let [input, output, cache] = totals.map(|(count, missing)| {
-            count.map_or_else(
-                || "—".to_owned(),
-                |n| {
-                    let mut formatted = format_compact_tokens(Some(n));
-                    if missing {
-                        formatted.push('+');
-                    }
-                    formatted
-                },
-            )
-        });
-        format!("In {input} · Out {output} · Cache {cache}")
-    };
     let Some((counts, reason)) = inbox else {
         return (
-            Line::styled(wrap::truncate(&usage_text, width), styles.dim()),
+            Line::styled(wrap::truncate(usage_text, width), styles.dim()),
             None,
         );
     };
@@ -264,7 +186,7 @@ fn compact_usage_and_inbox_line(
     let mut spans = Vec::new();
     let mut cursor = 0;
     if left_room >= 8 {
-        let left = wrap::truncate(&usage_text, left_room);
+        let left = wrap::truncate(usage_text, left_room);
         cursor += wrap::width(&left);
         spans.push(Span::styled(left, styles.dim()));
         spans.push(Span::styled(" · ", styles.faint()));
@@ -282,11 +204,7 @@ pub(super) fn detail_header(
     styles: Styles,
 ) -> Line<'static> {
     let (glyph, glyph_style) = item.glyph(app, styles);
-    let focus_badge = match focus {
-        TaskFocus::List => "",
-        TaskFocus::Detail => " · scrolling",
-        TaskFocus::Composer => " · messaging",
-    };
+    let focus_badge = focus_badge(focus);
     let status_style = crate::ui::agent_cards::status_style_for(
         item.effective_status(app),
         item.effective_last_outcome(app),

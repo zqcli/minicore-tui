@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use super::{Builder, Open};
-use crate::wrap;
+use crate::ui::chrome::spans_width;
 
 /// Private-use marker inserted beside `**` adjacent to CJK punctuation so
 /// CommonMark's flanking rules treat `**提示：**另有` as bold, then stripped
@@ -250,8 +250,4 @@ pub(super) fn strip_tags(html: &str) -> String {
         }
     }
     out
-}
-
-pub(super) fn spans_width(spans: &[Span<'static>]) -> usize {
-    spans.iter().map(|span| wrap::width(&span.content)).sum()
 }

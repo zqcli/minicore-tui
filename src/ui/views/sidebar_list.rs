@@ -41,8 +41,8 @@ pub(super) fn render_list(
     let Some(sidebar) = app.sidebar.as_ref() else {
         return (0, Vec::new());
     };
-    let focused = sidebar.focus() == TaskFocus::List;
-    let state = sidebar.list();
+    let focused = sidebar.focus == TaskFocus::List;
+    let state = &sidebar.list;
     let width = usize::from(area.width);
     let line = if let Sidebar::Sessions(sb) = sidebar
         && let Some((_, draft)) = &sb.renaming
@@ -73,7 +73,7 @@ pub(super) fn render_list(
     if area.height < 2 {
         return (0, Vec::new());
     }
-    let tabs = draw_tabs(frame, area, styles, view.counts, sidebar.scope());
+    let tabs = draw_tabs(frame, area, styles, view.counts, sidebar.scope);
     if area.height < LIST_HEADER_ROWS {
         return (0, tabs);
     }

@@ -173,7 +173,7 @@ pub fn dock_with_footer(
         let selected_closed = target_session.is_none_or(|s| !s.status().can_send());
         if selected_closed {
             Editor::Closed
-        } else if sidebar.focus() == TaskFocus::Composer {
+        } else if sidebar.focus == TaskFocus::Composer {
             live_mode_for(target_session)
         } else {
             Editor::TaskInactive
@@ -223,7 +223,7 @@ fn queued_user_bar(session: &Session, styles: Styles, width: u16) -> Option<Line
         .next_step
         .iter()
         .chain(&queue.next_turn)
-        .filter(|queued| matches!(queued.source, MessageSource::User))
+        .filter(|queued| matches!(queued.source, MessageSource::User {}))
         .collect();
     if user_items.is_empty() {
         return None;

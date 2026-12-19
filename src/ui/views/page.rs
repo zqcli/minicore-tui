@@ -30,13 +30,7 @@ pub fn render<'a>(
     styles: Styles,
     page: Page<'_, impl Into<chrome::ScrollLines<'a>>>,
 ) -> (usize, usize, selection::ViewSurface) {
-    draw_chrome(frame, area, styles, page.title, page.hints);
-    let top = super::top_chrome_rows(area.height);
-    let body = Rect {
-        y: area.y + top,
-        height: area.height.saturating_sub(top + 1),
-        ..area
-    };
+    let body = draw_chrome(frame, area, styles, page.title, page.hints);
     if body.is_empty() {
         return (0, 0, selection::ViewSurface::default());
     }

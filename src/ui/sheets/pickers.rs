@@ -1,4 +1,4 @@
-use minicore_host_core::{DIRECT_NETWORK, ModelDescription, ProviderApi};
+use minicore_host_core::{DIRECT_NETWORK, ModelDescription};
 use minicore_host_protocol::{AgentLifecycle, ReasoningPreference};
 use ratatui::text::Line;
 
@@ -46,12 +46,7 @@ pub(super) fn models_sheet(app: &App, filter: &str, selected: usize, styles: Sty
                 .providers
                 .iter()
                 .find(|provider| provider.name == model.provider)
-                .map(|provider| match &provider.api {
-                    ProviderApi::Responses => "responses",
-                    ProviderApi::ChatCompletions => "chat",
-                    ProviderApi::Extension(id) => id.as_str(),
-                    ProviderApi::External(id) => id.as_str(),
-                });
+                .map(|provider| crate::ui::views::provider_api_label(&provider.api));
             let levels: Vec<&str> = model
                 .supported_reasoning
                 .iter()
@@ -132,8 +127,8 @@ pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: St
     let rows: Vec<Row> = shown
         .iter()
         .map(|choice| {
-            let is_active = choice.name == effective;
-            let is_default = choice.name == default_name;
+            let is_active = Some(choice.name.as_str()) == effective;
+            let is_default = Some(choice.name.as_str()) == default_name;
             let description = overlay::network_description(choice);
             let desc = description
                 .or(choice.proxy.as_deref())
@@ -175,13 +170,13 @@ pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: St
             }
             if !choice.available {
                 summary_parts.push("unavailable".to_owned());
-            } else if choice.name == effective {
+            } else if Some(choice.name.as_str()) == effective {
                 summary_parts.push(if has_override {
                     "active (override)".to_owned()
                 } else {
                     "active (default)".to_owned()
                 });
-            } else if choice.name == default_name {
+            } else if Some(choice.name.as_str()) == default_name {
                 summary_parts.push("provider default".to_owned());
             }
 
@@ -215,7 +210,13 @@ pub(super) fn network_sheet(app: &App, filter: &str, selected: usize, styles: St
                 Line::styled(format!("  {detail}"), detail_style),
             ]
         }
-        None => vec![Line::styled("  No matching networks", styles.dim())],
+        None => {
+            let reason = app
+                .network_provider()
+                .err()
+                .unwrap_or("No matching networks");
+            vec![Line::styled(format!("  {reason}"), styles.dim())]
+        }
     };
 
     let mut footer = Vec::new();

@@ -13,9 +13,7 @@ use crate::app::Session;
 use crate::ui::chrome;
 use crate::ui::format_tokens;
 use crate::ui::theme::Styles;
-use crate::usage::{
-    ContextUsage, format_compact_tokens, format_usage_breakdown, usage_scope_label,
-};
+use crate::usage::{ContextUsage, format_usage_breakdown, usage_scope_label};
 use crate::wrap::{sanitize, wrapped};
 
 use super::styled;
@@ -106,8 +104,7 @@ fn report_width(
         ContextOccupancySource::Unknown => "unknown",
     };
     let occupancy_text = occupancy
-        .format_ratio(true)
-        .or_else(|| occupancy.used.map(|used| format_compact_tokens(Some(used))))
+        .format_display()
         .map_or_else(|| origin.to_owned(), |ratio| format!("{ratio} · {origin}"));
     rows.push(("context occupancy", occupancy_text, None));
     if !data.source.is_native() {
@@ -256,8 +253,8 @@ fn compaction_facts(data: &SessionContextData, styles: Styles, facts: &mut Vec<(
                 external = Some(compaction);
                 "external compacted"
             }
-            CompactionOutcome::Unchanged => "nothing to compact",
-            CompactionOutcome::Cancelled => "cancelled",
+            CompactionOutcome::Unchanged {} => "nothing to compact",
+            CompactionOutcome::Cancelled {} => "cancelled",
             CompactionOutcome::Failed { fault } => {
                 facts.push((
                     format!("Compaction failed: {}", crate::fault::summary(fault)),

@@ -6,14 +6,22 @@ use minicore_host_protocol::{
 };
 use ratatui::text::{Line, Span};
 
-use super::{
-    blocks, markdown,
-    rails::{chrome, chrome_span, indent, surface_row},
-    theme::Styles,
-};
+use super::{blocks, markdown, rails::chrome_span, theme::Styles};
 use crate::transcript::agent_card::AgentCard;
 use crate::transcript::{ToolCall, ToolState};
 use crate::wrap;
+
+pub(super) fn failure_text<'a>(call: &'a ToolCall, fallback: &'a mut String) -> Option<&'a str> {
+    if let Some(error) = call.result_error.as_deref() {
+        return Some(error);
+    }
+    if call.state != ToolState::Failed || call.output.is_empty() {
+        return None;
+    }
+    *fallback = call.output.join("\n");
+    let trimmed = fallback.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
 
 pub fn render(call: &ToolCall, styles: Styles, width: usize, expanded: bool) -> Vec<Line<'static>> {
     let Some(card) = call.agent_card.as_deref() else {
@@ -25,10 +33,6 @@ pub fn render(call: &ToolCall, styles: Styles, width: usize, expanded: bool) -> 
         vec![dispatch_row(call, card, styles, width)]
     }
 }
-
-/// How far an expanded dispatch card sits in under its kept header row, aligning
-/// its left rail with `agent`.
-const CARD_INDENT: usize = blocks::INSET;
 
 /// One immutable sync dispatch row in the transcript: reflects the dispatch RPC
 /// itself rather than mutating in place across later `Working` groups.
@@ -87,78 +91,59 @@ fn dispatch_card_rows(
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = vec![dispatch_row(call, card, styles, width)];
-    let card_width = width.saturating_sub(CARD_INDENT);
-    if card_width < blocks::MIN_WIDTH {
-        return lines;
-    }
     let failed = matches!(call.state, ToolState::Failed) || call.result_error.is_some();
     let (rail, surface) = if failed {
         (styles.card_failure_rail(), styles.card_failure())
     } else {
         (styles.card_rail(), styles.card())
     };
-    let inner = blocks::text_width(card_width);
-    let row = |spans: Vec<Span<'static>>| {
-        indent(
-            surface_row(rail, surface, blocks::padded(spans), card_width),
-            CARD_INDENT,
-        )
+    let Some(frame) = blocks::CardFrame::indented(width, rail, surface) else {
+        return lines;
     };
-    let blank = || {
-        chrome(indent(
-            surface_row(rail, surface, Vec::new(), card_width),
-            CARD_INDENT,
-        ))
-    };
-    let label = |text: &str| chrome(row(vec![Span::styled(text.to_owned(), styles.dim())]));
+    let label = |text: &str| frame.chrome_row(vec![Span::styled(text.to_owned(), styles.dim())]);
 
-    lines.push(blank());
-    lines.push(chrome(row(vec![Span::styled(
-        wrap::truncate(&facts(card), inner),
+    lines.push(frame.spacer());
+    lines.push(frame.chrome_row(vec![Span::styled(
+        wrap::truncate(&facts(card), frame.inner),
         styles.meta(),
-    )])));
+    )]));
     let raw_task = card.task.trim();
     if !raw_task.is_empty() {
-        let wrapped = wrap::wrapped(&wrap::sanitize(raw_task), inner, styles.dim());
+        let wrapped = wrap::wrapped(&wrap::sanitize(raw_task), frame.inner, styles.dim());
         if !wrapped.is_empty() {
-            lines.push(blank());
+            lines.push(frame.spacer());
             lines.push(label("Task"));
             for line in wrapped.iter().take(TASK_ROWS) {
-                lines.push(row(line.spans.clone()));
+                lines.push(frame.row(line.spans.clone()));
             }
             if wrapped.len() > TASK_ROWS {
-                lines.push(chrome(row(vec![Span::styled(
+                lines.push(frame.chrome_row(vec![Span::styled(
                     format!(
                         "… {}",
                         blocks::plural((wrapped.len() - TASK_ROWS) as u64, "more line")
                     ),
                     styles.faint(),
-                )])));
+                )]));
             }
         }
     }
-    let fallback_error;
-    let error_text = match call.result_error.as_deref() {
-        Some(error) => Some(error),
-        None if call.state == ToolState::Failed && !call.output.is_empty() => {
-            fallback_error = call.output.join("\n");
-            let trimmed = fallback_error.trim();
-            (!trimmed.is_empty()).then_some(trimmed)
-        }
-        None => None,
-    };
-    if let Some(error) = error_text {
-        lines.push(blank());
-        for line in wrap::wrapped(&wrap::sanitize(error), inner, styles.failure()) {
-            lines.push(row(line.spans));
-        }
+    if let Some(error) = failure_text(call, &mut String::new()) {
+        lines.push(frame.spacer());
+        frame.push_wrapped(
+            &mut lines,
+            error,
+            styles.failure(),
+            usize::MAX,
+            "",
+            styles.meta(),
+        );
     }
-    lines.push(blank());
-    lines.push(chrome(row(vec![Span::styled(
-        wrap::truncate("Inspect live progress & result · click or ctrl+b", inner),
+    frame.push_inspect_hint(
+        &mut lines,
+        "Inspect live progress & result · click or ctrl+b",
         styles.accent(),
-    )])));
-    lines.push(blank());
+    );
+    lines.push(frame.spacer());
     lines
 }
 
@@ -257,10 +242,12 @@ pub(crate) fn detail_lines(card: &AgentCard, styles: Styles, width: usize) -> Ve
 
 /// Plain text copied by `Ctrl+Y` in the `Ctrl+B` Async Tasks Inspector.
 pub(crate) fn copy_text(card: &AgentCard) -> String {
-    if let Some(summary) = card.result.as_deref().and_then(super::delegated::summary)
-        && (summary.fault.is_some() || summary.answer.is_some())
-    {
-        return super::delegated::copy_text(&summary);
+    if let Some((fault, answer)) = card.result.as_deref().map(super::delegated::payload) {
+        match (fault, answer) {
+            (Some(fault), Some(answer)) => return format!("{fault}\n\n{answer}"),
+            (Some(text), None) | (None, Some(text)) => return text.to_owned(),
+            (None, None) => {}
+        }
     }
     if let Some(answer) = card.transcript.last_answer() {
         return answer.to_owned();
@@ -391,10 +378,9 @@ pub(crate) fn needs_input(card: &AgentCard) -> bool {
 /// Delivered result and actual fault when no child transcript is available.
 fn answer(card: &AgentCard, width: usize, styles: Styles) -> (&'static str, Vec<Line<'static>>) {
     let mut body = Vec::new();
-    let delivered = card.result.as_deref().and_then(super::delegated::summary);
+    let delivered = card.result.as_deref().map(super::delegated::payload);
     let fault = delivered
-        .as_ref()
-        .and_then(|summary| summary.fault)
+        .and_then(|(fault, _)| fault)
         .or_else(|| card.fault());
     if let Some(fault) = fault {
         body.extend(wrap::wrapped(
@@ -404,7 +390,7 @@ fn answer(card: &AgentCard, width: usize, styles: Styles) -> (&'static str, Vec<
         ));
     }
     let settled = card.outcome().is_some() || delivered.is_some();
-    let text = delivered.and_then(|summary| summary.answer);
+    let text = delivered.and_then(|(_, answer)| answer);
     // Not being able to watch the child matters only while nothing else is known.
     if text.is_none()
         && body.is_empty()
@@ -429,17 +415,12 @@ pub fn receipt(
     width: usize,
     expanded: bool,
 ) -> Vec<Line<'static>> {
-    let inner = blocks::text_width(width);
+    let frame = blocks::CardFrame::flush(width, styles.card_rail(), styles.card());
     let row = |text: String| {
-        chrome(surface_row(
-            styles.card_rail(),
-            styles.card(),
-            vec![
-                Span::raw(" "),
-                Span::styled(wrap::truncate(&wrap::sanitize(&text), inner), styles.meta()),
-            ],
-            width,
-        ))
+        frame.chrome_row(vec![Span::styled(
+            wrap::truncate(&wrap::sanitize(&text), frame.inner),
+            styles.meta(),
+        )])
     };
     let mut lines = if expanded
         || matches!(
@@ -757,7 +738,7 @@ mod tests {
         send.set_state(ToolState::Succeeded);
         send.delegations.push(DelegationAssociation {
             task_message_id: "00000000000000000008".parse().unwrap(),
-            ..association
+            ..association.clone()
         });
         let result = |session: &str| Block::User {
             text: format!(
@@ -770,8 +751,35 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.push(Block::Tool(Box::new(start)));
         transcript.push(Block::Tool(Box::new(send)));
-        transcript.push(result("00000000000000000004"));
-        transcript.push(result("00000000000000000099"));
+        let sender_for = |child: &SessionRef| {
+            minicore_host_protocol::MessageSource::agent_with(
+                child.clone(),
+                minicore_host_protocol::AgentSenderContext {
+                    member: None,
+                    agent_name: None,
+                    role: None,
+                    relation: Some(minicore_host_protocol::AgentMessageRelation::Child),
+                    message_kind: Some(minicore_host_protocol::AgentMessageKind::Result),
+                },
+            )
+        };
+        let matched = transcript.push(result("00000000000000000004"));
+        transcript.set_delegated_provenance(
+            matched,
+            sender_for(&association.child),
+            association.clone(),
+        );
+        let other_child = SessionRef {
+            agent_id: association.child.agent_id.clone(),
+            session_id: "00000000000000000099".parse().unwrap(),
+        };
+        let other_assoc = DelegationAssociation {
+            child: other_child.clone(),
+            task_message_id: "00000000000000000009".parse().unwrap(),
+            ..association
+        };
+        let other = transcript.push(result("00000000000000000099"));
+        transcript.set_delegated_provenance(other, sender_for(&other_child), other_assoc);
         transcript.link_delegations();
         assert!(!transcript.absorbed(0));
         assert!(

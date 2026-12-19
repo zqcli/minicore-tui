@@ -140,8 +140,15 @@ pub fn render(
     };
 
     let footer = footer_items(tree);
+    let mut sheet = Sheet::new(title)
+        .status(status)
+        .filter_bar(filter_bar)
+        .tabs(tabs)
+        .body(body.clone())
+        .footer(footer);
+    let busy_or_error = tree.loading || tree.pending || tree.error.is_some();
 
-    if tree.loading || tree.pending || tree.error.is_some() {
+    if busy_or_error {
         let (text, style) = if let Some(error) = &tree.error {
             (
                 format!("  {error} · r refreshes without repeating the action"),
@@ -159,229 +166,227 @@ pub fn render(
             .into_iter()
             .map(|row| Line::styled(row, style))
             .collect();
-        let sheet = Sheet::new(title)
-            .status(status)
-            .filter_bar(filter_bar)
-            .tabs(tabs)
-            .body(body)
-            .notes(notes)
-            .footer(footer);
-        return panel::render_hit(frame, area, styles, &sheet);
-    }
-
-    if tree.visible.is_empty() {
-        let sheet = Sheet::new(title)
-            .status(status)
-            .filter_bar(filter_bar)
-            .tabs(tabs)
-            .body(body)
-            .notes(vec![Line::styled(
-                "  No match on this page · ←/→ page · / filter · tab view",
-                styles.dim(),
-            )])
-            .footer(footer);
-        let hit = panel::render_hit(frame, area, styles, &sheet);
-        tree.list.scroll = hit.first;
-        return hit;
-    }
-
-    let selected = tree.list.selected.min(tree.visible.len() - 1);
-    let max_tree_w = usize::from(area.width.saturating_sub(2)) / 3;
-    let effective_filter = tree.effective_filter();
-
-    let rows: Vec<Row> = tree
-        .visible
-        .iter()
-        .enumerate()
-        .map(|(position, &index)| {
-            let is_selected = position == selected;
-            let row = &tree.rows[index];
-            let promote = row.kind == RowKind::Assistant && effective_filter == TreeFilter::Replies;
-            let stems = if promote { &row.turn_stems } else { &row.stems };
-            let branch = if promote { row.turn_branch } else { row.branch };
-
-            let mut prefix_spans: Vec<Span<'static>> = Vec::with_capacity(stems.len() + 5);
-            let max_stems = max_tree_w / 3;
-            let skipped = stems.len().saturating_sub(max_stems);
-            if skipped > 0 {
-                prefix_spans.push(Span::styled(
-                    "… ",
-                    if is_selected {
-                        styles.text()
-                    } else {
-                        styles.dim()
-                    },
-                ));
-            }
-            for stem in stems.iter().skip(skipped) {
-                if stem.bar {
-                    let s = if is_selected {
-                        styles.text()
-                    } else if stem.active {
+        sheet = sheet.notes(notes);
+    } else if tree.visible.is_empty() {
+        sheet = sheet.notes(vec![Line::styled(
+            "  No match on this page · ←/→ page · / filter · tab view",
+            styles.dim(),
+        )]);
+    } else {
+        let total = tree.visible.len();
+        let selected = tree.list.selected.min(total - 1);
+        let max_tree_w = usize::from(area.width.saturating_sub(2)) / 3;
+        let effective_filter = tree.effective_filter();
+        let notes = tree
+            .current()
+            .map(|row| {
+                let parent = row
+                    .parent
+                    .as_ref()
+                    .map_or("root", |id| short_session_id(id.as_str()));
+                let turn = row
+                    .turn_id
+                    .as_ref()
+                    .map_or("root", |id| short_session_id(id.as_str()));
+                let parent_note = if row.detached_parent {
+                    format!("parent {parent} (earlier page)")
+                } else {
+                    format!("parent {parent}")
+                };
+                let hint = match (tree.mode, row.kind) {
+                    (TreeMode::Browse, RowKind::User) => "Enter: edit prompt (not sent)",
+                    (TreeMode::Browse, _) => "Enter: continue here (files unchanged)",
+                    (TreeMode::Fork, _) => "Enter: copy to child Session",
+                    (TreeMode::Duplicate, _) => "Enter: copy to sibling Session",
+                };
+                let hint_style =
+                    if matches!((tree.mode, row.kind), (TreeMode::Browse, RowKind::User)) {
                         styles.accent()
                     } else {
-                        styles.card_rail()
+                        styles.dim()
                     };
-                    prefix_spans.push(Span::styled("│  ", s));
-                } else {
-                    prefix_spans.push(Span::raw("   "));
-                }
-            }
+                let meta = format!("  Turn {turn} · {parent_note} · ");
+                let hint_room = usize::from(area.width).saturating_sub(width(&meta));
+                vec![Line::from(vec![
+                    Span::styled(meta, styles.meta()),
+                    Span::styled(truncate(hint, hint_room), hint_style),
+                ])]
+            })
+            .unwrap_or_default();
+        // Match `Sheet::build_layout` row budgeting so only visible nodes allocate `Row`s.
+        let height = usize::from(area.height);
+        let max_rows = height.max(1);
+        let visible = total.min(max_rows);
+        let notes_len = notes.len();
+        let notes_div = usize::from(notes_len > 0);
+        let base_with_div = 5 + body.len() + notes_div + notes_len;
+        let show_header_div = height >= base_with_div + usize::from(visible > 0);
+        let base_chrome = 4 + usize::from(show_header_div) + body.len() + notes_div + notes_len;
+        let avail = height.saturating_sub(base_chrome);
+        let list_rows = if avail >= visible + 2 {
+            visible
+        } else if avail >= 5 {
+            (avail - 2).min(visible)
+        } else {
+            avail.min(visible)
+        };
+        let window = crate::app::filter_list::window(selected, total, list_rows);
+        let rows: Vec<Row> = window
+            .clone()
+            .map(|position| {
+                let index = tree.visible[position];
+                let is_selected = position == selected;
+                let row = &tree.rows[index];
+                let promote =
+                    row.kind == RowKind::Assistant && effective_filter == TreeFilter::Replies;
+                let stems = if promote { &row.turn_stems } else { &row.stems };
+                let branch = if promote { row.turn_branch } else { row.branch };
 
-            let conn_style = if is_selected {
-                styles.text()
-            } else if row.on_active_path {
-                styles.accent()
-            } else {
-                styles.card_rail()
-            };
-            let anchor_style = if is_selected {
-                styles.selection_fg().add_modifier(Modifier::BOLD)
-            } else {
-                styles.accent().add_modifier(Modifier::BOLD)
-            };
-
-            match branch {
-                RowBranch::Root => {
-                    if row.current {
-                        prefix_spans.push(Span::styled("● ", anchor_style));
-                    } else {
-                        prefix_spans.push(Span::styled("○ ", conn_style));
-                    }
-                }
-                RowBranch::Linear => {
-                    if row.current {
-                        prefix_spans.push(Span::styled("● ", anchor_style));
-                    } else {
-                        prefix_spans.push(Span::styled("│ ", conn_style));
-                    }
-                }
-                RowBranch::Detached => {
+                let mut prefix_spans: Vec<Span<'static>> = Vec::with_capacity(stems.len() + 5);
+                let max_stems = max_tree_w / 3;
+                let skipped = stems.len().saturating_sub(max_stems);
+                if skipped > 0 {
                     prefix_spans.push(Span::styled(
-                        "┆ ",
+                        "… ",
                         if is_selected {
                             styles.text()
-                        } else if row.on_active_path {
-                            styles.accent()
                         } else {
                             styles.dim()
                         },
                     ));
-                    if row.current {
-                        prefix_spans.push(Span::styled("● ", anchor_style));
-                    }
                 }
-                RowBranch::ForkMid => {
-                    prefix_spans.push(Span::styled("├─ ", conn_style));
-                    if row.current {
-                        prefix_spans.push(Span::styled("● ", anchor_style));
-                    }
-                }
-                RowBranch::ForkLast => {
-                    prefix_spans.push(Span::styled("└─ ", conn_style));
-                    if row.current {
-                        prefix_spans.push(Span::styled("● ", anchor_style));
-                    }
-                }
-                RowBranch::Continuation => {
-                    if row.current {
-                        prefix_spans.push(Span::styled("● ", anchor_style));
-                    } else if row.kind == RowKind::Assistant && effective_filter == TreeFilter::All
-                    {
-                        prefix_spans.push(Span::raw("  "));
+                for stem in stems.iter().skip(skipped) {
+                    if stem.bar {
+                        let s = if is_selected {
+                            styles.text()
+                        } else if stem.active {
+                            styles.accent()
+                        } else {
+                            styles.card_rail()
+                        };
+                        prefix_spans.push(Span::styled("│  ", s));
                     } else {
-                        prefix_spans.push(Span::styled("│ ", conn_style));
+                        prefix_spans.push(Span::raw("   "));
                     }
                 }
-            }
 
-            let (role, role_style) = match row.kind {
-                RowKind::Root => ("", styles.meta()),
-                RowKind::User => (
-                    "you: ",
-                    if is_selected {
-                        styles.selection_fg().add_modifier(Modifier::BOLD)
-                    } else if row.on_active_path {
-                        styles.accent()
-                    } else {
-                        styles.meta()
-                    },
-                ),
-                RowKind::Assistant => (
-                    "assistant: ",
-                    if is_selected {
-                        styles.text()
-                    } else {
-                        styles.dim()
-                    },
-                ),
-            };
-            if !role.is_empty() {
-                prefix_spans.push(Span::styled(role, role_style));
-            }
+                let conn_style = if is_selected {
+                    styles.text()
+                } else if row.on_active_path {
+                    styles.accent()
+                } else {
+                    styles.card_rail()
+                };
+                let anchor_style = if is_selected {
+                    styles.selection_fg().add_modifier(Modifier::BOLD)
+                } else {
+                    styles.accent().add_modifier(Modifier::BOLD)
+                };
 
-            let tone = if row.current || row.on_active_path {
-                Tone::Plain
-            } else {
-                Tone::Dim
-            };
+                match branch {
+                    RowBranch::Root => {
+                        if row.current {
+                            prefix_spans.push(Span::styled("● ", anchor_style));
+                        } else {
+                            prefix_spans.push(Span::styled("○ ", conn_style));
+                        }
+                    }
+                    RowBranch::Linear => {
+                        if row.current {
+                            prefix_spans.push(Span::styled("● ", anchor_style));
+                        } else {
+                            prefix_spans.push(Span::styled("│ ", conn_style));
+                        }
+                    }
+                    RowBranch::Detached => {
+                        prefix_spans.push(Span::styled(
+                            "┆ ",
+                            if is_selected {
+                                styles.text()
+                            } else if row.on_active_path {
+                                styles.accent()
+                            } else {
+                                styles.dim()
+                            },
+                        ));
+                        if row.current {
+                            prefix_spans.push(Span::styled("● ", anchor_style));
+                        }
+                    }
+                    RowBranch::ForkMid => {
+                        prefix_spans.push(Span::styled("├─ ", conn_style));
+                        if row.current {
+                            prefix_spans.push(Span::styled("● ", anchor_style));
+                        }
+                    }
+                    RowBranch::ForkLast => {
+                        prefix_spans.push(Span::styled("└─ ", conn_style));
+                        if row.current {
+                            prefix_spans.push(Span::styled("● ", anchor_style));
+                        }
+                    }
+                    RowBranch::Continuation => {
+                        if row.current {
+                            prefix_spans.push(Span::styled("● ", anchor_style));
+                        } else if row.kind == RowKind::Assistant
+                            && effective_filter == TreeFilter::All
+                        {
+                            prefix_spans.push(Span::raw("  "));
+                        } else {
+                            prefix_spans.push(Span::styled("│ ", conn_style));
+                        }
+                    }
+                }
 
-            Row::new(row.preview.clone(), "")
-                .custom_prefix(prefix_spans)
-                .tone(tone)
-        })
-        .collect();
+                let (role, role_style) = match row.kind {
+                    RowKind::Root => ("", styles.meta()),
+                    RowKind::User => (
+                        "you: ",
+                        if is_selected {
+                            styles.selection_fg().add_modifier(Modifier::BOLD)
+                        } else if row.on_active_path {
+                            styles.accent()
+                        } else {
+                            styles.meta()
+                        },
+                    ),
+                    RowKind::Assistant => (
+                        "assistant: ",
+                        if is_selected {
+                            styles.text()
+                        } else {
+                            styles.dim()
+                        },
+                    ),
+                };
+                if !role.is_empty() {
+                    prefix_spans.push(Span::styled(role, role_style));
+                }
 
-    let notes = tree
-        .current()
-        .map(|row| {
-            let parent = row
-                .parent
-                .as_ref()
-                .map_or("root", |id| short_session_id(id.as_str()));
-            let turn = row
-                .turn_id
-                .as_ref()
-                .map_or("root", |id| short_session_id(id.as_str()));
-            let parent_note = if row.detached_parent {
-                format!("parent {parent} (earlier page)")
-            } else {
-                format!("parent {parent}")
-            };
-            let hint = match (tree.mode, row.kind) {
-                (TreeMode::Browse, RowKind::User) => "Enter: edit prompt (not sent)",
-                (TreeMode::Browse, _) => "Enter: continue here (files unchanged)",
-                (TreeMode::Fork, _) => "Enter: copy to child Session",
-                (TreeMode::Duplicate, _) => "Enter: copy to sibling Session",
-            };
-            let hint_style = if matches!((tree.mode, row.kind), (TreeMode::Browse, RowKind::User)) {
-                styles.accent()
-            } else {
-                styles.dim()
-            };
-            let meta = format!("  Turn {turn} · {parent_note} · ");
-            let hint_room = usize::from(area.width).saturating_sub(width(&meta));
-            vec![Line::from(vec![
-                Span::styled(meta, styles.meta()),
-                Span::styled(truncate(hint, hint_room), hint_style),
-            ])]
-        })
-        .unwrap_or_default();
+                let tone = if row.current || row.on_active_path {
+                    Tone::Plain
+                } else {
+                    Tone::Dim
+                };
 
-    let sheet = Sheet::new(title)
-        .kind(Kind::Arrow)
-        .status(status)
-        .filter_bar(filter_bar)
-        .tabs(tabs)
-        .body(body)
-        .rows(rows)
-        .selected(Some(selected))
-        .max_rows(usize::from(area.height).max(1))
-        .notes(notes)
-        .footer(footer);
+                Row::new(row.preview.clone(), "")
+                    .custom_prefix(prefix_spans)
+                    .tone(tone)
+            })
+            .collect();
+
+        sheet = sheet
+            .kind(Kind::Arrow)
+            .windowed_rows(rows, window.start, total)
+            .selected(Some(selected))
+            .max_rows(max_rows)
+            .notes(notes);
+    }
 
     let hit = panel::render_hit(frame, area, styles, &sheet);
-    tree.list.scroll = hit.first;
+    if !busy_or_error {
+        tree.list.scroll = hit.first;
+    }
     hit
 }
 

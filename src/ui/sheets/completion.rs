@@ -72,7 +72,12 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
                         FooterItem::key("esc", "close"),
                     ]);
                 if rows.is_empty() {
-                    sheet = sheet.notes(vec![Line::styled("  No matching value", styles.dim())]);
+                    let reason = match cmd {
+                        "network" => app.network_provider().err(),
+                        _ => None,
+                    }
+                    .unwrap_or("No matching value");
+                    sheet = sheet.notes(vec![Line::styled(format!("  {reason}"), styles.dim())]);
                 } else {
                     sheet = sheet.rows(rows).selected(Some(*selected));
                 }
@@ -82,7 +87,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             let matched = app.palette_commands(query);
             let total = COMMANDS.len()
                 + app.catalog.extensions.commands().count()
-                + app.panels.choices("").len()
+                + app.panels.choice_count()
                 + if query.is_empty() {
                     0
                 } else {
@@ -140,7 +145,7 @@ pub fn completion_sheet(app: &App, styles: Styles) -> Option<Sheet> {
             let selected = browser.list.selected;
             let matching = browser.rows();
             let total = matching.len();
-            let first = crate::app::picker::window(selected, total, COMPLETION_ROWS).start;
+            let first = crate::app::filter_list::window(selected, total, COMPLETION_ROWS).start;
             // A directory is wider than a file label; keep this column stable
             // while scrolling without allocating off-screen rows.
             let kind_width = if browser.rows().next().is_some_and(|entry| !entry.is_file) {

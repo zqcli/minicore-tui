@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use crate::app::overlay::session_target;
-use crate::app::usage::UsageQueryState;
+use crate::app::usage::SessionUsageSummaryState;
 use crate::app::{App, TaskFocus};
 use crate::ui::chrome;
 use crate::ui::panel::elide_path_left;
@@ -38,11 +38,7 @@ pub(super) fn render_detail(
     let session = app.resident.find(&target);
     let state = sheets::session_state_badge(session, info);
     let short_id = short_session_id(info.id.as_str());
-    let focus_badge = match focus {
-        TaskFocus::List => "",
-        TaskFocus::Detail => " · scrolling",
-        TaskFocus::Composer => " · messaging",
-    };
+    let focus_badge = focus_badge(focus);
     let suffix = format!(
         " · {}{} · #{short_id}{focus_badge}",
         state.glyph, state.label
@@ -60,60 +56,16 @@ pub(super) fn render_detail(
         Span::styled(focus_badge.to_owned(), styles.accent()),
     ]);
 
-    let inbox = crate::app::inbox::session_pending_counts(app, &target, None);
-    let show_inbox = inbox != (0, 0);
-
-    // Compact 4-row detail header:
-    // Row 0: Title + state + #short_id + focus badge
-    // Row 1: Agent · Model (reasoning) · Workspace [+ non-default storage/residency]
-    // Row 2: Tasks + Ctx + Tokens + Inbox
-    // Row 3: Focus-colored divider rule BELOW metadata
-    let mut body = area;
-    draw_row(frame, &mut body, &header);
-
-    if body.height >= 4 {
-        let identity = compact_identity_line(app, info, usize::from(body.width), styles);
-        draw_row(frame, &mut body, &identity);
-
-        let (usage_line, tasks_cols, inbox_cols) = compact_usage_and_actions_line(
-            app,
-            info,
-            &target,
-            inbox,
-            show_inbox,
-            usize::from(body.width),
-            styles,
-        );
-        let row = draw_row(frame, &mut body, &usage_line);
-        if let Some((c0, c1)) = tasks_cols
-            && c1 > c0
-            && let Some(sb) = app.sessions_sidebar_mut()
-        {
-            let x = row.x.saturating_add(c0 as u16);
-            let w = ((c1 - c0) as u16).min(row.right().saturating_sub(x));
-            sb.tasks_hit = Some(Rect::new(x, row.y, w, 1));
-        }
-        if let Some((c0, c1)) = inbox_cols
-            && c1 > c0
-            && let Some(sb) = app.sessions_sidebar_mut()
-        {
-            let x = row.x.saturating_add(c0 as u16);
-            let w = ((c1 - c0) as u16).min(row.right().saturating_sub(x));
-            sb.inbox_hit = Some(Rect::new(x, row.y, w, 1));
-        }
-    }
-
-    if body.height > 0 {
-        chrome::draw_rule(
-            frame.buffer_mut(),
-            body.x,
-            body.y,
-            body.width,
-            detail_focused,
-            styles,
-        );
-        body.y += 1;
-        body.height = body.height.saturating_sub(1);
+    let (body, tasks_hit, inbox_hit) =
+        draw_detail_header(frame, area, styles, &header, detail_focused, |width| {
+            let identity = compact_identity_line(app, info, width, styles);
+            let inbox = crate::app::inbox::session_pending_counts(app, &target, None);
+            let usage = compact_usage_and_actions_line(app, info, &target, inbox, width, styles);
+            (identity, usage)
+        });
+    if let Some(sb) = app.sessions_sidebar_mut() {
+        sb.tasks_hit = tasks_hit;
+        sb.inbox_hit = inbox_hit;
     }
 
     let is_current = app
@@ -135,6 +87,47 @@ pub(super) fn render_detail(
             body.width,
         );
     }
+}
+
+/// Reserve the same title, optional metadata pair and focus rule for both sidebars.
+pub(in crate::ui::views) fn draw_detail_header(
+    frame: &mut Frame,
+    mut body: Rect,
+    styles: Styles,
+    title: &Line<'_>,
+    focused: bool,
+    metadata: impl FnOnce(usize) -> (Line<'static>, UsageActionsLine),
+) -> (Rect, Option<Rect>, Option<Rect>) {
+    if body.is_empty() {
+        return (body, None, None);
+    }
+    draw_row(frame, &mut body, title);
+    let mut tasks_hit = None;
+    let mut inbox_hit = None;
+    if body.height >= 4 {
+        let (identity, (usage, tasks, inbox)) = metadata(usize::from(body.width));
+        draw_row(frame, &mut body, &identity);
+        let row = draw_row(frame, &mut body, &usage);
+        let hit = |(start, end): (usize, usize)| {
+            let end = end.min(usize::from(row.width));
+            (start < end).then(|| Rect::new(row.x + start as u16, row.y, (end - start) as u16, 1))
+        };
+        tasks_hit = tasks.and_then(hit);
+        inbox_hit = inbox.and_then(hit);
+    }
+    if body.height > 0 {
+        chrome::draw_rule(
+            frame.buffer_mut(),
+            body.x,
+            body.y,
+            body.width,
+            focused,
+            styles,
+        );
+        body.y += 1;
+        body.height -= 1;
+    }
+    (body, tasks_hit, inbox_hit)
 }
 
 fn draw_row(frame: &mut Frame, area: &mut Rect, line: &Line<'_>) -> Rect {
@@ -177,16 +170,7 @@ fn compact_identity_line(
         wrap::sanitize(model),
         sheets::reasoning_label(reasoning)
     );
-    let mut tags = Vec::new();
-    if mode == StorageMode::Memory {
-        tags.push("mem");
-    }
-    match residency {
-        Residency::Unloaded => tags.push("unloaded"),
-        Residency::Loading => tags.push("loading"),
-        Residency::Unloading => tags.push("unloading"),
-        Residency::Loaded => {}
-    }
+    let tags = runtime_tags(Some(mode), Some(residency));
     let tag_suffix = if tags.is_empty() {
         String::new()
     } else {
@@ -208,6 +192,52 @@ fn compact_identity_line(
     Line::styled(wrap::truncate(&full, width), styles.dim())
 }
 
+pub(in crate::ui::views) fn focus_badge(focus: TaskFocus) -> &'static str {
+    match focus {
+        TaskFocus::List => "",
+        TaskFocus::Detail => " · scrolling",
+        TaskFocus::Composer => " · messaging",
+    }
+}
+
+pub(in crate::ui::views) fn runtime_tags(
+    mode: Option<StorageMode>,
+    residency: Option<Residency>,
+) -> Vec<&'static str> {
+    let mut tags = Vec::new();
+    if mode == Some(StorageMode::Memory) {
+        tags.push("mem");
+    }
+    match residency {
+        Some(Residency::Unloaded) => tags.push("unloaded"),
+        Some(Residency::Loading) => tags.push("loading"),
+        Some(Residency::Unloading) => tags.push("unloading"),
+        Some(Residency::Loaded) | None => {}
+    }
+    tags
+}
+
+pub(in crate::ui::views) fn usage_text(
+    summary: SessionUsageSummaryState,
+    sep: &str,
+) -> Option<String> {
+    match summary {
+        SessionUsageSummaryState::Ready {
+            input,
+            generated_output,
+            cache_read,
+        } => Some(format!(
+            "In {}{sep}Out {}{sep}Cache {}",
+            format_compact_tokens(input),
+            format_compact_tokens(generated_output),
+            format_compact_tokens(cache_read)
+        )),
+        SessionUsageSummaryState::Failed => Some("Usage unavailable".to_owned()),
+        SessionUsageSummaryState::Loading => Some("Loading…".to_owned()),
+        SessionUsageSummaryState::None => None,
+    }
+}
+
 type UsageActionsLine = (
     Line<'static>,
     Option<(usize, usize)>,
@@ -219,35 +249,19 @@ fn compact_usage_and_actions_line(
     info: &SessionSummary,
     target: &minicore_host_protocol::SessionRef,
     inbox: (usize, usize),
-    show_inbox: bool,
     width: usize,
     styles: Styles,
 ) -> UsageActionsLine {
     let session = app.resident.find(target);
-    let model = session.map_or(info.model.as_str(), |s| s.info.config.model.as_str());
-    let declared_window = app
-        .catalog
-        .models
-        .iter()
-        .find(|m| m.model.as_str() == model)
-        .map(|m| m.context_window);
+    let model = session.map_or(&info.model, |s| &s.info.config.model);
+    let declared_window = app.catalog.context_window(model);
     let context =
         ContextUsage::from_context(session.and_then(|s| s.context.as_ref()), declared_window)
             .with_live(session.and_then(|s| s.live.as_ref()), declared_window);
     let ctx_part = context
         .format_ratio(true)
         .map(|ratio| format!("Ctx {ratio}"));
-    let tok_part = match app.session_usage_state(target) {
-        Some(UsageQueryState::Ready(result)) => Some(format!(
-            "In {} Out {} Cache {}",
-            format_compact_tokens(result.tokens.input),
-            format_compact_tokens(result.tokens.generated_output),
-            format_compact_tokens(result.tokens.cache_read)
-        )),
-        Some(UsageQueryState::Failed) => Some("Usage unavailable".to_owned()),
-        _ if app.usage_reading(target) => Some("Loading…".to_owned()),
-        _ => None,
-    };
+    let tok_part = usage_text(app.session_usage_summary(target), " ");
 
     let (total, running, needs_input) = app.session_child_counts(target);
     let tasks_style = if needs_input > 0 {
@@ -260,7 +274,7 @@ fn compact_usage_and_actions_line(
     let tasks = Span::styled(format!("Tasks {total}"), tasks_style);
     let tasks_w = tasks.width();
 
-    let inbox_spans = show_inbox.then(|| {
+    let inbox_spans = (inbox != (0, 0)).then(|| {
         let reason = crate::app::inbox::wait_reason_for(app, target);
         tasks::inline_inbox_spans(inbox, Some(reason), styles)
     });
@@ -311,7 +325,7 @@ fn compact_usage_and_actions_line(
 
 #[test]
 fn failed_usage_keeps_context_and_tasks_action() {
-    use crate::app::usage::SessionUsage;
+    use crate::app::usage::{SessionUsage, UsageQueryState};
     use crate::ui::snapshots;
 
     let mut app = snapshots::app();
@@ -332,7 +346,6 @@ fn failed_usage_keeps_context_and_tasks_action() {
         app.session_summary(&target).unwrap(),
         &target,
         (0, 0),
-        false,
         80,
         app.view.styles,
     );
