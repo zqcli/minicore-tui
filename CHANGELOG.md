@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+- Restore the shell's keyboard reporting mode on TUI exit and while the external editor is active.
+
 ## [0.26.4] - 2026-12-20
 
 - Aligned the TUI version to `0.26.4`.

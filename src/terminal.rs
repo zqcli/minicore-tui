@@ -3,6 +3,7 @@
 //! before the previously installed hook runs.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crossterm::cursor::{Hide, SetCursorStyle, Show};
 use crossterm::event::{
@@ -55,26 +56,75 @@ fn push_keyboard_flags<W: Write>(writer: &mut W) -> io::Result<()> {
     )
 }
 
-fn enter_screen<W: Write>(writer: &mut W) -> io::Result<()> {
-    execute!(
-        writer,
-        EnterAlternateScreen,
-        SetCursorStyle::SteadyBlock,
-        EnableBracketedPaste,
-        EnableMouseCapture,
-        Hide
-    )
+// The fullscreen guard and the process-wide panic hook own the same terminal.
+// Transitions hold stdout's lock. Taking the state makes panic + Drop idempotent.
+#[derive(Default)]
+struct ScreenModes(AtomicU8);
+
+static SCREEN: ScreenModes = ScreenModes(AtomicU8::new(0));
+
+impl ScreenModes {
+    const ALTERNATE: u8 = 1;
+    const WITH_KEYS: u8 = 2;
+
+    fn active(&self) -> bool {
+        self.0.load(Ordering::Relaxed) != 0
+    }
+
+    fn enter(&self, out: &mut impl Write) -> io::Result<()> {
+        // A later setup command may fail after the terminal has already switched.
+        self.0.store(Self::ALTERNATE, Ordering::Relaxed);
+        execute!(
+            out,
+            EnterAlternateScreen,
+            SetCursorStyle::SteadyBlock,
+            EnableBracketedPaste,
+            EnableMouseCapture,
+            Hide
+        )?;
+        // Kitty maintains separate keyboard stacks for the main and alternate screens.
+        match push_keyboard_flags(out) {
+            Ok(()) => self.0.store(Self::WITH_KEYS, Ordering::Relaxed),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    fn leave(&self, out: &mut impl Write) -> Option<io::Result<()>> {
+        let keys = match self.0.swap(0, Ordering::Relaxed) {
+            0 => return None,
+            Self::WITH_KEYS => execute!(out, PopKeyboardEnhancementFlags),
+            _ => Ok(()),
+        };
+        Some(keys.and(execute!(
+            out,
+            DisableMouseCapture,
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            SetCursorStyle::DefaultUserShape,
+            Show
+        )))
+    }
 }
 
-fn leave_screen<W: Write>(writer: &mut W) -> io::Result<()> {
-    execute!(
-        writer,
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen,
-        SetCursorStyle::DefaultUserShape,
-        Show
-    )
+fn enter_terminal<T>(ready: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let mut out = io::stdout().lock();
+    enable_raw_mode()?;
+    SCREEN
+        .enter(&mut out)
+        .and_then(|()| ready())
+        .inspect_err(|_| {
+            let _ = restore_terminal();
+        })
+}
+
+fn restore_terminal() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    match SCREEN.leave(&mut out) {
+        Some(result) => result.and(disable_raw_mode()),
+        None => Ok(()),
+    }
 }
 
 /// Owns the fullscreen terminal and restores it on drop.
@@ -83,45 +133,24 @@ pub struct Guard {
     /// Collects each frame for one write, when the console speaks ANSI.
     #[cfg(windows)]
     frame: Option<windows_frames::FrameBuffer>,
-    /// False while the screen is handed to a child process (the editor) or
-    /// after a completed restore.
-    active: bool,
-    /// Whether this process pushed the enhancement flags, so [`Self::restore`]
-    /// pops exactly what it pushed.
-    enhanced_keys: bool,
 }
 
 impl Guard {
     pub fn enter() -> io::Result<Self> {
-        enable_raw_mode()?;
-        let mut stdout = io::stdout();
-        let enhanced_keys = push_keyboard_flags(&mut stdout).is_ok();
-        let screen = enter_screen(&mut stdout);
         #[cfg(windows)]
         let frame = windows_frames::FrameBuffer::default();
-        let terminal = screen.and_then(|()| {
+        let terminal = enter_terminal(|| {
             let stdout = io::stdout();
             #[cfg(windows)]
             let stdout = windows_frames::FrameWriter::new(stdout, frame.clone());
-            Terminal::new(CrosstermBackend::new(stdout)).inspect_err(|_| {
-                let mut stdout = io::stdout();
-                let _ = leave_screen(&mut stdout);
-            })
-        });
-        match terminal {
-            Ok(terminal) => Ok(Self {
-                terminal,
-                // The WinAPI console takes cursor commands outside `Write`.
-                #[cfg(windows)]
-                frame: crossterm::ansi_support::supports_ansi().then_some(frame),
-                active: true,
-                enhanced_keys,
-            }),
-            Err(error) => {
-                let _ = disable_raw_mode();
-                Err(error)
-            }
-        }
+            Terminal::new(CrosstermBackend::new(stdout))
+        })?;
+        Ok(Self {
+            terminal,
+            // The WinAPI console takes cursor commands outside `Write`.
+            #[cfg(windows)]
+            frame: crossterm::ansi_support::supports_ansi().then_some(frame),
+        })
     }
 
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame) -> Option<Position>) -> io::Result<()> {
@@ -133,45 +162,25 @@ impl Guard {
     }
 
     pub fn is_active(&self) -> bool {
-        self.active
+        SCREEN.active()
     }
 
     /// Hands the real terminal to a child process: an editor needs the normal
     /// screen and cooked input. Drawing and input pause until [`Self::resume`].
     pub fn suspend(&mut self) -> io::Result<()> {
-        if !self.active {
-            return Ok(());
-        }
         self.restore()
     }
 
     /// Takes the alternate screen back after [`Self::suspend`].
     pub fn resume(&mut self) -> io::Result<()> {
-        if self.active {
+        if self.is_active() {
             return Ok(());
         }
-        enable_raw_mode()?;
-        let mut stdout = io::stdout();
-        self.enhanced_keys = push_keyboard_flags(&mut stdout).is_ok();
-        enter_screen(&mut stdout)?;
-        self.active = true;
-        refresh_screen(&mut self.terminal)
+        enter_terminal(|| refresh_screen(&mut self.terminal))
     }
 
     pub fn restore(&mut self) -> io::Result<()> {
-        if !self.active {
-            return Ok(());
-        }
-        let mut stdout = io::stdout();
-        if self.enhanced_keys {
-            let _ = execute!(stdout, PopKeyboardEnhancementFlags);
-            self.enhanced_keys = false;
-        }
-        leave_screen(&mut stdout)?;
-        stdout.flush()?;
-        disable_raw_mode()?;
-        self.active = false;
-        Ok(())
+        restore_terminal()
     }
 }
 
@@ -192,10 +201,7 @@ impl Drop for Guard {
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let mut stdout = io::stdout();
-        let _ = leave_screen(&mut stdout);
-        let _ = stdout.flush();
-        let _ = disable_raw_mode();
+        let _ = restore_terminal();
         previous(info);
     }));
 }
@@ -419,41 +425,53 @@ mod frame_tests {
 mod tests {
     use super::*;
 
-    fn bytes(run: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
-        let mut out = Vec::new();
-        run(&mut out).expect("writing to a Vec never fails");
-        String::from_utf8(out).expect("escape sequences are ASCII")
+    #[test]
+    fn fullscreen_and_editor_round_trips_balance_keys_on_the_alternate_screen() {
+        let modes = ScreenModes::default();
+        let mut bytes = Vec::new();
+        assert!(modes.leave(&mut bytes).is_none());
+        // Suspend for an editor, then resume and exit; a panic hook followed by
+        // Guard::drop must not emit a second pop/leave on the shell's screen.
+        for _ in 0..2 {
+            modes.enter(&mut bytes).unwrap();
+            modes.leave(&mut bytes).unwrap().unwrap();
+            assert!(modes.leave(&mut bytes).is_none());
+            let stream = std::str::from_utf8(&bytes).unwrap();
+            let expected = [
+                "\x1b[?1049h",
+                "\x1b[2 q",
+                "\x1b[?2004h",
+                "\x1b[?1000h",
+                "\x1b[?25l",
+                "\x1b[>3u",
+                "\x1b[<1u",
+                "\x1b[?1000l",
+                "\x1b[?2004l",
+                "\x1b[?1049l",
+                "\x1b[0 q",
+                "\x1b[?25h",
+            ];
+            let mut tail = stream;
+            for token in expected {
+                tail = tail
+                    .split_once(token)
+                    .unwrap_or_else(|| panic!("missing or out of order: {token:?} in {stream:?}"))
+                    .1;
+            }
+            assert_eq!(stream.matches("\x1b[<1u").count(), 1);
+            bytes.clear();
+        }
     }
 
     #[test]
-    fn entering_sets_every_mode_it_restores() {
-        let entered = bytes(|out| {
-            push_keyboard_flags(out)?;
-            enter_screen(out)
-        });
-        for sequence in [
-            "\x1b[>3u",    // disambiguate escape codes and report event types
-            "\x1b[?1049h", // alternate screen
-            "\x1b[2 q",    // steady block cursor
-            "\x1b[?2004h", // bracketed paste
-            "\x1b[?1000h", // mouse capture
-            "\x1b[?25l",   // hide cursor
-        ] {
-            assert!(
-                entered.contains(sequence),
-                "missing {sequence:?} in {entered:?}"
-            );
-        }
-
-        let left = bytes(leave_screen);
-        for sequence in [
-            "\x1b[?1000l", // mouse capture off
-            "\x1b[?2004l", // bracketed paste off
-            "\x1b[?1049l", // alternate screen off
-            "\x1b[0 q",    // user's default cursor shape
-            "\x1b[?25h",   // show cursor
-        ] {
-            assert!(left.contains(sequence), "missing {sequence:?} in {left:?}");
-        }
+    fn setup_error_before_keyboard_push_does_not_pop_the_callers_stack() {
+        let modes = ScreenModes::default();
+        let mut no_space = &mut [0u8; 8][..]; // just enough for EnterAlternateScreen
+        assert!(modes.enter(&mut no_space).is_err());
+        let mut bytes = Vec::new();
+        modes.leave(&mut bytes).unwrap().unwrap();
+        let stream = std::str::from_utf8(&bytes).unwrap();
+        assert!(stream.contains("\x1b[?1049l"));
+        assert!(!stream.contains("\x1b[<1u"));
     }
 }
