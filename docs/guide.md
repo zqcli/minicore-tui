@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.5` · **Updated**: `2026-12-20`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -228,7 +228,8 @@ one text filter, even if it looks like an option such as `--agy-bin`.
   A ready Host package cannot re-enable a locally disabled dependency.
 - `command` names an executable. Optional `args` is a string array; `cwd` must
   be an existing directory. Only `modal` accepts `width_percent` and
-  `height_percent` (10–100, defaults 75 and 70). The child receives a limited
+  `height_percent` (10–100, defaults 75 and 70; unset `width_percent` caps at
+  120 columns, while explicit values scale strictly). The child receives a limited
   environment. At each launch the TUI gets the current credential exclusions,
   including any configured remote key variable, from the embedded Host.
   Local panels cannot start without that Host.
@@ -242,9 +243,14 @@ Press `F6` in the composer, select with `↑`/`↓` and press `Enter`, or type
 argument (up to 4,096 bytes, no NUL). Fuzzy Enter fills the command first;
 press Enter again to run it. A running panel receives normal keys including
 `Esc`. Use `F6` or click the return button to hide a full-screen workspace or
-close a centered modal. Reopen a workspace to resume it; supplying an argument
-asks to restart it. After exit or failure, `r` restarts. Returning to the Agent
-rearms the 250 ms approval guard; held keys cannot confirm an approval.
+close a centered modal; clicking outside the modal border also dismisses it.
+A focused modal closes automatically on a clean exit code `0` (with no PTY I/O
+error and reclaimed cleanup), ignoring stray keys until the next frame renders;
+paste confirmation cancels back to the modal instead of closing. Non-zero,
+unknown, or unclean exits and failures remain visible with `r` to restart.
+Reopen a workspace to resume it; supplying an argument asks to restart it.
+Returning to the Agent rearms the 250 ms approval guard; held keys cannot
+confirm an approval.
 If the PTY input queue is full or closed, the workspace or modal title bar
 warns that input was not sent. Check the panel before entering it again.
 The TUI never retries rejected input automatically.

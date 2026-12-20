@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.5` · **Updated**: `2026-12-20`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -245,7 +245,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.26.2
+██▄  ▄██  MiniCore  v0.26.5
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -762,9 +762,24 @@ with `← Title`: the arrow says Esc goes back.
   `Esc`/`q` closes the page; pending operations may still complete on Host.
 - **Local PTY panels** render the program's terminal cells below TUI-owned
   chrome. A `workspace` fills the screen; a centered `modal` defaults to 75%
-  width and 70% height. Show the title, pending Agent approval and a clickable
-  `[Agent F6]` or `[× F6]` return target. Leaving hides a workspace and stops
-  a modal. Keep failures and exit status visible with `r` to restart.
+  width (capped at 120 columns when `width_percent` is unset; explicit values
+  scale strictly) and 70% height. Workspace panels keep the `[Panel] <title> ·
+  <slash_cmd>` top bar and clickable `[Agent F6]` target. Modal panels draw a
+  rounded border (`╭`/`╮`/`╰`/`╯`) with transparent `Color::Reset` interior,
+  symmetric inner padding (`pad_x = 2` for inner width `>= 36`, `1` for `>= 16`,
+  else `0`; `pad_y = 1` for inner height `>= 10`, else `0`), an outer isolation
+  halo (up to 2 cols left/right, 1 row top/bottom clamped to the viewport) with
+  background scrim (`DIM`, faint foreground when colored, `Color::Reset`
+  background) outside the halo, and wide-character boundary cleanup so CJK
+  glyphs never corrupt the border. Modal title bars inset 2 columns from each
+  corner, omit `[Panel]`, show `<title>` (appending `· <slash_cmd>` in `dim`
+  when room allows), and show the clickable `× F6` close target; status banners
+  render on the bottom row of the inner border aligned with the viewport.
+  Initial PTY dimensions are precomputed from the last rendered frame area.
+  Leaving hides a workspace and stops a modal; clicking outside the modal
+  border dismisses it, and exit code `0` on a focused modal closes it
+  automatically. Non-zero or unknown exits, failures and workspace exits stay
+  visible with `r` to restart.
   Each launch requires the embedded Host's live `ToolEnvironmentExclusions`.
   When the queue is full or closed, warn that key, paste, mouse button or wheel
   input was not sent. Keep the warning in the title bar without echoing input or
