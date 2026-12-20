@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+- Paired the embedded Host with the verified `2f0c00c` revision and the AGY extension with `412aedc`, keeping both on a single Host dependency revision.
+
 ## [0.26.3] - 2026-12-20
 
 - Aligned version to `0.26.3` and pinned `minicore-host` `0.26.3` (`fcd033e`) and `minicore-extension` `0.26.3` (`d8f99b2`), incorporating the `pi`-aligned OpenAI Responses streaming and replay refactor in embedded Host and refreshed `Cargo.lock`.
