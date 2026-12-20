@@ -1,11 +1,14 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.3` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.4` · **Updated**: `2026-12-20`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
 
+## [0.26.4] - 2026-12-20
+
+- Aligned the TUI version to `0.26.4`.
 - Paired the embedded Host with the verified `a5f30e1` revision and the AGY extension with `16390e4`, keeping both on a single Host dependency revision.
 
 ## [0.26.3] - 2026-12-20
