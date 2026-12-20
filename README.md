@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.3` · **Updated**: `2026-12-20`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -20,9 +20,8 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 
-This source targets Host and Extension 0.26.2. The original Git pins still
-need the [paired release](docs/development.md#paired-release-with-minicore-host)
-before the locked builds below can use those APIs.
+This release pins `minicore-host` `0.26.3` (`fcd033e`) and `minicore-extension`
+`0.26.3` (`d8f99b2`).
 
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.

@@ -1,10 +1,14 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.3` · **Updated**: `2026-12-20`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.3] - 2026-12-20
+
+- Aligned version to `0.26.3` and pinned `minicore-host` `0.26.3` (`fcd033e`) and `minicore-extension` `0.26.3` (`d8f99b2`), incorporating the `pi`-aligned OpenAI Responses streaming and replay refactor in embedded Host and refreshed `Cargo.lock`.
 
 ## [0.26.2] - 2026-12-19
 

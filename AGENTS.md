@@ -1,16 +1,15 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.3` · **Updated**: `2026-12-20`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)
 embedding `minicore-host` in-process via `HostClient::in_process`. Host owns
 execution, Agents, Sessions, tools, credentials, persistence and workspace
 operations; TUI owns terminal interaction and presentation. Current package
-version and pinned Host revision live in `Cargo.toml`. The source targets the
-Host and Extension 0.26.2 APIs; Git pins remain `baf933f` and `0a32762`
-pending the [paired release](docs/development.md#paired-release-with-minicore-host).
+version and pinned Host/Extension revisions live in `Cargo.toml` (`minicore-host`
+`0.26.3` at `fcd033e` and `minicore-extension` `0.26.3` at `d8f99b2`).
 
 ## Commands
 

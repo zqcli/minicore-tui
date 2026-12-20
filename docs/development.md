@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.3` · **Updated**: `2026-12-20`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -114,10 +114,8 @@ from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
 
-Source targets Host and Extension 0.26.2. Pending authorized publication,
-`Cargo.toml` retains the original Git revisions (`baf933f` and `0a32762`)
-without `[patch]`. For local integration use an external Cargo configuration
-covering both sibling repositories; verify the locked builds again after pinning.
+`Cargo.toml` and `Cargo.lock` pin `minicore-host` `0.26.3` (`fcd033e`) and
+`minicore-extension` `0.26.3` (`d8f99b2`) directly without `[patch]`.
 
 `[features]` in `Cargo.toml` is the only build-time extension selector. Disable
 defaults for a pure TUI, then add only the features you want. For multiple
