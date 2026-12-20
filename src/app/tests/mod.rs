@@ -1,10 +1,12 @@
 mod agent_cards;
+mod delegation_catalog;
 mod diff;
 mod editor;
 mod errors;
 mod extensions;
 mod files;
 pub(super) mod harness;
+mod history_window;
 pub(super) mod inbox;
 mod management;
 mod models;

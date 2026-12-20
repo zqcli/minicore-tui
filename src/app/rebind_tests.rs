@@ -327,7 +327,14 @@ async fn late_authoritative_history_enriches_live_finish_across_membership_chang
         "remote_delivery":"uncertain_or_interrupted"
     })).unwrap());
     change_binding(&mut h.app);
-    h.app.on_op(epoch, SessionOp::History(Ok(page)));
+    let generation = h.app.session_mut(epoch).subscription_generation;
+    h.app.on_op(
+        epoch,
+        SessionOp::History {
+            generation,
+            result: Ok(page),
+        },
+    );
     let session = h.app.resident.current().unwrap();
     assert_ne!(session.info.agent_id, source.session.agent_id);
     assert!(matches!(

@@ -55,6 +55,9 @@ impl App {
         self.dock.inbox_floors.retain(|address, (binding, _)| {
             &address.session_id != id || (*binding >= revision && !changed(address))
         });
+        self.catalog
+            .pending_updates
+            .retain(|address, _| !changed(address));
         let mut cancelled = self
             .sessions_sidebar_mut()
             .is_some_and(|sb| sb.renaming.take_if(|(target, _)| stale(target)).is_some());
@@ -268,6 +271,10 @@ impl Sessions {
         self.items
             .iter_mut()
             .find(|session| session.info.id == target.session_id)
+    }
+    pub(super) fn find_exact_mut(&mut self, target: &SessionRef) -> Option<&mut Session> {
+        self.find_mut(target)
+            .filter(|session| session.info.agent_id == target.agent_id)
     }
     /// Drops oldest idle non-current, non-kept resident sessions when above `limit`.
     pub fn evict_idle_except(&mut self, keep: &[&SessionRef], limit: usize) {

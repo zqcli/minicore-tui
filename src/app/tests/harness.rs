@@ -22,6 +22,10 @@ impl Harness {
         Self::from_native(NativeHost::with_agent_tool().await).await
     }
 
+    pub async fn with_persistent_agent_tool(directory: &std::path::Path) -> Self {
+        Self::from_native(NativeHost::with_agent_tool_persistent(directory).await).await
+    }
+
     pub async fn from_native(native: NativeHost) -> Self {
         let (tx, messages) = mpsc::channel(tasks::MESSAGE_CAPACITY);
         let app = App::new(native.client.clone(), tx.clone(), std::env::temp_dir());

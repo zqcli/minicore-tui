@@ -306,10 +306,16 @@ async fn card_availability_changes_cannot_revive_an_all_inbox_delete_confirmatio
     let unavailable = |h: &mut Harness, row: &inbox::InboxEntryKey| {
         let mut keys = h.app.agent_cards.observers.keys();
         let key = keys.find(|key| key.child == row.target).unwrap().clone();
+        let observer_id = h.app.agent_cards.observers.get(&key).unwrap().id;
         let error = CallError::Business(Fault::new(FaultKind::AgentSessionNotFound, "gone"));
         h.app.on_msg(Msg::AgentCardRead(
             key,
-            Box::new(Read::Baseline(epoch, Err(error))),
+            Box::new(Read::Baseline {
+                observer_id,
+                epoch,
+                generation: 0,
+                result: Err(error),
+            }),
         ));
     };
     unavailable(&mut h, &a);

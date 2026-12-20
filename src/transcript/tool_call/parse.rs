@@ -102,6 +102,10 @@ impl ToolCall {
         self.apply_result_inner(result, true);
     }
 
+    pub(crate) fn apply_preview_result_preserving_output(&mut self, result: &ToolResultData) {
+        self.apply_result_inner(result, true);
+    }
+
     pub fn apply_result(&mut self, result: &ToolResultData) {
         self.apply_result_inner(result, false);
     }

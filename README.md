@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.26.5` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.6` · **Updated**: `2026-12-20`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for

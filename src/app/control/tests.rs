@@ -670,3 +670,242 @@ async fn explicit_recovery_retries_a_failed_read_of_an_already_finished_native_t
     drop(events);
     fixture.finish().await;
 }
+
+#[test]
+fn tool_revision_finished_is_monotonic_per_load_and_resets_on_new_load() {
+    let mut revisions = HashMap::new();
+    let completed = HashSet::new();
+    let tool = ToolCallRef {
+        turn_id: "00000000000000000001".parse().unwrap(),
+        tool_call_id: "call".parse().unwrap(),
+    };
+    let load_a: LoadId = "00000000000000000005".parse().unwrap();
+    let load_b: LoadId = "00000000000000000006".parse().unwrap();
+
+    assert!(record_tool_revision(
+        &mut revisions,
+        &tool,
+        Some(load_a.clone()),
+        2,
+        false
+    ));
+    assert!(!tool_known_finished(&completed, &revisions, &tool));
+
+    mark_tool_finished(&mut revisions, &tool, Some(&load_a));
+    assert!(tool_known_finished(&completed, &revisions, &tool));
+
+    assert!(record_tool_revision(
+        &mut revisions,
+        &tool,
+        Some(load_a.clone()),
+        3,
+        false
+    ));
+    assert!(tool_known_finished(&completed, &revisions, &tool));
+
+    assert!(!record_tool_revision(
+        &mut revisions,
+        &tool,
+        Some(load_a),
+        1,
+        false
+    ));
+    assert!(tool_known_finished(&completed, &revisions, &tool));
+
+    assert!(record_tool_revision(
+        &mut revisions,
+        &tool,
+        Some(load_b),
+        1,
+        false
+    ));
+    assert!(!tool_known_finished(&completed, &revisions, &tool));
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_hosted_tool_output_keeps_offset_and_never_enters_closed_outputs() {
+    let mut app = app().await;
+    let model = source(&app);
+    let tool_source = ToolCallIdentity {
+        turn: model.turn,
+        tool_call_id: "call".parse().unwrap(),
+    };
+    let output_source = OutputSource::Toolcall {
+        source: tool_source.clone(),
+    };
+    let key = tool_ref(&tool_source);
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::ToolStarted {
+            source: tool_source.clone(),
+            data: ToolInvocationData {
+                name: "bash".into(),
+                arguments: serde_json::json!({"command": "printf abcdef"}),
+            },
+        }),
+    );
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::ToolOutput {
+            source: tool_source.clone(),
+            data: OutputDelta {
+                channel: "stdout".into(),
+                start: 0,
+                end: 3,
+                text: "abc".into(),
+            },
+        }),
+    );
+    app.on_session_event(
+        1,
+        ObservationEvent::Activity(ActivityEvent::ToolFinished {
+            source: tool_source.clone(),
+            data: Box::new(ToolFinishedData {
+                history_position: 0,
+                recorded_at: stamp(),
+                result: ToolResultData {
+                    outcome: minicore_host_runtime::tools::ToolResultOutcome::Success,
+                    output: minicore_host_runtime::tools::ToolOutput::new("ok").unwrap(),
+                },
+                output_positions: vec![ChannelPosition {
+                    channel: "stdout".into(),
+                    end: 6,
+                }],
+            }),
+        }),
+    );
+    app.output_read_result(
+        1,
+        output_source.clone(),
+        "stdout".into(),
+        Err(CallError::Connection {
+            message: "boom".into(),
+        }),
+    );
+    {
+        let session = app.session_mut(1);
+        assert!(session.closed_outputs.is_empty());
+        assert_eq!(session.outputs.len(), 1);
+        let channel = &session.outputs[0];
+        assert!(channel.failed);
+        assert!(channel.fixed_final);
+        assert_eq!(channel.rendered, 3);
+        assert_eq!(channel.buffer.end(), 3);
+        assert!(channel.buffer.text().is_empty());
+    }
+    app.retry_failed_reads(1);
+    app.output_read_result(
+        1,
+        output_source,
+        "stdout".into(),
+        Ok(OutputRead::Tool(ToolTextSnapshot {
+            source: tool_source,
+            data: TextRangeData {
+                channel: "stdout".into(),
+                start: 3,
+                end: 6,
+                text: "def".into(),
+                has_more: false,
+            },
+        })),
+    );
+    let session = app.session_mut(1);
+    assert!(session.outputs.is_empty());
+    assert_eq!(session.closed_outputs.len(), 1);
+    let call = session.transcript.find_tool(&key).unwrap();
+    assert_eq!(call.output_content(), ["abcdef"]);
+}
+
+#[test]
+fn merge_delegation_origin_fills_missing_without_overwriting_or_fabricating_root() {
+    let parent = SessionRef {
+        agent_id: "00000000000000000001".parse().unwrap(),
+        session_id: "00000000000000000010".parse().unwrap(),
+    };
+    let other_parent = SessionRef {
+        agent_id: "00000000000000000001".parse().unwrap(),
+        session_id: "00000000000000000011".parse().unwrap(),
+    };
+    let root = SessionRef {
+        agent_id: "00000000000000000001".parse().unwrap(),
+        session_id: "00000000000000000012".parse().unwrap(),
+    };
+    let other_root = SessionRef {
+        agent_id: "00000000000000000001".parse().unwrap(),
+        session_id: "00000000000000000013".parse().unwrap(),
+    };
+    let mut delegated_by = None;
+    let mut delegation_root = None;
+
+    assert!(super::super::state::merge_delegation_origin(
+        &mut delegated_by,
+        &mut delegation_root,
+        Some(&parent),
+        None,
+    ));
+    assert_eq!(delegated_by.as_ref(), Some(&parent));
+    assert_eq!(delegation_root, None);
+
+    assert!(super::super::state::merge_delegation_origin(
+        &mut delegated_by,
+        &mut delegation_root,
+        Some(&other_parent),
+        Some(&root),
+    ));
+    assert_eq!(delegated_by.as_ref(), Some(&parent));
+    assert_eq!(delegation_root.as_ref(), Some(&root));
+
+    assert!(!super::super::state::merge_delegation_origin(
+        &mut delegated_by,
+        &mut delegation_root,
+        Some(&other_parent),
+        Some(&other_root),
+    ));
+    assert_eq!(delegated_by.as_ref(), Some(&parent));
+    assert_eq!(delegation_root.as_ref(), Some(&root));
+}
+
+#[tokio::test(start_paused = true)]
+async fn observe_delegation_origin_survives_stale_catalog_read() {
+    let mut app = app().await;
+    let target = app.session_mut(1).address();
+    app.catalog.agents = app
+        .host
+        .client
+        .list_agents(AgentListRequest::default(), CallOptions::default())
+        .await
+        .unwrap()
+        .items;
+    app.catalog.loading = true;
+    let stale = super::super::Ready {
+        agents: app.catalog.agents.clone(),
+        config: None,
+        selected_agent: None,
+    };
+    let parent = SessionRef {
+        agent_id: target.agent_id.clone(),
+        session_id: "00000000000000000099".parse().unwrap(),
+    };
+
+    assert!(app.observe_delegation_origin(&target, Some(&parent), None, false));
+    assert_eq!(
+        app.session_summary(&target).unwrap().delegated_by.as_ref(),
+        Some(&parent)
+    );
+    assert_eq!(app.session_summary(&target).unwrap().delegation_root, None);
+    assert_eq!(
+        app.resident
+            .find_exact(&target)
+            .unwrap()
+            .info
+            .delegated_by
+            .as_ref(),
+        Some(&parent)
+    );
+
+    app.on_msg(super::super::Msg::Catalogs(Ok(stale)));
+    let row = app.session_summary(&target).unwrap();
+    assert_eq!(row.delegated_by.as_ref(), Some(&parent));
+    assert_eq!(row.delegation_root, None);
+    assert!(app.catalog.pending_updates.is_empty());
+}

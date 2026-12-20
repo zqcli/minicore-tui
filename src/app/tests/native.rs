@@ -546,7 +546,7 @@ async fn resumed_session_activity_survives_a_stale_catalog_read() {
     let accepted = activity(&h.app);
     h.app.on_msg(Msg::Catalogs(Ok(stale)));
     assert_eq!(activity(&h.app), accepted);
-    assert!(h.app.catalog.pending_activity.is_empty());
+    assert!(h.app.catalog.pending_updates.is_empty());
 
     call.text("Done");
     call.finish();

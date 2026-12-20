@@ -3,9 +3,12 @@
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 
-use super::{event_session, event_turn, session_snapshot, tool_ref};
+use super::{
+    event_session, event_turn, mark_tool_finished, record_tool_revision, session_snapshot,
+    tool_known_finished, tool_ref,
+};
 use crate::app::{App, LiveTurn};
-use crate::transcript::{RequestKey, WebSearchKey};
+use crate::transcript::{Block, RequestKey, WebSearchKey};
 
 impl App {
     pub(in crate::app) fn on_session_event(&mut self, epoch: u64, event: ObservationEvent) {
@@ -30,7 +33,6 @@ impl App {
                 self.register_delegation(association);
             }
         }
-        let restarted = self.observe_output(epoch, &event);
         match event {
             ObservationEvent::State(event @ StateEvent::Membership(_)) => self.on_host_state(event),
             ObservationEvent::State(StateEvent::Host { .. }) => {}
@@ -87,16 +89,34 @@ impl App {
                 }
                 self.refresh_inputs(epoch);
             }
-            ObservationEvent::Activity(ActivityEvent::ModelOutput { source, .. }) => {
+            ObservationEvent::Activity(ActivityEvent::ModelOutput { .. }) => {
+                let restarted = self.observe_output(epoch, &event);
+                let ObservationEvent::Activity(ActivityEvent::ModelOutput { source, .. }) = event
+                else {
+                    unreachable!();
+                };
                 self.apply_outputs(epoch, restarted.then_some(&source.turn.turn_id));
             }
             ObservationEvent::Activity(ActivityEvent::WebSearch { source, data }) => {
                 let turn_id = source.turn.turn_id.clone();
+                let request_key = RequestKey::response(turn_id.clone(), source.response_index);
                 let key = WebSearchKey {
-                    request: RequestKey::response(turn_id.clone(), source.response_index),
+                    request: request_key.clone(),
                     id: data.id,
                 };
                 let session = self.session_mut(epoch);
+                if session.transcript.has_committed_response(&request_key) {
+                    return;
+                }
+                if session.completed.contains(&turn_id) {
+                    let has_step =
+                        session.transcript.blocks().iter().any(
+                            |block| matches!(block, Block::WebSearch(step) if step.key == key),
+                        );
+                    if !has_step || !data.phase.is_terminal() {
+                        return;
+                    }
+                }
                 let changed = session.transcript.upsert_web_search(
                     key,
                     data.phase,
@@ -115,15 +135,91 @@ impl App {
                     session.transcript.regroup(&turn_id);
                 }
             }
-            ObservationEvent::Activity(ActivityEvent::ToolOutput { source, .. }) => {
-                let key = tool_ref(&source);
-                if self.session_mut(epoch).transcript.find_tool(&key).is_none() {
+            ObservationEvent::Activity(ActivityEvent::ToolOutput { .. }) => {
+                let ObservationEvent::Activity(ActivityEvent::ToolOutput { source, .. }) = &event
+                else {
+                    unreachable!();
+                };
+                let key = tool_ref(source);
+                let (has_tool, finished) = {
+                    let session = self.session_mut(epoch);
+                    (
+                        session.transcript.find_tool(&key).is_some(),
+                        tool_known_finished(&session.completed, &session.tool_revisions, &key),
+                    )
+                };
+                if !has_tool && finished {
+                    return;
+                }
+                self.observe_output(epoch, &event);
+                if !has_tool {
                     self.read_tool(epoch, key);
                 }
                 self.advance_outputs(epoch);
             }
-            ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) => {
+            ObservationEvent::Activity(ActivityEvent::ModelFinished { .. }) => {
+                let ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) =
+                    &event
+                else {
+                    unreachable!();
+                };
                 let turn_id = source.turn.turn_id.clone();
+                let response_index = source.response_index;
+                let below_floor = self
+                    .session_mut(epoch)
+                    .loaded_history_floor()
+                    .is_some_and(|floor| data.history_position < floor);
+                if below_floor {
+                    let anchor = self
+                        .resident
+                        .is_current(epoch)
+                        .then(|| self.capture_anchor(epoch))
+                        .flatten();
+                    let key = RequestKey::response(turn_id.clone(), response_index);
+                    let removed = {
+                        let session = self.session_mut(epoch);
+                        let removed = session.transcript.remove_unpositioned_response(&key);
+                        let mut closed = Vec::new();
+                        session.outputs.retain(|output| {
+                            let matches = matches!(
+                                output.buffer.source(),
+                                OutputSource::Model { source: model }
+                                    if model.turn.turn_id == turn_id
+                                        && model.response_index == response_index
+                            );
+                            if matches {
+                                closed.push(OutputPosition {
+                                    source: output.buffer.source().clone(),
+                                    channel: output.channel.clone(),
+                                    end: output.buffer.end(),
+                                });
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        session.closed_outputs.extend(closed);
+                        if let Some(live) = &mut session.live
+                            && live.turn_id == turn_id
+                        {
+                            live.running_search = session
+                                .transcript
+                                .active_search_label(&turn_id)
+                                .map(str::to_owned);
+                        }
+                        removed
+                    };
+                    if removed {
+                        self.restore_anchor(epoch, anchor);
+                    }
+                    return;
+                }
+                self.observe_output(epoch, &event);
+                let ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) =
+                    event
+                else {
+                    unreachable!();
+                };
                 self.install_records(
                     epoch,
                     &[HistoryRecordData {
@@ -152,20 +248,47 @@ impl App {
             ObservationEvent::Activity(ActivityEvent::ToolStarted { source, data }) => {
                 let key = tool_ref(&source);
                 let session = self.session_mut(epoch);
+                if session.transcript.find_tool(&key).is_none()
+                    && tool_known_finished(&session.completed, &session.tool_revisions, &key)
+                {
+                    return;
+                }
                 let (call, _) = session.transcript.ensure_tool(&key, &data.name);
                 let relink = call.name == "agent" || data.name == "agent";
                 call.apply_invocation(&data);
                 self.regroup_tool(epoch, &key.turn_id, relink);
                 self.advance_outputs(epoch);
             }
-            ObservationEvent::Activity(ActivityEvent::ToolFinished { source, data }) => {
-                let key = tool_ref(&source);
-                let invocation = self
-                    .session_mut(epoch)
-                    .transcript
-                    .find_tool(&key)
-                    .map(|call| (call.name.clone(), call.response_index));
-                if let Some((name, response_index)) = invocation {
+            ObservationEvent::Activity(ActivityEvent::ToolFinished { .. }) => {
+                let ObservationEvent::Activity(ActivityEvent::ToolFinished { source, data }) =
+                    &event
+                else {
+                    unreachable!();
+                };
+                let key = tool_ref(source);
+                let (floor, invocation) = {
+                    let session = self.session_mut(epoch);
+                    mark_tool_finished(
+                        &mut session.tool_revisions,
+                        &key,
+                        source.turn.load_id.as_ref(),
+                    );
+                    let floor = session.loaded_history_floor();
+                    let invocation = session
+                        .transcript
+                        .find_tool(&key)
+                        .map(|call| (call.name.clone(), call.response_index));
+                    (floor, invocation)
+                };
+                if floor.is_some_and(|f| data.history_position < f) {
+                    self.discard_unpositioned_tool(epoch, &key);
+                } else if let Some((name, response_index)) = invocation {
+                    self.observe_output(epoch, &event);
+                    let ObservationEvent::Activity(ActivityEvent::ToolFinished { source, data }) =
+                        event
+                    else {
+                        unreachable!();
+                    };
                     self.install_records(
                         epoch,
                         &[HistoryRecordData {
@@ -183,9 +306,7 @@ impl App {
                         }],
                     );
                 } else {
-                    self.read_tool(epoch, key);
                     self.refresh_history(epoch);
-                    self.advance_outputs(epoch);
                 }
             }
             ObservationEvent::Activity(ActivityEvent::TurnFinished { source, data }) => {
@@ -284,6 +405,13 @@ impl App {
         }
         let session = self.session_mut(epoch);
         let fresh = session.completed.insert(source.turn_id.clone());
+        if data
+            .history_position
+            .is_some_and(|pos| session.loaded_history_floor().is_some_and(|f| pos < f))
+        {
+            self.discard_out_of_window_turn(epoch, &source.turn_id, data.outcome);
+            return;
+        }
         if let Some(outcome) = data.outcome {
             if fresh
                 && outcome == TurnOutcome::Failed
@@ -345,23 +473,33 @@ impl App {
         details: Option<&ToolCallData>,
     ) {
         let key = tool_ref(&source);
-        let session = self.session_mut(epoch);
-        if !session.turn_matches(&source.turn) {
+        if !self.session_mut(epoch).turn_matches(&source.turn) {
             return;
         }
-        let fresh = session
-            .tool_revisions
-            .get(&key)
-            .is_none_or(|(load, revision)| {
-                load != &source.turn.load_id || *revision < data.runner_revision
-            });
+        for association in &data.delegations {
+            self.observe_delegation_origin(
+                &association.child,
+                Some(&association.parent),
+                association.root.as_ref(),
+                true,
+            );
+        }
+        let session = self.session_mut(epoch);
+        let fresh = record_tool_revision(
+            &mut session.tool_revisions,
+            &key,
+            source.turn.load_id.clone(),
+            data.runner_revision,
+            data.state == ToolCallState::Finished,
+        );
         if !fresh && details.is_none() {
             return;
         }
-        if fresh {
-            session
-                .tool_revisions
-                .insert(key.clone(), (source.turn.load_id, data.runner_revision));
+        if session.transcript.find_tool(&key).is_none()
+            && (data.state == ToolCallState::Finished
+                || tool_known_finished(&session.completed, &session.tool_revisions, &key))
+        {
+            return;
         }
 
         let (call, added) = session.transcript.ensure_tool(&key, &data.name);
@@ -415,17 +553,53 @@ impl App {
         );
     }
 
+    fn discard_unpositioned_tool(&mut self, epoch: u64, tool: &ToolCallRef) {
+        let anchor = if self.resident.is_current(epoch) {
+            self.capture_anchor(epoch)
+        } else {
+            None
+        };
+        if let Some(maybe_card) = self
+            .session_mut(epoch)
+            .transcript
+            .remove_unpositioned_tool(tool)
+        {
+            if let Some(card) = maybe_card {
+                self.detach_agent_card(epoch, tool, card);
+            }
+            self.session_mut(epoch).transcript.regroup(&tool.turn_id);
+            self.restore_anchor(epoch, anchor);
+        }
+        self.session_mut(epoch).outputs.retain(|output| {
+            !matches!(
+                output.buffer.source(),
+                OutputSource::Toolcall { source } if &tool_ref(source) == tool
+            )
+        });
+    }
+
     /// Explicit user recovery retries reads of their original native objects.
     /// Completed state and all mutation receipts remain untouched.
     pub(in crate::app) fn retry_failed_reads(&mut self, epoch: u64) {
         let session = self.session_mut(epoch);
         let turns: Vec<_> = session.failed_turn_reads.keys().cloned().collect();
         let tools: Vec<_> = session.failed_tool_reads.keys().cloned().collect();
+        let mut retry_outputs = false;
+        for output in &mut session.outputs {
+            if output.failed {
+                output.failed = false;
+                retry_outputs = true;
+            }
+        }
         for turn in turns {
             self.read_turn(epoch, turn);
         }
         for tool in tools {
             self.read_tool(epoch, tool);
         }
+        if retry_outputs {
+            self.advance_outputs(epoch);
+        }
+        self.retry_agent_card_reads(epoch);
     }
 }

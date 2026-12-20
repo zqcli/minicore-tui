@@ -62,9 +62,18 @@ impl WebSearchStep {
     }
 
     pub fn from_history(key: WebSearchKey, call: &WebSearchCall, recorded_at: Timestamp) -> Self {
+        Self::from_history_phase(key, call, call.phase(), recorded_at)
+    }
+
+    pub(super) fn from_history_phase(
+        key: WebSearchKey,
+        call: &WebSearchCall,
+        phase: WebSearchPhase,
+        recorded_at: Timestamp,
+    ) -> Self {
         Self {
             key,
-            phase: call.phase(),
+            phase,
             action: call.action().cloned(),
             started_at: None,
             recorded_at: Some(recorded_at),
@@ -74,6 +83,48 @@ impl WebSearchStep {
         }
     }
 
+    fn transition_phase(
+        &mut self,
+        phase: WebSearchPhase,
+        now: Instant,
+        append_if_empty: bool,
+    ) -> bool {
+        let mut changed = false;
+        if phase != self.phase {
+            if let Some(prev) = self.phases.last_mut()
+                && prev.elapsed.is_none()
+            {
+                prev.elapsed = prev.at.map(|at| now.saturating_duration_since(at));
+            }
+            if append_if_empty || !self.phases.is_empty() {
+                self.phases.push(WebSearchPhaseEntry {
+                    phase,
+                    at: Some(now),
+                    elapsed: None,
+                });
+            }
+            self.phase = phase;
+            changed = true;
+        }
+        if phase.is_terminal()
+            && self.duration.is_none()
+            && let Some(started) = self.started_at
+        {
+            self.duration = Some(now.saturating_duration_since(started));
+            changed = true;
+        }
+        changed
+    }
+
+    /// Settles an interrupted live search as `Incomplete`, closing the live
+    /// phase trail without inventing a duration when no live start was seen.
+    pub fn settle_interrupted(&mut self) -> bool {
+        if !self.is_live() {
+            return false;
+        }
+        self.transition_phase(WebSearchPhase::Incomplete, Instant::now(), false)
+    }
+
     pub fn apply_live_update(
         &mut self,
         phase: WebSearchPhase,
@@ -81,30 +132,13 @@ impl WebSearchStep {
         recorded_at: Timestamp,
     ) -> bool {
         let now = Instant::now();
-        let mut changed = false;
         if self.recorded_at.is_none() {
             self.recorded_at = Some(recorded_at);
         }
         if self.started_at.is_none() {
             self.started_at = Some(now);
         }
-        if phase != self.phase {
-            if let Some(prev) = self.phases.last_mut()
-                && prev.elapsed.is_none()
-            {
-                prev.elapsed = prev.at.map(|at| now.saturating_duration_since(at));
-            }
-            self.phases.push(WebSearchPhaseEntry {
-                phase,
-                at: Some(now),
-                elapsed: None,
-            });
-            self.phase = phase;
-            if phase.is_terminal() && self.duration.is_none() {
-                self.duration = self.started_at.map(|at| now.saturating_duration_since(at));
-            }
-            changed = true;
-        }
+        let mut changed = self.transition_phase(phase, now, true);
         if let Some(next_action) = action
             && self.action.as_ref() != Some(&next_action)
         {
@@ -117,34 +151,19 @@ impl WebSearchStep {
     /// Reconciles persisted or final response data without dropping live timing,
     /// phase history, or user expand/collapse state.
     pub fn reconcile_history(&mut self, call: &WebSearchCall, recorded_at: Timestamp) -> bool {
-        let mut changed = false;
+        self.reconcile_history_phase(call, call.phase(), recorded_at)
+    }
+
+    pub(super) fn reconcile_history_phase(
+        &mut self,
+        call: &WebSearchCall,
+        phase: WebSearchPhase,
+        recorded_at: Timestamp,
+    ) -> bool {
         if self.recorded_at.is_none() {
             self.recorded_at = Some(recorded_at);
         }
-        if call.phase() != self.phase {
-            let now = Instant::now();
-            if let Some(prev) = self.phases.last_mut()
-                && prev.elapsed.is_none()
-            {
-                prev.elapsed = prev.at.map(|at| now.saturating_duration_since(at));
-            }
-            if !self.phases.is_empty() {
-                self.phases.push(WebSearchPhaseEntry {
-                    phase: call.phase(),
-                    at: Some(now),
-                    elapsed: None,
-                });
-            }
-            self.phase = call.phase();
-            changed = true;
-        }
-        if call.phase().is_terminal()
-            && self.duration.is_none()
-            && let Some(started) = self.started_at
-        {
-            self.duration = Some(started.elapsed());
-            changed = true;
-        }
+        let mut changed = self.transition_phase(phase, Instant::now(), false);
         if let Some(next_action) = call.action()
             && self.action.as_ref() != Some(next_action)
         {

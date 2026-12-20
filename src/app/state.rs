@@ -208,6 +208,37 @@ impl ExtensionsState {
     }
 }
 
+/// Fills missing delegation origin fields without clearing known values or
+/// fabricating `root` from `parent`. Returns whether either field changed.
+pub(super) fn merge_delegation_origin(
+    delegated_by: &mut Option<SessionRef>,
+    delegation_root: &mut Option<SessionRef>,
+    parent: Option<&SessionRef>,
+    root: Option<&SessionRef>,
+) -> bool {
+    let mut changed = false;
+    if delegated_by.is_none()
+        && let Some(parent) = parent
+    {
+        *delegated_by = Some(parent.clone());
+        changed = true;
+    }
+    if delegation_root.is_none()
+        && let Some(root) = root
+    {
+        *delegation_root = Some(root.clone());
+        changed = true;
+    }
+    changed
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct PendingCatalogUpdate {
+    pub activity: Option<Timestamp>,
+    pub delegated_by: Option<SessionRef>,
+    pub delegation_root: Option<SessionRef>,
+}
+
 /// Host-authoritative catalogs (agents, models, providers, networks, templates) and launch defaults.
 #[derive(Default)]
 pub struct CatalogState {
@@ -216,7 +247,7 @@ pub struct CatalogState {
     pub selected_agent: Option<AgentId>,
     pub(crate) loading: bool,
     // Only events racing an in-flight catalog read need replay against its reply.
-    pub(super) pending_activity: HashMap<SessionRef, Timestamp>,
+    pub(super) pending_updates: HashMap<SessionRef, PendingCatalogUpdate>,
     pub(super) due: bool,
     pub(super) config_due: bool,
     /// Order configuration snapshots and their reducer messages with network selections.
@@ -241,6 +272,15 @@ impl CatalogState {
             .find(|session| session.id == target.session_id)
     }
 
+    fn session_summary_mut(&mut self, target: &SessionRef) -> Option<&mut SessionSummary> {
+        self.agents
+            .iter_mut()
+            .find(|agent| agent.id == target.agent_id)?
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == target.session_id)
+    }
+
     pub(super) fn note_activity(&mut self, source: SessionIdentity, at: Timestamp) {
         let target = SessionRef {
             agent_id: source.agent_id,
@@ -248,25 +288,68 @@ impl CatalogState {
         };
         self.advance_activity(&target, at);
         if self.loading {
-            let latest = self.pending_activity.entry(target).or_insert(at);
-            *latest = (*latest).max(at);
+            let pending = self.pending_updates.entry(target).or_default();
+            pending.activity = Some(pending.activity.map_or(at, |known| known.max(at)));
         }
     }
 
     pub(super) fn advance_activity(&mut self, target: &SessionRef, at: Timestamp) {
-        if let Some(row) = self
-            .agents
-            .iter_mut()
-            .find(|agent| agent.id == target.agent_id)
-            .and_then(|agent| {
-                agent
-                    .sessions
-                    .iter_mut()
-                    .find(|row| row.id == target.session_id)
-            })
-        {
+        if let Some(row) = self.session_summary_mut(target) {
             row.last_activity_at = row.last_activity_at.max(at);
         }
+    }
+
+    pub(super) fn advance_delegation(
+        &mut self,
+        target: &SessionRef,
+        parent: Option<&SessionRef>,
+        root: Option<&SessionRef>,
+    ) -> bool {
+        let Some(row) = self.session_summary_mut(target) else {
+            return false;
+        };
+        merge_delegation_origin(
+            &mut row.delegated_by,
+            &mut row.delegation_root,
+            parent,
+            root,
+        )
+    }
+
+    /// Records observed delegation origin on an existing catalog row and, while
+    /// a catalog read is in flight, in `pending_updates`.
+    /// Returns `(row_changed, became_delegated)`.
+    pub(super) fn note_delegation(
+        &mut self,
+        child: &SessionRef,
+        parent: Option<&SessionRef>,
+        root: Option<&SessionRef>,
+    ) -> (bool, bool) {
+        if parent.is_none() && root.is_none() {
+            return (false, false);
+        }
+        let (row_changed, became_delegated) = if let Some(row) = self.session_summary_mut(child) {
+            let was_delegated = row.delegated_by.is_some();
+            let changed = merge_delegation_origin(
+                &mut row.delegated_by,
+                &mut row.delegation_root,
+                parent,
+                root,
+            );
+            (changed, !was_delegated && row.delegated_by.is_some())
+        } else {
+            (false, false)
+        };
+        if self.loading {
+            let pending = self.pending_updates.entry(child.clone()).or_default();
+            merge_delegation_origin(
+                &mut pending.delegated_by,
+                &mut pending.delegation_root,
+                parent,
+                root,
+            );
+        }
+        (row_changed, became_delegated)
     }
 
     pub fn context_window(&self, model: &ModelRef) -> Option<u64> {

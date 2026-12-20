@@ -98,9 +98,7 @@ pub(in crate::ui) fn web_search(
                 WebSearchPhase::Failed => {
                     Some(("Provider reported web search failed", styles.failure()))
                 }
-                WebSearchPhase::Incomplete => {
-                    Some(("Provider returned an incomplete web search", styles.meta()))
-                }
+                WebSearchPhase::Incomplete => Some(("Web search incomplete", styles.meta())),
                 WebSearchPhase::Completed => None,
             };
             if let Some((text, style)) = note {

@@ -164,6 +164,7 @@ impl App {
         &mut self,
         epoch: u64,
         mut subscription: ClientSubscription,
+        is_resubscribe: bool,
     ) {
         let session = self.session_mut(epoch);
         if let Some(task) = session.subscription_task.take() {
@@ -176,6 +177,7 @@ impl App {
             epoch,
             SessionOp::Baseline {
                 generation,
+                is_resubscribe,
                 baseline,
             },
         );
@@ -321,16 +323,21 @@ impl App {
         if !session.history_gate.begin() {
             return;
         }
+        let generation = session.subscription_generation;
         let client = session.client.clone();
         let upper = session.history_upper_bound;
         self.spawn_for(epoch, async move {
-            SessionOp::History(io::catch_up_history(&client, upper).await)
+            SessionOp::History {
+                generation,
+                result: io::catch_up_history(&client, upper).await,
+            }
         });
     }
 
     pub(in crate::app) fn reopen_history(&mut self, epoch: u64) {
         let session = self.session_mut(epoch);
         session.history_gate.loading = true;
+        session.pending_tool_outputs = None;
         let target = session.address();
         let client = self.host.client.clone();
         self.spawn_for(epoch, async move {

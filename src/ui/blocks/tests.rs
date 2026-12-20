@@ -1313,3 +1313,74 @@ fn failed_tool_cards_wrap_errors_and_flag_signal_or_timeout_bash_runs() {
     let joined = expanded.join("\n");
     assert!(joined.contains(tail_token), "{joined}");
 }
+
+#[test]
+fn interrupted_web_search_renders_neutral_incomplete_status_without_live_dot() {
+    use crate::transcript::{WebSearchKey, WebSearchStep};
+    use minicore_host_runtime::model::{WebSearchCall, WebSearchPhase};
+
+    let ts = sent("2026-10-20T21:38:00Z").unwrap();
+    let key = WebSearchKey {
+        request: RequestKey::response(turn_id(), 0),
+        id: "ws_1".into(),
+    };
+    let mut step = WebSearchStep::new_live(key.clone(), WebSearchPhase::Searching, None, ts);
+    assert!(step.settle_interrupted());
+    assert!(!step.is_live());
+    assert_eq!(
+        step.phases.last().map(|entry| entry.phase),
+        Some(WebSearchPhase::Incomplete)
+    );
+
+    let lines = render(&Block::WebSearch(Box::new(step)), styles(), 80, expanded());
+    let rows = text(&lines);
+    assert!(
+        rows.iter().any(|row| row.contains("⊘ incomplete")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("Web search incomplete")),
+        "{rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("Provider returned an incomplete web search")),
+        "{rows:?}"
+    );
+    let progress = lines
+        .iter()
+        .find(|line| line.to_string().contains("Progress"))
+        .expect("progress row");
+    let progress_text = progress.to_string();
+    assert!(progress_text.contains("→ ⊘ incomplete"), "{progress_text}");
+    assert!(!progress_text.contains('●'), "{progress_text}");
+    assert!(!progress_text.contains('…'), "{progress_text}");
+    let incomplete_glyph = progress
+        .spans
+        .iter()
+        .find(|span| span.content.contains('⊘'))
+        .expect("incomplete glyph span");
+    assert_eq!(incomplete_glyph.style.fg, styles().meta().fg);
+
+    // History-only searching step settled without live timing omits Progress
+    // and keeps duration unset.
+    let call = WebSearchCall::new("ws_hist", WebSearchPhase::Searching, None).unwrap();
+    let mut hist = WebSearchStep::from_history(key, &call, ts);
+    assert!(hist.settle_interrupted());
+    assert!(hist.phases.is_empty());
+    assert!(hist.duration.is_none());
+    let hist_rows = text(&render(
+        &Block::WebSearch(Box::new(hist)),
+        styles(),
+        80,
+        expanded(),
+    ));
+    assert!(!hist_rows.iter().any(|row| row.contains("Progress")));
+    assert!(
+        hist_rows
+            .iter()
+            .any(|row| row.contains("Web search incomplete")),
+        "{hist_rows:?}"
+    );
+}

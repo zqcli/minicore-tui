@@ -1,8 +1,10 @@
 //! Converting native history records and model responses into transcript blocks.
 
+use std::collections::HashSet;
+
 use minicore_host_core::{HistoryItemData, HistoryRecordData};
-use minicore_host_protocol::{MessageMode, MessageSource};
-use minicore_host_runtime::model::AssistantPart;
+use minicore_host_protocol::{MessageMode, MessageSource, ToolCallRef};
+use minicore_host_runtime::model::{AssistantPart, WebSearchPhase};
 
 use super::merge::HistoryIndex;
 use super::{request_key, source, tool_key};
@@ -17,6 +19,7 @@ pub(super) fn append_record(
     index: &mut HistoryIndex,
     record: &HistoryRecordData,
     preview: bool,
+    preserving_tools: Option<&HashSet<ToolCallRef>>,
 ) {
     match &record.item {
         HistoryItemData::User {
@@ -95,7 +98,15 @@ pub(super) fn append_record(
                 call.response_index = record.response_index.or(call.response_index);
                 call.recorded_at = call.recorded_at.or(Some(record.recorded_at));
                 if preview {
-                    call.apply_preview_result(result);
+                    let preserve = preserving_tools.is_some_and(|tools| {
+                        call.key.call_ref().is_some_and(|key| tools.contains(key))
+                    }) && !call.output.is_empty()
+                        && !call.is_output_from_result();
+                    if preserve {
+                        call.apply_preview_result_preserving_output(result);
+                    } else {
+                        call.apply_preview_result(result);
+                    }
                 } else {
                     call.apply_result(result);
                 }
@@ -239,22 +250,37 @@ pub(super) fn append_response(
             request: key.clone(),
             id: call.id().to_owned(),
         };
-        let ws_at =
-            match index.web_searches.get(&search_key).copied() {
-                Some(at) => {
-                    if let Block::WebSearch(step) = &mut transcript.blocks[at] {
-                        step.reconcile_history(call, record.recorded_at);
-                    }
-                    at
+        let synthetic_incomplete = partial && !call.phase().is_terminal();
+        let base_phase = if synthetic_incomplete {
+            WebSearchPhase::Incomplete
+        } else {
+            call.phase()
+        };
+        let ws_at = match index.web_searches.get(&search_key).copied() {
+            Some(at) => {
+                if let Block::WebSearch(step) = &mut transcript.blocks[at] {
+                    let phase = if synthetic_incomplete && !step.is_live() {
+                        step.phase
+                    } else {
+                        base_phase
+                    };
+                    step.reconcile_history_phase(call, phase, record.recorded_at);
                 }
-                None => {
-                    let at = transcript.push(Block::WebSearch(Box::new(
-                        WebSearchStep::from_history(search_key.clone(), call, record.recorded_at),
-                    )));
-                    index.web_searches.insert(search_key, at);
-                    at
-                }
-            };
+                at
+            }
+            None => {
+                let at = transcript.push(Block::WebSearch(Box::new(
+                    WebSearchStep::from_history_phase(
+                        search_key.clone(),
+                        call,
+                        base_phase,
+                        record.recorded_at,
+                    ),
+                )));
+                index.web_searches.insert(search_key, at);
+                at
+            }
+        };
         index.source(transcript, ws_at, source(record, search_ord));
         search_ord += 1;
     }

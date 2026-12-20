@@ -1058,6 +1058,7 @@ async fn usage_target_discovery_skips_card_output_but_keeps_baselines() {
         task_message_id: MessageId::new().unwrap(),
     };
     let output = Read::Output {
+        observer_id: 1,
         source: OutputSource::Model {
             source: ModelOutputIdentity {
                 turn: TurnIdentity {
@@ -1071,10 +1072,12 @@ async fn usage_target_discovery_skips_card_output_but_keeps_baselines() {
         channel: "text".into(),
         result: Box::new(Err(CallError::WaitTimeout { wait_timeout_ms: 1 })),
     };
-    let baseline = Read::Baseline(
-        session.epoch,
-        Err(CallError::WaitTimeout { wait_timeout_ms: 1 }),
-    );
+    let baseline = Read::Baseline {
+        observer_id: 1,
+        epoch: session.epoch,
+        generation: 0,
+        result: Err(CallError::WaitTimeout { wait_timeout_ms: 1 }),
+    };
     let affects = |read| {
         h.app
             .usage_targets_affected(&Msg::AgentCardRead(key.clone(), Box::new(read)))

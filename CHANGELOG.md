@@ -1,10 +1,16 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.5` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.6` · **Updated**: `2026-12-20`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.6] - 2026-12-20
+
+- Fixed `Working`/`Worked` ordering, duplicate group, and post-Stop/network-drop lingering Thinking & WebSearch animations: enforce the loaded history floor across baseline, record projection, and older-page reads without dropping the floor mid-pagination; unify model/search admission on committed history progress while preserving overlapping ACP/MCP waves and hosted tool tail recovery; settle live Assistant and WebSearch streams on terminal turns (projecting interrupted `Partial` searches as `Incomplete` with neutral `"Web search incomplete"` copy); anchor unpositioned Turn blocks via 5-tier stable history sorting; isolate `regroup_range` and `closed` duration scans per Turn; and replace Agent Card history booleans with a monotonic epoch state machine.
+- Fixed delegated child sessions appearing simultaneously in both `Sessions` and `Tasks` sidebars: project confirmed delegation origin monotonically across `CatalogState` (with in-flight `pending_updates` replay), `register_delegation`, resident `SessionInfo`, promotion, and stale `Info` replies without altering explicit empty titles or hiding ordinary memory/fork sessions.
+- Bumped `minicore-tui` to `0.26.6` and refreshed versioned UI snapshots (`v0.26.6`).
 
 ## [0.26.5] - 2026-12-20
 

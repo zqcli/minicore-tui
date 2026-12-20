@@ -687,7 +687,7 @@ async fn fresh_baselines_do_not_replay_trimmed_outputs_or_retain_finished_buffer
     real_bounded(async {
         while !baseline_seen || h.app.agent_cards.is_reading() {
             let message = h.messages.recv().await.unwrap();
-            baseline_seen |= matches!(&message, Msg::AgentCardRead(_, read) if matches!(read.as_ref(), Read::Baseline(..)));
+            baseline_seen |= matches!(&message, Msg::AgentCardRead(_, read) if matches!(read.as_ref(), Read::Baseline { .. }));
             h.app.on_msg(message);
         }
     })
@@ -3404,7 +3404,12 @@ async fn retired_card_baseline_cannot_restore_a_task_from_the_previous_branch() 
     assert!(h.app.agent_cards.observers.is_empty());
     h.app.on_msg(Msg::AgentCardRead(
         key,
-        Box::new(Read::Baseline(epoch, Ok(delayed_baseline))),
+        Box::new(Read::Baseline {
+            observer_id: 1,
+            epoch,
+            generation: 0,
+            result: Ok(delayed_baseline),
+        }),
     ));
     assert!(h.app.agent_cards.observers.is_empty());
     h.finish().await;

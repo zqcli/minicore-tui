@@ -621,3 +621,497 @@ fn member_and_children_actions_link_into_their_agent_cards() {
         assert!(meta.absorbed, "wait/control row {} should fold", offset + 5);
     }
 }
+
+#[test]
+fn has_committed_response_distinguishes_positioned_proof_from_live_state() {
+    let turn: TurnId = "00000000000000000001".parse().unwrap();
+    let other_turn: TurnId = "00000000000000000002".parse().unwrap();
+    let ts: Timestamp = serde_json::from_value(serde_json::json!("2026-11-13T10:00:00Z")).unwrap();
+    let src = |position: u64, turn_id: &TurnId, response_index: Option<u64>| HistorySource {
+        execution: None,
+        remote_delivery: None,
+        position,
+        recorded_at: ts,
+        turn_id: Some(turn_id.clone()),
+        response_index,
+        part: 0,
+    };
+
+    let key0 = RequestKey::response(turn.clone(), 0);
+    let key1 = RequestKey::response(turn.clone(), 1);
+    let key2 = RequestKey::response(turn.clone(), 2);
+    let mut transcript = Transcript::default();
+
+    // Unpositioned ToolCall with response_index set does not prove commitment.
+    let mut live_tool = ToolCall::new(
+        ToolCallRef {
+            turn_id: turn.clone(),
+            tool_call_id: "live".parse().unwrap(),
+        },
+        "bash",
+    );
+    live_tool.response_index = Some(0);
+    transcript.push(Block::Tool(Box::new(live_tool)));
+    assert!(!transcript.has_canonical_response(&key0));
+    assert!(!transcript.has_committed_response(&key0));
+
+    // Positioned ToolResult proves its history response_index (and earlier), not
+    // a higher call.response_index that is missing from meta.history.
+    let mut hist_tool = ToolCall::new(
+        ToolCallRef {
+            turn_id: turn.clone(),
+            tool_call_id: "hist".parse().unwrap(),
+        },
+        "bash",
+    );
+    hist_tool.response_index = Some(2);
+    let tool_at = transcript.push(Block::Tool(Box::new(hist_tool)));
+    transcript.add_history_source(tool_at, src(1, &turn, Some(0)));
+    assert!(!transcript.has_canonical_response(&key0));
+    assert!(transcript.has_committed_response(&key0));
+    assert!(!transcript.has_committed_response(&key1));
+    assert!(!transcript.has_committed_response(&key2));
+
+    // Positioned Partial proves only its exact key, never an earlier response.
+    let partial_at = transcript.push(Block::Assistant {
+        key: key2.clone(),
+        reasoning: String::new(),
+        text: "cut".into(),
+        streaming: false,
+        partial: true,
+        expanded: None,
+    });
+    transcript.add_history_source(partial_at, src(2, &turn, Some(2)));
+    assert!(transcript.has_canonical_response(&key2));
+    assert!(transcript.has_committed_response(&key2));
+    assert!(!transcript.has_canonical_response(&key1));
+    assert!(!transcript.has_committed_response(&key1));
+
+    // Another turn's positioned non-partial response does not prove `turn`.
+    let other_at = transcript.push(Block::Assistant {
+        key: RequestKey::response(other_turn.clone(), 5),
+        reasoning: String::new(),
+        text: "other".into(),
+        streaming: false,
+        partial: false,
+        expanded: None,
+    });
+    transcript.add_history_source(other_at, src(3, &other_turn, Some(5)));
+    assert!(!transcript.has_committed_response(&key1));
+
+    // A positioned non-partial assistant at ri=2 proves ri=1 committed.
+    let committed_at = transcript.push(Block::Assistant {
+        key: RequestKey::response(turn.clone(), 2),
+        reasoning: String::new(),
+        text: "done".into(),
+        streaming: false,
+        partial: false,
+        expanded: None,
+    });
+    transcript.add_history_source(committed_at, src(4, &turn, Some(2)));
+    assert!(!transcript.has_canonical_response(&key1));
+    assert!(transcript.has_committed_response(&key1));
+}
+
+#[test]
+fn settle_turns_streams_marks_partial_only_for_cancelled_or_failed_and_settles_search() {
+    use minicore_host_protocol::TurnOutcome;
+    use minicore_host_runtime::model::WebSearchCall;
+    use std::collections::HashMap;
+
+    let ts: Timestamp = serde_json::from_value(serde_json::json!("2026-11-13T10:00:00Z")).unwrap();
+    let cancelled: TurnId = "00000000000000000001".parse().unwrap();
+    let failed: TurnId = "00000000000000000002".parse().unwrap();
+    let completed: TurnId = "00000000000000000003".parse().unwrap();
+    let unknown: TurnId = "00000000000000000004".parse().unwrap();
+    let active: TurnId = "00000000000000000005".parse().unwrap();
+    let stream = |turn: &TurnId| Block::Assistant {
+        key: RequestKey::response(turn.clone(), 0),
+        reasoning: String::new(),
+        text: "draft".into(),
+        streaming: true,
+        partial: false,
+        expanded: None,
+    };
+
+    let mut transcript = Transcript::default();
+    assert!(transcript.settle_turns_streams(&HashMap::new()).is_empty());
+
+    transcript.push(stream(&cancelled));
+    transcript.push(stream(&failed));
+    transcript.push(stream(&completed));
+    transcript.push(stream(&unknown));
+    transcript.push(stream(&active));
+    transcript.upsert_web_search(
+        WebSearchKey {
+            request: RequestKey::response(cancelled.clone(), 0),
+            id: "ws_live".into(),
+        },
+        WebSearchPhase::Searching,
+        None,
+        ts,
+    );
+    let hist_call = WebSearchCall::new("ws_hist", WebSearchPhase::Searching, None).unwrap();
+    transcript.push(Block::WebSearch(Box::new(WebSearchStep::from_history(
+        WebSearchKey {
+            request: RequestKey::response(failed.clone(), 0),
+            id: "ws_hist".into(),
+        },
+        &hist_call,
+        ts,
+    ))));
+
+    let finished = HashMap::from([
+        (cancelled.clone(), Some(TurnOutcome::Cancelled)),
+        (failed.clone(), Some(TurnOutcome::Failed)),
+        (completed.clone(), Some(TurnOutcome::Completed)),
+        (unknown.clone(), None),
+    ]);
+    let changed = transcript.settle_turns_streams(&finished);
+    assert_eq!(changed.len(), 4);
+    assert!(!changed.contains(&active));
+
+    let assistant = |turn: &TurnId| {
+        let expected = RequestKey::response(turn.clone(), 0);
+        transcript
+            .blocks()
+            .iter()
+            .find_map(|block| match block {
+                Block::Assistant {
+                    key,
+                    streaming,
+                    partial,
+                    ..
+                } if *key == expected => Some((*streaming, *partial)),
+                _ => None,
+            })
+            .expect("assistant block present")
+    };
+    assert_eq!(assistant(&cancelled), (false, true));
+    assert_eq!(assistant(&failed), (false, true));
+    assert_eq!(assistant(&completed), (false, false));
+    assert_eq!(assistant(&unknown), (false, false));
+    assert_eq!(assistant(&active), (true, false));
+    let live_ws = transcript
+        .blocks()
+        .iter()
+        .find_map(|block| match block {
+            Block::WebSearch(step) if step.key.id == "ws_live" => Some(step.as_ref()),
+            _ => None,
+        })
+        .expect("expected live web search");
+    assert_eq!(live_ws.phase, WebSearchPhase::Incomplete);
+    assert!(!live_ws.is_live());
+    assert!(live_ws.duration.is_some());
+    assert_eq!(
+        live_ws.phases.last().map(|entry| entry.phase),
+        Some(WebSearchPhase::Incomplete)
+    );
+    assert!(live_ws.phases[0].elapsed.is_some());
+
+    let Block::WebSearch(hist_ws) = &transcript.blocks()[6] else {
+        panic!("expected history web search");
+    };
+    assert_eq!(hist_ws.phase, WebSearchPhase::Incomplete);
+    assert!(hist_ws.duration.is_none());
+    assert!(hist_ws.phases.is_empty());
+
+    // Re-settling is a no-op.
+    assert!(transcript.settle_turns_streams(&finished).is_empty());
+}
+
+#[test]
+fn remove_unpositioned_tool_detaches_card_relinks_and_keeps_positioned_tools() {
+    use minicore_host_core::DelegationAssociation;
+    use minicore_host_protocol::{AgentId, HostIncarnation, MessageId, SessionId, SessionRef};
+    use serde_json::json;
+
+    let turn: TurnId = "00000000000000000001".parse().unwrap();
+    let ts: Timestamp = serde_json::from_value(json!("2026-11-13T10:00:00Z")).unwrap();
+    let parent = SessionRef {
+        agent_id: "00000000000000000002".parse::<AgentId>().unwrap(),
+        session_id: "00000000000000000003".parse::<SessionId>().unwrap(),
+    };
+    let child = SessionRef {
+        agent_id: parent.agent_id.clone(),
+        session_id: "00000000000000000011".parse::<SessionId>().unwrap(),
+    };
+    let card_key = ToolCallRef {
+        turn_id: turn.clone(),
+        tool_call_id: "create-1".parse().unwrap(),
+    };
+    let wait_key = ToolCallRef {
+        turn_id: turn.clone(),
+        tool_call_id: "wait-1".parse().unwrap(),
+    };
+    let positioned_key = ToolCallRef {
+        turn_id: turn.clone(),
+        tool_call_id: "positioned-1".parse().unwrap(),
+    };
+
+    let mut create_call = ToolCall::new(card_key.clone(), "agent");
+    create_call.set_arguments(&json!({"action":"create","member":"worker","text":"run"}));
+    create_call.agent_card = Some(Box::new(agent_card::AgentCard::new(
+        "00000000000000000000".parse::<HostIncarnation>().unwrap(),
+        DelegationAssociation {
+            root: Some(parent.clone()),
+            parent,
+            origin: card_key.clone(),
+            child,
+            name: Some("worker".into()),
+            task_message_id: "00000000000000000009".parse::<MessageId>().unwrap(),
+            outcome: None,
+            terminal_turn_id: None,
+        },
+    )));
+    let mut wait_call = ToolCall::new(wait_key, "agent");
+    wait_call.set_arguments(&json!({"action":"wait","members":["worker"]}));
+    let positioned = ToolCall::new(positioned_key.clone(), "read");
+
+    let mut transcript = Transcript::default();
+    transcript.push(Block::Tool(Box::new(create_call)));
+    transcript.push(Block::Tool(Box::new(wait_call)));
+    let pos_at = transcript.push(Block::Tool(Box::new(positioned)));
+    transcript.add_history_source(
+        pos_at,
+        HistorySource {
+            execution: None,
+            remote_delivery: None,
+            position: 1,
+            recorded_at: ts,
+            turn_id: Some(turn.clone()),
+            response_index: Some(0),
+            part: 0,
+        },
+    );
+    transcript.link_delegations();
+    transcript.regroup(&turn);
+    assert!(transcript.metadata[1].absorbed);
+
+    assert!(
+        transcript
+            .remove_unpositioned_tool(&positioned_key)
+            .is_none()
+    );
+    assert_eq!(transcript.len(), 3);
+
+    let detached = transcript
+        .remove_unpositioned_tool(&card_key)
+        .expect("unpositioned card tool removed")
+        .expect("card detached");
+    assert_eq!(detached.association.origin, card_key);
+    assert_eq!(transcript.len(), 2);
+    assert!(!transcript.metadata[0].absorbed);
+    assert!(matches!(transcript.grouping(0), Grouping::Head { .. }));
+}
+
+#[test]
+fn sort_history_anchors_unpositioned_blocks_within_their_turn_across_all_sources() {
+    use minicore_host_protocol::TurnOutcome;
+
+    let turn_a: TurnId = "00000000000000000001".parse().unwrap();
+    let turn_b: TurnId = "00000000000000000002".parse().unwrap();
+    let ts: Timestamp = serde_json::from_value(serde_json::json!("2026-11-13T10:00:00Z")).unwrap();
+    let src = |position: u64, turn_id: &TurnId| HistorySource {
+        execution: None,
+        remote_delivery: None,
+        position,
+        recorded_at: ts,
+        turn_id: Some(turn_id.clone()),
+        response_index: Some(0),
+        part: 0,
+    };
+    let user = |text: &str| Block::User {
+        text: text.into(),
+        kind: UserKind::Prompt,
+        at: None,
+        expanded: None,
+    };
+    let turn_end = |turn: &TurnId| Block::TurnEnd {
+        turn_id: turn.clone(),
+        outcome: TurnOutcome::Completed,
+        finished_at: None,
+        reason: None,
+        fault_code: None,
+        duration: None,
+        requests: 1,
+        tool_rounds: 0,
+        changes: None,
+    };
+    let thinking = |turn: &TurnId, text: &str| Block::Assistant {
+        key: RequestKey::response(turn.clone(), 0),
+        reasoning: text.into(),
+        text: String::new(),
+        streaming: false,
+        partial: true,
+        expanded: None,
+    };
+    fn label(block: &Block) -> &str {
+        match block {
+            Block::User { text, .. } => text.as_str(),
+            Block::Assistant { reasoning, .. } => reasoning.as_str(),
+            Block::Tool(call) => call.name.as_str(),
+            Block::TurnEnd { .. } => "end",
+            _ => "other",
+        }
+    }
+
+    // Counterexample: User A (pos=10) -> Thinking A (unpos) -> TurnEnd A (unpos) -> User B (pos=11).
+    let mut transcript = Transcript::default();
+    let b_at = transcript.push(user("B"));
+    transcript.add_history_source(b_at, src(11, &turn_b));
+    transcript.push(turn_end(&turn_a));
+    transcript.push(thinking(&turn_a, "thinkA"));
+    let a_at = transcript.push(user("A"));
+    transcript.add_history_source(a_at, src(10, &turn_a));
+    transcript.sort_history();
+    assert_eq!(
+        transcript.blocks().iter().map(label).collect::<Vec<_>>(),
+        ["A", "thinkA", "end", "B"]
+    );
+
+    // Positioned TurnEnd A anchors unpositioned Thinking A immediately before TurnEnd A.
+    let mut with_end = Transcript::default();
+    let a_at = with_end.push(user("A"));
+    with_end.add_history_source(a_at, src(10, &turn_a));
+    let end_at = with_end.push(turn_end(&turn_a));
+    with_end.add_history_source(end_at, src(12, &turn_a));
+    with_end.push(thinking(&turn_a, "thinkA"));
+    let b_at = with_end.push(user("B"));
+    with_end.add_history_source(b_at, src(13, &turn_b));
+    with_end.sort_history();
+    assert_eq!(
+        with_end.blocks().iter().map(label).collect::<Vec<_>>(),
+        ["A", "thinkA", "end", "B"]
+    );
+
+    // Multi-source Tool A (pos=10, 12) sets turn_max_pos[A] = 12 so unpositioned
+    // blocks land after an intervening pos=11 record, not after first() == 10.
+    let mut multi = Transcript::default();
+    let tool_at = multi.push(Block::Tool(Box::new(ToolCall::new(
+        ToolCallRef {
+            turn_id: turn_a.clone(),
+            tool_call_id: "t1".parse().unwrap(),
+        },
+        "toolA",
+    ))));
+    multi.add_history_source(tool_at, src(10, &turn_a));
+    multi.add_history_source(tool_at, src(12, &turn_a));
+    let mid_at = multi.push(user("mid"));
+    multi.add_history_source(mid_at, src(11, &turn_b));
+    multi.push(thinking(&turn_a, "thinkA"));
+    multi.push(turn_end(&turn_a));
+    let after_at = multi.push(user("after"));
+    multi.add_history_source(after_at, src(13, &turn_b));
+    multi.sort_history();
+    assert_eq!(
+        multi.blocks().iter().map(label).collect::<Vec<_>>(),
+        ["toolA", "mid", "thinkA", "end", "after"]
+    );
+}
+
+#[test]
+fn regroup_range_and_closed_duration_ignore_interleaved_turns() {
+    use minicore_host_protocol::TurnOutcome;
+    use std::time::Duration;
+
+    let turn_a: TurnId = "00000000000000000001".parse().unwrap();
+    let turn_b: TurnId = "00000000000000000002".parse().unwrap();
+    let stamp = |secs: u8| -> Timestamp {
+        serde_json::from_value(serde_json::json!(format!("2026-11-13T10:00:{secs:02}Z"))).unwrap()
+    };
+    let src = |position: u64, turn: &TurnId, secs: u8| HistorySource {
+        execution: None,
+        remote_delivery: None,
+        position,
+        recorded_at: stamp(secs),
+        turn_id: Some(turn.clone()),
+        response_index: Some(0),
+        part: 0,
+    };
+    let tool = |turn: &TurnId, id: &str| {
+        let mut call = ToolCall::new(
+            ToolCallRef {
+                turn_id: turn.clone(),
+                tool_call_id: id.parse().unwrap(),
+            },
+            "read",
+        );
+        call.set_state(ToolState::Succeeded);
+        Block::Tool(Box::new(call))
+    };
+    let end = |turn: &TurnId| Block::TurnEnd {
+        turn_id: turn.clone(),
+        outcome: TurnOutcome::Completed,
+        finished_at: None,
+        reason: None,
+        fault_code: None,
+        duration: None,
+        requests: 1,
+        tool_rounds: 0,
+        changes: None,
+    };
+    let user = |text: &str| Block::User {
+        text: text.into(),
+        kind: UserKind::Prompt,
+        at: None,
+        expanded: None,
+    };
+
+    let mut transcript = Transcript::default();
+    let ua = transcript.push(user("A0"));
+    transcript.add_history_source(ua, src(0, &turn_a, 0));
+    let a1 = transcript.push(tool(&turn_a, "a1"));
+    transcript.add_history_source(a1, src(1, &turn_a, 1));
+    let a2 = transcript.push(tool(&turn_a, "a2"));
+    transcript.add_history_source(a2, src(2, &turn_a, 1));
+
+    // Interleaved Turn B prompt and finish sit inside Turn A's index span.
+    let ub = transcript.push(user("B"));
+    transcript.add_history_source(ub, src(3, &turn_b, 2));
+    let b1 = transcript.push(tool(&turn_b, "b1"));
+    transcript.add_history_source(b1, src(4, &turn_b, 2));
+    let b2 = transcript.push(tool(&turn_b, "b2"));
+    transcript.add_history_source(b2, src(5, &turn_b, 2));
+    let eb = transcript.push(end(&turn_b));
+    transcript.add_history_source(eb, src(6, &turn_b, 3));
+
+    let ua2 = transcript.push(user("A1"));
+    transcript.add_history_source(ua2, src(7, &turn_a, 5));
+    let a3 = transcript.push(tool(&turn_a, "a3"));
+    transcript.add_history_source(a3, src(8, &turn_a, 6));
+    let a4 = transcript.push(tool(&turn_a, "a4"));
+    transcript.add_history_source(a4, src(9, &turn_a, 6));
+    let ea = transcript.push(end(&turn_a));
+    transcript.add_history_source(ea, src(10, &turn_a, 10));
+
+    transcript.regroup(&turn_b);
+    let b_head_before = transcript.grouping(b1).clone();
+    transcript.regroup(&turn_a);
+    assert_eq!(transcript.grouping(b1), &b_head_before);
+
+    let Grouping::Head {
+        summary: seg0,
+        segment: 0,
+        ..
+    } = transcript.grouping(a1).clone()
+    else {
+        panic!(
+            "expected Turn A segment 0 head, got {:?}",
+            transcript.grouping(a1)
+        );
+    };
+    assert_eq!(seg0.duration, Some(Duration::from_secs(5)));
+    let Grouping::Head {
+        summary: seg1,
+        segment: 1,
+        ..
+    } = transcript.grouping(a3).clone()
+    else {
+        panic!(
+            "expected Turn A segment 1 head, got {:?}",
+            transcript.grouping(a3)
+        );
+    };
+    assert_eq!(seg1.duration, Some(Duration::from_secs(5)));
+}

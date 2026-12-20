@@ -630,3 +630,265 @@ fn the_gutter_is_one_column_when_there_is_room() {
     assert_eq!(inner(Rect::new(0, 2, 19, 10)), Rect::new(1, 2, 18, 10));
     assert_eq!(inner(Rect::new(0, 0, 0, 10)).width, 0);
 }
+
+fn render_tick(
+    transcript: &Transcript,
+    width: u16,
+    fold: Fold,
+    elapsed: std::time::Duration,
+) -> Vec<Line<'static>> {
+    let styles = Styles::of(Palette::dark());
+    let mut layout = Layout::<RenderState>::default();
+    let base = prepare_layout(&mut layout, transcript, width, fold);
+    let mut animated: Vec<std::borrow::Cow<'_, Line<'static>>> =
+        base.iter().map(std::borrow::Cow::Borrowed).collect();
+    super::animate_live_steps(&mut animated, transcript, &layout, fold, styles, elapsed);
+    animated
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect()
+}
+
+#[test]
+fn settled_thinking_stays_static_across_ticks_while_live_thinking_pulses() {
+    use minicore_host_protocol::{TurnId, TurnOutcome};
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    let styles = Styles::of(Palette::dark());
+    let tick0 = Duration::from_millis(0);
+    let tick1 = Duration::from_millis(80);
+    let p0 = format!("{} ", super::super::status::pulse(tick0));
+    let p1 = format!("{} ", super::super::status::pulse(tick1));
+    assert_ne!(p0, p1);
+
+    let turn: TurnId = "00000000000000000001".parse().unwrap();
+    let folded_group = Fold {
+        expanded: false,
+        groups_expanded: false,
+        show_reasoning: true,
+    };
+    let open_group = Fold {
+        expanded: false,
+        groups_expanded: true,
+        show_reasoning: true,
+    };
+    fn static_glyph<'a>(rows: &'a [Line<'static>], snippet: &str) -> &'a Span<'static> {
+        rows.iter()
+            .find(|line| text(line).contains(snippet))
+            .and_then(|line| line.spans.iter().find(|span| span.content == "∴ "))
+            .expect("static thinking glyph span")
+    }
+
+    // Cancelled turn with thinking and partial text settled into Worked.
+    let mut settled_partial = Transcript::default();
+    settled_partial.push(assistant(0, "partial reply", "settled plan", true));
+    settled_partial.push(Block::TurnEnd {
+        turn_id: turn.clone(),
+        outcome: TurnOutcome::Cancelled,
+        finished_at: None,
+        reason: None,
+        fault_code: None,
+        duration: None,
+        requests: 1,
+        tool_rounds: 0,
+        changes: None,
+    });
+    let changed = settled_partial.settle_turns_streams(&HashMap::from([(
+        turn.clone(),
+        Some(TurnOutcome::Cancelled),
+    )]));
+    assert!(changed.contains(&turn));
+    settled_partial.regroup_turns(changed);
+
+    let closed0 = render_tick(&settled_partial, 80, folded_group, tick0);
+    let closed1 = render_tick(&settled_partial, 80, folded_group, tick1);
+    assert_eq!(closed0, closed1);
+    let closed_text: Vec<String> = closed0.iter().map(text).collect();
+    assert!(closed_text.iter().any(|row| row.contains("Worked")));
+    assert!(closed_text.iter().any(|row| row.contains("partial reply")));
+    assert!(
+        closed_text
+            .iter()
+            .any(|row| row.contains("Partial model response"))
+    );
+    assert!(
+        !closed_text
+            .iter()
+            .any(|row| row.contains(&p0) || row.contains(&p1))
+    );
+
+    let open0 = render_tick(&settled_partial, 80, open_group, tick0);
+    let open1 = render_tick(&settled_partial, 80, open_group, tick1);
+    assert_eq!(open0, open1);
+    assert_eq!(
+        static_glyph(&open0, "settled plan").style.fg,
+        styles.meta().fg
+    );
+    assert!(
+        !open0
+            .iter()
+            .map(text)
+            .any(|row| row.contains(&p0) || row.contains(&p1))
+    );
+
+    // Cancelled thinking-only turn without TurnEnd still renders static `∴`
+    // in both folded Working preview and expanded group views.
+    let mut settled_thinking = Transcript::default();
+    settled_thinking.push(assistant(0, "", "interrupted plan", true));
+    let changed = settled_thinking.settle_turns_streams(&HashMap::from([(
+        turn.clone(),
+        Some(TurnOutcome::Cancelled),
+    )]));
+    settled_thinking.regroup_turns(changed);
+
+    for fold in [folded_group, open_group] {
+        let rows0 = render_tick(&settled_thinking, 80, fold, tick0);
+        let rows1 = render_tick(&settled_thinking, 80, fold, tick1);
+        assert_eq!(rows0, rows1, "fold {fold:?}");
+        assert_eq!(
+            static_glyph(&rows0, "interrupted plan").style.fg,
+            styles.meta().fg
+        );
+        assert!(
+            !rows0
+                .iter()
+                .map(text)
+                .any(|row| row.contains(&p0) || row.contains(&p1))
+        );
+    }
+
+    // Active streaming thinking continues pulsing across ticks in both views.
+    let mut live = Transcript::default();
+    live.push(assistant(0, "", "active plan", true));
+    live.regroup(&turn);
+
+    for fold in [folded_group, open_group] {
+        let rows0 = render_tick(&live, 80, fold, tick0);
+        let rows1 = render_tick(&live, 80, fold, tick1);
+        assert_ne!(rows0, rows1, "fold {fold:?}");
+        let pulse0 = rows0
+            .iter()
+            .find(|line| text(line).contains(&format!("{p0}active plan")))
+            .and_then(|line| line.spans.iter().find(|span| span.content == p0.as_str()))
+            .expect("tick0 pulse span");
+        let pulse1 = rows1
+            .iter()
+            .find(|line| text(line).contains(&format!("{p1}active plan")))
+            .and_then(|line| line.spans.iter().find(|span| span.content == p1.as_str()))
+            .expect("tick1 pulse span");
+        assert_eq!(pulse0.style.fg, styles.accent().fg);
+        assert_eq!(pulse1.style.fg, styles.accent().fg);
+    }
+}
+
+#[test]
+fn settled_interrupted_web_search_renders_static_incomplete_in_expanded_worked_group() {
+    use crate::transcript::WebSearchKey;
+    use minicore_host_protocol::{Timestamp, TurnId, TurnOutcome};
+    use minicore_host_runtime::model::WebSearchPhase;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    let styles = Styles::of(Palette::dark());
+    let tick0 = Duration::from_millis(0);
+    let tick1 = Duration::from_millis(80);
+    let p0 = super::super::status::pulse(tick0);
+    let p1 = super::super::status::pulse(tick1);
+    let turn: TurnId = "00000000000000000001".parse().unwrap();
+    let ts: Timestamp = serde_json::from_value(json!("2026-10-20T21:38:00Z")).unwrap();
+
+    let mut transcript = Transcript::default();
+    // Pair the search with a reasoning step so the finished turn folds into Worked.
+    transcript.push(assistant(0, "", "checking docs", true));
+    transcript.upsert_web_search(
+        WebSearchKey {
+            request: RequestKey::response(turn.clone(), 0),
+            id: "ws_1".into(),
+        },
+        WebSearchPhase::Searching,
+        None,
+        ts,
+    );
+    transcript.push(Block::TurnEnd {
+        turn_id: turn.clone(),
+        outcome: TurnOutcome::Cancelled,
+        finished_at: None,
+        reason: None,
+        fault_code: None,
+        duration: None,
+        requests: 1,
+        tool_rounds: 0,
+        changes: None,
+    });
+    let changed = transcript.settle_turns_streams(&HashMap::from([(
+        turn.clone(),
+        Some(TurnOutcome::Cancelled),
+    )]));
+    assert!(changed.contains(&turn));
+    transcript.regroup_turns(changed);
+
+    let Block::WebSearch(step) = &transcript.blocks()[0] else {
+        panic!("expected web search block");
+    };
+    assert_eq!(step.phase, WebSearchPhase::Incomplete);
+    assert!(!step.is_live());
+    assert_eq!(
+        step.phases.last().map(|entry| entry.phase),
+        Some(WebSearchPhase::Incomplete)
+    );
+    assert!(matches!(
+        transcript.grouping(0),
+        Grouping::Head { summary, .. } if !summary.live
+    ));
+
+    let fold = Fold {
+        expanded: true,
+        groups_expanded: true,
+        show_reasoning: true,
+    };
+    let rows0 = render_tick(&transcript, 80, fold, tick0);
+    let rows1 = render_tick(&transcript, 80, fold, tick1);
+    assert_eq!(rows0, rows1);
+
+    let lines: Vec<String> = rows0.iter().map(text).collect();
+    assert!(lines.iter().any(|row| row.contains("Worked")), "{lines:?}");
+    assert!(
+        lines.iter().any(|row| row.contains("⊘ incomplete")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|row| row.contains("Web search incomplete")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|row| row.contains("Provider returned an incomplete web search")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|row| row.contains('●')
+            || row.contains(p0)
+            || row.contains(p1)
+            || row.contains(blocks::search::LIVE_ELAPSED_SLOT)),
+        "{lines:?}"
+    );
+
+    let progress = rows0
+        .iter()
+        .find(|line| text(line).contains("Progress"))
+        .expect("progress row");
+    let progress_text = text(progress);
+    assert!(progress_text.contains("→ ⊘ incomplete"), "{progress_text}");
+    assert!(!progress_text.contains('…'), "{progress_text}");
+    let incomplete_glyph = progress
+        .spans
+        .iter()
+        .find(|span| span.content.contains('⊘'))
+        .expect("incomplete glyph span");
+    assert_eq!(incomplete_glyph.style.fg, styles.meta().fg);
+    assert_ne!(incomplete_glyph.style.fg, styles.accent().fg);
+}

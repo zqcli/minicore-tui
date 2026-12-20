@@ -83,13 +83,14 @@ pub struct Session {
     pub(super) tasks: Tasks,
     pub(super) outputs: Vec<super::control::OutputChannel>,
     pub(super) closed_outputs: Vec<OutputPosition>,
+    pub(super) pending_tool_outputs: Option<(u64, Vec<(OutputPosition, bool)>)>,
     pub(super) completed: HashSet<TurnId>,
     pub(super) turn_reads: HashSet<TurnId>,
     pub(super) tool_reads: HashSet<ToolCallRef>,
     pub(super) failed_turn_reads: HashMap<TurnId, String>,
     pub(super) failed_tool_reads: HashMap<ToolCallRef, String>,
     pub(super) turn_revisions: HashMap<TurnId, (Option<LoadId>, u64)>,
-    pub(super) tool_revisions: HashMap<ToolCallRef, (Option<LoadId>, u64)>,
+    pub(super) tool_revisions: HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
 }
 
 pub(super) fn is_session_unavailable(error: &CallError) -> bool {
@@ -234,6 +235,7 @@ impl Session {
             tasks: Tasks::default(),
             outputs: Vec::new(),
             closed_outputs: Vec::new(),
+            pending_tool_outputs: None,
             completed: HashSet::new(),
             turn_reads: HashSet::new(),
             tool_reads: HashSet::new(),
@@ -346,17 +348,14 @@ impl Session {
             }
         })
     }
-    pub fn hidden_items(&self) -> usize {
+    pub(super) fn loaded_history_floor(&self) -> Option<u64> {
         self.history
             .as_ref()
-            .filter(|history| history.next_cursor.is_some())
-            .and_then(|_| {
-                (0..self.transcript.len())
-                    .filter_map(|index| self.transcript.history_source(index))
-                    .map(|source| source.position)
-                    .min()
-            })
-            .map_or(0, |position| position as usize)
+            .filter(|history| history.has_more())
+            .map(|history| history.lower_bound)
+    }
+    pub fn hidden_items(&self) -> usize {
+        self.loaded_history_floor().unwrap_or(0) as usize
     }
     pub fn auto_title(&self) -> Option<String> {
         self.transcript
@@ -445,6 +444,14 @@ impl Session {
             self.install_binding(self.state.agent_id.clone(), self.state.binding_revision);
             self.state.data.external_continuity = continuity;
             self.state.data.pending_reconcile_operation_id = pending;
+        }
+        if let Some(delegation) = self.state.data.delegation.as_deref() {
+            super::state::merge_delegation_origin(
+                &mut self.info.delegated_by,
+                &mut self.info.delegation_root,
+                Some(&delegation.parent),
+                delegation.root.as_ref(),
+            );
         }
         if self.state.data.controller_revision > previous_controller {
             self.sync_reconcile(self.state.data.pending_reconcile_operation_id.clone());

@@ -143,7 +143,7 @@ impl App {
             Msg::Session(_, op) => match op.as_ref() {
                 SessionOp::Observed { event, .. } => affects_tasks(event),
                 SessionOp::Baseline { .. }
-                | SessionOp::History(_)
+                | SessionOp::History { .. }
                 | SessionOp::HistoryReopened(_)
                 | SessionOp::Older { .. }
                 | SessionOp::State(_)

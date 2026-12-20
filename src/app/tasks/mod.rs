@@ -83,6 +83,7 @@ pub enum SessionOp {
     },
     Baseline {
         generation: u64,
+        is_resubscribe: bool,
         baseline: SubscribeResult<StateEvent>,
     },
     Subscribe(Result<ClientSubscription, CallError>),
@@ -99,7 +100,10 @@ pub enum SessionOp {
         revision: ConfigRevision,
         result: Result<WorkspaceSnapshot<minicore_host_core::workspace::StatusResult>, CallError>,
     },
-    History(Result<HistoryWindow, crate::history::HistoryError>),
+    History {
+        generation: u64,
+        result: Result<HistoryWindow, crate::history::HistoryError>,
+    },
     HistoryReopened(Result<Box<Opened>, String>),
     Older {
         window: HistoryWindow,

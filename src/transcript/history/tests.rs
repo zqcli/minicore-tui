@@ -1132,3 +1132,82 @@ fn run_usage_does_not_fill_missing_parts_with_zero() {
         })
     );
 }
+
+#[test]
+fn partial_non_terminal_web_search_projects_incomplete_while_terminal_phases_stay_intact() {
+    use minicore_host_runtime::model::WebSearchPhase;
+
+    let partial_searching = record(
+        1,
+        json!({
+            "kind": "partial",
+            "partial": {
+                "content": [
+                    {"type": "web_search", "data": {"id": "ws_part", "phase": "searching"}}
+                ],
+                "incomplete_tool_calls": [],
+                "usage": null
+            }
+        }),
+    );
+    let transcript = Transcript::from_history(std::slice::from_ref(&partial_searching));
+    let Block::WebSearch(step) = &transcript.blocks()[0] else {
+        panic!("expected web search block");
+    };
+    assert_eq!(step.phase, WebSearchPhase::Incomplete);
+    assert!(!step.is_live());
+    assert!(step.duration.is_none());
+    assert!(step.phases.is_empty());
+
+    // Live searching step reconciled with a partial searching record settles
+    // to Incomplete and closes its phase trail and live duration.
+    let mut live = Transcript::default();
+    live.upsert_web_search(
+        WebSearchKey {
+            request: request_key(&partial_searching),
+            id: "ws_part".into(),
+        },
+        WebSearchPhase::Searching,
+        None,
+        partial_searching.recorded_at,
+    );
+    live.install_history_records(&[partial_searching]);
+    let Block::WebSearch(live_step) = &live.blocks()[0] else {
+        panic!("expected live web search block");
+    };
+    assert_eq!(live_step.phase, WebSearchPhase::Incomplete);
+    assert!(!live_step.is_live());
+    assert!(live_step.duration.is_some());
+    assert_eq!(
+        live_step.phases.last().map(|entry| entry.phase),
+        Some(WebSearchPhase::Incomplete)
+    );
+
+    // Terminal phases on completed assistant records stay verbatim.
+    for (pos, wire, expected) in [
+        (2, "completed", WebSearchPhase::Completed),
+        (3, "failed", WebSearchPhase::Failed),
+        (4, "incomplete", WebSearchPhase::Incomplete),
+    ] {
+        let assistant = record(
+            pos,
+            json!({
+                "response_index": pos,
+                "kind": "assistant",
+                "response": {
+                    "content": [
+                        {"type": "web_search", "data": {"id": format!("ws_{wire}"), "phase": wire}}
+                    ],
+                    "finish_reason": "stop",
+                    "usage": {}
+                }
+            }),
+        );
+        let loaded = Transcript::from_history(&[assistant]);
+        let Block::WebSearch(step) = &loaded.blocks()[0] else {
+            panic!("expected web search block for {wire}");
+        };
+        assert_eq!(step.phase, expected);
+        assert!(!step.is_live());
+    }
+}

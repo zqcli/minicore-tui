@@ -421,20 +421,64 @@ impl Transcript {
         })
     }
 
+    fn is_canonical_assistant(block: &Block, meta: &BlockMeta) -> bool {
+        matches!(
+            block,
+            Block::Assistant {
+                streaming: false,
+                ..
+            }
+        ) && !meta.history.is_empty()
+    }
+
     pub fn has_canonical_response(&self, key: &RequestKey) -> bool {
         self.blocks
             .iter()
             .zip(&self.metadata)
             .rev()
             .find(|(block, _)| matches!(block, Block::Assistant { key: known, .. } if known == key))
-            .is_some_and(|(block, meta)| {
-                matches!(
-                    block,
-                    Block::Assistant {
-                        streaming: false,
-                        ..
+            .is_some_and(|(block, meta)| Self::is_canonical_assistant(block, meta))
+    }
+
+    /// True when `key` itself is canonically positioned, or (for response keys)
+    /// when a positioned non-partial assistant or tool history record already
+    /// proves the same or a later response in the turn has committed.
+    pub fn has_committed_response(&self, key: &RequestKey) -> bool {
+        let RequestKey::Response {
+            turn_id,
+            response_index,
+        } = key
+        else {
+            return self.has_canonical_response(key);
+        };
+        let mut saw_key = false;
+        self.blocks
+            .iter()
+            .zip(&self.metadata)
+            .rev()
+            .any(|(block, meta)| {
+                if !saw_key && matches!(block, Block::Assistant { key: known, .. } if known == key)
+                {
+                    saw_key = true;
+                    if Self::is_canonical_assistant(block, meta) {
+                        return true;
                     }
-                ) && !meta.history.is_empty()
+                }
+                !meta.history.is_empty()
+                    && matches!(
+                        block,
+                        Block::Assistant {
+                            streaming: false,
+                            partial: false,
+                            ..
+                        } | Block::Tool(_)
+                    )
+                    && meta.history.iter().any(|source| {
+                        source.turn_id.as_ref() == Some(turn_id)
+                            && source
+                                .response_index
+                                .is_some_and(|ri| ri >= *response_index)
+                    })
             })
     }
 

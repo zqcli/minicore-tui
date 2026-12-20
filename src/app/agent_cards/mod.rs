@@ -5,6 +5,7 @@ mod observer;
 mod output;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use minicore_host_core::*;
 use minicore_host_protocol::*;
@@ -23,6 +24,7 @@ use crate::transcript::agent_card::{self, AgentCard, DelegationKey};
 pub(super) use history::preview_history;
 
 const PENDING_CARDS: usize = 32;
+static NEXT_OBSERVER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 pub(crate) struct Cards {
@@ -61,24 +63,30 @@ impl Cards {
 }
 
 pub(super) struct Observer {
+    pub(super) id: u64,
     pub(super) activity: CardActivity,
     pub(super) location: Option<(u64, ToolCallRef)>,
     pub(super) card: Option<Box<AgentCard>>,
     pub(super) outputs: Vec<OutputChannel>,
     pub(super) closed: Vec<(OutputSource, String)>,
-    pub(super) history_reading: bool,
-    pub(super) history_loaded: bool,
-    pub(super) history_due: bool,
+    pub(super) history_epoch: u64,
+    pub(super) synced_epoch: u64,
+    pub(super) reading_epoch: Option<u64>,
+    pub(super) baseline_generation: u64,
+    pub(super) pending_baseline: Option<(u64, Vec<OutputPosition>)>,
+    pub(super) host_error: Option<String>,
+    pub(super) history_error: Option<String>,
     // One native response watermark per Turn survives preview body clipping.
     pub(super) model_floor: HashMap<TurnId, u64>,
     pub(super) turn_revisions: HashMap<TurnId, (Option<LoadId>, u64)>,
-    pub(super) tool_revisions: HashMap<ToolCallRef, (Option<LoadId>, u64)>,
+    pub(super) tool_revisions: HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
     pub(super) finished_turns: Vec<TurnId>,
 }
 
 impl Observer {
     fn new(card: AgentCard) -> Self {
         Self {
+            id: NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed),
             activity: CardActivity {
                 root: card
                     .association
@@ -94,9 +102,13 @@ impl Observer {
             card: Some(Box::new(card)),
             outputs: Vec::new(),
             closed: Vec::new(),
-            history_reading: false,
-            history_loaded: false,
-            history_due: false,
+            history_epoch: 0,
+            synced_epoch: 0,
+            reading_epoch: None,
+            baseline_generation: 0,
+            pending_baseline: None,
+            host_error: None,
+            history_error: None,
             model_floor: HashMap::new(),
             turn_revisions: HashMap::new(),
             tool_revisions: HashMap::new(),
@@ -115,23 +127,41 @@ pub(super) struct CardActivity {
 }
 
 pub enum Read {
-    Baseline(u64, Result<SubscribeResult<StateEvent>, CallError>),
+    Baseline {
+        observer_id: u64,
+        epoch: u64,
+        generation: u64,
+        result: Result<SubscribeResult<StateEvent>, CallError>,
+    },
     History {
+        observer_id: u64,
+        epoch: u64,
         through: TurnId,
         result: Result<HistoryWindow, HistoryError>,
     },
     Output {
+        observer_id: u64,
         source: OutputSource,
         channel: String,
         result: Box<Result<OutputRead, CallError>>,
     },
 }
 
+impl Read {
+    pub(super) fn observer_id(&self) -> u64 {
+        match self {
+            Self::Baseline { observer_id, .. }
+            | Self::History { observer_id, .. }
+            | Self::Output { observer_id, .. } => *observer_id,
+        }
+    }
+}
+
 #[cfg(test)]
 impl Cards {
     pub(super) fn is_reading(&self) -> bool {
         self.observers.values().any(|observer| {
-            observer.history_reading || observer.outputs.iter().any(|output| output.reading)
+            observer.reading_epoch.is_some() || observer.outputs.iter().any(|output| output.reading)
         })
     }
 
@@ -141,6 +171,20 @@ impl Cards {
             .map(|observer| observer.outputs.len())
             .sum()
     }
+}
+
+fn sync_activity(activity: &mut CardActivity, card: &AgentCard) {
+    let root = card
+        .association
+        .root
+        .as_ref()
+        .unwrap_or(&card.association.parent);
+    if activity.root != *root {
+        activity.root.clone_from(root);
+    }
+    activity.observed = card.state.as_ref().map(|state| state.data.status);
+    activity.fallback = card.live_status();
+    activity.unavailable = card.history_unavailable;
 }
 
 pub(super) fn agent_card<'a>(
@@ -211,9 +255,10 @@ impl App {
             self.edit_agent_card(&key, |_, observer, card| {
                 if card.outcome().is_none()
                     || !observer.outputs.is_empty()
-                    || observer.history_reading
+                    || observer.reading_epoch.is_some()
                 {
-                    card.observation_error = Some(error.clone());
+                    observer.host_error = Some(error.clone());
+                    sync_observation_error(observer, card);
                 }
             });
         }
@@ -283,13 +328,27 @@ impl App {
     }
 
     pub(super) fn register_delegation(&mut self, association: &DelegationAssociation) {
+        self.register_delegation_with(association, true);
+    }
+
+    pub(super) fn register_delegation_with(
+        &mut self,
+        association: &DelegationAssociation,
+        trigger_catalog_refresh: bool,
+    ) -> bool {
+        let became_delegated = self.observe_delegation_origin(
+            &association.child,
+            Some(&association.parent),
+            association.root.as_ref(),
+            trigger_catalog_refresh,
+        );
         let root = association.root.as_ref().unwrap_or(&association.parent);
         let direct_epoch = self
             .resident
             .find(&association.parent)
             .map(|session| session.epoch);
         let Some(epoch) = direct_epoch.or_else(|| self.resident.find(root).map(|s| s.epoch)) else {
-            return;
+            return became_delegated;
         };
         let key = DelegationKey {
             incarnation: self.host.client.initial_info().host_incarnation.clone(),
@@ -312,9 +371,10 @@ impl App {
                 card.merge(current);
                 card.state = Some(snapshot.clone());
             }
-            self.agent_cards
-                .observers
-                .insert(key.clone(), Observer::new(card));
+            let observer = Observer::new(card);
+            let observer_id = observer.id;
+            let generation = observer.baseline_generation;
+            self.agent_cards.observers.insert(key.clone(), observer);
             if direct_epoch.is_some() {
                 self.agent_cards.pending.push_back(key.clone());
             }
@@ -325,7 +385,15 @@ impl App {
                 let result = tasks::native_session_subscription(&client, target)
                     .await
                     .map(|subscription| subscription.result().clone());
-                Msg::AgentCardRead(read_key, Box::new(Read::Baseline(epoch, result)))
+                Msg::AgentCardRead(
+                    read_key,
+                    Box::new(Read::Baseline {
+                        observer_id,
+                        epoch,
+                        generation,
+                        result,
+                    }),
+                )
             });
         }
         // The child may be gone (a released temporary Agent/Session) or its
@@ -377,6 +445,7 @@ impl App {
             {
                 card.task = agent_card::head(text, 512).to_owned();
             }
+            let previous_end = card.history_end().cloned();
             let was_complete = card.outcome().is_some();
             let had_endpoint = card.association.terminal_turn_id.is_some();
             card.merge(association);
@@ -390,18 +459,62 @@ impl App {
                 observer.location = Some((epoch, association.origin.clone()));
                 app.agent_cards.pending.retain(|pending| pending != &key);
             }
-            if card.outcome().is_some()
-                && (!observer.history_loaded
-                    || !was_complete
-                    || (!had_endpoint && card.association.terminal_turn_id.is_some()))
+            let end_changed = card.history_end() != previous_end.as_ref();
+            if end_changed && card.history_end().is_none() {
+                observer.pending_baseline = None;
+            }
+            if (end_changed && card.history_end().is_some())
+                || (card.outcome().is_some()
+                    && (observer.history_epoch == 0
+                        || !was_complete
+                        || (!had_endpoint && card.association.terminal_turn_id.is_some())))
             {
-                app.read_agent_history(&key, observer, card);
+                app.request_agent_history(&key, observer, card);
             }
         });
         while self.agent_cards.pending.len() > PENDING_CARDS {
             if let Some(expired) = self.agent_cards.pending.pop_front() {
                 self.agent_cards.observers.remove(&expired);
             }
+        }
+        became_delegated
+    }
+
+    pub(in crate::app) fn detach_agent_card(
+        &mut self,
+        epoch: u64,
+        origin: &ToolCallRef,
+        card: Box<AgentCard>,
+    ) {
+        let target = (epoch, origin.clone());
+        let Some(key) = self
+            .agent_cards
+            .observers
+            .iter()
+            .find(|(_, observer)| observer.location.as_ref() == Some(&target))
+            .map(|(key, _)| key.clone())
+        else {
+            return;
+        };
+        let Some(observer) = self.agent_cards.observers.get_mut(&key) else {
+            return;
+        };
+        observer.location = None;
+        sync_activity(&mut observer.activity, &card);
+        observer.card = Some(card);
+        if !self.agent_cards.pending.contains(&key) {
+            self.agent_cards.pending.push_back(key);
+        }
+        if let Some(session_ref) = self.resident.get(epoch).map(super::Session::address)
+            && self
+                .agent_cards
+                .location
+                .as_ref()
+                .is_some_and(|(located_session, located)| {
+                    located_session == &session_ref && located == origin
+                })
+        {
+            self.agent_cards.location = None;
         }
     }
 
@@ -506,17 +619,7 @@ impl App {
         let label = (card.agent_name.clone(), card.association.name.clone());
         let rounds = card.turn.as_ref().map(|(_, turn)| turn.tool_rounds);
         edit(self, &mut observer, &mut card);
-        let root = card
-            .association
-            .root
-            .as_ref()
-            .unwrap_or(&card.association.parent);
-        if observer.activity.root != *root {
-            observer.activity.root.clone_from(root);
-        }
-        observer.activity.observed = card.state.as_ref().map(|state| state.data.status);
-        observer.activity.fallback = card.live_status();
-        observer.activity.unavailable = card.history_unavailable;
+        sync_activity(&mut observer.activity, &card);
         let regroup = step.0 != card.task || step.1 != card.outcome();
         let visible_change = step.0 != card.task
             || step.2 != card.live_status()
@@ -577,4 +680,12 @@ impl App {
             .pending
             .retain(|key| self.agent_cards.observers.contains_key(key));
     }
+}
+
+pub(super) fn sync_observation_error(observer: &Observer, card: &mut AgentCard) {
+    card.observation_error = observer
+        .host_error
+        .clone()
+        .or_else(|| observer.history_error.clone())
+        .or_else(|| observer.outputs.iter().find_map(|out| out.error.clone()));
 }

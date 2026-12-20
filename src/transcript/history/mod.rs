@@ -6,7 +6,7 @@ mod records;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use minicore_host_core::{
     HistoryItemData, HistoryRecordData, ModelFinishedData, ModelResponseData,
@@ -38,17 +38,30 @@ impl Transcript {
         records: &[HistoryRecordData],
         active_turn: Option<&TurnId>,
     ) -> HashSet<TurnId> {
-        self.install_records(records, false, active_turn)
+        self.install_records(records, false, active_turn, None)
     }
 
     pub fn install_preview_records(&mut self, records: &[HistoryRecordData]) {
         let start = records
             .len()
             .saturating_sub(super::agent_card::PREVIEW_BLOCKS);
-        for record in &records[start..] {
-            self.install_records(std::slice::from_ref(record), true, None);
-            self.retain_recent(super::agent_card::PREVIEW_BLOCKS);
-        }
+        self.install_records(&records[start..], true, None, None);
+        self.retain_recent(super::agent_card::PREVIEW_BLOCKS);
+    }
+
+    pub(crate) fn install_preview_records_with(
+        &mut self,
+        records: &[HistoryRecordData],
+        floors: &HashMap<TurnId, u64>,
+        active_turn: Option<&TurnId>,
+        preserving_tools: &HashSet<ToolCallRef>,
+    ) {
+        let start = records
+            .len()
+            .saturating_sub(super::agent_card::PREVIEW_BLOCKS);
+        self.install_records(&records[start..], true, None, Some(preserving_tools));
+        self.retire_unpositioned_responses(floors, active_turn);
+        self.retain_recent(super::agent_card::PREVIEW_BLOCKS);
     }
 
     pub fn install_preview_response(

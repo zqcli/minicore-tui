@@ -57,10 +57,53 @@ impl App {
         let records = std::mem::take(&mut opened.history.items);
         session.history = Some(opened.history);
         let opened_binding = session.binding_revision();
+        let mut info_delegation_backfilled = false;
+        if let Some(delegation) = session.state.data.delegation.as_deref() {
+            info_delegation_backfilled |= super::state::merge_delegation_origin(
+                &mut session.info.delegated_by,
+                &mut session.info.delegation_root,
+                Some(&delegation.parent),
+                delegation.root.as_ref(),
+            );
+        }
+        let prior_delegation = (
+            session.info.delegated_by.clone(),
+            session.info.delegation_root.clone(),
+        );
         if let Some(newer) = self.nav.pending_states.remove(&target) {
             session.apply_state(newer);
         }
+        info_delegation_backfilled |= session.info.delegated_by != prior_delegation.0
+            || session.info.delegation_root != prior_delegation.1;
         let owner = session.target();
+        if let Some(row) = self
+            .catalog
+            .session_summary(&owner.session)
+            .filter(|row| row.binding_revision == owner.binding_revision)
+        {
+            info_delegation_backfilled |= super::state::merge_delegation_origin(
+                &mut session.info.delegated_by,
+                &mut session.info.delegation_root,
+                row.delegated_by.as_ref(),
+                row.delegation_root.as_ref(),
+            );
+        }
+        if opened_binding == owner.binding_revision
+            && let Some(pending) = self.catalog.pending_updates.get(&owner.session)
+        {
+            info_delegation_backfilled |= super::state::merge_delegation_origin(
+                &mut session.info.delegated_by,
+                &mut session.info.delegation_root,
+                pending.delegated_by.as_ref(),
+                pending.delegation_root.as_ref(),
+            );
+        }
+        let opened_delegation = session
+            .state
+            .data
+            .delegation
+            .as_deref()
+            .map(|d| (d.parent.clone(), d.root.clone()));
         // Promotion retires pending nonresident replies, even after a later eviction.
         self.dock.inbox_reads.remove(&target);
         let waiting = self.dock.inbox_waiting.remove(&target);
@@ -73,7 +116,7 @@ impl App {
             self.install_inbox_queue(&owner, opened.inputs);
         }
         if waiting {
-            self.refresh_inbox_target(owner.session);
+            self.refresh_inbox_target(owner.session.clone());
         } else if self.session_mut(epoch).queue.is_none() {
             self.refresh_inputs(epoch);
         }
@@ -82,9 +125,13 @@ impl App {
         if select {
             self.select_session(Some(epoch));
         }
-        self.pump_subscription(epoch, opened.subscription);
+        self.pump_subscription(epoch, opened.subscription, false);
+        if let Some((parent, root)) = opened_delegation {
+            self.observe_delegation_origin(&owner.session, Some(&parent), root.as_ref(), true);
+        }
         let session = self.session_mut(epoch);
         let info_stale = session.binding_revision() != opened_binding
+            || info_delegation_backfilled
             || session
                 .context
                 .as_ref()
@@ -119,10 +166,11 @@ impl App {
             }
             SessionOp::Baseline {
                 generation,
+                is_resubscribe,
                 baseline,
             } => {
                 if self.session_mut(epoch).subscription_generation == generation {
-                    self.install_baseline(epoch, baseline);
+                    self.install_baseline(epoch, is_resubscribe, baseline);
                 }
             }
             SessionOp::Subscribe(result) => {
@@ -130,7 +178,7 @@ impl App {
                 match result {
                     Ok(subscription) => {
                         self.session_mut(epoch).observation_error = None;
-                        self.pump_subscription(epoch, subscription);
+                        self.pump_subscription(epoch, subscription, true);
                         self.refresh_history(epoch);
                     }
                     Err(error) => {
@@ -272,8 +320,9 @@ impl App {
                     self.refresh_workspace_for(epoch);
                 }
             }
-            SessionOp::History(result) => {
+            SessionOp::History { generation, result } => {
                 let due = self.session_mut(epoch).history_gate.finish();
+                let will_retry = due && !self.session_mut(epoch).is_reclaimed_memory();
                 match result {
                     Ok(window) if !window.same_log(&self.session_mut(epoch).identity()) => {}
                     Ok(mut window) => {
@@ -310,19 +359,32 @@ impl App {
                             if session.history.is_none() {
                                 session.history = Some(window);
                             }
+                            self.apply_pending_tool_outputs(epoch, generation);
                         }
                     }
                     Err(error) => {
                         if invalid_cursor(&error) {
                             self.reopen_history(epoch);
                             return;
-                        } else if let Some(error) = self.session_mut(epoch).history_error(&error) {
+                        }
+                        if !will_retry {
+                            let session = self.session_mut(epoch);
+                            if generation == session.subscription_generation
+                                && session
+                                    .pending_tool_outputs
+                                    .as_ref()
+                                    .is_some_and(|(pending_gen, _)| *pending_gen == generation)
+                            {
+                                session.pending_tool_outputs = None;
+                            }
+                        }
+                        if let Some(error) = self.session_mut(epoch).history_error(&error) {
                             self.session_mut(epoch).observation_error = Some(error.clone());
                             self.error(error);
                         }
                     }
                 }
-                if due && !self.session_mut(epoch).is_reclaimed_memory() {
+                if will_retry {
                     self.refresh_history(epoch);
                 }
             }

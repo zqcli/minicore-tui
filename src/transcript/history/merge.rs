@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use minicore_host_core::{HistoryItemData, HistoryRecordData};
-use minicore_host_protocol::{RemoteDeliveryState, ToolCallId, TurnId};
+use minicore_host_protocol::{RemoteDeliveryState, ToolCallId, ToolCallRef, TurnId};
 
 use super::records::append_record;
 use crate::transcript::{
@@ -16,6 +16,7 @@ impl Transcript {
         records: &[HistoryRecordData],
         preview: bool,
         active_turn: Option<&TurnId>,
+        preserving_tools: Option<&HashSet<ToolCallRef>>,
     ) -> HashSet<TurnId> {
         let mut changed = HashSet::new();
         if records.is_empty() {
@@ -38,6 +39,7 @@ impl Transcript {
             if let Some(blocks) = index.positions.get(&record.position) {
                 for &at in blocks {
                     let mut enriched = false;
+                    let mut matched_source = false;
                     for source in &mut self.metadata[at].history {
                         if source.position != record.position
                             || source.turn_id != record.turn_id
@@ -49,6 +51,7 @@ impl Transcript {
                         {
                             continue;
                         }
+                        matched_source = true;
                         if source.response_index.is_none() && record.response_index.is_some() {
                             source.response_index = record.response_index;
                             if let Block::Tool(call) = &mut self.blocks[at] {
@@ -77,12 +80,30 @@ impl Transcript {
                             enriched = true;
                         }
                     }
+                    if matched_source
+                        && preview
+                        && let HistoryItemData::ToolResult {
+                            tool_call_id,
+                            result,
+                            ..
+                        } = &record.item
+                        && let Block::Tool(call) = &mut self.blocks[at]
+                        && call.key.tool_call_id() == tool_call_id
+                        && !call.output.is_empty()
+                        && !call.is_output_from_result()
+                        && !preserving_tools.is_some_and(|tools| {
+                            call.key.call_ref().is_some_and(|key| tools.contains(key))
+                        })
+                    {
+                        call.apply_preview_result(result);
+                        enriched = true;
+                    }
                     if enriched {
                         self.bump(at);
                     }
                 }
             } else {
-                append_record(self, &mut index, record, preview);
+                append_record(self, &mut index, record, preview, preserving_tools);
                 added = true;
                 changed.extend(record.turn_id.iter().cloned());
                 // Filling the gap just before a loaded Turn can prove its start.

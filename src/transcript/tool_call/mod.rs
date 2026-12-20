@@ -154,6 +154,10 @@ impl ToolCall {
         matches!(self.name.as_str(), "write" | "edit" | "apply_patch")
     }
 
+    pub(crate) fn is_output_from_result(&self) -> bool {
+        self.output_from_result
+    }
+
     pub fn set_state(&mut self, state: ToolState) {
         if !self.state.is_terminal() || state.is_terminal() {
             self.state = state;

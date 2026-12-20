@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use minicore_host::HostClient;
 use minicore_host_core::{
-    BoundResources, Host, PreparedTurnBinding, ResourceFuture, ResourceResolver,
+    BoundResources, Host, HostSettings, PreparedTurnBinding, ResourceFuture, ResourceResolver,
     team::{AgentTool, TeamManager},
 };
 use minicore_host_protocol::{
@@ -229,14 +229,18 @@ pub struct NativeHost {
 
 impl NativeHost {
     pub async fn new() -> Self {
-        Self::with_tools(false).await
+        Self::with_tools(false, None).await
     }
 
     pub async fn with_agent_tool() -> Self {
-        Self::with_tools(true).await
+        Self::with_tools(true, None).await
     }
 
-    async fn with_tools(agent: bool) -> Self {
+    pub async fn with_agent_tool_persistent(directory: &std::path::Path) -> Self {
+        Self::with_tools(true, Some(directory)).await
+    }
+
+    async fn with_tools(agent: bool, persistent_dir: Option<&std::path::Path>) -> Self {
         let (requests, calls) = mpsc::unbounded_channel();
         let model = GatedModelDouble {
             descriptor: ModelDescriptor::new(
@@ -248,12 +252,26 @@ impl NativeHost {
             .unwrap(),
             calls: requests,
         };
-        let host = Host::memory(Arc::new(TestResourcesDouble {
+        let resources = Arc::new(TestResourcesDouble {
             model: Arc::new(model),
             scopes: TeamManager::new(),
             enable_agent_tool: agent,
-        }))
-        .unwrap();
+        });
+        let (host, mode) = match persistent_dir {
+            Some(dir) => (
+                Host::open_persistent(
+                    dir,
+                    HostSettings {
+                        name: "Native persistent fixture".into(),
+                    },
+                    resources,
+                )
+                .await
+                .unwrap(),
+                StorageMode::Persistent,
+            ),
+            None => (Host::memory(resources).unwrap(), StorageMode::Memory),
+        };
         let client = HostClient::in_process(Arc::clone(&host)).unwrap();
         let mut config = AgentConfig::default();
         config.session_defaults.model = "fixture/gated".parse().unwrap();
@@ -267,7 +285,7 @@ impl NativeHost {
                 AgentCreate {
                     operation_id: OperationId::new().unwrap(),
                     name: "Native terminal fixture".into(),
-                    mode: StorageMode::Memory,
+                    mode,
                     config,
                     initial_message: None,
                 },

@@ -265,6 +265,11 @@ impl Transcript {
         let mut opened = None;
         let mut blocks = Vec::new();
         for index in first..=last {
+            let same_turn = match self.turn_of(index) {
+                Some(other) if other != turn => continue,
+                Some(_) => true,
+                None => false,
+            };
             let starts_run = self.starts_run(index);
             if starts_run {
                 if self.metadata[index].grouping != Grouping::None {
@@ -274,10 +279,15 @@ impl Transcript {
                 if !blocks.is_empty() {
                     segments.push((opened, std::mem::take(&mut blocks)));
                 }
-            } else if self.turn_of(index) == Some(turn) && !self.metadata[index].absorbed {
+                opened = same_turn
+                    .then(|| self.history_source(index).map(|source| source.recorded_at))
+                    .flatten();
+            } else if same_turn && !self.metadata[index].absorbed {
                 blocks.push(index);
-            }
-            if starts_run || (index == first && self.metadata[index].user.is_some()) {
+                if index == first && self.metadata[index].user.is_some() {
+                    opened = self.history_source(index).map(|source| source.recorded_at);
+                }
+            } else if index == first && self.metadata[index].user.is_some() {
                 opened = self.history_source(index).map(|source| source.recorded_at);
             }
         }
@@ -388,7 +398,9 @@ impl Transcript {
                     Some(&to) => {
                         // The run's own blocks include the Turn's end.
                         let closed = (to..=last).find(|&at| {
-                            self.starts_run(at) || matches!(self.blocks[at], Block::TurnEnd { .. })
+                            self.turn_of(at) == Some(turn)
+                                && (self.starts_run(at)
+                                    || matches!(self.blocks[at], Block::TurnEnd { .. }))
                         });
                         started_at
                             .zip(closed.and_then(|at| self.history_source(at)))

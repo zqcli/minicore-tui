@@ -8,6 +8,8 @@ mod records;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{HashMap, HashSet};
+
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 #[cfg(test)]
@@ -17,7 +19,6 @@ use minicore_host_runtime::model::Usage;
 use super::{App, tasks::OutputRead};
 #[cfg(test)]
 use crate::transcript::Block;
-use crate::transcript::RequestKey;
 
 pub(super) fn session_snapshot(source: SessionIdentity, data: SessionStateData) -> SessionSnapshot {
     SessionSnapshot {
@@ -78,20 +79,76 @@ pub(super) fn event_session(event: &ObservationEvent) -> Option<&SessionIdentity
     })
 }
 
-fn source_is_canonical(session: &super::Session, source: &OutputSource) -> bool {
-    session.completed.contains(&output_turn(source).turn_id)
-        || match source {
-            OutputSource::Model { source } => {
-                session
-                    .transcript
-                    .has_canonical_response(&RequestKey::response(
-                        source.turn.turn_id.clone(),
-                        source.response_index,
-                    ))
+/// Collects terminal turns and tools present in one subscription baseline snapshot.
+pub(super) fn baseline_terminal_sources(
+    initial_states: &[StateEvent],
+) -> (HashSet<TurnId>, HashSet<ToolCallRef>) {
+    let mut finished_turns = HashSet::new();
+    let mut finished_tools = HashSet::new();
+    for state in initial_states {
+        match state {
+            StateEvent::Turn { source, data } if data.state == TurnState::Finished => {
+                finished_turns.insert(source.turn_id.clone());
             }
-            OutputSource::Toolcall { source } => session
-                .transcript
-                .find_tool(&tool_ref(source))
-                .is_some_and(|call| call.state.is_terminal()),
+            StateEvent::Toolcall { source, data } if data.state == ToolCallState::Finished => {
+                finished_tools.insert(tool_ref(source));
+            }
+            _ => {}
         }
+    }
+    (finished_turns, finished_tools)
+}
+
+pub(super) fn tool_known_finished(
+    completed: &HashSet<TurnId>,
+    tool_revisions: &HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
+    tool: &ToolCallRef,
+) -> bool {
+    completed.contains(&tool.turn_id)
+        || tool_revisions
+            .get(tool)
+            .is_some_and(|(_, _, finished)| *finished)
+}
+
+/// Records a tool revision and keeps `finished` monotonic within one `load_id`.
+/// Returns `true` when `revision` is strictly newer or belongs to a new load.
+pub(super) fn record_tool_revision(
+    revisions: &mut HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
+    tool: &ToolCallRef,
+    load_id: Option<LoadId>,
+    revision: u64,
+    finished: bool,
+) -> bool {
+    match revisions.get_mut(tool) {
+        Some((known_load, known_revision, known_finished)) if *known_load == load_id => {
+            if finished {
+                *known_finished = true;
+            }
+            if revision > *known_revision {
+                *known_revision = revision;
+                true
+            } else {
+                false
+            }
+        }
+        _ => {
+            revisions.insert(tool.clone(), (load_id, revision, finished));
+            true
+        }
+    }
+}
+
+pub(super) fn mark_tool_finished(
+    revisions: &mut HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
+    tool: &ToolCallRef,
+    load_id: Option<&LoadId>,
+) {
+    match revisions.get_mut(tool) {
+        Some((known_load, _, known_finished)) if known_load.as_ref() == load_id => {
+            *known_finished = true;
+        }
+        _ => {
+            revisions.insert(tool.clone(), (load_id.cloned(), 0, true));
+        }
+    }
 }

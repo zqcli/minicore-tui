@@ -413,25 +413,30 @@ impl App {
         let Some(session) = self.resident.get_mut(epoch) else {
             return;
         };
-        if session.loading_older {
+        if session.loading_older || session.history.is_none() {
             return;
         }
-        let Some(mut window) = session.history.take() else {
-            return;
-        };
         if session.is_reclaimed_memory() {
-            if window.next_cursor.take().is_some() {
+            if session
+                .history
+                .as_mut()
+                .is_some_and(|window| window.next_cursor.take().is_some())
+            {
                 session.transcript.bump_first();
             }
-            session.history = Some(window);
             session.jump_to_top = false;
             return;
         }
-        if window.next_cursor.is_none() {
-            session.history = Some(window);
+        let Some(mut window) = session
+            .history
+            .as_ref()
+            .filter(|window| window.next_cursor.is_some())
+            .cloned()
+        else {
             session.jump_to_top = false;
             return;
-        }
+        };
+        window.items.clear();
         session.loading_older = true;
         session.transcript.bump_first();
         let client = session.client.clone();

@@ -154,8 +154,8 @@ impl App {
                 match result {
                     Ok(ready) => self.install_catalogs(ready),
                     Err(error) => {
-                        self.catalog.pending_activity.clear();
                         if !self.catalog.due {
+                            self.catalog.pending_updates.clear();
                             self.dock.inbox_waiting.clear();
                         }
                         if matches!(self.catalog.extensions, ExtensionsState::Loading) {
@@ -501,8 +501,17 @@ impl App {
         }
         self.install_catalog_bindings(ready.agents);
         self.resume_inbox_reads();
-        for (target, at) in std::mem::take(&mut self.catalog.pending_activity) {
-            self.catalog.advance_activity(&target, at);
+        for (target, update) in std::mem::take(&mut self.catalog.pending_updates) {
+            if let Some(at) = update.activity {
+                self.catalog.advance_activity(&target, at);
+            }
+            if update.delegated_by.is_some() || update.delegation_root.is_some() {
+                self.catalog.advance_delegation(
+                    &target,
+                    update.delegated_by.as_ref(),
+                    update.delegation_root.as_ref(),
+                );
+            }
         }
         if self
             .catalog
@@ -518,6 +527,30 @@ impl App {
                 });
         }
         self.project_catalog_batch();
+        let refresh_info: Vec<u64> = self
+            .catalog
+            .agents
+            .iter()
+            .flat_map(|agent| &agent.sessions)
+            .filter(|row| row.delegated_by.is_some() || row.delegation_root.is_some())
+            .filter_map(|row| {
+                let target = overlay::session_target(row);
+                let session = self
+                    .resident
+                    .find_exact_mut(&target)
+                    .filter(|session| session.binding_revision() == row.binding_revision)?;
+                super::state::merge_delegation_origin(
+                    &mut session.info.delegated_by,
+                    &mut session.info.delegation_root,
+                    row.delegated_by.as_ref(),
+                    row.delegation_root.as_ref(),
+                )
+                .then_some(session.epoch)
+            })
+            .collect();
+        for epoch in refresh_info {
+            self.refresh_session_info_for(epoch);
+        }
         self.sync_sessions_catalog();
         if let Overlay::Agents(list) = &mut self.overlay {
             let visible = overlay::matching_agents(&self.catalog.agents, &list.filter).len();
