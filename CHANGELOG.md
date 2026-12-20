@@ -6,13 +6,17 @@
 
 ## [Unreleased]
 
-- Paired the embedded Host with the verified `a5f30e1` revision and the AGY extension with `16390e4`, keeping both on a single Host dependency revision.
-
 ## [0.26.5] - 2026-12-20
 
+- Restore the shell's keyboard reporting mode on TUI exit and while the external editor is active.
 - Upgraded the local PTY `Modal` shell with shared pure geometry (`modal_layout` / `initial_viewport`): rounded borders (`╭`/`╮`/`╰`/`╯`), symmetric inner padding (`69×17` viewport at `100×30` default `75%×70%`, default width capped at 120 columns while honoring explicit `width_percent`), an outer halo isolation ring (up to 2 cols L/R, 1 row T/B), dimmed backdrop scrim outside the halo (`DIM`, faint foreground when colored, `Color::Reset` background), and wide-character boundary scrubbing so CJK glyphs no longer corrupt the left border.
 - Refined Modal chrome and lifecycle: inset top title bar without the `[Panel]` prefix (showing `· <slash_cmd>` when space permits) and clickable `× F6` close button, status banners aligned on the bottom row of the inner border, precomputed initial PTY viewport from the last rendered frame area, click-outside-to-close on the dimmed backdrop, and automatic close on exit code `0` while keeping non-zero/unknown exits and `Workspace` panels unchanged.
 - Bumped `minicore-tui` to `0.26.5` and refreshed versioned UI snapshots (`v0.26.5`).
+
+## [0.26.4] - 2026-12-20
+
+- Aligned the TUI version to `0.26.4`.
+- Paired the embedded Host with the verified `a5f30e1` revision and the AGY extension with `16390e4`, keeping both on a single Host dependency revision.
 
 ## [0.26.3] - 2026-12-20
 
