@@ -1285,7 +1285,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "minicore-ext-acp"
 version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-extension?rev=412aedc64c2d3711b7cd0a6747457eb111b6699b#412aedc64c2d3711b7cd0a6747457eb111b6699b"
+source = "git+https://github.com/zqcli/minicore-extension?rev=6af40285c284eb4f63bf5d4a6eba612c429ece86#6af40285c284eb4f63bf5d4a6eba612c429ece86"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1303,7 +1303,7 @@ dependencies = [
 [[package]]
 name = "minicore-ext-agy"
 version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-extension?rev=412aedc64c2d3711b7cd0a6747457eb111b6699b#412aedc64c2d3711b7cd0a6747457eb111b6699b"
+source = "git+https://github.com/zqcli/minicore-extension?rev=6af40285c284eb4f63bf5d4a6eba612c429ece86#6af40285c284eb4f63bf5d4a6eba612c429ece86"
 dependencies = [
  "crossterm",
  "futures-util",
@@ -1323,8 +1323,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host"
-version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-host?rev=2f0c00cbcdffb8ebc46a8f587a166dfe002f8384#2f0c00cbcdffb8ebc46a8f587a166dfe002f8384"
+version = "0.26.4"
+source = "git+https://github.com/zqcli/minicore-host?rev=5bfa082a1868dc9dfb7679f79458ab7a01d821b6#5bfa082a1868dc9dfb7679f79458ab7a01d821b6"
 dependencies = [
  "futures-util",
  "minicore-host-core",
@@ -1341,8 +1341,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-core"
-version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-host?rev=2f0c00cbcdffb8ebc46a8f587a166dfe002f8384#2f0c00cbcdffb8ebc46a8f587a166dfe002f8384"
+version = "0.26.4"
+source = "git+https://github.com/zqcli/minicore-host?rev=5bfa082a1868dc9dfb7679f79458ab7a01d821b6#5bfa082a1868dc9dfb7679f79458ab7a01d821b6"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1373,8 +1373,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-protocol"
-version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-host?rev=2f0c00cbcdffb8ebc46a8f587a166dfe002f8384#2f0c00cbcdffb8ebc46a8f587a166dfe002f8384"
+version = "0.26.4"
+source = "git+https://github.com/zqcli/minicore-host?rev=5bfa082a1868dc9dfb7679f79458ab7a01d821b6#5bfa082a1868dc9dfb7679f79458ab7a01d821b6"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -1384,8 +1384,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-provider"
-version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-host?rev=2f0c00cbcdffb8ebc46a8f587a166dfe002f8384#2f0c00cbcdffb8ebc46a8f587a166dfe002f8384"
+version = "0.26.4"
+source = "git+https://github.com/zqcli/minicore-host?rev=5bfa082a1868dc9dfb7679f79458ab7a01d821b6#5bfa082a1868dc9dfb7679f79458ab7a01d821b6"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1409,8 +1409,8 @@ dependencies = [
 
 [[package]]
 name = "minicore-host-runtime"
-version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-host?rev=2f0c00cbcdffb8ebc46a8f587a166dfe002f8384#2f0c00cbcdffb8ebc46a8f587a166dfe002f8384"
+version = "0.26.4"
+source = "git+https://github.com/zqcli/minicore-host?rev=5bfa082a1868dc9dfb7679f79458ab7a01d821b6#5bfa082a1868dc9dfb7679f79458ab7a01d821b6"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
