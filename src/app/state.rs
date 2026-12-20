@@ -382,6 +382,7 @@ pub struct ViewState {
     pub press: Option<Press>,
     pub scrollbar_grab: Option<usize>,
     pub scrolled_at: Option<tokio::time::Instant>,
+    pub last_frame_area: Option<Rect>,
 }
 
 impl Default for ViewState {
@@ -401,6 +402,7 @@ impl Default for ViewState {
             press: None,
             scrollbar_grab: None,
             scrolled_at: None,
+            last_frame_area: None,
         }
     }
 }
@@ -432,6 +434,7 @@ impl ViewState {
 pub struct UiHits {
     pub pty_exit_rect: Rect,
     pub pty_viewport: Option<(crate::pty::PanelInstanceId, Rect)>,
+    pub pty_modal_outer: Option<Rect>,
     pub composer_area: Rect,
     pub composer_max_rows: usize,
     pub composer_dragging: bool,
@@ -453,6 +456,7 @@ impl Default for UiHits {
             composer_area: Rect::default(),
             pty_exit_rect: Rect::default(),
             pty_viewport: None,
+            pty_modal_outer: None,
             composer_max_rows: crate::ui::composer::MIN_ROWS,
             composer_dragging: false,
             sheet_hit: SheetHitArea::default(),
@@ -472,6 +476,7 @@ impl UiHits {
     pub fn reset_frame(&mut self) {
         self.pty_exit_rect = Rect::default();
         self.pty_viewport = None;
+        self.pty_modal_outer = None;
         self.composer_area = Rect::default();
         self.sheet_hit = SheetHitArea::default();
         self.user_queue_hit = Rect::default();

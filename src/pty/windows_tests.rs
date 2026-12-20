@@ -160,12 +160,14 @@ impl Panel {
                 instance_id,
                 config_epoch,
                 code,
+                clean,
                 summary,
             } = self.next(deadline)
             {
                 assert_eq!(key, PanelKey::new("test", "pty"));
                 assert_eq!(instance_id, PanelInstanceId(7));
                 assert_eq!(config_epoch, 9);
+                assert_eq!(clean, code == Some(0), "{summary}");
                 assert!(*self.session.reclaimed().borrow(), "{summary}");
                 return code;
             }

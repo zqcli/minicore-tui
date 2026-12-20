@@ -2,7 +2,7 @@
 //! ResizePseudoConsole or ClosePseudoConsole is waiting for the other pipe end.
 use super::{
     PtyLaunch,
-    session::{Channels, Event, write_input},
+    session::{Channels, Event, ExitOutcome, write_input},
 };
 use minicore_host_core::windows_pty::{Console, cancel_write};
 use std::{
@@ -65,7 +65,7 @@ pub(super) fn run(
     launch: PtyLaunch,
     channels: Channels,
     publish: impl Fn(&vt100::Screen) + Sync,
-) -> Result<(Option<i32>, String, bool), String> {
+) -> Result<ExitOutcome, String> {
     let Channels {
         input,
         writes,
@@ -75,10 +75,11 @@ pub(super) fn run(
     } = channels;
     let excluded_before = launch.environment_exclusions();
     let env = environment(&excluded_before);
-    let (console, reader, mut writer) = Console::new(launch.rows, launch.cols)
+    let (rows, cols) = super::clamp_size(launch.rows, launch.cols);
+    let (console, reader, mut writer) = Console::new(rows, cols)
         .map_err(|e| format!("Cannot create Windows pseudoconsole: {e}"))?;
     let nz = |n| NonZeroU16::new(n).expect("PTY dimensions are nonzero");
-    let parser = Mutex::new(vt100::Parser::new(nz(launch.rows), nz(launch.cols), 1000));
+    let parser = Mutex::new(vt100::Parser::new(nz(rows), nz(cols), 1000));
     thread::scope(|scope| {
         // Never wait on a bounded data queue here: the consumer could itself
         // be blocked in ConPTY. Only parser and frame publication are serialized.
@@ -138,6 +139,7 @@ pub(super) fn run(
             }
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(Event::Resize(rows, cols, seq)) => {
+                    let (rows, cols) = super::clamp_size(rows, cols);
                     if sequence.is_some_and(|last| seq <= last) {
                         continue;
                     }
@@ -178,16 +180,30 @@ pub(super) fn run(
         drop(console);
         let written = writer.join().is_ok();
         let drained = matches!(output.join(), Ok(Ok(())));
+        for event in rx.try_iter() {
+            if let Event::Failed(message) = event {
+                error.get_or_insert(message);
+            }
+        }
         match result {
-            Err(e) => Ok((
+            Err(e) => Ok(ExitOutcome::new(
                 root_exit,
                 format!("ConPTY cleanup not confirmed: {e}"),
+                true,
                 false,
             )),
-            Ok(code) if !written || !drained => {
-                Ok((Some(code), "ConPTY I/O cleanup failed".into(), false))
-            }
-            Ok(code) => Ok((Some(code), error.unwrap_or("Process exited").into(), true)),
+            Ok(code) if !written || !drained => Ok(ExitOutcome::new(
+                Some(code),
+                "ConPTY I/O cleanup failed".into(),
+                true,
+                false,
+            )),
+            Ok(code) => Ok(ExitOutcome::new(
+                Some(code),
+                error.unwrap_or("Process exited").into(),
+                error.is_some(),
+                true,
+            )),
         }
     })
 }

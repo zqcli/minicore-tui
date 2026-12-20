@@ -51,6 +51,9 @@ impl App {
                 && matches!(ascii_key(key.code), KeyCode::Esc | KeyCode::Char('q')))
             .then_some(Action::Quit);
         }
+        if self.panels.auto_close_guard {
+            return None;
+        }
         if self.route_panel_key(key) {
             return None;
         }

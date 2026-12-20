@@ -39,6 +39,9 @@ impl App {
             .press
             .as_mut()
             .and_then(|press| press.release_link(mouse));
+        if self.panels.auto_close_guard {
+            return false;
+        }
         if let Some(id) = self.focused_panel() {
             return self.on_panel_mouse(id, mouse);
         }
@@ -379,7 +382,11 @@ impl App {
         }
         let pos = (mouse.column, mouse.row).into();
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && self.hits.pty_exit_rect.contains(pos)
+            && (self.hits.pty_exit_rect.contains(pos)
+                || self
+                    .hits
+                    .pty_modal_outer
+                    .is_some_and(|outer| !outer.contains(pos)))
         {
             self.leave_panel();
             return true;

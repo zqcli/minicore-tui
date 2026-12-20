@@ -59,6 +59,7 @@ pub struct PanelSupervisor {
     last_viewport: Option<(u16, u16)>,
     pub(super) focus_epoch: u64,
     pub(super) last_f6_at: Option<Instant>,
+    pub(crate) auto_close_guard: bool,
     runnable: BTreeMap<PanelKey, PanelSpec>,
     #[cfg(test)]
     pub(super) launch_hook: Option<crate::pty::LaunchHook>,
@@ -78,6 +79,7 @@ impl Default for PanelSupervisor {
             last_viewport: None,
             focus_epoch: 0,
             last_f6_at: None,
+            auto_close_guard: false,
             runnable: BTreeMap::new(),
             #[cfg(test)]
             launch_hook: None,
@@ -301,7 +303,12 @@ impl App {
         let id = PanelInstanceId(self.panels.next_id);
         self.panels.next_id += 1;
         let epoch = self.panels.config_epoch;
-        let (rows, cols) = self.panels.last_viewport.unwrap_or((24, 80));
+        let (rows, cols) = self
+            .view
+            .last_frame_area
+            .map(|area| crate::ui::pty_initial_viewport(area, &spec))
+            .or(self.panels.last_viewport)
+            .unwrap_or((24, 80));
         let mut args = spec.args.clone();
         if !arg.is_empty() {
             args.push(arg.clone());
@@ -370,8 +377,10 @@ impl App {
                 config_epoch,
                 code,
                 summary,
-            } => (key, instance_id, config_epoch, Some((code, summary))),
+                clean,
+            } => (key, instance_id, config_epoch, Some((code, summary, clean))),
         };
+        let focused = self.focused_panel() == Some(id);
         let Some(p) = self.panels.instances.get_mut(&id) else {
             return false;
         };
@@ -381,24 +390,38 @@ impl App {
         if let Some(snapshot) = p.handle.as_ref().and_then(PtySession::take_latest_snapshot) {
             p.snapshot = snapshot;
         }
-        if let Some((code, summary)) = exit {
+        if let Some((code, summary, clean)) = exit {
+            let in_paste_confirm = matches!(
+                self.overlay,
+                Overlay::PtyPasteConfirm { instance_id, .. } if instance_id == id
+            );
+            let auto_close =
+                clean && p.spec.slot == PanelSlot::Modal && focused && !in_paste_confirm;
             p.state = PanelState::Exited {
                 code,
                 summary: sanitize_single_line(&summary),
             };
-            if matches!(self.overlay,Overlay::PtyPasteConfirm{instance_id,..} if instance_id==id) {
+            if auto_close {
+                self.leave_panel();
+                self.panels.auto_close_guard = true;
+                return true;
+            }
+            if in_paste_confirm {
                 self.focus_panel(id);
             }
         }
-        self.focused_panel() == Some(id)
+        focused
     }
 
     pub fn sync_pty_viewport(&mut self) {
         let Some((id, rect)) = self.hits.pty_viewport else {
             return;
         };
-        let size = (rect.height, rect.width);
-        if rect.is_empty() || self.panels.last_viewport == Some(size) {
+        if rect.is_empty() {
+            return;
+        }
+        let size = crate::pty::clamp_size(rect.height, rect.width);
+        if self.panels.last_viewport == Some(size) {
             return;
         }
         if let Some(p) = self.panels.instances.get_mut(&id)

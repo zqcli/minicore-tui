@@ -113,6 +113,9 @@ mod real {
         }
         println!("\nREADY {} {}", 1 + args.len(), args.join(" "));
         assert!(std::io::stdin().read_line(&mut String::new()).unwrap() > 0);
+        if args.iter().any(|arg| arg == "exit0") {
+            std::process::exit(0);
+        }
         std::process::exit(7);
     }
 
@@ -351,11 +354,12 @@ mod real {
         let screen = h.render_text(100, 30);
         assert!(
             screen.contains("/agy:ui:quota")
+                && !screen.contains("[Panel] quota")
                 && screen.contains("READY 1")
-                && screen.contains("[× F6]"),
+                && screen.contains("× F6"),
             "{screen}"
         );
-        assert_eq!(h.app.hits.pty_viewport.unwrap().1.width, 73);
+        assert_eq!(h.app.hits.pty_viewport.unwrap().1.width, 69);
         let mut done = h.app.panels.instances[&modal]
             .handle
             .as_ref()
@@ -425,13 +429,269 @@ mod real {
                 instance_id,
                 config_epoch,
                 code: Some(0),
-                summary: String::new()
+                summary: String::new(),
+                clean: true,
             })));
             assert!(matches!(
                 h.app.panels.instances[&new].state,
                 PanelState::Running
             ));
         }
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn modal_shell_renders_rounded_scrim_and_protects_cjk_left_border() {
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+            layout::Rect,
+            style::{Color, Modifier},
+        };
+        use unicode_width::UnicodeWidthStr;
+
+        let mut h = Harness::opened().await;
+        let _temp = setup(&mut h);
+        run(
+            &mut h,
+            "只回复一个数字100\n只回复一个数字100\n只回复一个数字100\n只回复一个数字100\n只回复一个数字100",
+        );
+        let call = h.next_call().await;
+        call.text("ok");
+        call.finish();
+        h.until(|a| !a.is_busy()).await;
+
+        h.screen(100, 30);
+        run(&mut h, "/agy:ui:quota");
+        let modal = ready(&mut h).await;
+        assert_eq!(h.app.panels.instances[&modal].snapshot.rows, 17);
+        assert_eq!(h.app.panels.instances[&modal].snapshot.cols, 69);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::ui::draw(frame, &mut h.app);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let outer = h.app.hits.pty_modal_outer.unwrap();
+        assert_eq!(outer, Rect::new(12, 4, 75, 21));
+        assert_eq!(h.app.hits.pty_viewport.unwrap().1, Rect::new(15, 6, 69, 17));
+        let halo = Rect::new(10, 3, 79, 23);
+
+        assert_eq!(buf[(outer.x, outer.y)].symbol(), "╭");
+        assert_eq!(buf[(outer.right() - 1, outer.y)].symbol(), "╮");
+        assert_eq!(buf[(outer.x, outer.bottom() - 1)].symbol(), "╰");
+        assert_eq!(buf[(outer.right() - 1, outer.bottom() - 1)].symbol(), "╯");
+        assert_eq!(buf[(outer.x + 1, outer.y)].symbol(), "─");
+        assert_eq!(buf[(outer.right() - 2, outer.y)].symbol(), "─");
+
+        for y in halo.y..halo.bottom() {
+            for x in halo.x..halo.right() {
+                if y < outer.y || y >= outer.bottom() || x < outer.x || x >= outer.right() {
+                    assert_eq!(buf[(x, y)].symbol(), " ");
+                    assert_eq!(buf[(x, y)].bg, Color::Reset);
+                }
+            }
+            assert!(buf[(halo.x - 1, y)].symbol().width() <= 1);
+        }
+
+        let msg_row = (outer.y + 1..outer.bottom() - 1)
+            .find(|&y| buf[(3, y)].symbol() == "只")
+            .expect("dimmed CJK user message row behind modal");
+        assert_eq!(buf[(9, msg_row)].symbol(), " ");
+        assert_eq!(buf[(outer.x, msg_row)].symbol(), "│");
+        assert_eq!(buf[(outer.right() - 1, msg_row)].symbol(), "│");
+        assert!(buf[(3, msg_row)].modifier.contains(Modifier::DIM));
+        assert_eq!(buf[(3, msg_row)].bg, Color::Reset);
+        if let Some(faint_fg) = h.app.view.styles.faint().fg {
+            assert_eq!(buf[(3, msg_row)].fg, faint_fg);
+        }
+
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn modal_exit_zero_closes_nonzero_stays_and_backdrop_click_dismisses() {
+        let mut h = Harness::opened().await;
+        let _temp = setup(&mut h);
+        run(&mut h, "/agy:ui:quota");
+        let first = ready(&mut h).await;
+        assert!(h.app.on_msg(Msg::Pty(PtySignal::Exited {
+            key: PanelKey::new("agy", "quota"),
+            instance_id: first,
+            config_epoch: h.app.panels.config_epoch,
+            code: Some(0),
+            summary: "ConPTY I/O cleanup failed".into(),
+            clean: false,
+        })));
+        assert_eq!(h.app.focused_panel(), Some(first));
+        assert!(matches!(
+            h.app.panels.instances[&first].state,
+            PanelState::Exited { code: Some(0), .. }
+        ));
+        let unclean_screen = h.render_text(100, 30);
+        assert!(
+            unclean_screen.contains("Exited (0)")
+                && unclean_screen.contains("ConPTY I/O cleanup failed"),
+            "{unclean_screen}"
+        );
+        let outer = h.app.hits.pty_modal_outer.unwrap();
+        assert!(!h.app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: outer.x,
+            row: outer.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(h.app.focused_panel(), Some(first));
+        assert!(h.app.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: outer.x - 1,
+            row: outer.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert!(h.app.overlay.is_none());
+        assert!(h.app.focused_panel().is_none());
+        assert!(!h.app.panels.instances.contains_key(&first));
+        assert!(!h.app.panels.auto_close_guard);
+
+        run(&mut h, "/agy:ui:quota exit0");
+        h.until(|app| {
+            app.focused_panel().is_some_and(|id| {
+                app.panels.instances[&id]
+                    .snapshot
+                    .cells
+                    .iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+                    .contains("READY 2 exit0")
+            })
+        })
+        .await;
+        let clean_modal = h.app.focused_panel().unwrap();
+        let done = h.app.panels.instances[&clean_modal]
+            .handle
+            .as_ref()
+            .unwrap()
+            .reclaimed();
+        h.app.composer.set_text("do not send");
+        h.press(KeyCode::Enter);
+        h.until(|a| a.overlay.is_none() && !a.panels.instances.contains_key(&clean_modal))
+            .await;
+        assert!(*done.borrow());
+        assert!(h.app.panels.auto_close_guard);
+        assert!(h.app.on_key(KeyEvent::from(KeyCode::Enter)).is_none());
+        let mut repeat = KeyEvent::from(KeyCode::Enter);
+        repeat.kind = KeyEventKind::Repeat;
+        assert!(h.app.on_key(repeat).is_none());
+        assert_eq!(h.app.composer.text(), "do not send");
+        assert!(h.app.dock.local_inputs.is_empty());
+        assert!(!h.app.is_busy());
+        h.screen(100, 30);
+        assert!(!h.app.panels.auto_close_guard);
+
+        run(&mut h, "/agy:ui:quota");
+        let nonzero = ready(&mut h).await;
+        assert!(h.app.on_msg(Msg::Pty(PtySignal::Exited {
+            key: PanelKey::new("agy", "quota"),
+            instance_id: nonzero,
+            config_epoch: h.app.panels.config_epoch,
+            code: Some(7),
+            summary: "failed".into(),
+            clean: false,
+        })));
+        assert_eq!(h.app.focused_panel(), Some(nonzero));
+        assert!(matches!(
+            h.app.panels.instances[&nonzero].state,
+            PanelState::Exited { code: Some(7), .. }
+        ));
+        assert!(h.render_text(100, 30).contains("Exited (7)"));
+        h.app.shutdown_panels().await.unwrap();
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn modal_paste_confirm_and_auto_close_guard_block_stray_keys() {
+        let mut h = Harness::opened().await;
+        let _temp = setup(&mut h);
+        h.app.composer.set_text("keep draft");
+        fresh_f6(&mut h).await;
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Enter);
+        let first = ready(&mut h).await;
+        h.app.on_paste("one\ntwo");
+        assert!(matches!(
+            h.app.overlay,
+            Overlay::PtyPasteConfirm { instance_id, .. } if instance_id == first
+        ));
+        assert!(h.app.on_msg(Msg::Pty(PtySignal::Exited {
+            key: PanelKey::new("agy", "quota"),
+            instance_id: first,
+            config_epoch: h.app.panels.config_epoch,
+            code: Some(0),
+            summary: String::new(),
+            clean: true,
+        })));
+        assert!(matches!(h.app.overlay, Overlay::PtyModal(id) if id == first));
+        assert!(!h.app.panels.auto_close_guard);
+        assert!(matches!(
+            h.app.panels.instances[&first].state,
+            PanelState::Exited { code: Some(0), .. }
+        ));
+        let mut repeat = KeyEvent::from(KeyCode::Enter);
+        repeat.kind = KeyEventKind::Repeat;
+        for key in [
+            KeyEvent::from(KeyCode::Enter),
+            repeat,
+            KeyEvent::from(KeyCode::Char('y')),
+        ] {
+            assert!(h.app.on_key(key).is_none());
+        }
+        assert_eq!(h.app.composer.text(), "keep draft");
+        assert!(h.app.dock.local_inputs.is_empty());
+        assert!(!h.app.is_busy());
+        fresh_f6(&mut h).await;
+        assert!(!h.app.panels.auto_close_guard);
+        assert!(h.app.overlay.is_none());
+
+        fresh_f6(&mut h).await;
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Enter);
+        let second = ready(&mut h).await;
+        assert!(h.app.on_msg(Msg::Pty(PtySignal::Exited {
+            key: PanelKey::new("agy", "quota"),
+            instance_id: second,
+            config_epoch: h.app.panels.config_epoch,
+            code: Some(0),
+            summary: String::new(),
+            clean: true,
+        })));
+        assert!(h.app.overlay.is_none());
+        assert!(h.app.panels.auto_close_guard);
+        let mut repeat = KeyEvent::from(KeyCode::Enter);
+        repeat.kind = KeyEventKind::Repeat;
+        assert!(h.app.on_key(KeyEvent::from(KeyCode::Enter)).is_none());
+        assert!(h.app.on_key(repeat).is_none());
+        h.app.on_paste("stray paste");
+        assert!(!h.app.on_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(h.app.composer.text(), "keep draft");
+        assert!(h.app.dock.local_inputs.is_empty());
+        assert!(!h.app.is_busy());
+
+        h.screen(100, 30);
+        assert!(!h.app.panels.auto_close_guard);
+        h.press(KeyCode::Enter);
+        let call = h.next_call().await;
+        call.text("ok");
+        call.finish();
+        h.until(|a| !a.is_busy()).await;
         h.app.shutdown_panels().await.unwrap();
         h.finish().await;
     }

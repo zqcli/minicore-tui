@@ -2,7 +2,7 @@
 use super::{PanelInstanceId, PanelKey, PtySession, PtySignal};
 use super::{
     PtyLaunch,
-    session::{Channels, Event, Input, write_input},
+    session::{Channels, Event, ExitOutcome, Input, write_input},
 };
 use nix::{
     errno::Errno,
@@ -22,9 +22,10 @@ use std::{
 };
 
 fn size(rows: u16, cols: u16) -> PtySize {
+    let (rows, cols) = super::clamp_size(rows, cols);
     PtySize {
-        rows: rows.max(1),
-        cols: cols.max(1),
+        rows,
+        cols,
         ..Default::default()
     }
 }
@@ -89,7 +90,7 @@ pub(super) fn run(
     launch: PtyLaunch,
     channels: Channels,
     publish: impl Fn(&vt100::Screen),
-) -> Result<(Option<i32>, String, bool), String> {
+) -> Result<ExitOutcome, String> {
     let Channels {
         input,
         events,
@@ -186,11 +187,7 @@ struct Worker<'a> {
 }
 
 impl Worker<'_> {
-    fn run(
-        self,
-        child: &mut dyn Child,
-        publish: impl Fn(&vt100::Screen),
-    ) -> (Option<i32>, String, bool) {
+    fn run(self, child: &mut dyn Child, publish: impl Fn(&vt100::Screen)) -> ExitOutcome {
         let nz = |n| NonZeroU16::new(n).unwrap();
         let mut parser = vt100::Parser::new(nz(self.initial.rows), nz(self.initial.cols), 1000);
         let mut sequence = None;
@@ -251,7 +248,7 @@ impl Worker<'_> {
             parser.process(&block);
             changed = true;
         }
-        let clean = (0..2)
+        let reclaimed = (0..2)
             .all(|_| !remaining().is_zero() && self.io_done.recv_timeout(remaining()).is_ok());
         if changed {
             publish(parser.screen());
@@ -264,12 +261,16 @@ impl Worker<'_> {
         match result {
             Ok(status) => {
                 let code = status.signal().is_none().then(|| status.exit_code() as i32);
-                let summary = error
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| status.to_string());
-                (code, summary, clean)
+                let summary = if let Some(message) = error {
+                    message.to_owned()
+                } else if !reclaimed {
+                    "PTY cleanup not confirmed".to_owned()
+                } else {
+                    status.to_string()
+                };
+                ExitOutcome::new(code, summary, error.is_some(), reclaimed)
             }
-            Err(_) => (None, "PTY wait failed".into(), false),
+            Err(_) => ExitOutcome::new(None, "PTY wait failed".into(), true, false),
         }
     }
 }
@@ -360,12 +361,18 @@ mod tests {
     fn exited(session: &PtySession, rx: &Receiver<PtySignal>) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let PtySignal::Exited { code, summary, .. } = rx
+            if let PtySignal::Exited {
+                code,
+                summary,
+                clean,
+                ..
+            } = rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap()
             {
                 assert_eq!(code, Some(0), "{summary}");
                 assert!(*session.reclaimed().borrow());
+                assert!(clean, "{summary}");
                 break;
             }
         }
@@ -446,11 +453,11 @@ signal.pause()
             .unwrap();
         session.request_stop();
         let deadline = Instant::now() + TIMEOUT;
-        let mut exited = false;
+        let mut exited = None;
         while Instant::now() < deadline {
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(PtySignal::Exited { .. }) => {
-                    exited = true;
+                Ok(PtySignal::Exited { clean, summary, .. }) => {
+                    exited = Some((clean, summary));
                     break;
                 }
                 Ok(PtySignal::Dirty { .. }) => continue,
@@ -458,11 +465,17 @@ signal.pause()
             }
         }
         nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGKILL).unwrap();
-        assert!(exited);
+        let (clean, summary) = exited.expect("expected Exited signal");
         // Linux keeps the master open while a detached descendant holds the
         // slave; macOS delivers master EOF as soon as the session leader exits.
         #[cfg(target_os = "linux")]
-        assert!(!*session.reclaimed().borrow());
+        {
+            assert!(!*session.reclaimed().borrow());
+            assert!(!clean);
+            assert_eq!(summary, "PTY cleanup not confirmed");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (clean, summary);
     }
 
     #[test]

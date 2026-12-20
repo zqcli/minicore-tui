@@ -18,6 +18,15 @@ pub use session::PtySession;
 #[cfg(not(any(unix, windows)))]
 pub use stub::PtySession;
 
+pub(crate) const MIN_ROWS: u16 = 1;
+pub(crate) const MIN_COLS: u16 = 2;
+
+/// Clamp PTY and `vt100::Parser` dimensions so single-column wide clusters
+/// cannot panic `vt100 0.18.1`.
+pub(crate) fn clamp_size(rows: u16, cols: u16) -> (u16, u16) {
+    (rows.max(MIN_ROWS), cols.max(MIN_COLS))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PtyWriteError {
     Full,
@@ -187,6 +196,7 @@ pub enum PtySignal {
         config_epoch: u64,
         code: Option<i32>,
         summary: String,
+        clean: bool,
     },
 }
 
@@ -302,5 +312,22 @@ mod tests {
         parser.process(b"\x07recovered");
         assert!((1..=1024).contains(&parser.callbacks().0));
         assert_eq!(parser.screen().contents(), "recovered");
+    }
+
+    #[test]
+    fn min_two_cols_prevents_wide_keycap_panic_and_clips_safely() {
+        let (rows, cols) = clamp_size(0, 1);
+        assert_eq!((rows, cols), (1, 2));
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(rows).unwrap(),
+            std::num::NonZeroU16::new(cols).unwrap(),
+            0,
+        );
+        parser.process("#\u{fe0f}\u{20e3}".as_bytes());
+        let frame = PtySnapshot::from(parser.screen());
+        assert_eq!((frame.rows, frame.cols), (1, 2));
+        assert!(frame.cell(0, 0).is_some());
+        assert!(frame.cell(0, 1).is_some());
+        assert!(frame.cell(0, 2).is_none());
     }
 }

@@ -3,7 +3,9 @@
 use super::unix as platform;
 #[cfg(windows)]
 use super::windows as platform;
-use super::{PanelInstanceId, PanelKey, PtyLaunch, PtySignal, PtySnapshot, PtyWriteError};
+use super::{
+    PanelInstanceId, PanelKey, PtyLaunch, PtySignal, PtySnapshot, PtyWriteError, clamp_size,
+};
 use std::{
     io::{self, Write},
     sync::{
@@ -99,6 +101,25 @@ pub(super) struct Channels {
     pub ready: Sender<Result<(), String>>,
 }
 
+pub(super) struct ExitOutcome {
+    pub code: Option<i32>,
+    pub summary: String,
+    pub reclaimed: bool,
+    pub clean: bool,
+}
+
+impl ExitOutcome {
+    pub fn new(code: Option<i32>, summary: String, io_error: bool, reclaimed: bool) -> Self {
+        let clean = code == Some(0) && !io_error && reclaimed;
+        Self {
+            code,
+            summary,
+            reclaimed,
+            clean,
+        }
+    }
+}
+
 impl PtySession {
     pub fn spawn(
         key: PanelKey,
@@ -107,8 +128,9 @@ impl PtySession {
         mut launch: PtyLaunch,
         notify: impl Fn(PtySignal) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        launch.rows = launch.rows.max(1);
-        launch.cols = launch.cols.max(1);
+        let (rows, cols) = clamp_size(launch.rows, launch.cols);
+        launch.rows = rows;
+        launch.cols = cols;
         let (events, rx) = mpsc::channel();
         let (input, writes) = Input::channel();
         let (done, reclaimed) = watch::channel(false);
@@ -142,22 +164,23 @@ impl PtySession {
                         });
                     }
                 };
-                let (code, summary, reclaimed) = match platform::run(launch, channels, publish) {
+                let exit = match platform::run(launch, channels, publish) {
                     Ok(exit) => exit,
                     Err(error) => {
                         let _ = ready.send(Err(error));
                         return;
                     }
                 };
-                if reclaimed {
+                if exit.reclaimed {
                     done.send_replace(true);
                 }
                 notify(PtySignal::Exited {
                     key,
                     instance_id,
                     config_epoch,
-                    code,
-                    summary,
+                    code: exit.code,
+                    summary: exit.summary,
+                    clean: exit.clean,
                 });
             })
             .map_err(|_| "Cannot start PTY worker")?;
@@ -174,9 +197,8 @@ impl PtySession {
         self.input.enqueue(bytes)
     }
     pub fn resize(&self, rows: u16, cols: u16, seq: u64) {
-        let _ = self
-            .events
-            .send(Event::Resize(rows.max(1), cols.max(1), seq));
+        let (rows, cols) = clamp_size(rows, cols);
+        let _ = self.events.send(Event::Resize(rows, cols, seq));
     }
     pub fn scroll(&self, delta: isize) {
         let _ = self.events.send(Event::Scroll(delta));

@@ -203,7 +203,7 @@ impl App {
     /// A terminal paste. The composer decides whether the payload becomes a
     /// single token; a pasted `/name` opens the command list like typing does.
     pub fn on_paste(&mut self, text: &str) {
-        if self.feedback.fatal.is_some() || self.paste_panel(text) {
+        if self.feedback.fatal.is_some() || self.panels.auto_close_guard || self.paste_panel(text) {
             return;
         }
         if matches!(

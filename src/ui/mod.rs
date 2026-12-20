@@ -32,11 +32,15 @@ use crate::app::{App, Overlay};
 
 use self::theme::Styles;
 
+pub(crate) use views::pty_panel::initial_viewport as pty_initial_viewport;
+
 /// Draws one frame and returns the caret to `terminal::draw_frame`.
 pub fn draw(frame: &mut Frame, app: &mut App) -> Option<Position> {
     // The terminal owns cursor visibility; this only says where the caret goes.
     let area = frame.area();
     app.hits.reset_frame();
+    app.view.last_frame_area = Some(area);
+    app.panels.auto_close_guard = false;
     app.view.view_surface = None;
     if let Some(fatal) = &app.feedback.fatal
         && !matches!(app.overlay, crate::app::Overlay::Unconfirmed { .. })
