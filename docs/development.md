@@ -114,8 +114,8 @@ from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
 
-`Cargo.toml` and `Cargo.lock` pin `minicore-host` `0.26.3` (`2f0c00c`) and
-`minicore-extension` `0.26.3` (`412aedc`) directly without `[patch]`.
+`Cargo.toml` and `Cargo.lock` pin `minicore-host` `0.26.4` (`a5f30e1`) and
+`minicore-extension` `0.26.3` (`16390e4`) directly without `[patch]`.
 
 `[features]` in `Cargo.toml` is the only build-time extension selector. Disable
 defaults for a pure TUI, then add only the features you want. For multiple

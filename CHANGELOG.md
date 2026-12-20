@@ -6,7 +6,7 @@
 
 ## [Unreleased]
 
-- Paired the embedded Host with the verified `2f0c00c` revision and the AGY extension with `412aedc`, keeping both on a single Host dependency revision.
+- Paired the embedded Host with the verified `a5f30e1` revision and the AGY extension with `16390e4`, keeping both on a single Host dependency revision.
 
 ## [0.26.3] - 2026-12-20
 

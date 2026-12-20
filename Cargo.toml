@@ -19,7 +19,7 @@ arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 base64 = "0.22"
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-minicore-ext-agy = { git = "https://github.com/zqcli/minicore-extension", rev = "3db7840218a8a1691964540aa1f68fb3c7197634", version = "0.26.3", optional = true }
+minicore-ext-agy = { git = "https://github.com/zqcli/minicore-extension", rev = "16390e4bd01811282658e27fdfd46c5f512ea760", version = "0.26.3", optional = true }
 minicore-host = { git = "https://github.com/zqcli/minicore-host", rev = "a5f30e11d1b6cb7a51815a8b4356029f18a42eb5", version = "0.26.4" }
 minicore-host-core = { git = "https://github.com/zqcli/minicore-host", rev = "a5f30e11d1b6cb7a51815a8b4356029f18a42eb5", version = "0.26.4" }
 minicore-host-protocol = { git = "https://github.com/zqcli/minicore-host", rev = "a5f30e11d1b6cb7a51815a8b4356029f18a42eb5", version = "0.26.4" }

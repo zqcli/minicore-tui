@@ -9,7 +9,7 @@ embedding `minicore-host` in-process via `HostClient::in_process`. Host owns
 execution, Agents, Sessions, tools, credentials, persistence and workspace
 operations; TUI owns terminal interaction and presentation. Current package
 version and pinned Host/Extension revisions live in `Cargo.toml` (`minicore-host`
-`0.26.3` at `2f0c00c` and `minicore-extension` `0.26.3` at `412aedc`).
+`0.26.4` at `a5f30e1` and `minicore-extension` `0.26.3` at `16390e4`).
 
 ## Commands
 

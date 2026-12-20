@@ -20,8 +20,8 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 
-This release pins `minicore-host` `0.26.3` (`2f0c00c`) and `minicore-extension`
-`0.26.3` (`412aedc`).
+This release pins `minicore-host` `0.26.4` (`a5f30e1`) and `minicore-extension`
+`0.26.3` (`16390e4`).
 
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.

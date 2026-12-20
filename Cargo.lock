@@ -1285,7 +1285,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "minicore-ext-acp"
 version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-extension?rev=3db7840218a8a1691964540aa1f68fb3c7197634#3db7840218a8a1691964540aa1f68fb3c7197634"
+source = "git+https://github.com/zqcli/minicore-extension?rev=16390e4bd01811282658e27fdfd46c5f512ea760#16390e4bd01811282658e27fdfd46c5f512ea760"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1303,7 +1303,7 @@ dependencies = [
 [[package]]
 name = "minicore-ext-agy"
 version = "0.26.3"
-source = "git+https://github.com/zqcli/minicore-extension?rev=3db7840218a8a1691964540aa1f68fb3c7197634#3db7840218a8a1691964540aa1f68fb3c7197634"
+source = "git+https://github.com/zqcli/minicore-extension?rev=16390e4bd01811282658e27fdfd46c5f512ea760#16390e4bd01811282658e27fdfd46c5f512ea760"
 dependencies = [
  "crossterm",
  "futures-util",
