@@ -1,14 +1,46 @@
 //! Async Host page loading and tree history mutations (select, fork, duplicate).
 
-use minicore_host_core::SessionTreeData;
+use minicore_host::{HostClient, SessionClient};
+use minicore_host_core::{HistoryItemData, SessionTreeData, TurnRecordData};
 use minicore_host_protocol::{
-    SessionForkPlacement, SessionForkRequest, SessionRef, SessionTreeRequest,
+    CallError, FaultKind, SessionForkPlacement, SessionForkRequest, SessionRef, SessionTreeRequest,
     SessionTreeSelectRequest, TurnId,
 };
 
-use super::{PAGE, PageFocus, TreeFilter, TreeMode, TreeOpened, TreeState};
+use super::{PAGE, PageFocus, TreeFilter, TreeMode, TreeResult, TreeState};
 use crate::app::filter_list::FilterList;
 use crate::app::{App, LaunchSettings, Msg, NoticeLevel, Overlay, SessionOp, tasks};
+
+// Tree rows are previews. Only the first input of the full Turn is its prompt.
+async fn original_prompt(session: &SessionClient, turn: TurnId) -> Result<TreeResult, String> {
+    let result = session
+        .turn_result(turn.clone(), tasks::options())
+        .await
+        .map_err(|e| crate::fault::call_error_details(&e))?;
+    if result.turn_id != turn {
+        return Err("Prompt belongs to a different Turn".into());
+    }
+    for record in result.records() {
+        if let TurnRecordData::Item(item) = record
+            && let HistoryItemData::User { text, .. } = &item.item
+        {
+            return Ok(TreeResult::Prompt {
+                source: result.session.clone(),
+                text: text.clone(),
+            });
+        }
+    }
+    Err("Original prompt unavailable".into())
+}
+
+async fn changed(client: HostClient, target: SessionRef, draft: Option<String>) -> TreeResult {
+    let opened = tasks::open(client, target.clone(), LaunchSettings::default(), None).await;
+    TreeResult::Changed {
+        target,
+        draft,
+        opened,
+    }
+}
 
 impl App {
     fn prepare_tree(&mut self, mode: TreeMode) -> bool {
@@ -150,22 +182,12 @@ impl App {
 
     fn spawn_tree_change<F, Fut>(&mut self, id: u64, source: SessionRef, work: F)
     where
-        F: FnOnce(minicore_host::HostClient) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(SessionRef, Option<String>), String>> + Send + 'static,
+        F: FnOnce(HostClient) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<TreeResult, String>> + Send + 'static,
     {
         let client = self.host.client.clone();
         self.spawn_msg(async move {
-            let result = async {
-                let (target, draft) = work(client.clone()).await?;
-                let opened =
-                    tasks::open(client, target.clone(), LaunchSettings::default(), None).await;
-                Ok(TreeOpened {
-                    target,
-                    draft,
-                    opened,
-                })
-            }
-            .await;
+            let result = work(client).await;
             Msg::TreeChanged { id, source, result }
         });
     }
@@ -213,7 +235,7 @@ impl App {
                 .await
                 .map_err(|e| crate::fault::call_error_details(&e))?
                 .data;
-            Ok((target, None))
+            Ok(changed(client, target, None).await)
         });
     }
 
@@ -250,6 +272,15 @@ impl App {
         let Overlay::Tree(tree) = &mut self.overlay else {
             return;
         };
+        if placement.is_none() && !edit_prompt && self.resident.agy_bound(&target) {
+            self.notice(NoticeLevel::Usage, "/fork to branch · AGY history is fixed");
+            return;
+        }
+        let read_only = edit_prompt
+            && self
+                .resident
+                .find_exact(&target)
+                .is_some_and(|s| s.info.config.source.as_str() == "agy");
         tree.pending = true;
         tree.error = None;
         let binding = frozen.binding();
@@ -269,21 +300,30 @@ impl App {
                     .await
                     .map_err(|e| crate::fault::call_error_details(&e))?
                     .data;
-                Ok((forked, None))
-            } else {
-                let selection = session
-                    .tree_select(
-                        SessionTreeSelectRequest {
-                            binding,
-                            reset_remote: false,
-                            turn_id,
-                            edit_prompt,
-                        },
-                        tasks::options(),
-                    )
-                    .await
-                    .map_err(|e| crate::fault::call_error_details(&e))?;
-                Ok((target, selection.data.draft))
+                return Ok(changed(client, forked, None).await);
+            }
+            if read_only && let Some(turn) = turn_id.as_ref() {
+                return original_prompt(&session, turn.clone()).await;
+            }
+            let selection = session
+                .tree_select(
+                    SessionTreeSelectRequest {
+                        binding,
+                        reset_remote: false,
+                        turn_id: turn_id.clone(),
+                        edit_prompt,
+                    },
+                    tasks::options(),
+                )
+                .await;
+            match selection {
+                Ok(selection) => Ok(changed(client, target, selection.data.draft).await),
+                Err(CallError::Business(fault))
+                    if edit_prompt && fault.kind() == Some(FaultKind::SessionTreeUnsupported) =>
+                {
+                    original_prompt(&session, turn_id.ok_or("Original prompt unavailable")?).await
+                }
+                Err(error) => Err(crate::fault::call_error_details(&error)),
             }
         });
     }
@@ -292,11 +332,40 @@ impl App {
         &mut self,
         id: u64,
         source: SessionRef,
-        result: Result<TreeOpened, String>,
+        result: Result<TreeResult, String>,
     ) {
         let owns_view = matches!(&self.overlay, Overlay::Tree(tree) if tree.id == id);
-        let result = match result {
-            Ok(result) => result,
+        let (target, draft, opened) = match result {
+            Ok(TreeResult::Changed {
+                target,
+                draft,
+                opened,
+            }) => (target, draft, opened),
+            Ok(TreeResult::Prompt { source, text }) => {
+                let Overlay::Tree(tree) = &mut self.overlay else {
+                    return;
+                };
+                if tree.id != id {
+                    return;
+                }
+                tree.pending = false;
+                if !self.resident.current().is_some_and(|session| {
+                    tree.frozen.as_ref() == Some(&session.target())
+                        && session.history.same_log(&source)
+                }) {
+                    self.close_overlay();
+                    self.error("Session binding changed · prompt restore cancelled");
+                } else if self.composer.is_empty() {
+                    self.close_overlay();
+                    self.composer.set_text(&text);
+                } else {
+                    self.notice(
+                        NoticeLevel::Info,
+                        "Save or clear your draft before restoring a historical prompt",
+                    );
+                }
+                return;
+            }
             Err(error) => {
                 if let Overlay::Tree(tree) = &mut self.overlay
                     && tree.id == id
@@ -312,16 +381,11 @@ impl App {
         let current = self
             .resident
             .current()
-            .is_some_and(|s| s.address() == result.target);
-        if result.opened.is_ok() && (owns_view || current) && result.target != source {
+            .is_some_and(|s| s.address() == target);
+        if opened.is_ok() && (owns_view || current) && target != source {
             self.clear_return_stack();
         }
-        self.replace_session_history(
-            result.target,
-            result.draft,
-            result.opened,
-            owns_view || current,
-        );
+        self.replace_session_history(target, draft, opened, owns_view || current);
     }
 
     pub(in crate::app) fn replace_session_history(

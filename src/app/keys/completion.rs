@@ -1,7 +1,7 @@
 //! The inline completion list under the composer: the `/command` palette and
 //! the `@path` mentions.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::commands::{self, Executed, ParsedInput};
 use crate::app::{Action, App, NoticeLevel, Overlay};
@@ -64,11 +64,8 @@ impl App {
             KeyCode::Enter
                 if plain && ParsedInput::new(self.composer.text()).extension.is_some() =>
             {
-                if key.kind != KeyEventKind::Press {
-                    return None;
-                }
                 self.overlay = Overlay::None;
-                return self.submit_draft(false, key.kind);
+                return self.submit_draft(false);
             }
             KeyCode::Enter if plain && rows > 0 => return self.accept_completion(),
             KeyCode::Enter if plain && self.template_query().is_some() => {}
@@ -183,6 +180,6 @@ impl App {
             format!("/{name} {arg}")
         };
         self.composer.set_text(&line);
-        self.submit_or_command()
+        self.submit_draft(false)
     }
 }

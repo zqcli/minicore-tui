@@ -117,7 +117,7 @@ fn typed(key: KeyEvent) -> Option<char> {
     }
     match key.code {
         KeyCode::Char(ch) => Some(ch),
-        KeyCode::Enter if key.modifiers.is_empty() => Some('\n'),
+        KeyCode::Enter if key.modifiers.is_empty() && key.is_press() => Some('\n'),
         KeyCode::Tab if key.modifiers.is_empty() => Some('\t'),
         KeyCode::Esc if key.modifiers.is_empty() => Some('\x1b'),
         _ => None,
@@ -205,6 +205,13 @@ mod tests {
         );
         assert!(decoder.push(key(KeyCode::Enter)).is_empty());
         assert_eq!(decoder.expire(), [key(KeyCode::Enter)]);
+        let repeat = Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        ));
+        assert!(decoder.push(key(KeyCode::Enter)).is_empty());
+        assert_eq!(decoder.push(repeat.clone()), [key(KeyCode::Enter), repeat]);
         let shift = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         assert_eq!(decoder.push(shift.clone()), [shift]);
         let release = Event::Key(KeyEvent::new_with_kind(

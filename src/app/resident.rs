@@ -2,7 +2,8 @@
 
 use super::{Action, App, NoticeLevel, Overlay, Session};
 use minicore_host_protocol::{
-    BindingExpectation, BindingRevision, HostId, HostIncarnation, SessionId, SessionRef,
+    BindingExpectation, BindingRevision, ExternalContinuity, HostId, HostIncarnation, SessionId,
+    SessionRef,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +230,16 @@ pub struct Sessions {
     selected: Option<u64>,
 }
 impl Sessions {
+    pub(crate) fn agy_bound(&self, target: &SessionRef) -> bool {
+        self.find_exact(target).is_some_and(|session| {
+            matches!(
+                &session.state.data.external_continuity,
+                ExternalContinuity::Confirmed { reference, .. }
+                    if reference.external_agent.as_str() == "agy"
+            )
+        })
+    }
+
     pub fn current(&self) -> Option<&Session> {
         self.selected.and_then(|epoch| self.get(epoch))
     }

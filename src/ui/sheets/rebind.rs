@@ -141,14 +141,7 @@ fn preview_facts(
     fact: &mut impl FnMut(&str, Style),
 ) {
     if external {
-        fact(
-            "Local history preserved · Remote session continuity resets",
-            styles.warning(),
-        );
-        fact(
-            "The next turn starts from local history and may resend it to the backend.",
-            styles.text(),
-        );
+        fact("Local history preserved", styles.text());
     }
     let preserved = !p.source_changed
         && p.model_compatible

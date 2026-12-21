@@ -46,6 +46,7 @@ pub fn render(
     area: Rect,
     styles: Styles,
     tree: &mut TreeState,
+    sessions: &crate::app::resident::Sessions,
 ) -> panel::SheetHitArea {
     if area.is_empty() {
         return panel::SheetHitArea::default();
@@ -90,6 +91,11 @@ pub fn render(
         Vec::new()
     };
 
+    let fixed = tree.mode == TreeMode::Browse && sessions.agy_bound(&tree.target);
+    let source_fixed = tree
+        .source
+        .as_ref()
+        .is_some_and(|s| sessions.agy_bound(&s.session));
     let mut body = Vec::new();
     if let Some(source) = &tree.source {
         let anchor = source
@@ -106,8 +112,10 @@ pub fn render(
                 ),
                 styles.accent(),
             ),
-            Span::styled(" · g source", styles.dim()),
         ];
+        if !source_fixed {
+            spans.push(Span::styled(" · g source", styles.dim()));
+        }
         if let Some(parent) = &tree.parent {
             spans.push(Span::styled(
                 format!(
@@ -139,7 +147,7 @@ pub fn render(
         FilterBar::filter("", false).placeholder("Filter this page…")
     };
 
-    let footer = footer_items(tree);
+    let footer = footer_items(tree, fixed, source_fixed);
     let mut sheet = Sheet::new(title)
         .status(status)
         .filter_bar(filter_bar)
@@ -195,6 +203,7 @@ pub fn render(
                 };
                 let hint = match (tree.mode, row.kind) {
                     (TreeMode::Browse, RowKind::User) => "Enter: edit prompt (not sent)",
+                    (TreeMode::Browse, _) if fixed => "/fork to branch · AGY history is fixed",
                     (TreeMode::Browse, _) => "Enter: continue here (files unchanged)",
                     (TreeMode::Fork, _) => "Enter: copy to child Session",
                     (TreeMode::Duplicate, _) => "Enter: copy to sibling Session",
@@ -390,7 +399,7 @@ pub fn render(
     hit
 }
 
-fn footer_items(tree: &TreeState) -> Vec<FooterItem> {
+fn footer_items(tree: &TreeState, fixed: bool, source_fixed: bool) -> Vec<FooterItem> {
     if tree.pending {
         return vec![FooterItem::prompt("Waiting for Host", Tone::Accent)];
     }
@@ -404,14 +413,15 @@ fn footer_items(tree: &TreeState) -> Vec<FooterItem> {
             FooterItem::key("esc", "clear"),
         ];
     }
-    let enter_label = match tree.mode {
-        TreeMode::Browse => "select",
-        TreeMode::Fork | TreeMode::Duplicate => "copy",
-    };
-    let mut items = vec![
-        FooterItem::key("↑↓", "move"),
-        FooterItem::key("enter", enter_label),
-    ];
+    let mut items = vec![FooterItem::key("↑↓", "move")];
+    match tree.mode {
+        TreeMode::Browse if !fixed => items.push(FooterItem::key("enter", "select")),
+        TreeMode::Browse if tree.current().is_some_and(|r| r.kind == RowKind::User) => {
+            items.push(FooterItem::key("enter", "restore"));
+        }
+        TreeMode::Browse => {}
+        TreeMode::Fork | TreeMode::Duplicate => items.push(FooterItem::key("enter", "copy")),
+    }
     if tree.mode == TreeMode::Browse {
         items.push(FooterItem::key("tab", "view"));
         items.push(FooterItem::key("f/d", "fork/dup"));
@@ -419,7 +429,7 @@ fn footer_items(tree: &TreeState) -> Vec<FooterItem> {
     items.push(FooterItem::key("/", "filter"));
     items.push(FooterItem::key("←→", "page"));
     items.push(FooterItem::key("c", "current"));
-    if tree.source.is_some() {
+    if tree.source.is_some() && !source_fixed {
         items.push(FooterItem::key("g", "source"));
     }
     items.push(FooterItem::key("esc", "close"));
@@ -477,7 +487,7 @@ mod tests {
         let mut hit = panel::SheetHitArea::default();
         let lines = capture(
             |frame| {
-                hit = render(frame, frame.area(), styles, &mut state);
+                hit = render(frame, frame.area(), styles, &mut state, &Default::default());
             },
             90,
             18,
@@ -540,7 +550,7 @@ mod tests {
         let mut state = TreeState::for_view_test(target(), TreeMode::Browse, data);
         let lines = capture(
             |frame| {
-                let _ = render(frame, frame.area(), styles, &mut state);
+                let _ = render(frame, frame.area(), styles, &mut state, &Default::default());
             },
             60,
             16,
@@ -565,7 +575,7 @@ mod tests {
         let mut state = TreeState::for_view_test(target(), TreeMode::Browse, data);
         let lines = capture(
             |frame| {
-                let _ = render(frame, frame.area(), styles, &mut state);
+                let _ = render(frame, frame.area(), styles, &mut state, &Default::default());
             },
             80,
             12,

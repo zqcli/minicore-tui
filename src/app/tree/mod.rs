@@ -472,9 +472,15 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
     rows
 }
 
-/// A confirmed mutation is not repeated if its subsequent opening read fails.
-pub struct TreeOpened {
-    pub target: SessionRef,
-    pub draft: Option<String>,
-    pub opened: Result<Box<tasks::Opened>, String>,
+pub enum TreeResult {
+    Prompt {
+        source: minicore_host_protocol::SessionIdentity,
+        text: String,
+    },
+    /// A confirmed mutation is not repeated if its subsequent opening read fails.
+    Changed {
+        target: SessionRef,
+        draft: Option<String>,
+        opened: Result<Box<tasks::Opened>, String>,
+    },
 }

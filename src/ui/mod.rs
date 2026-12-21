@@ -255,7 +255,7 @@ fn draw_agent(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Position> 
         return None;
     }
     if let Overlay::Tree(tree) = &mut app.overlay {
-        app.hits.sheet_hit = views::tree::render(frame, slot_area, styles, tree);
+        app.hits.sheet_hit = views::tree::render(frame, slot_area, styles, tree, &app.resident);
         return None;
     }
     draw_rows(frame, slot_area, &dock.editor);

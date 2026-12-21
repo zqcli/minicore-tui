@@ -356,6 +356,11 @@ impl App {
             SessionOp::HistoryReopened(result) => match result {
                 Ok(opened) => {
                     let target = self.session_mut(epoch).address();
+                    if matches!(&self.overlay, super::Overlay::Tree(tree) if tree.target == target)
+                    {
+                        self.close_overlay();
+                        self.notice(NoticeLevel::Info, "History changed · reopen /tree");
+                    }
                     self.replace_session_history(target, None, Ok(opened), false);
                 }
                 Err(error) => {

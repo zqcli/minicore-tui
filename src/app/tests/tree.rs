@@ -1,4 +1,6 @@
-use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use minicore_host_protocol::SessionTreeRequest;
 
 use super::harness::Harness;
@@ -132,10 +134,97 @@ async fn prompt_selection_restores_exact_long_text_without_sending_or_overwritin
     h.until(|app| app.overlay.is_none()).await;
     assert_eq!(h.app.composer.text(), prompt);
     assert!(users(&h.app).is_empty());
+    for modifiers in [KeyModifiers::NONE, KeyModifiers::ALT, KeyModifiers::CONTROL] {
+        let mut repeat = KeyEvent::new(KeyCode::Enter, modifiers);
+        repeat.kind = KeyEventKind::Repeat;
+        assert!(h.app.on_key(repeat).is_none());
+        assert_eq!(h.app.composer.text(), prompt);
+    }
+    assert_eq!(
+        h.app.on_key(KeyCode::Enter.into()),
+        Some(Action::Submit { follow: false })
+    );
     assert!(
         h.native.calls.try_recv().is_err(),
         "restoring a draft must not invoke the model"
     );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn repeated_enter_cannot_execute_a_palette_command_or_a_restored_command() {
+    let mut h = Harness::opened().await;
+    let mut repeat = KeyEvent::from(KeyCode::Enter);
+    repeat.kind = KeyEventKind::Repeat;
+    h.type_text("/tree");
+    assert!(h.app.on_key(repeat).is_none());
+    assert!(matches!(h.app.overlay, Overlay::Palette { .. }));
+    h.press(KeyCode::Esc);
+    h.app.composer.set_text("/tree");
+    assert!(h.app.on_key(repeat).is_none());
+    assert_eq!(h.app.composer.text(), "/tree");
+    assert_eq!(
+        h.app.on_key(KeyCode::Enter.into()),
+        Some(Action::OpenTree(TreeMode::Browse))
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn reopening_history_retires_only_the_old_tree_and_ignores_its_late_prompt() {
+    use crate::app::{LaunchSettings, SessionOp, tree::TreeResult};
+
+    let mut h = Harness::opened().await;
+    complete(&mut h, "original", "done").await;
+    let target = h.native.target.clone();
+    let opened = tasks::open(
+        h.native.client.clone(),
+        target.clone(),
+        LaunchSettings::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    tree(&mut h, TreeMode::Browse).await;
+    let session = h.app.resident.current().unwrap();
+    let epoch = session.epoch;
+    let mut source = session.identity();
+    source.agent_id = minicore_host_protocol::AgentId::new().unwrap();
+    let Overlay::Tree(sheet) = &mut h.app.overlay else {
+        unreachable!()
+    };
+    let id = sheet.id;
+    sheet.pending = true;
+    h.app.on_op(epoch, SessionOp::HistoryReopened(Ok(opened)));
+    assert!(h.app.overlay.is_none());
+    assert!(!h.app.resident.is_current(epoch));
+    tree(&mut h, TreeMode::Browse).await;
+    let reply = || {
+        Ok(TreeResult::Prompt {
+            source: source.clone(),
+            text: "original".into(),
+        })
+    };
+    h.app.on_tree_changed(id, target.clone(), reply());
+    assert!(h.app.composer.is_empty());
+    let Overlay::Tree(sheet) = &mut h.app.overlay else {
+        unreachable!()
+    };
+    sheet.pending = true;
+    let id = sheet.id;
+    h.app.on_tree_changed(id, target.clone(), reply());
+    assert_eq!(h.app.composer.text(), "original");
+    h.app.composer.clear();
+    tree(&mut h, TreeMode::Browse).await;
+    let Overlay::Tree(sheet) = &mut h.app.overlay else {
+        unreachable!()
+    };
+    sheet.frozen.as_mut().unwrap().binding_revision += 1;
+    sheet.pending = true;
+    let id = sheet.id;
+    h.app.on_tree_changed(id, target, reply());
+    assert!(h.app.composer.is_empty());
+    assert!(h.app.overlay.is_none());
     h.finish().await;
 }
 

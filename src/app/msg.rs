@@ -35,7 +35,7 @@ pub enum Msg {
     TreeChanged {
         id: u64,
         source: SessionRef,
-        result: Result<tree::TreeOpened, String>,
+        result: Result<tree::TreeResult, String>,
     },
     Created(u64, Result<super::resident::Target, String>),
     CreationOpened(

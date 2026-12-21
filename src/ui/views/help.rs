@@ -161,7 +161,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "tree: enter · tab · f/d",
-                "select reply or edit prompt; cycle All/User/Replies view; fork/duplicate",
+                "select reply (bound AGY: /fork) or edit prompt; cycle All/User/Replies; fork/duplicate",
             ),
             (
                 "tree: ←/→ · / · c · g",

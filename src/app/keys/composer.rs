@@ -1,7 +1,7 @@
 //! Keys for the composer: editing, sending, scrolling and the shortcuts that
 //! do not need an overlay.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::commands::{self, Executed, ExtensionInput, ParsedInput};
 use crate::app::{Action, App, NoticeLevel, Panel, Scroll};
@@ -78,12 +78,12 @@ impl App {
         }
         match code {
             // Ctrl+Enter is for terminals that cannot deliver Alt+Enter.
-            KeyCode::Enter if alt || ctrl => return self.submit_draft(true, key.kind),
+            KeyCode::Enter if alt || ctrl => return self.submit_draft(true),
             // Raw-mode crossterm decodes legacy ESC LF as Alt+Ctrl+J.
             #[cfg(unix)]
-            KeyCode::Char('j') if alt && ctrl => return self.submit_draft(true, key.kind),
+            KeyCode::Char('j') if alt && ctrl => return self.submit_draft(true),
             KeyCode::Enter if shift => self.composer.newline(),
-            KeyCode::Enter => return self.submit_draft(false, key.kind),
+            KeyCode::Enter => return self.submit_draft(false),
             KeyCode::Char('j') if ctrl => self.composer.newline(),
             KeyCode::Esc if self.composer.selection().is_some() => self.composer.clear_selection(),
             KeyCode::Esc if self.dock.inbox_edit.is_some() => {
@@ -240,19 +240,12 @@ impl App {
         self.sync_completion(true, self.dock.inbox_edit.is_none());
     }
 
-    pub(super) fn submit_or_command(&mut self) -> Option<Action> {
-        self.submit_draft(false, KeyEventKind::Press)
-    }
-
     /// Prompt templates expand for either queue; other slash text keeps the
     /// follow-up shortcut's existing literal-input behavior.
-    pub(super) fn submit_draft(&mut self, follow: bool, kind: KeyEventKind) -> Option<Action> {
+    pub(super) fn submit_draft(&mut self, follow: bool) -> Option<Action> {
         let text = self.composer.text();
         let parsed = ParsedInput::new(text);
         if let Some(input) = parsed.extension {
-            if kind != KeyEventKind::Press {
-                return None;
-            }
             if self.dock.inbox_edit.is_some() {
                 self.notice(
                     NoticeLevel::Usage,

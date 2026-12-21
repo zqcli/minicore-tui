@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -186,6 +186,7 @@ Agent with a Session open shows a `Switch Agent` sheet. Identify the Session
 and both Agents. Show the compact model-preserved, same-adapter, no-reset
 summary only when the preview supports all three facts. Otherwise show the
 effective or suggested model, history coverage and any cross-backend warning.
+An external adapter alone does not establish a remote reset or history replay.
 Only a current, compatible, unblocked preview offers confirmation. Keep
 remote interruption and reconciliation notices separate from `F8`; historical
 execution labels use the Agent recorded for that Turn.
@@ -193,6 +194,9 @@ Show `Remote delivery uncertain` above the composer. While a different Turn
 runs, use `Turn <short ID> · Delivery uncertain` for the affected Turn. Keep
 the duplicate warning until delivery is confirmed; an undispatched attempt
 cannot clear it. Preserve the interrupted Turn's notice in history.
+Keep AGY failures (`4299`) in the standard failure quote with their original
+line breaks, including initial and final blank lines. Clicked failure details
+identify the recorded execution Agent. Delivery warnings remain separate.
 
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
 tiles using a fixed 3-cell stride (distinct shades for no-date/future, quiet
@@ -249,7 +253,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.26.7
+██▄  ▄██  MiniCore  v0.26.8
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -755,7 +759,10 @@ with `← Title`: the arrow says Esc goes back.
   a compact bottom detail bar shows `Turn <id> · parent <id>` plus the `Enter`
   action hint. First page opens near the current anchor (≤50 Turns / 100 rows)
   with adjacent pages loaded on demand; single-click selects and double-click
-  confirms.
+  confirms. For a Host-confirmed AGY binding, replace route selection with
+  a `/fork` hint. AGY prompt restoration only fills an empty editor, including
+  after switching Agents when Host rejects route changes. Lead reset feedback
+  with `/new`. Retire the old tree when its Session history is reopened.
 - **Single-pane scrollable pages (`F1` Help, `/error`, `/context`, `/session`)**
   share one scrollable page container with right-edge scrollbar thumbs and
   aligned key-value tables (`kv_lines`). Help toggles open/closed with `F1` and
@@ -848,6 +855,8 @@ and Deny rows stay available.
   retain their existing input routing priority.
 - **Enter** in the editor steers (blank Enter never auto-resumes a paused Session;
   use `/continue`); **Alt+Enter** and **Ctrl+Enter** send `FollowUp`.
+  Only a fresh key press may submit or run a command. Holding Enter after a
+  prompt restore leaves the draft untouched; navigation keys still repeat.
   Use `//` to send a literal leading slash, including built-in command names.
 - The palette lists commands from enabled, ready packages in `host.extensions`.
   Add eligible `/<ext>:ui:<panel_id>` entries from local `extensions.json`

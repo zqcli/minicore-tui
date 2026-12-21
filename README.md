@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -21,9 +21,9 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 ## Quick start
 
 `Cargo.toml` still pins `minicore-host` `0.26.4` (`a5f30e1`) and
-`minicore-extension` `0.26.3` (`16390e4`). AGY prompt inactivity tracking
-and same-session recovery require the local Host `0.26.5` and Extension
-`0.26.6` working trees. Neither update has been pushed or pinned here.
+`minicore-extension` `0.26.3` (`16390e4`). AGY inactivity tracking, recovery
+and lifetime one-to-one Session binding require the paired Host and Extension
+working trees. Use `/new` for a fresh conversation or `/fork` to branch.
 
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.

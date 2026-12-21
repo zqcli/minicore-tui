@@ -57,6 +57,16 @@ impl App {
         if self.route_panel_key(key) {
             return None;
         }
+        // A held Enter can outlive the picker that restored a draft.
+        if key.kind != KeyEventKind::Press
+            && (key.code == KeyCode::Enter
+                || (cfg!(unix)
+                    && ascii_key(key.code) == KeyCode::Char('j')
+                    && is_alt(key)
+                    && is_ctrl(key)))
+        {
+            return None;
+        }
         if key.code == KeyCode::Esc && !is_plain(key) {
             return None;
         }

@@ -123,7 +123,7 @@ const QUOTE_ROWS: usize = 3;
 /// The Host failure behind a quote rail; the rail and the hint are chrome.
 fn quote(message: &str, styles: Styles, width: usize, expanded: bool) -> Vec<Line<'static>> {
     let room = text_width(width) - wrap::width(QUOTE_RAIL);
-    let message = wrap::sanitize(message.trim());
+    let message = wrap::sanitize(message);
     let rows = if expanded {
         wrap::wrap(&message, room)
     } else {

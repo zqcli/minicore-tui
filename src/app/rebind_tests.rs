@@ -285,6 +285,7 @@ async fn old_reconcile_success_does_not_clear_a_newer_pending_switch() {
 
 #[tokio::test(start_paused = true)]
 async fn late_authoritative_history_enriches_live_finish_across_membership_change() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use minicore_host_core::{ActivityEvent, ObservationEvent};
     use minicore_host_protocol::{RemoteDeliveryState, TurnIdentity};
     use serde_json::json;
@@ -300,10 +301,15 @@ async fn late_authoritative_history_enriches_live_finish_across_membership_chang
         .await
         .unwrap();
     let stamp = "2026-11-13T00:00:00Z";
+    let reason = "\nAGY rejected the request\nOriginal diagnostic line\n";
+    let fault = minicore_host_protocol::Fault::new(
+        minicore_host_protocol::FaultKind::TurnModelUpstreamUnclassified,
+        reason,
+    );
     let data = serde_json::from_value(json!({
         "history_position":0,"recorded_at":stamp,"finished_at":stamp,
-        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"completed",
-        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":null
+        "state":"finished","runner_revision":5,"config_revision":0,"outcome":"failed",
+        "requests":1,"tool_rounds":0,"phase":null,"model_retry":null,"model_attempts":[1],"fault":fault
     })).unwrap();
     h.app.on_session_event(
         epoch,
@@ -315,6 +321,17 @@ async fn late_authoritative_history_enriches_live_finish_across_membership_chang
     let live = h.app.resident.current().unwrap();
     assert!(live.history_gate.loading);
     assert!(
+        h.app
+            .feedback
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains(&format!("(4299)\n{reason}"))
+    );
+    assert!(
+        matches!(live.transcript.blocks(), [Block::TurnEnd { fault_code: Some(4299), reason: Some(text), .. }] if text == reason)
+    );
+    assert!(
         live.transcript
             .history_source(0)
             .unwrap()
@@ -325,7 +342,7 @@ async fn late_authoritative_history_enriches_live_finish_across_membership_chang
     page.items.push(serde_json::from_value(json!({
         "position":0,"recorded_at":stamp,"turn_id":source.turn_id,
         "kind":"turn_finished","finished_at":stamp,"requests":1,"tool_rounds":0,
-        "model_attempts":[1],"outcome":"completed",
+        "model_attempts":[1],"outcome":"failed","reason":reason,
         "execution":{"agent_id":source.session.agent_id,"source":"agy","usage_scope":"turn_aggregate"},
         "remote_delivery":"uncertain_or_interrupted"
     })).unwrap());
@@ -353,7 +370,11 @@ async fn late_authoritative_history_enriches_live_finish_across_membership_chang
         saved.remote_delivery,
         Some(RemoteDeliveryState::UncertainOrInterrupted)
     );
+    h.ctrl(KeyCode::Char('o'));
     let screen = h.render_text(120, 30);
+    assert!(screen.contains("failed [4299]"), "{screen}");
+    assert!(screen.contains("│ AGY rejected the request"), "{screen}");
+    assert!(screen.contains("│ Original diagnostic line"), "{screen}");
     assert!(
         screen.contains(&format!("Agent {} · agy", source.session.agent_id)),
         "{screen}"
@@ -362,5 +383,29 @@ async fn late_authoritative_history_enriches_live_finish_across_membership_chang
         screen.contains("Remote delivery uncertain or interrupted"),
         "{screen}"
     );
+    let lines: Vec<_> = screen.lines().collect();
+    let row = lines
+        .iter()
+        .position(|line| line.contains("AGY rejected"))
+        .unwrap();
+    assert_eq!(lines[row - 1].trim(), "│");
+    assert_eq!(lines[row + 2].trim(), "│");
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        assert!(h.app.on_mouse(MouseEvent {
+            kind,
+            column: 6,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+    let details = h.app.view_text();
+    assert!(
+        details.starts_with(&format!("Agent: {}\n", source.session.agent_id)),
+        "{details}"
+    );
+    assert!(details.ends_with(reason), "{details}");
     h.finish().await;
 }

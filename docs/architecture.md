@@ -1,7 +1,7 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
@@ -487,6 +487,14 @@ page and update cached visible indices; `ui/views/tree.rs` renders the visible
 viewport inside a non-fullscreen adaptive bottom sheet so the live transcript
 stays visible above. Direct `/duplicate` reads just the selected anchor, not
 the history picker.
+
+AGY prompt restoration reads the original input via `turn_result` because tree
+previews can be truncated. The same read handles `SessionTreeUnsupported`
+on prompt edits after rebinding. Verify the Turn and Session log independently
+of its historical execution Agent, and require the original picker, resident
+epoch and binding revision before filling the draft. A confirmed AGY `external_continuity` suppresses
+route selection for that target. Host enforces lifetime binding even when
+the TUI has no confirmation, including after interrupted delivery.
 
 Tree selection and copying use `tree_select` and `fork_session`; the TUI neither
 rewrites stored messages nor replays tools. After confirmed selection it opens a

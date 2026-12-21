@@ -422,6 +422,13 @@ impl App {
         let Some(session) = self.resident.current() else {
             return;
         };
+        if session.info.config.source.as_str() == "agy" {
+            self.notice(
+                NoticeLevel::Usage,
+                "/new starts a new Session · AGY cannot be reset",
+            );
+            return;
+        }
         let client = session.client.clone();
         let revision = session.info.config_revision;
         let binding = session.binding();

@@ -216,9 +216,13 @@ impl App {
                 fault_code,
                 ..
             }) if !reason.is_empty() => {
+                let agent = session
+                    .transcript
+                    .history_source(index)
+                    .and_then(|source| source.execution.as_ref())
+                    .map_or(&session.info.agent_id, |execution| &execution.agent_id);
                 let text = format!(
-                    "Agent: {}\nSession: {}\nTurn: {turn_id}\n\n{}{reason}",
-                    session.info.agent_id,
+                    "Agent: {agent}\nSession: {}\nTurn: {turn_id}\n\n{}{reason}",
                     session.info.id,
                     fault_code
                         .map(|code| format!("[{code}] "))

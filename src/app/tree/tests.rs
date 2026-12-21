@@ -155,7 +155,13 @@ fn fifty_thousand_turn_history_needs_only_one_hundred_render_rows() {
     for _ in 0..100 {
         terminal
             .draw(|f| {
-                hit = crate::ui::views::tree::render(f, f.area(), styles, &mut tree);
+                hit = crate::ui::views::tree::render(
+                    f,
+                    f.area(),
+                    styles,
+                    &mut tree,
+                    &Default::default(),
+                );
             })
             .unwrap();
     }

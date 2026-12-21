@@ -516,7 +516,7 @@ fn switch_fixture() -> Fixture {
 }
 
 #[test]
-fn external_switch_resets_remote_continuity_even_with_the_same_adapter_and_model() {
+fn external_switch_does_not_claim_a_remote_reset_or_replay() {
     use minicore_host_protocol::{
         AgentSource, ExternalContinuity, ExternalHistoryCoverage, ExternalSessionRef,
     };
@@ -543,12 +543,14 @@ fn external_switch_resets_remote_continuity_even_with_the_same_adapter_and_model
     for label in [
         "Model preserved · Same adapter",
         "Local history preserved",
-        "Remote session continuity resets",
-        "may resend it to the backend",
+        "History · coverage unknown",
     ] {
         assert!(screen.contains(label), "{screen}");
     }
-    assert!(!screen.contains("No history reset"));
+    assert!(
+        !screen.contains("reset") && !screen.contains("resend"),
+        "{screen}"
+    );
 }
 
 #[test]

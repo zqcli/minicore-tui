@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -393,7 +393,10 @@ not trigger `c` or `s`.
   delivery clears the dock warning; the earlier interruption stays in history.
   `/continue` resumes scheduling without resending. With the [local AGY pairing](../README.md#quick-start),
   AGY must reuse or resume the original conversation before dispatching new
-  input. Failed resume stops dispatch. The current pins lack this guarantee.
+  input. A Host Session stays paired with one AGY conversation for life.
+  Failed resume stops dispatch. Use `/new` to start over. The current pins
+  lack this guarantee. AGY errors (`4299`) retain the original message and
+  line breaks separately from delivery warnings.
 - **Conversation tree sheet (`/tree`, `/fork`, `/duplicate pick`)**: opens as a
   non-fullscreen adaptive bottom sheet (keeping the live transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
   for earlier-page parents) with the active path to `●` highlighted. `↑↓`/`PgUp`/`PgDn`
@@ -406,7 +409,11 @@ not trigger `c` or `s`.
   `r` refreshes without repeating a failed mutation; single-click selects and
   double-click confirms. In `/tree`, `Enter` on a reply switches the route
   without reverting files; `Enter` on a user row restores the exact prompt into
-  an empty editor without sending.
+  an empty editor without sending. AGY restores prompts without moving the
+  route. Once bound, AGY history cannot switch branches, including via `g`
+  on a copy. Use `/fork` to continue from a different reply. Restoring a prompt
+  remains available after switching Agents. Release and press `Enter` again
+  to submit the restored draft or run its command.
 - **Diff (`/diff`)**: top `[Git]  Session` tabs switch between live Git worktree
   changes and the current Session's retained tool-write snapshots via `Tab` or
   mouse click. Wheel over filenames to browse without switching files or moving
@@ -561,6 +568,7 @@ waiting; sent operations may still complete on Host.
 | `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
 | `/workspace [path\|clear]` | Open the interactive workspace switcher sheet backed by Host `workspace_roots` (errors when none are configured; clickable on footer `▸ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
+| `/reset-remote` | Reset external continuity where supported. AGY requires `/new` |
 | `/tasks` (`Ctrl+B`) | Open the unified Async Tasks sidebar (2-line cards, full `Ctrl+E` child conversation engine, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |

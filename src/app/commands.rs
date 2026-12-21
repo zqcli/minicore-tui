@@ -36,7 +36,7 @@ pub const COMMANDS: &[Command<'static>] = &[
     Command {
         name: "tree",
         args: "",
-        description: "Navigate conversation branches; restore a prompt without sending",
+        description: "Browse branches or restore a prompt; /fork to branch from bound AGY",
     },
     Command {
         name: "fork",
@@ -151,7 +151,7 @@ pub const COMMANDS: &[Command<'static>] = &[
     Command {
         name: "reset-remote",
         args: "",
-        description: "Reset external continuity before the next turn",
+        description: "Reset external continuity (AGY: use /new instead)",
     },
     Command {
         name: "trim-next",

@@ -49,7 +49,7 @@ pub(crate) fn send_rejection(error: &Fault) -> String {
 /// Complete structured report for `/error` details, retaining code, type name,
 /// full message, structured [`FaultDetails`], retry hint, and `diagnostic_id`.
 pub fn details(fault: &Fault) -> String {
-    let message = fault.message().trim();
+    let message = fault.message();
     let mut out = format!("{} ({})\n{}", fault.type_name(), fault.code(), message);
     if let Some(details) = fault.details() {
         match details {

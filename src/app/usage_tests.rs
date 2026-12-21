@@ -355,6 +355,7 @@ mod external_compaction {
     use crate::transcript::block::CompactionScope;
 
     const MARKER: &str = "fixture-external-checkpoint";
+    const PROMPT: &str = "retain the original history\nincluding this line";
     const RESPONSE_TOKENS: u64 = 100;
     const COMPACTION_TOKENS: u64 = 73;
     const COMPACTION_FAILURE: &str = "fixture compaction failed after billing";
@@ -616,7 +617,7 @@ mod external_compaction {
                     MessageInput {
                         message_id: MessageId::new().unwrap(),
                         mode: MessageMode::FollowUp,
-                        text: "retain the original history".into(),
+                        text: PROMPT.into(),
                         in_reply_to: None,
                     },
                     CallOptions::default(),
@@ -737,6 +738,64 @@ mod external_compaction {
             ),
             "manual external compaction must refresh the open Usage cache"
         );
+    }
+
+    #[tokio::test]
+    async fn bound_agy_keeps_its_route_and_restores_the_original_prompt() {
+        use crate::app::tree::TreeMode;
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+
+        let fixture = Fixture::seeded([]).await;
+        let opened = tasks::open(
+            fixture.client.clone(),
+            fixture.target.clone(),
+            LaunchSettings::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        let (mut app, mut rx) = fixture.app();
+        app.adopt(*opened);
+        let epoch = app.resident.current().unwrap().epoch;
+        app.on_action(Action::ResetRemote);
+        assert!(app.feedback.notices.back().unwrap().text.contains("/new"));
+        app.on_action(Action::OpenTree(TreeMode::Browse));
+        until(
+            &mut app,
+            &mut rx,
+            |app| matches!(&app.overlay, Overlay::Tree(tree) if !tree.loading),
+        )
+        .await;
+        assert!(app.on_key(KeyCode::Enter.into()).is_none());
+        assert!(app.feedback.notices.back().unwrap().text.contains("/fork"));
+        let mut repeat = KeyEvent::from(KeyCode::Up);
+        repeat.kind = KeyEventKind::Repeat;
+        assert!(app.on_key(repeat).is_none());
+        assert!(app.on_key(KeyCode::Enter.into()).is_none());
+        until(&mut app, &mut rx, |app| app.overlay.is_none()).await;
+        repeat.code = KeyCode::Enter;
+        assert!(app.on_key(repeat).is_none());
+        assert_eq!(app.composer.text(), PROMPT);
+        assert!(app.resident.is_current(epoch));
+        assert!(app.resident.agy_bound(&fixture.target));
+
+        // The Host retains the remote binding even if the current Agent no longer
+        // reports AGY. Exercise a real tree_select rejection and read-only recovery.
+        app.composer.clear();
+        app.on_action(Action::OpenTree(TreeMode::Browse));
+        until(
+            &mut app,
+            &mut rx,
+            |app| matches!(&app.overlay, Overlay::Tree(t) if !t.loading),
+        )
+        .await;
+        app.resident.current_mut().unwrap().info.config.source = AgentSource::Native;
+        assert!(app.on_key(KeyCode::Up.into()).is_none());
+        assert!(app.on_key(KeyCode::Enter.into()).is_none());
+        until(&mut app, &mut rx, |app| app.overlay.is_none()).await;
+        assert_eq!(app.composer.text(), PROMPT);
+        assert!(app.resident.is_current(epoch));
+        fixture.finish(app, rx).await;
     }
 
     async fn resident_compaction(outcome: CompactionOutcome) {
