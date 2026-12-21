@@ -359,17 +359,7 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
     h.app.resident.remove(&target);
     h.open(&target).await;
     let epoch = h.app.resident.current().unwrap().epoch;
-    assert_eq!(
-        h.app
-            .resident
-            .current()
-            .unwrap()
-            .history
-            .as_ref()
-            .unwrap()
-            .lower_bound,
-        6
-    );
+    assert_eq!(h.app.resident.current().unwrap().history.lower_bound, 6);
     h.app.on_action(Action::LoadOlder);
     // Hold the actual completed native read to deterministically model its delivery
     // being delayed behind a subsequent history refresh.
@@ -434,17 +424,7 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         ["old prompt 1"],
         "a successful old-branch page must not repopulate the new branch"
     );
-    assert_eq!(
-        h.app
-            .resident
-            .current()
-            .unwrap()
-            .history
-            .as_ref()
-            .unwrap()
-            .upper_bound,
-        3
-    );
+    assert_eq!(h.app.resident.current().unwrap().history.upper_bound, 3);
     h.until(|app| app.resident.current().is_some_and(|s| s.address() == other))
         .await;
     assert_eq!(

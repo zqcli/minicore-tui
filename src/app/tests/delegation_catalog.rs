@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use minicore_host_core::*;
 use minicore_host_protocol::*;
@@ -14,6 +16,7 @@ use crate::app::tasks::OutputRead;
 use crate::app::tree::TreeMode;
 use crate::app::usage::UsageSessionTarget;
 use crate::app::{Action, App, LaunchSettings, Msg, Overlay, Ready, SessionOp, tasks};
+use crate::history::HistoryWindow;
 use crate::testing::{ModelCall, real_bounded};
 use crate::transcript::agent_card::{AgentCard, DelegationKey, PREVIEW_BLOCKS, PREVIEW_BYTES};
 use crate::transcript::{Block, RequestKey, WebSearchKey};
@@ -30,6 +33,14 @@ fn card<'a>(app: &'a App, id: &str) -> Option<&'a AgentCard> {
         .find(|call| call.key.tool_call_id().as_str() == id)?
         .agent_card
         .as_deref()
+}
+
+fn card_tool<'a>(app: &'a App, id: &str, key: &ToolCallRef) -> &'a crate::transcript::ToolCall {
+    card(app, id).unwrap().transcript.find_tool(key).unwrap()
+}
+
+fn card_turn(app: &App, id: &str) -> TurnIdentity {
+    card(app, id).unwrap().turn.as_ref().unwrap().0.clone()
 }
 
 fn answer(app: &App, id: &str) -> String {
@@ -95,22 +106,26 @@ async fn launch_member(
     (parent, child, target)
 }
 
-async fn host_baseline(
+async fn watch_host(
     h: &Harness,
     categories: impl IntoIterator<Item = EventCategory>,
-) -> SubscribeResult<StateEvent> {
+) -> minicore_host::ClientSubscription {
     let request = SubscribeRequest {
         scope: SubscriptionScope::Host {
             host_id: h.native.client.initial_info().host_id.clone(),
         },
         categories: categories.into_iter().collect(),
     };
-    let sub = real_bounded(h.native.client.subscribe(request, tasks::options()))
+    real_bounded(h.native.client.subscribe(request, tasks::options()))
         .await
-        .unwrap();
-    let result = sub.result().clone();
-    drop(sub);
-    result
+        .unwrap()
+}
+
+async fn host_baseline(
+    h: &Harness,
+    categories: impl IntoIterator<Item = EventCategory>,
+) -> SubscribeResult<StateEvent> {
+    watch_host(h, categories).await.result().clone()
 }
 
 async fn wait_model_output(
@@ -160,6 +175,13 @@ fn clone_stale_ready(ready: &Ready, child: &SessionRef, older: Timestamp) -> Rea
         agents,
         selected_agent: ready.selected_agent.clone(),
     }
+}
+
+fn assert_catalog_parent(app: &App, child: &SessionRef, root: &SessionRef) {
+    assert_eq!(
+        app.session_summary(child).unwrap().delegated_by.as_ref(),
+        Some(root)
+    );
 }
 
 fn clear_catalog_origin(app: &mut App, child: &SessionRef) {
@@ -220,23 +242,63 @@ async fn send_user(h: &Harness, target: &SessionRef, text: &str) {
     .unwrap();
 }
 
+// History and Baseline can arrive in either order. Reduce Baseline immediately
+// but keep the initial History reply out of the reducer until the test releases it.
+async fn hold_initial_history(
+    h: &mut Harness,
+    key: &DelegationKey,
+    ready: impl Fn(&App) -> bool,
+) -> (u64, Msg) {
+    real_bounded(async {
+        let mut baseline_seen = false;
+        let mut held = None;
+        while !baseline_seen || held.is_none() || !ready(&h.app) {
+            let msg = h.messages.recv().await.unwrap();
+            if let Msg::AgentCardRead(k, read) = &msg
+                && k == key
+            {
+                match read.as_ref() {
+                    Read::Baseline { .. } => baseline_seen = true,
+                    Read::History {
+                        observer_id, epoch, ..
+                    } => {
+                        assert_eq!(*epoch, 1);
+                        held = Some((*observer_id, msg));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            h.app.on_msg(msg);
+        }
+        held.unwrap()
+    })
+    .await
+}
+
+fn parent_idle(session: &crate::app::Session) -> bool {
+    let state = &session.state.data;
+    !session.is_busy()
+        && state.next_step.is_empty()
+        && state.next_turn.is_empty()
+        && state.agent_next_step.is_empty()
+        && state.agent_next_turn.is_empty()
+}
+
+fn children_finished(session: &crate::app::Session) -> bool {
+    session
+        .transcript
+        .tool_calls()
+        .filter_map(|t| t.agent_card.as_ref())
+        .all(|c| c.outcome().is_some())
+}
+
 async fn finish_parent_and_children(mut h: Harness, parent: ModelCall) {
     parent.text("All done");
     parent.finish();
     h.reply_until("Child done", |app| {
         let cur = app.resident.current().unwrap();
-        let state = &cur.state.data;
-        let queues_empty = state.next_step.is_empty()
-            && state.next_turn.is_empty()
-            && state.agent_next_step.is_empty()
-            && state.agent_next_turn.is_empty();
-        !cur.is_busy()
-            && queues_empty
-            && cur
-                .transcript
-                .tool_calls()
-                .filter_map(|t| t.agent_card.as_ref())
-                .all(|c| c.outcome().is_some())
+        parent_idle(cur) && children_finished(cur)
     })
     .await;
     h.finish().await;
@@ -268,43 +330,12 @@ async fn fresh_observer_stashes_baseline_until_history_returns() {
 
     let association = card(&h.app, "long-hist").unwrap().association.clone();
     let key = observer_key(&h.app, &child);
-    let turn_id = card(&h.app, "long-hist")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .turn_id
-        .clone();
+    let turn_id = card_turn(&h.app, "long-hist").turn_id;
 
     // Fresh Observer attaches mid-run; hold Read::History after baseline lands.
     h.app.agent_cards = Default::default();
     h.app.register_delegation(&association);
-    let mut baseline_seen = false;
-    let held_history = real_bounded(async {
-        let mut held = None;
-        while !(baseline_seen && held.is_some()) {
-            let msg = h.messages.recv().await.unwrap();
-            match &msg {
-                Msg::AgentCardRead(k, r)
-                    if *k == key && matches!(r.as_ref(), Read::Baseline { .. }) =>
-                {
-                    baseline_seen = true;
-                    h.app.on_msg(msg);
-                }
-                Msg::AgentCardRead(k, r)
-                    if *k == key && matches!(r.as_ref(), Read::History { .. }) =>
-                {
-                    held = Some(msg);
-                }
-                _ => {
-                    h.app.on_msg(msg);
-                }
-            }
-        }
-        held.unwrap()
-    })
-    .await;
+    let (_, held_history) = hold_initial_history(&mut h, &key, |_| true).await;
 
     let obs = &h.app.agent_cards.observers[&key];
     assert_eq!(obs.history_epoch, 1);
@@ -371,26 +402,9 @@ async fn synced_card_reconnect_baseline_invalidates_epoch_and_stashes_positions(
     })
     .await;
     let old_synced = h.app.agent_cards.observers[&key].synced_epoch;
-    let turn_id = card(&h.app, "reconn")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .turn_id
-        .clone();
+    let turn_id = card_turn(&h.app, "reconn").turn_id;
 
-    let mut watcher = real_bounded(h.native.client.subscribe(
-        SubscribeRequest {
-            scope: SubscriptionScope::Host {
-                host_id: h.native.client.initial_info().host_id.clone(),
-            },
-            categories: [EventCategory::Output].into(),
-        },
-        tasks::options(),
-    ))
-    .await
-    .unwrap();
+    let mut watcher = watch_host(&h, [EventCategory::Output]).await;
 
     // Advance rounds while disconnecting App reducer from live events.
     for i in 1..=2 {
@@ -473,17 +487,7 @@ async fn in_flight_history_read_with_same_through_triggers_terminal_followup_rea
     let (parent, working, child) =
         launch_member(&mut h, root, "same-end", "memory", false, "work").await;
 
-    let mut watcher = real_bounded(h.native.client.subscribe(
-        SubscribeRequest {
-            scope: SubscriptionScope::Host {
-                host_id: h.native.client.initial_info().host_id.clone(),
-            },
-            categories: [EventCategory::Output].into(),
-        },
-        tasks::options(),
-    ))
-    .await
-    .unwrap();
+    let mut watcher = watch_host(&h, [EventCategory::Output]).await;
 
     // Hold the first Read::History { epoch: 1, through: turn_a }.
     let (key, held_first, turn_a) = real_bounded(async {
@@ -828,25 +832,16 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
     let root_epoch = h.app.resident.current().unwrap().epoch;
     h.app.open_sessions_sidebar();
 
-    let mut watcher = real_bounded(
-        h.native.client.subscribe(
-            SubscribeRequest {
-                scope: SubscriptionScope::Host {
-                    host_id: h.native.client.initial_info().host_id.clone(),
-                },
-                categories: [
-                    EventCategory::State,
-                    EventCategory::Output,
-                    EventCategory::Completion,
-                    EventCategory::Message,
-                ]
-                .into(),
-            },
-            tasks::options(),
-        ),
+    let mut watcher = watch_host(
+        &h,
+        [
+            EventCategory::State,
+            EventCategory::Output,
+            EventCategory::Completion,
+            EventCategory::Message,
+        ],
     )
-    .await
-    .unwrap();
+    .await;
 
     let parent = h.submit_call("Interleaved origins").await;
     let (parent, working, child) =
@@ -935,10 +930,7 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
     clear_catalog_origin(&mut h.app, &child);
     h.app.agent_cards = Default::default();
     h.app.host_observed(delegation_event);
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
     clear_catalog_origin(&mut h.app, &child);
     h.app
         .resident
@@ -947,22 +939,13 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
         .tool_revisions
         .clear();
     h.app.on_session_event(root_epoch, toolcall_event);
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
 
     // (b) Resident subscription arrives before Host global subscription.
     h.open(&child).await;
-    let child_epoch = h.app.resident.find(&child).unwrap().epoch;
-    let child_ctrl = h
-        .app
-        .resident
-        .get(child_epoch)
-        .unwrap()
-        .state
-        .data
-        .controller_revision;
+    let resident = h.app.resident.find(&child).unwrap();
+    let child_epoch = resident.epoch;
+    let child_ctrl = resident.state.data.controller_revision;
     let session_event = match session_event {
         ObservationEvent::State(StateEvent::Session { source, mut data }) => {
             data.controller_revision = child_ctrl.saturating_add(1);
@@ -971,18 +954,9 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
         other => other,
     };
     clear_catalog_origin(&mut h.app, &child);
-    h.app
-        .resident
-        .get_mut(child_epoch)
-        .unwrap()
-        .info
-        .delegated_by = None;
-    h.app
-        .resident
-        .get_mut(child_epoch)
-        .unwrap()
-        .info
-        .delegation_root = None;
+    let info = &mut h.app.session_mut(child_epoch).info;
+    info.delegated_by = None;
+    info.delegation_root = None;
     h.app.on_session_event(child_epoch, session_event);
     assert_eq!(
         h.app
@@ -994,10 +968,7 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
             .as_ref(),
         Some(&root)
     );
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
 
     // Finish parent so both `root` and `child` are idle and eligible for eviction.
     h.open(&root).await;
@@ -1005,12 +976,7 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
     parent.finish();
     h.reply_until("Child done", |app| {
         let cur = app.resident.current().unwrap();
-        let state = &cur.state.data;
-        let queues_empty = state.next_step.is_empty()
-            && state.next_turn.is_empty()
-            && state.agent_next_step.is_empty()
-            && state.agent_next_turn.is_empty();
-        !cur.is_busy() && queues_empty
+        parent_idle(cur)
     })
     .await;
 
@@ -1023,10 +989,7 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
     clear_catalog_origin(&mut h.app, &child);
     h.app.agent_cards = Default::default();
     h.app.register_delegation(&association);
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
     assert!(h.app.agent_cards.observers.is_empty());
 
     // (d) Duplicate observation does not queue refresh; settled state keeps origin.
@@ -1036,10 +999,7 @@ async fn interleaved_delegation_entry_orders_preserve_origin_without_redundant_r
     h.app.register_delegation(&association);
     assert!(!h.app.catalog.due);
     h.app.host_observed(settled_session_event);
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
     h.app.catalog.loading = false;
 
     h.finish().await;
@@ -1338,20 +1298,77 @@ async fn selected_row_delegation_protects_sidebar_and_delete_rebind_clear_pendin
 // Part C: rev-0266-final regression tests (High 2, Medium 1-4, Low 1-2)
 // ---------------------------------------------------------------------------
 
-fn synthetic_tool_events(
+struct ToolCard {
+    parent: ModelCall,
+    working: ModelCall,
+    key: DelegationKey,
+    obs_id: u64,
+    turn: TurnIdentity,
+}
+
+async fn seeded_tool_card(h: &mut Harness, id: &str, seed: &str) -> ToolCard {
+    let root = h.submit_call(id).await;
+    let (parent, working, child) = launch_member(h, root, id, "memory", false, "run tools").await;
+    working.text("seeded");
+    working.tool(seed, json!({"action": "inspect", "target": "team"}));
+    let working = h.next_call().await;
+    assert!(working.tool_result().is_some());
+    let key = observer_key(&h.app, &child);
+    h.until(|app| {
+        app.agent_cards
+            .observers
+            .get(&key)
+            .is_some_and(|obs| obs.synced_epoch >= 1)
+            && card(app, id).is_some_and(|c| c.turn.is_some())
+            && !app.agent_cards.is_reading()
+    })
+    .await;
+    ToolCard {
+        parent,
+        working,
+        obs_id: h.app.agent_cards.observers[&key].id,
+        key,
+        turn: card_turn(&h.app, id),
+    }
+}
+
+async fn card_history(h: &Harness, key: &DelegationKey, turn: &TurnId) -> HistoryWindow {
+    let client = h.native.client.session(&key.child.session_id);
+    let win = real_bounded(preview_history(&client, &key.task_message_id, turn))
+        .await
+        .unwrap();
+    assert!(!win.items.is_empty());
+    win
+}
+
+fn deliver_next_history(
+    app: &mut App,
+    key: &DelegationKey,
+    observer_id: u64,
+    through: &TurnId,
+    window: HistoryWindow,
+) {
+    let obs = app.agent_cards.observers.get_mut(key).unwrap();
+    obs.history_epoch += 1;
+    let epoch = obs.history_epoch;
+    obs.reading_epoch = Some(epoch);
+    app.agent_card_read(
+        key.clone(),
+        Read::History {
+            observer_id,
+            epoch,
+            through: through.clone(),
+            result: Ok(window),
+        },
+    );
+}
+
+fn start_tool(
+    app: &mut App,
     turn: &TurnIdentity,
     id: &str,
-    pos: u64,
     prefix: &str,
-    final_end: u64,
-) -> (
-    ToolCallIdentity,
-    ToolCallRef,
-    OutputSource,
-    ObservationEvent,
-    ObservationEvent,
-    ObservationEvent,
-) {
+) -> (ToolCallIdentity, ToolCallRef, OutputSource) {
     let source = ToolCallIdentity {
         turn: turn.clone(),
         tool_call_id: id.parse().unwrap(),
@@ -1370,57 +1387,9 @@ fn synthetic_tool_events(
             arguments: json!({}),
         },
     });
-    let delta = ObservationEvent::Activity(ActivityEvent::ToolOutput {
-        source: source.clone(),
-        data: OutputDelta {
-            channel: "stdout".into(),
-            start: 0,
-            end: prefix.len() as u64,
-            text: prefix.into(),
-        },
-    });
-    let finished = ObservationEvent::Activity(ActivityEvent::ToolFinished {
-        source: source.clone(),
-        data: Box::new(ToolFinishedData {
-            history_position: pos,
-            recorded_at: Timestamp::now(),
-            result: ToolResultData {
-                outcome: ToolResultOutcome::Success,
-                output: ToolOutput::new("ok").unwrap(),
-            },
-            output_positions: vec![ChannelPosition {
-                channel: "stdout".into(),
-                end: final_end,
-            }],
-        }),
-    });
-    (source, tool_ref, output_source, started, delta, finished)
-}
-
-fn tool_output_read(
-    observer_id: u64,
-    source: &ToolCallIdentity,
-    start: u64,
-    end: u64,
-    text: &str,
-) -> Read {
-    Read::Output {
-        observer_id,
-        source: OutputSource::Toolcall {
-            source: source.clone(),
-        },
-        channel: "stdout".into(),
-        result: Box::new(Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: source.clone(),
-            data: TextRangeData {
-                channel: "stdout".into(),
-                start,
-                end,
-                text: text.into(),
-                has_more: false,
-            },
-        }))),
-    }
+    app.host_observed(started);
+    app.host_observed(tool_delta_range(&source, "stdout", 0, prefix));
+    (source, tool_ref, output_source)
 }
 
 #[tokio::test]
@@ -1442,13 +1411,7 @@ async fn reconnect_history_retires_stale_streaming_and_search_preserves_uncommit
             && !app.agent_cards.is_reading()
     })
     .await;
-    let turn = card(&h.app, "retire-ws")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .clone();
+    let turn = card_turn(&h.app, "retire-ws");
     let turn_id = turn.turn_id.clone();
     let req0 = RequestKey::response(turn_id.clone(), 0);
     let stale_text = "stale-prefix-answer";
@@ -1502,17 +1465,7 @@ async fn reconnect_history_retires_stale_streaming_and_search_preserves_uncommit
             .any(|b| { matches!(b, Block::WebSearch(step) if step.key == ws_key) })
     );
 
-    let mut state_watcher = real_bounded(h.native.client.subscribe(
-        SubscribeRequest {
-            scope: SubscriptionScope::Host {
-                host_id: h.native.client.initial_info().host_id.clone(),
-            },
-            categories: [EventCategory::Completion].into(),
-        },
-        tasks::options(),
-    ))
-    .await
-    .unwrap();
+    let mut state_watcher = watch_host(&h, [EventCategory::Completion]).await;
 
     // Advance more than PREVIEW_BLOCKS (24) committed records without feeding App reducer.
     for i in 0..14 {
@@ -1606,10 +1559,7 @@ async fn reconnect_history_retires_stale_streaming_and_search_preserves_uncommit
     .await;
     drop(state_watcher);
 
-    let client = h.native.client.session(&child.session_id);
-    let win = real_bounded(preview_history(&client, &key.task_message_id, &turn_id))
-        .await
-        .unwrap();
+    let win = card_history(&h, &key, &turn_id).await;
     assert!(
         win.items
             .iter()
@@ -1620,21 +1570,8 @@ async fn reconnect_history_retires_stale_streaming_and_search_preserves_uncommit
             .finished_turns
             .contains(&turn_id)
     );
-    let (obs_id, next_epoch) = {
-        let obs = h.app.agent_cards.observers.get_mut(&key).unwrap();
-        obs.history_epoch += 1;
-        obs.reading_epoch = Some(obs.history_epoch);
-        (obs.id, obs.history_epoch)
-    };
-    h.app.agent_card_read(
-        key.clone(),
-        Read::History {
-            observer_id: obs_id,
-            epoch: next_epoch,
-            through: turn_id.clone(),
-            result: Ok(win),
-        },
-    );
+    let obs_id = h.app.agent_cards.observers[&key].id;
+    deliver_next_history(&mut h.app, &key, obs_id, &turn_id, win);
     assert!(
         h.app.agent_cards.observers[&key]
             .finished_turns
@@ -1682,31 +1619,13 @@ async fn stale_observer_id_history_and_output_rejected_after_parent_reopen() {
     .await;
     assert_eq!(h.app.agent_cards.observers[&key].id, id1);
 
-    let mut watcher = real_bounded(h.native.client.subscribe(
-        SubscribeRequest {
-            scope: SubscriptionScope::Host {
-                host_id: h.native.client.initial_info().host_id.clone(),
-            },
-            categories: [EventCategory::Output].into(),
-        },
-        tasks::options(),
-    ))
-    .await
-    .unwrap();
+    let mut watcher = watch_host(&h, [EventCategory::Output]).await;
     let active_text = "active-obs-output";
     working.text(active_text);
     wait_model_output(&mut watcher, &child, active_text).await;
     drop(watcher);
 
-    let turn = card(&h.app, "reopen-obs")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .clone();
-    let (tool_src, _, tool_out, started, delta, finished) =
-        synthetic_tool_events(&turn, "obs-tool", 50, "a", 3);
+    let turn = card_turn(&h.app, "reopen-obs");
 
     // Settle parent turn so root becomes idle and can be evicted while child stays active.
     parent.text("parent done");
@@ -1724,45 +1643,17 @@ async fn stale_observer_id_history_and_output_rejected_after_parent_reopen() {
     .await;
     let other = h.another_session().await;
     h.open(&other).await;
+    // Capture the first observer's actual read before eviction removes its channel.
+    let (old_source, _, _) = start_tool(&mut h.app, &turn, "obs-tool", "a");
+    finish_stdout(&mut h.app, &old_source, 50, 3);
+    let held_output = tool_reply(&h.app, &key, id1, &old_source, "stdout", Ok((1, 3, "bc")));
     h.app.evict_idle_sessions(&[&other], 1);
     assert!(h.app.resident.find(&root).is_none());
     assert!(h.app.agent_cards.observers.is_empty());
 
     h.app.open_session(root.clone());
-    let mut baseline2_seen = false;
-    let (id2, held_h2) = real_bounded(async {
-        let mut held = None;
-        while h.app.nav.loading_session
-            || h.app.resident.current().is_none_or(|s| s.address() != root)
-            || !baseline2_seen
-            || held.is_none()
-        {
-            let msg = h.messages.recv().await.unwrap();
-            match &msg {
-                Msg::AgentCardRead(k, r)
-                    if *k == key && matches!(r.as_ref(), Read::Baseline { .. }) =>
-                {
-                    baseline2_seen = true;
-                    h.app.on_msg(msg);
-                }
-                Msg::AgentCardRead(k, r)
-                    if *k == key && matches!(r.as_ref(), Read::History { .. }) =>
-                {
-                    let Read::History {
-                        observer_id, epoch, ..
-                    } = r.as_ref()
-                    else {
-                        unreachable!()
-                    };
-                    assert_eq!(*epoch, 1);
-                    held = Some((*observer_id, msg));
-                }
-                _ => {
-                    h.app.on_msg(msg);
-                }
-            }
-        }
-        held.unwrap()
+    let (id2, held_h2) = hold_initial_history(&mut h, &key, |app| {
+        !app.nav.loading_session && app.resident.current().is_some_and(|s| s.address() == root)
     })
     .await;
     assert_ne!(id1, id2);
@@ -1773,20 +1664,11 @@ async fn stale_observer_id_history_and_output_rejected_after_parent_reopen() {
     assert!(obs2.pending_baseline.is_some());
 
     // Seed a failed tool channel on Observer #2 so stale Read::Output must not clear it.
-    h.app.host_observed(started);
-    h.app.host_observed(delta);
-    h.app.host_observed(finished);
-    h.app.agent_card_read(
-        key.clone(),
-        Read::Output {
-            observer_id: id2,
-            source: tool_out.clone(),
-            channel: "stdout".into(),
-            result: Box::new(Err(CallError::Connection {
-                message: "obs2-err".into(),
-            })),
-        },
-    );
+    let (tool_src, _, tool_out) = start_tool(&mut h.app, &turn, "obs-tool", "a");
+    finish_stdout(&mut h.app, &tool_src, 50, 3);
+    assert_eq!(tool_src, old_source);
+    let failed = tool_reply(&h.app, &key, id2, &tool_src, "stdout", Err("obs2-err"));
+    h.app.agent_card_read(key.clone(), failed);
     assert!(
         card(&h.app, "reopen-obs")
             .unwrap()
@@ -1797,8 +1679,7 @@ async fn stale_observer_id_history_and_output_rejected_after_parent_reopen() {
 
     // Stale Observer #1 replies with matching epoch=1 must be completely rejected.
     h.app.on_msg(held_h1);
-    h.app
-        .agent_card_read(key.clone(), tool_output_read(id1, &tool_src, 1, 3, "bc"));
+    h.app.agent_card_read(key.clone(), held_output);
     let obs2 = &h.app.agent_cards.observers[&key];
     assert_eq!(obs2.reading_epoch, Some(1));
     assert_eq!(obs2.synced_epoch, 0);
@@ -1834,13 +1715,7 @@ async fn stale_observer_id_history_and_output_rejected_after_parent_reopen() {
     working.finish();
     h.reply_until("Child done", |app| {
         let cur = app.resident.current().unwrap();
-        !cur.is_busy()
-            && !app.agent_cards.is_reading()
-            && cur
-                .transcript
-                .tool_calls()
-                .filter_map(|t| t.agent_card.as_ref())
-                .all(|c| c.outcome().is_some())
+        !cur.is_busy() && !app.agent_cards.is_reading() && children_finished(cur)
     })
     .await;
     h.finish().await;
@@ -1849,65 +1724,31 @@ async fn stale_observer_id_history_and_output_rejected_after_parent_reopen() {
 #[tokio::test]
 async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_failure() {
     let mut h = Harness::with_agent_tool().await;
-    let root = h.submit_call("Medium 2 tool tail").await;
-    let (parent, mut working, child) =
-        launch_member(&mut h, root, "tool-tail", "memory", false, "run tool").await;
-
-    working.text("seeded");
-    working.tool("seed-tool", json!({"action": "inspect", "target": "team"}));
-    working = h.next_call().await;
-    assert!(working.tool_result().is_some());
-
-    let key = observer_key(&h.app, &child);
-    h.until(|app| {
-        app.agent_cards
-            .observers
-            .get(&key)
-            .is_some_and(|obs| obs.synced_epoch >= 1)
-            && card(app, "tool-tail").is_some_and(|c| c.turn.is_some())
-            && !app.agent_cards.is_reading()
-    })
-    .await;
-    let obs_id = h.app.agent_cards.observers[&key].id;
-    let turn = card(&h.app, "tool-tail")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .clone();
+    let ToolCard {
+        parent,
+        working,
+        key,
+        obs_id,
+        turn,
+    } = seeded_tool_card(&mut h, "tool-tail", "seed-tool").await;
     let turn_id = turn.turn_id.clone();
 
     // Sub-scenario A: prefix "abc" + ToolFinished(end=6) + tail [3..6) "def" => "abcdef".
-    let (s1, k1, o1, st1, d1, f1) = synthetic_tool_events(&turn, "tail-a", 100, "abc", 6);
-    h.app.host_observed(st1);
-    h.app.host_observed(d1);
+    let (s1, k1, o1) = start_tool(&mut h.app, &turn, "tail-a", "abc");
     assert_eq!(
-        card(&h.app, "tool-tail")
-            .unwrap()
-            .transcript
-            .find_tool(&k1)
-            .unwrap()
-            .output_content(),
+        card_tool(&h.app, "tool-tail", &k1).output_content(),
         ["abc"]
     );
-    h.app.host_observed(f1);
-    let call_after_finish = card(&h.app, "tool-tail")
-        .unwrap()
-        .transcript
-        .find_tool(&k1)
-        .unwrap();
+    finish_stdout(&mut h.app, &s1, 100, 6);
+    let call_after_finish = card_tool(&h.app, "tool-tail", &k1);
     assert!(!call_after_finish.is_output_from_result());
     assert_eq!(call_after_finish.output_content(), ["abc"]);
-    h.app
-        .agent_card_read(key.clone(), tool_output_read(obs_id, &s1, 3, 6, "def"));
+    h.app.agent_card_read(
+        key.clone(),
+        tool_reply(&h.app, &key, obs_id, &s1, "stdout", Ok((3, 6, "def"))),
+    );
     assert_eq!(
-        card(&h.app, "tool-tail")
-            .unwrap()
-            .transcript
-            .find_tool(&k1)
-            .unwrap()
-            .output_content(),
+        card_tool(&h.app, "tool-tail", &k1).output_content(),
         ["abcdef"]
     );
     assert!(
@@ -1920,15 +1761,7 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
     // Sub-scenario A2: buffer start > 0 marks call.truncated and card.truncated after push.
     let long_len = PREVIEW_BYTES + 50;
     let long_prefix = "a".repeat(long_len);
-    let (st_src, st_ref, st_out, st_s, st_d, st_f) = synthetic_tool_events(
-        &turn,
-        "tail-trunc",
-        101,
-        &long_prefix,
-        (long_len + 3) as u64,
-    );
-    h.app.host_observed(st_s);
-    h.app.host_observed(st_d);
+    let (st_src, st_ref, st_out) = start_tool(&mut h.app, &turn, "tail-trunc", &long_prefix);
     assert!(
         h.app.agent_cards.observers[&key]
             .outputs
@@ -1939,15 +1772,16 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
             .start()
             > 0
     );
-    h.app.host_observed(st_f);
+    finish_stdout(&mut h.app, &st_src, 101, (long_len + 3) as u64);
     h.app.agent_card_read(
         key.clone(),
-        tool_output_read(
+        tool_reply(
+            &h.app,
+            &key,
             obs_id,
             &st_src,
-            long_len as u64,
-            (long_len + 3) as u64,
-            "END",
+            "stdout",
+            Ok((long_len as u64, (long_len + 3) as u64, "END")),
         ),
     );
     let c_after = card(&h.app, "tool-tail").unwrap();
@@ -1957,29 +1791,14 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
     assert!(c_after.truncated);
 
     // Fetch a real non-empty HistoryWindow to confirm it does not mask failed tool output.
-    let client = h.native.client.session(&child.session_id);
-    let win = real_bounded(preview_history(&client, &key.task_message_id, &turn_id))
-        .await
-        .unwrap();
-    assert!(!win.items.is_empty());
+    let win = card_history(&h, &key, &turn_id).await;
 
     // Sub-scenario B1: failed tail read survives Read::History, recovers on RetryRecovery.
-    let (e1_src, e1_ref, e1_out, e1_s, e1_d, e1_f) =
-        synthetic_tool_events(&turn, "tail-err1", 102, "abc", 6);
-    h.app.host_observed(e1_s);
-    h.app.host_observed(e1_d);
-    h.app.host_observed(e1_f);
-    h.app.agent_card_read(
-        key.clone(),
-        Read::Output {
-            observer_id: obs_id,
-            source: e1_out.clone(),
-            channel: "stdout".into(),
-            result: Box::new(Err(CallError::Connection {
-                message: "drop-1".into(),
-            })),
-        },
-    );
+    let (e1_src, e1_ref, e1_out) = start_tool(&mut h.app, &turn, "tail-err1", "abc");
+    finish_stdout(&mut h.app, &e1_src, 102, 6);
+    let failed = tool_reply(&h.app, &key, obs_id, &e1_src, "stdout", Err("drop-1"));
+    let late_tail = tool_reply(&h.app, &key, obs_id, &e1_src, "stdout", Ok((3, 6, "def")));
+    h.app.agent_card_read(key.clone(), failed);
     assert!(
         card(&h.app, "tool-tail")
             .unwrap()
@@ -1998,21 +1817,7 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
             .iter()
             .all(|(s, _)| s != &e1_out)
     );
-    let next_ep = {
-        let obs = h.app.agent_cards.observers.get_mut(&key).unwrap();
-        obs.history_epoch += 1;
-        obs.reading_epoch = Some(obs.history_epoch);
-        obs.history_epoch
-    };
-    h.app.agent_card_read(
-        key.clone(),
-        Read::History {
-            observer_id: obs_id,
-            epoch: next_ep,
-            through: turn_id.clone(),
-            result: Ok(win.clone()),
-        },
-    );
+    deliver_next_history(&mut h.app, &key, obs_id, &turn_id, win.clone());
     assert!(
         card(&h.app, "tool-tail")
             .unwrap()
@@ -2021,14 +1826,19 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
         "successful Read::History must not mask failed tool output"
     );
     h.app.on_action(Action::RetryRecovery);
+    let retry = tool_reply(&h.app, &key, obs_id, &e1_src, "stdout", Ok((3, 6, "def")));
+    // The late success from the failed request cannot complete its replacement.
+    h.app.agent_card_read(key.clone(), late_tail);
     assert!(
         h.app.agent_cards.observers[&key]
             .outputs
             .iter()
-            .any(|o| o.matches(&e1_out, "stdout") && !o.failed)
+            .any(|o| o.matches(&e1_out, "stdout")
+                && !o.failed
+                && o.request_id.is_some()
+                && o.rendered == 3)
     );
-    h.app
-        .agent_card_read(key.clone(), tool_output_read(obs_id, &e1_src, 3, 6, "def"));
+    h.app.agent_card_read(key.clone(), retry);
     let c_b1 = card(&h.app, "tool-tail").unwrap();
     assert_eq!(
         c_b1.transcript.find_tool(&e1_ref).unwrap().output_content(),
@@ -2043,21 +1853,11 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
     );
 
     // Sub-scenario B2: failed tail read recovers on reconnect host_baseline.
-    let (e2_src, e2_ref, e2_out, e2_s, e2_d, e2_f) =
-        synthetic_tool_events(&turn, "tail-err2", 103, "abc", 6);
-    h.app.host_observed(e2_s);
-    h.app.host_observed(e2_d);
-    h.app.host_observed(e2_f);
+    let (e2_src, e2_ref, e2_out) = start_tool(&mut h.app, &turn, "tail-err2", "abc");
+    finish_stdout(&mut h.app, &e2_src, 103, 6);
     h.app.agent_card_read(
         key.clone(),
-        Read::Output {
-            observer_id: obs_id,
-            source: e2_out.clone(),
-            channel: "stdout".into(),
-            result: Box::new(Err(CallError::Connection {
-                message: "drop-2".into(),
-            })),
-        },
+        tool_reply(&h.app, &key, obs_id, &e2_src, "stdout", Err("drop-2")),
     );
     assert!(
         card(&h.app, "tool-tail")
@@ -2073,6 +1873,7 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
             .iter()
             .any(|o| o.matches(&e2_out, "stdout") && !o.failed)
     );
+    let retry = tool_reply(&h.app, &key, obs_id, &e2_src, "stdout", Ok((3, 6, "def")));
     let reconn_ep = h.app.agent_cards.observers[&key].history_epoch;
     h.app.agent_card_read(
         key.clone(),
@@ -2083,8 +1884,7 @@ async fn agent_card_tool_tail_preserves_prefix_truncation_and_recovers_after_fai
             result: Ok(win),
         },
     );
-    h.app
-        .agent_card_read(key.clone(), tool_output_read(obs_id, &e2_src, 3, 6, "def"));
+    h.app.agent_card_read(key.clone(), retry);
     let c_b2 = card(&h.app, "tool-tail").unwrap();
     assert_eq!(
         c_b2.transcript.find_tool(&e2_ref).unwrap().output_content(),
@@ -2107,17 +1907,7 @@ async fn toolcall_delegation_decoupled_from_parent_residency_and_window_bounds()
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::with_persistent_agent_tool(dir.path()).await;
     let root = h.native.target.clone();
-    let mut watcher = real_bounded(h.native.client.subscribe(
-        SubscribeRequest {
-            scope: SubscriptionScope::Host {
-                host_id: h.native.client.initial_info().host_id.clone(),
-            },
-            categories: [EventCategory::State].into(),
-        },
-        tasks::options(),
-    ))
-    .await
-    .unwrap();
+    let mut watcher = watch_host(&h, [EventCategory::State]).await;
 
     let parent = h.submit_call("Medium 3 toolcall origin").await;
     let (parent, working, child) =
@@ -2177,20 +1967,10 @@ async fn toolcall_delegation_decoupled_from_parent_residency_and_window_bounds()
     parent.finish();
     h.reply_until("Child done", |app| {
         let cur = app.resident.current().unwrap();
-        let state = &cur.state.data;
-        let queues_empty = state.next_step.is_empty()
-            && state.next_turn.is_empty()
-            && state.agent_next_step.is_empty()
-            && state.agent_next_turn.is_empty();
-        !cur.is_busy()
-            && queues_empty
+        parent_idle(cur)
             && !app.catalog.loading
             && !app.agent_cards.is_reading()
-            && cur
-                .transcript
-                .tool_calls()
-                .filter_map(|t| t.agent_card.as_ref())
-                .all(|c| c.outcome().is_some())
+            && children_finished(cur)
     })
     .await;
 
@@ -2206,16 +1986,10 @@ async fn toolcall_delegation_decoupled_from_parent_residency_and_window_bounds()
     h.app.refresh_catalogs();
     assert!(h.app.catalog.loading);
     h.app.host_observed(finished_tc.clone());
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
     h.app.host_observed(settled_session);
     h.app.on_msg(Msg::Catalogs(Ok(stale_ready)));
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
     assert!(!h.app.sessions_sidebar().unwrap().rows.contains(&child));
     assert!(
         matching_sessions(h.app.sessions(), "")
@@ -2238,10 +2012,7 @@ async fn toolcall_delegation_decoupled_from_parent_residency_and_window_bounds()
     }
     h.app.open_sessions_sidebar();
     h.app.on_session_event(root_epoch, finished_tc);
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
+    assert_catalog_parent(&h.app, &child, &root);
     assert!(!h.app.sessions_sidebar().unwrap().rows.contains(&child));
     assert!(
         h.app
@@ -2263,17 +2034,7 @@ async fn stale_initial_baseline_cannot_overwrite_or_clear_newer_pending_baseline
     let (parent, working, child) =
         launch_member(&mut h, root, "base-gen", "memory", false, "work").await;
 
-    let mut watcher = real_bounded(h.native.client.subscribe(
-        SubscribeRequest {
-            scope: SubscriptionScope::Host {
-                host_id: h.native.client.initial_info().host_id.clone(),
-            },
-            categories: [EventCategory::Output].into(),
-        },
-        tasks::options(),
-    ))
-    .await
-    .unwrap();
+    let mut watcher = watch_host(&h, [EventCategory::Output]).await;
     let live_msg = "live-twenty-byte-msg";
     assert_eq!(live_msg.len(), 20);
     working.text(live_msg);
@@ -2378,22 +2139,47 @@ async fn stale_initial_baseline_cannot_overwrite_or_clear_newer_pending_baseline
     finish_parent_and_children(h, parent).await;
 }
 
+async fn assert_single_refresh(
+    h: &mut Harness,
+    child: &SessionRef,
+    root: &SessionRef,
+    stale: Ready,
+) {
+    let sb = h.app.sessions_sidebar().unwrap();
+    let rows = h.app.picker_session_rows(&sb.rows);
+    let counts = h
+        .app
+        .count_picker_sessions(&rows, Timestamp::now().unix_milliseconds());
+    assert_eq!(counts.total, rows.len());
+    h.app.on_msg(Msg::Catalogs(Ok(stale)));
+    assert_catalog_parent(&h.app, child, root);
+    assert!(!h.app.sessions_sidebar().unwrap().rows.contains(child));
+
+    let mut spawned = 0;
+    real_bounded(async {
+        loop {
+            if matches!(h.messages.recv().await.unwrap(), Msg::Catalogs(_)) {
+                spawned += 1;
+                break;
+            }
+        }
+    })
+    .await;
+    while let Ok(msg) = h.messages.try_recv() {
+        if matches!(msg, Msg::Catalogs(_)) {
+            spawned += 1;
+        }
+    }
+    assert_eq!(spawned, 1);
+    assert!(!h.app.catalog.due);
+}
+
 #[tokio::test]
 async fn host_observed_first_delegation_triggers_single_catalog_refresh_without_flashback() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::with_persistent_agent_tool(dir.path()).await;
     let root = h.native.target.clone();
-    let mut watcher = real_bounded(h.native.client.subscribe(
-        SubscribeRequest {
-            scope: SubscriptionScope::Host {
-                host_id: h.native.client.initial_info().host_id.clone(),
-            },
-            categories: [EventCategory::State].into(),
-        },
-        tasks::options(),
-    ))
-    .await
-    .unwrap();
+    let mut watcher = watch_host(&h, [EventCategory::State]).await;
 
     let parent = h.submit_call("Low 1+2 single refresh").await;
     let (parent, working, child) =
@@ -2419,16 +2205,9 @@ async fn host_observed_first_delegation_triggers_single_catalog_refresh_without_
         .await;
     h.app.refresh_catalogs();
     let real_ready = recv_catalogs_ok(&mut h).await;
-    let stale_ready_a = clone_stale_ready(
-        &real_ready,
-        &child,
-        Timestamp::from_unix_milliseconds(1).unwrap(),
-    );
-    let stale_ready_b = clone_stale_ready(
-        &real_ready,
-        &child,
-        Timestamp::from_unix_milliseconds(1).unwrap(),
-    );
+    let older = Timestamp::from_unix_milliseconds(1).unwrap();
+    let stale_ready_a = clone_stale_ready(&real_ready, &child, older);
+    let stale_ready_b = clone_stale_ready(&real_ready, &child, older);
     h.app.on_msg(Msg::Catalogs(Ok(real_ready)));
     working.text("done");
     working.finish();
@@ -2451,46 +2230,13 @@ async fn host_observed_first_delegation_triggers_single_catalog_refresh_without_
     assert!(!h.app.catalog.due);
     let sb = h.app.sessions_sidebar().unwrap();
     assert!(!sb.rows.contains(&child));
-    let rows = h.app.picker_session_rows(&sb.rows);
-    let counts = h
-        .app
-        .count_picker_sessions(&rows, Timestamp::now().unix_milliseconds());
-    assert_eq!(counts.total, rows.len());
-    h.app.on_msg(Msg::Catalogs(Ok(stale_ready_a)));
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
-    assert!(!h.app.sessions_sidebar().unwrap().rows.contains(&child));
-    let mut spawned = 0;
-    real_bounded(async {
-        loop {
-            if matches!(h.messages.recv().await.unwrap(), Msg::Catalogs(_)) {
-                spawned += 1;
-                break;
-            }
-        }
-    })
-    .await;
-    while let Ok(msg) = h.messages.try_recv() {
-        if matches!(msg, Msg::Catalogs(_)) {
-            spawned += 1;
-        }
-    }
-    assert_eq!(spawned, 1);
-    assert!(!h.app.catalog.due);
+    assert_single_refresh(&mut h, &child, &root, stale_ready_a).await;
 
     // Sub-scenario B: resident child with simultaneous catalog facts change.
     h.open(&child).await;
-    let child_epoch = h.app.resident.find(&child).unwrap().epoch;
-    let child_ctrl = h
-        .app
-        .resident
-        .get(child_epoch)
-        .unwrap()
-        .state
-        .data
-        .controller_revision;
+    let resident = h.app.resident.find(&child).unwrap();
+    let child_epoch = resident.epoch;
+    let child_ctrl = resident.state.data.controller_revision;
     h.open(&root).await;
     h.until(|app| !app.catalog.loading && !app.catalog.due)
         .await;
@@ -2531,34 +2277,7 @@ async fn host_observed_first_delegation_triggers_single_catalog_refresh_without_
             .as_ref(),
         Some(&root)
     );
-    let rows = h.app.picker_session_rows(&sb.rows);
-    let counts = h
-        .app
-        .count_picker_sessions(&rows, Timestamp::now().unix_milliseconds());
-    assert_eq!(counts.total, rows.len());
-    h.app.on_msg(Msg::Catalogs(Ok(stale_ready_b)));
-    assert_eq!(
-        h.app.session_summary(&child).unwrap().delegated_by.as_ref(),
-        Some(&root)
-    );
-    assert!(!h.app.sessions_sidebar().unwrap().rows.contains(&child));
-    let mut spawned = 0;
-    real_bounded(async {
-        loop {
-            if matches!(h.messages.recv().await.unwrap(), Msg::Catalogs(_)) {
-                spawned += 1;
-                break;
-            }
-        }
-    })
-    .await;
-    while let Ok(msg) = h.messages.try_recv() {
-        if matches!(msg, Msg::Catalogs(_)) {
-            spawned += 1;
-        }
-    }
-    assert_eq!(spawned, 1);
-    assert!(!h.app.catalog.due);
+    assert_single_refresh(&mut h, &child, &root, stale_ready_b).await;
 
     finish_parent_and_children(h, parent).await;
 }
@@ -2567,16 +2286,26 @@ async fn host_observed_first_delegation_triggers_single_catalog_refresh_without_
 // Part D: rev-0266-final re-review regressions (Medium 1-3, Low 1)
 // ---------------------------------------------------------------------------
 
-fn tool_delta_ch(source: &ToolCallIdentity, channel: &str, text: &str) -> ObservationEvent {
-    ObservationEvent::Activity(ActivityEvent::ToolOutput {
-        source: source.clone(),
-        data: OutputDelta {
-            channel: channel.into(),
-            start: 0,
-            end: text.len() as u64,
-            text: text.into(),
-        },
-    })
+fn finish_stdout(app: &mut App, source: &ToolCallIdentity, pos: u64, end: u64) {
+    app.host_observed(tool_finished_channels(source, pos, &[("stdout", end)]));
+}
+
+fn dual_channel_tool(
+    app: &mut App,
+    turn: &TurnIdentity,
+    id: &str,
+    pos: u64,
+    stdout: (&str, u64),
+    stderr: (&str, u64),
+) -> (ToolCallIdentity, ToolCallRef, OutputSource) {
+    let (source, key, output) = start_tool(app, turn, id, stdout.0);
+    app.host_observed(tool_delta_range(&source, "stderr", 0, stderr.0));
+    app.host_observed(tool_finished_channels(
+        &source,
+        pos,
+        &[("stdout", stdout.1), ("stderr", stderr.1)],
+    ));
+    (source, key, output)
 }
 
 fn tool_finished_channels(
@@ -2604,41 +2333,52 @@ fn tool_finished_channels(
     })
 }
 
-fn tool_channel_read(
+// Capture the issued request now, even if delivery is deferred past a history
+// merge, trim, retry or observer replacement.
+fn tool_reply(
+    app: &App,
+    key: &DelegationKey,
     observer_id: u64,
-    source: &ToolCallIdentity,
+    tool: &ToolCallIdentity,
     channel: &str,
-    start: u64,
-    end: u64,
-    text: &str,
+    reply: Result<(u64, u64, &str), &str>,
 ) -> Read {
-    Read::Output {
-        observer_id,
-        source: OutputSource::Toolcall {
-            source: source.clone(),
-        },
-        channel: channel.into(),
-        result: Box::new(Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: source.clone(),
-            data: TextRangeData {
-                channel: channel.into(),
-                start,
-                end,
-                text: text.into(),
-                has_more: false,
-            },
-        }))),
-    }
-}
-
-fn tool_channel_err(observer_id: u64, source: &OutputSource, channel: &str, message: &str) -> Read {
-    Read::Output {
-        observer_id,
-        source: source.clone(),
-        channel: channel.into(),
-        result: Box::new(Err(CallError::Connection {
+    let observer = &app.agent_cards.observers[key];
+    assert_eq!(observer.id, observer_id);
+    let source = OutputSource::Toolcall {
+        source: tool.clone(),
+    };
+    let output = observer
+        .outputs
+        .iter()
+        .find(|out| out.matches(&source, channel))
+        .expect("tool output channel");
+    let request_id = output.request_id.expect("tool read in flight");
+    let request = output.buffer.next_read(16 * 1024).expect("tool output gap");
+    let result = match reply {
+        Ok((start, end, text)) => {
+            assert_eq!((request.start, request.end), (start, end));
+            Ok(OutputRead::Tool(ToolTextSnapshot {
+                source: tool.clone(),
+                data: TextRangeData {
+                    channel: channel.into(),
+                    start,
+                    end,
+                    text: text.into(),
+                    has_more: false,
+                },
+            }))
+        }
+        Err(message) => Err(CallError::Connection {
             message: message.into(),
-        })),
+        }),
+    };
+    Read::Output {
+        observer_id,
+        request_id,
+        source,
+        channel: channel.into(),
+        result: Box::new(result),
     }
 }
 
@@ -2660,56 +2400,26 @@ fn model_text_delta(turn: &TurnIdentity, ri: u64, text: &str) -> ObservationEven
 #[tokio::test]
 async fn agent_card_dual_channel_tool_tail_and_history_preserve_streamed_output() {
     let mut h = Harness::with_agent_tool().await;
-    let root = h.submit_call("Medium 1 dual channel tail").await;
-    let (parent, mut working, child) =
-        launch_member(&mut h, root, "dual-tail", "memory", false, "run tools").await;
-
-    working.text("seeded");
-    working.tool("seed-dual", json!({"action": "inspect", "target": "team"}));
-    working = h.next_call().await;
-    assert!(working.tool_result().is_some());
-
-    let key = observer_key(&h.app, &child);
-    h.until(|app| {
-        app.agent_cards
-            .observers
-            .get(&key)
-            .is_some_and(|obs| obs.synced_epoch >= 1)
-            && card(app, "dual-tail").is_some_and(|c| c.turn.is_some())
-            && !app.agent_cards.is_reading()
-    })
-    .await;
-    let obs_id = h.app.agent_cards.observers[&key].id;
-    let turn = card(&h.app, "dual-tail")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .clone();
+    let ToolCard {
+        parent,
+        working,
+        key,
+        obs_id,
+        turn,
+    } = seeded_tool_card(&mut h, "dual-tail", "seed-dual").await;
     let turn_id = turn.turn_id.clone();
-    let client = h.native.client.session(&child.session_id);
-    let win = real_bounded(preview_history(&client, &key.task_message_id, &turn_id))
-        .await
-        .unwrap();
-    assert!(!win.items.is_empty());
+    let win = card_history(&h, &key, &turn_id).await;
 
     // 1. Single-side gap: stdout has [0..3) and needs [3..6); stderr is already complete.
-    let (s1, k1, o1, st1, _, _) = synthetic_tool_events(&turn, "dual-one", 200, "", 6);
-    h.app.host_observed(st1);
-    h.app.host_observed(tool_delta_ch(&s1, "stdout", "abc"));
-    h.app
-        .host_observed(tool_delta_ch(&s1, "stderr", "warning\n"));
-    h.app.host_observed(tool_finished_channels(
-        &s1,
+    let (s1, k1, o1) = dual_channel_tool(
+        &mut h.app,
+        &turn,
+        "dual-one",
         200,
-        &[("stdout", 6), ("stderr", 8)],
-    ));
-    let call = card(&h.app, "dual-tail")
-        .unwrap()
-        .transcript
-        .find_tool(&k1)
-        .unwrap();
+        ("abc", 6),
+        ("warning\n", 8),
+    );
+    let call = card_tool(&h.app, "dual-tail", &k1);
     assert!(!call.is_output_from_result());
     let before = call.output_content().join("");
     assert!(before.contains("abc") && before.contains("warning"));
@@ -2721,13 +2431,9 @@ async fn agent_card_dual_channel_tool_tail_and_history_preserve_streamed_output(
     );
     h.app.agent_card_read(
         key.clone(),
-        tool_channel_read(obs_id, &s1, "stdout", 3, 6, "def"),
+        tool_reply(&h.app, &key, obs_id, &s1, "stdout", Ok((3, 6, "def"))),
     );
-    let joined = card(&h.app, "dual-tail")
-        .unwrap()
-        .transcript
-        .find_tool(&k1)
-        .unwrap()
+    let joined = card_tool(&h.app, "dual-tail", &k1)
         .output_content()
         .join("");
     assert_eq!(joined, "abcwarningdef");
@@ -2740,46 +2446,18 @@ async fn agent_card_dual_channel_tool_tail_and_history_preserve_streamed_output(
 
     // 2. Dual-side gaps in both completion orders preserve all prefixes and tails.
     for (id, pos, stdout_first) in [("dual-sf", 201, true), ("dual-fs", 202, false)] {
-        let (src, tref, osrc, st, _, _) = synthetic_tool_events(&turn, id, pos, "", 4);
-        h.app.host_observed(st);
-        h.app.host_observed(tool_delta_ch(&src, "stdout", "a1"));
-        h.app.host_observed(tool_delta_ch(&src, "stderr", "b1"));
-        h.app.host_observed(tool_finished_channels(
-            &src,
-            pos,
-            &[("stdout", 4), ("stderr", 4)],
-        ));
-        assert!(
-            !card(&h.app, "dual-tail")
-                .unwrap()
-                .transcript
-                .find_tool(&tref)
-                .unwrap()
-                .is_output_from_result()
-        );
-        let first = if stdout_first {
-            ("stdout", "a2")
-        } else {
-            ("stderr", "b2")
-        };
-        let second = if stdout_first {
-            ("stderr", "b2")
-        } else {
-            ("stdout", "a2")
-        };
-        h.app.agent_card_read(
-            key.clone(),
-            tool_channel_read(obs_id, &src, first.0, 2, 4, first.1),
-        );
-        h.app.agent_card_read(
-            key.clone(),
-            tool_channel_read(obs_id, &src, second.0, 2, 4, second.1),
-        );
-        let out = card(&h.app, "dual-tail")
-            .unwrap()
-            .transcript
-            .find_tool(&tref)
-            .unwrap()
+        let (src, tref, osrc) = dual_channel_tool(&mut h.app, &turn, id, pos, ("a1", 4), ("b1", 4));
+        assert!(!card_tool(&h.app, "dual-tail", &tref).is_output_from_result());
+        let mut tails = [("stdout", "a2"), ("stderr", "b2")].map(|(channel, text)| {
+            tool_reply(&h.app, &key, obs_id, &src, channel, Ok((2, 4, text)))
+        });
+        if !stdout_first {
+            tails.reverse();
+        }
+        for tail in tails {
+            h.app.agent_card_read(key.clone(), tail);
+        }
+        let out = card_tool(&h.app, "dual-tail", &tref)
             .output_content()
             .join("");
         let expected = if stdout_first { "a1b1a2b2" } else { "a1b1b2a2" };
@@ -2792,73 +2470,32 @@ async fn agent_card_dual_channel_tool_tail_and_history_preserve_streamed_output(
         );
     }
 
-    // 3. In-flight tail survives Read::History containing ToolResult; verify 1-arg public API.
-    let (sh, kh, oh, sth, _, _) = synthetic_tool_events(&turn, "dual-hist", 203, "", 6);
-    h.app.host_observed(sth);
-    h.app.host_observed(tool_delta_ch(&sh, "stdout", "abc"));
-    h.app
-        .host_observed(tool_delta_ch(&sh, "stderr", "warning\n"));
-    h.app.host_observed(tool_finished_channels(
-        &sh,
+    // 3. In-flight tail survives Read::History containing ToolResult.
+    let (sh, kh, oh) = dual_channel_tool(
+        &mut h.app,
+        &turn,
+        "dual-hist",
         203,
-        &[("stdout", 6), ("stderr", 8)],
-    ));
-    let mut win_with_result = win.clone();
-    win_with_result.items.push(HistoryRecordData {
-        execution: None,
-        delegations: Vec::new(),
-        position: 203,
-        recorded_at: Timestamp::now(),
-        turn_id: Some(turn_id.clone()),
-        response_index: Some(1),
-        item: HistoryItemData::ToolResult {
-            tool_call_id: sh.tool_call_id.clone(),
-            name: "bash".into(),
-            result: ToolResultData {
-                outcome: ToolResultOutcome::Success,
-                output: ToolOutput::new("history-fallback").unwrap(),
-            },
-        },
-    });
-    let next_ep = {
-        let obs = h.app.agent_cards.observers.get_mut(&key).unwrap();
-        obs.history_epoch += 1;
-        obs.reading_epoch = Some(obs.history_epoch);
-        obs.history_epoch
-    };
-    h.app.agent_card_read(
-        key.clone(),
-        Read::History {
-            observer_id: obs_id,
-            epoch: next_ep,
-            through: turn_id,
-            result: Ok(win_with_result),
-        },
+        ("abc", 6),
+        ("warning\n", 8),
     );
-    let mid = card(&h.app, "dual-tail")
-        .unwrap()
-        .transcript
-        .find_tool(&kh)
-        .unwrap();
+    let tail = tool_reply(&h.app, &key, obs_id, &sh, "stdout", Ok((3, 6, "def")));
+    let win_with_result =
+        history_with_tool_result(&win, &turn_id, 203, &sh.tool_call_id, "history-fallback");
+    deliver_next_history(&mut h.app, &key, obs_id, &turn_id, win_with_result);
+    let mid = card_tool(&h.app, "dual-tail", &kh);
     let mid_text = mid.output_content().join("");
     assert!(mid_text.contains("abc") && mid_text.contains("warning"));
     assert!(!mid_text.contains("history-fallback"));
     assert!(!mid.is_output_from_result());
 
-    // Medium 3: public 1-arg Transcript::install_preview_records signature stays intact.
+    // A standalone preview also installs without live responses or preserved tools.
     let mut standalone = crate::transcript::Transcript::default();
-    standalone.install_preview_records(&win.items);
+    standalone.install_preview_records_with(&win.items, &HashMap::new(), None, &HashSet::new());
     assert!(!standalone.is_empty());
 
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_read(obs_id, &sh, "stdout", 3, 6, "def"),
-    );
-    let final_text = card(&h.app, "dual-tail")
-        .unwrap()
-        .transcript
-        .find_tool(&kh)
-        .unwrap()
+    h.app.agent_card_read(key.clone(), tail);
+    let final_text = card_tool(&h.app, "dual-tail", &kh)
         .output_content()
         .join("");
     assert_eq!(final_text, "abcwarningdef");
@@ -2876,45 +2513,20 @@ async fn agent_card_dual_channel_tool_tail_and_history_preserve_streamed_output(
 #[tokio::test]
 async fn agent_card_error_isolation_and_dual_channel_retry_interleaving() {
     let mut h = Harness::with_agent_tool().await;
-    let root = h.submit_call("Medium 2 error isolation").await;
-    let (parent, mut working, child) =
-        launch_member(&mut h, root, "err-iso", "memory", false, "run tools").await;
-
-    working.text("seeded");
-    working.tool("seed-err", json!({"action": "inspect", "target": "team"}));
-    working = h.next_call().await;
-    assert!(working.tool_result().is_some());
-
-    let key = observer_key(&h.app, &child);
-    h.until(|app| {
-        app.agent_cards
-            .observers
-            .get(&key)
-            .is_some_and(|obs| obs.synced_epoch >= 1)
-            && card(app, "err-iso").is_some_and(|c| c.turn.is_some())
-            && !app.agent_cards.is_reading()
-    })
-    .await;
-    let obs_id = h.app.agent_cards.observers[&key].id;
-    let turn = card(&h.app, "err-iso")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .clone();
+    let ToolCard {
+        parent,
+        working,
+        key,
+        obs_id,
+        turn,
+    } = seeded_tool_card(&mut h, "err-iso", "seed-err").await;
     let turn_id = turn.turn_id.clone();
-    let client = h.native.client.session(&child.session_id);
-    let win = real_bounded(preview_history(&client, &key.task_message_id, &turn_id))
-        .await
-        .unwrap();
-    assert!(!win.items.is_empty());
+    let win = card_history(&h, &key, &turn_id).await;
 
     // 1. HostObservationError survives Read::Output(Ok) and Read::History(Ok) until baseline.
-    let (sh, kh, oh, sth, dh, fh) = synthetic_tool_events(&turn, "iso-host", 300, "abc", 6);
-    h.app.host_observed(sth);
-    h.app.host_observed(dh);
-    h.app.host_observed(fh);
+    let (sh, kh, oh) = start_tool(&mut h.app, &turn, "iso-host", "abc");
+    finish_stdout(&mut h.app, &sh, 300, 6);
+    let tail = tool_reply(&h.app, &key, obs_id, &sh, "stdout", Ok((3, 6, "def")));
     h.app.agent_observation_error("host stream dropped".into());
     assert_eq!(
         h.app.agent_cards.observers[&key].host_error.as_deref(),
@@ -2927,17 +2539,9 @@ async fn agent_card_error_isolation_and_dual_channel_retry_interleaving() {
             .as_deref(),
         Some("host stream dropped")
     );
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_read(obs_id, &sh, "stdout", 3, 6, "def"),
-    );
+    h.app.agent_card_read(key.clone(), tail);
     assert_eq!(
-        card(&h.app, "err-iso")
-            .unwrap()
-            .transcript
-            .find_tool(&kh)
-            .unwrap()
-            .output_content(),
+        card_tool(&h.app, "err-iso", &kh).output_content(),
         ["abcdef"]
     );
     assert!(
@@ -2953,21 +2557,7 @@ async fn agent_card_error_isolation_and_dual_channel_retry_interleaving() {
             .as_deref(),
         Some("host stream dropped")
     );
-    let next_ep = {
-        let obs = h.app.agent_cards.observers.get_mut(&key).unwrap();
-        obs.history_epoch += 1;
-        obs.reading_epoch = Some(obs.history_epoch);
-        obs.history_epoch
-    };
-    h.app.agent_card_read(
-        key.clone(),
-        Read::History {
-            observer_id: obs_id,
-            epoch: next_ep,
-            through: turn_id,
-            result: Ok(win),
-        },
-    );
+    deliver_next_history(&mut h.app, &key, obs_id, &turn_id, win);
     assert_eq!(
         card(&h.app, "err-iso")
             .unwrap()
@@ -2982,29 +2572,17 @@ async fn agent_card_error_isolation_and_dual_channel_retry_interleaving() {
     h.until(|app| !app.agent_cards.is_reading()).await;
 
     // 2. Dual-channel failures keep remaining channel's error until both recover.
-    let (sd, kd, od, std_ev, _, _) = synthetic_tool_events(&turn, "iso-dual", 301, "", 4);
-    h.app.host_observed(std_ev);
-    h.app.host_observed(tool_delta_ch(&sd, "stdout", "a1"));
-    h.app.host_observed(tool_delta_ch(&sd, "stderr", "b1"));
-    h.app.host_observed(tool_finished_channels(
-        &sd,
-        301,
-        &[("stdout", 4), ("stderr", 4)],
-    ));
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_err(obs_id, &od, "stdout", "stdout-boom"),
-    );
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_err(obs_id, &od, "stderr", "stderr-boom"),
-    );
+    let (sd, kd, od) = dual_channel_tool(&mut h.app, &turn, "iso-dual", 301, ("a1", 4), ("b1", 4));
+    let stdout_error = tool_reply(&h.app, &key, obs_id, &sd, "stdout", Err("stdout-boom"));
+    let stderr_error = tool_reply(&h.app, &key, obs_id, &sd, "stderr", Err("stderr-boom"));
+    h.app.agent_card_read(key.clone(), stdout_error);
+    h.app.agent_card_read(key.clone(), stderr_error);
     assert!(
         h.app.agent_cards.observers[&key]
             .outputs
             .iter()
             .filter(|o| o.buffer.source() == &od)
-            .all(|o| o.failed && o.error.is_some())
+            .all(|o| o.failed && o.error.is_some() && o.request_id.is_none())
     );
     h.app.on_action(Action::RetryRecovery);
     assert!(
@@ -3012,12 +2590,11 @@ async fn agent_card_error_isolation_and_dual_channel_retry_interleaving() {
             .outputs
             .iter()
             .filter(|o| o.buffer.source() == &od)
-            .all(|o| !o.failed && o.error.is_some())
+            .all(|o| !o.failed && o.error.is_some() && o.request_id.is_some())
     );
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_read(obs_id, &sd, "stdout", 2, 4, "a2"),
-    );
+    let stdout = tool_reply(&h.app, &key, obs_id, &sd, "stdout", Ok((2, 4, "a2")));
+    let stderr = tool_reply(&h.app, &key, obs_id, &sd, "stderr", Ok((2, 4, "b2")));
+    h.app.agent_card_read(key.clone(), stdout);
     assert!(
         card(&h.app, "err-iso")
             .unwrap()
@@ -3037,10 +2614,7 @@ async fn agent_card_error_isolation_and_dual_channel_retry_interleaving() {
                 .as_deref()
                 .is_some_and(|e| e.contains("stderr-boom"))
     }));
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_read(obs_id, &sd, "stderr", 2, 4, "b2"),
-    );
+    h.app.agent_card_read(key.clone(), stderr);
     let c_final = card(&h.app, "err-iso").unwrap();
     assert!(c_final.observation_error.is_none());
     let text = c_final
@@ -3066,43 +2640,20 @@ async fn agent_card_error_isolation_and_dual_channel_retry_interleaving() {
 #[tokio::test]
 async fn preview_trim_retires_orphaned_fixed_final_tool_channels() {
     let mut h = Harness::with_agent_tool().await;
-    let root = h.submit_call("Low 1 orphan tool trim").await;
-    let (parent, mut working, child) =
-        launch_member(&mut h, root, "orphan-trim", "memory", false, "run tools").await;
+    let ToolCard {
+        parent,
+        working,
+        key,
+        obs_id,
+        turn,
+    } = seeded_tool_card(&mut h, "orphan-trim", "seed-trim").await;
 
-    working.text("seeded");
-    working.tool("seed-trim", json!({"action": "inspect", "target": "team"}));
-    working = h.next_call().await;
-    assert!(working.tool_result().is_some());
-
-    let key = observer_key(&h.app, &child);
-    h.until(|app| {
-        app.agent_cards
-            .observers
-            .get(&key)
-            .is_some_and(|obs| obs.synced_epoch >= 1)
-            && card(app, "orphan-trim").is_some_and(|c| c.turn.is_some())
-            && !app.agent_cards.is_reading()
-    })
-    .await;
-    let obs_id = h.app.agent_cards.observers[&key].id;
-    let turn = card(&h.app, "orphan-trim")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .clone();
-
-    // 1. !reading orphaned fixed_final failed tool retires immediately on card.trim().
-    let (_, k_idle, o_idle, st_idle, d_idle, f_idle) =
-        synthetic_tool_events(&turn, "orphan-idle", 400, "abc", 6);
-    h.app.host_observed(st_idle);
-    h.app.host_observed(d_idle);
-    h.app.host_observed(f_idle);
+    // 1. A failed tool with no in-flight read retires immediately on card.trim().
+    let (source, k_idle, o_idle) = start_tool(&mut h.app, &turn, "orphan-idle", "abc");
+    finish_stdout(&mut h.app, &source, 400, 6);
     h.app.agent_card_read(
         key.clone(),
-        tool_channel_err(obs_id, &o_idle, "stdout", "orphan-err"),
+        tool_reply(&h.app, &key, obs_id, &source, "stdout", Err("orphan-err")),
     );
     assert!(
         card(&h.app, "orphan-trim")
@@ -3135,18 +2686,16 @@ async fn preview_trim_retires_orphaned_fixed_final_tool_channels() {
             .is_none()
     );
 
-    // 2. reading == true orphaned fixed_final tool retires once its late Read::Output lands.
-    let (_, k_fly, o_fly, st_fly, d_fly, f_fly) =
-        synthetic_tool_events(&turn, "orphan-flight", 401, "abc", 6);
-    h.app.host_observed(st_fly);
-    h.app.host_observed(d_fly);
-    h.app.host_observed(f_fly);
+    // 2. An orphaned tool with an in-flight read retires once its late Read::Output lands.
+    let (source, k_fly, o_fly) = start_tool(&mut h.app, &turn, "orphan-flight", "abc");
+    finish_stdout(&mut h.app, &source, 401, 6);
     assert!(
         h.app.agent_cards.observers[&key]
             .outputs
             .iter()
-            .any(|o| o.matches(&o_fly, "stdout") && o.reading)
+            .any(|o| o.matches(&o_fly, "stdout") && o.request_id.is_some())
     );
+    let late_error = tool_reply(&h.app, &key, obs_id, &source, "stdout", Err("late-orphan"));
     for i in 0..PREVIEW_BLOCKS {
         h.app
             .host_observed(model_text_delta(&turn, 40 + i as u64, "filler"));
@@ -3162,12 +2711,9 @@ async fn preview_trim_retires_orphaned_fixed_final_tool_channels() {
         h.app.agent_cards.observers[&key]
             .outputs
             .iter()
-            .any(|o| o.matches(&o_fly, "stdout") && o.reading)
+            .any(|o| o.matches(&o_fly, "stdout") && o.request_id.is_some())
     );
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_err(obs_id, &o_fly, "stdout", "late-orphan"),
-    );
+    h.app.agent_card_read(key.clone(), late_error);
     let obs = &h.app.agent_cards.observers[&key];
     assert!(obs.outputs.iter().all(|o| !o.matches(&o_fly, "stdout")));
     assert!(obs.closed.iter().any(|(s, c)| s == &o_fly && c == "stdout"));
@@ -3229,95 +2775,45 @@ fn history_with_tool_result(
 #[tokio::test]
 async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_tail() {
     let mut h = Harness::with_agent_tool().await;
-    let root = h.submit_call("History before ToolFinished").await;
-    let (parent, mut working, child) =
-        launch_member(&mut h, root, "hist-race", "memory", false, "run tools").await;
-
-    working.text("seeded");
-    working.tool("seed-race", json!({"action": "inspect", "target": "team"}));
-    working = h.next_call().await;
-    assert!(working.tool_result().is_some());
-
-    let key = observer_key(&h.app, &child);
-    h.until(|app| {
-        app.agent_cards
-            .observers
-            .get(&key)
-            .is_some_and(|obs| obs.synced_epoch >= 1)
-            && card(app, "hist-race").is_some_and(|c| c.turn.is_some())
-            && !app.agent_cards.is_reading()
-    })
-    .await;
-    let obs_id = h.app.agent_cards.observers[&key].id;
-    let turn = card(&h.app, "hist-race")
-        .unwrap()
-        .turn
-        .as_ref()
-        .unwrap()
-        .0
-        .clone();
+    let ToolCard {
+        parent,
+        working,
+        key,
+        obs_id,
+        turn,
+    } = seeded_tool_card(&mut h, "hist-race", "seed-race").await;
     let turn_id = turn.turn_id.clone();
-    let client = h.native.client.session(&child.session_id);
-    let base_win = real_bounded(preview_history(&client, &key.task_message_id, &turn_id))
-        .await
-        .unwrap();
+    let base_win = card_history(&h, &key, &turn_id).await;
     let deliver_history = |app: &mut App, pos: u64, id: &ToolCallId, text: &str| {
-        let ep = {
-            let obs = app.agent_cards.observers.get_mut(&key).unwrap();
-            obs.history_epoch += 1;
-            obs.reading_epoch = Some(obs.history_epoch);
-            obs.history_epoch
-        };
         let win = history_with_tool_result(&base_win, &turn_id, pos, id, text);
-        app.agent_card_read(
-            key.clone(),
-            Read::History {
-                observer_id: obs_id,
-                epoch: ep,
-                through: turn_id.clone(),
-                result: Ok(win),
-            },
-        );
+        deliver_next_history(app, &key, obs_id, &turn_id, win);
     };
 
     // 1. Read::History(ToolResult) -> ToolFinished(9) -> Read::Output([3..6)="def").
-    let (s1, k1, o1, st1, d1, f1) = synthetic_tool_events(&turn, "race-1", 500, "abc", 9);
-    h.app.host_observed(st1);
-    h.app.host_observed(d1);
+    let (s1, k1, o1) = start_tool(&mut h.app, &turn, "race-1", "abc");
     h.app
         .host_observed(tool_delta_range(&s1, "stdout", 6, "ghi"));
     assert!(
         h.app.agent_cards.observers[&key]
             .outputs
             .iter()
-            .any(|o| o.matches(&o1, "stdout") && o.reading && o.rendered == 3)
+            .any(|o| o.matches(&o1, "stdout") && o.request_id.is_some() && o.rendered == 3)
     );
+    let gap = tool_reply(&h.app, &key, obs_id, &s1, "stdout", Ok((3, 6, "def")));
     deliver_history(&mut h.app, 500, &s1.tool_call_id, "history-fallback");
-    let mid1 = card(&h.app, "hist-race")
-        .unwrap()
-        .transcript
-        .find_tool(&k1)
-        .unwrap();
+    let mid1 = card_tool(&h.app, "hist-race", &k1);
     assert_eq!(mid1.output_content(), ["abc"]);
     assert!(!mid1.is_output_from_result());
-    h.app.host_observed(f1);
+    finish_stdout(&mut h.app, &s1, 500, 9);
     assert!(
         h.app.agent_cards.observers[&key]
             .outputs
             .iter()
             .any(|o| o.matches(&o1, "stdout") && o.fixed_final)
     );
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_read(obs_id, &s1, "stdout", 3, 6, "def"),
-    );
+    h.app.agent_card_read(key.clone(), gap);
     assert_eq!(
-        card(&h.app, "hist-race")
-            .unwrap()
-            .transcript
-            .find_tool(&k1)
-            .unwrap()
-            .output_content(),
+        card_tool(&h.app, "hist-race", &k1).output_content(),
         ["abcdefghi"]
     );
     let obs = &h.app.agent_cards.observers[&key];
@@ -3325,41 +2821,26 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
     assert!(obs.closed.iter().any(|(s, c)| s == &o1 && c == "stdout"));
 
     // 2. Read::History -> Read::Output("def") -> ToolFinished(12) -> Read::Output("jkl").
-    let (s2, k2, o2, st2, d2, _) = synthetic_tool_events(&turn, "race-2", 501, "abc", 12);
-    h.app.host_observed(st2);
-    h.app.host_observed(d2);
+    let (s2, k2, o2) = start_tool(&mut h.app, &turn, "race-2", "abc");
     h.app
         .host_observed(tool_delta_range(&s2, "stdout", 6, "ghi"));
+    let gap = tool_reply(&h.app, &key, obs_id, &s2, "stdout", Ok((3, 6, "def")));
     deliver_history(&mut h.app, 501, &s2.tool_call_id, "history-fallback");
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_read(obs_id, &s2, "stdout", 3, 6, "def"),
-    );
+    h.app.agent_card_read(key.clone(), gap);
     assert_eq!(
-        card(&h.app, "hist-race")
-            .unwrap()
-            .transcript
-            .find_tool(&k2)
-            .unwrap()
-            .output_content(),
+        card_tool(&h.app, "hist-race", &k2).output_content(),
         ["abcdefghi"]
     );
     let obs = &h.app.agent_cards.observers[&key];
     assert!(obs.outputs.iter().any(|o| o.matches(&o2, "stdout")));
     assert!(obs.closed.iter().all(|(s, _)| s != &o2));
-    h.app
-        .host_observed(tool_finished_channels(&s2, 501, &[("stdout", 12)]));
+    finish_stdout(&mut h.app, &s2, 501, 12);
     h.app.agent_card_read(
         key.clone(),
-        tool_channel_read(obs_id, &s2, "stdout", 9, 12, "jkl"),
+        tool_reply(&h.app, &key, obs_id, &s2, "stdout", Ok((9, 12, "jkl"))),
     );
     assert_eq!(
-        card(&h.app, "hist-race")
-            .unwrap()
-            .transcript
-            .find_tool(&k2)
-            .unwrap()
-            .output_content(),
+        card_tool(&h.app, "hist-race", &k2).output_content(),
         ["abcdefghijkl"]
     );
     let obs = &h.app.agent_cards.observers[&key];
@@ -3367,16 +2848,12 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
     assert!(obs.closed.iter().any(|(s, c)| s == &o2 && c == "stdout"));
 
     // 3. Read::History -> Read::Output(Err) -> ToolFinished(9) -> RetryRecovery -> Output("def").
-    let (s3, k3, o3, st3, d3, f3) = synthetic_tool_events(&turn, "race-3", 502, "abc", 9);
-    h.app.host_observed(st3);
-    h.app.host_observed(d3);
+    let (s3, k3, o3) = start_tool(&mut h.app, &turn, "race-3", "abc");
     h.app
         .host_observed(tool_delta_range(&s3, "stdout", 6, "ghi"));
+    let gap_error = tool_reply(&h.app, &key, obs_id, &s3, "stdout", Err("gap-err"));
     deliver_history(&mut h.app, 502, &s3.tool_call_id, "history-fallback");
-    h.app.agent_card_read(
-        key.clone(),
-        tool_channel_err(obs_id, &o3, "stdout", "gap-err"),
-    );
+    h.app.agent_card_read(key.clone(), gap_error);
     assert!(
         card(&h.app, "hist-race")
             .unwrap()
@@ -3390,11 +2867,11 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
             .iter()
             .any(|o| o.matches(&o3, "stdout") && o.failed && o.rendered == 3)
     );
-    h.app.host_observed(f3);
+    finish_stdout(&mut h.app, &s3, 502, 9);
     h.app.on_action(Action::RetryRecovery);
     h.app.agent_card_read(
         key.clone(),
-        tool_channel_read(obs_id, &s3, "stdout", 3, 6, "def"),
+        tool_reply(&h.app, &key, obs_id, &s3, "stdout", Ok((3, 6, "def"))),
     );
     let c3 = card(&h.app, "hist-race").unwrap();
     assert_eq!(
@@ -3407,9 +2884,7 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
     assert!(obs.closed.iter().any(|(s, c)| s == &o3 && c == "stdout"));
 
     // 4. Negative control: missed ToolFinished + no gap replaces with canonical result.
-    let (s4, k4, o4, st4, d4, _) = synthetic_tool_events(&turn, "race-4", 503, "abc", 3);
-    h.app.host_observed(st4);
-    h.app.host_observed(d4);
+    let (s4, k4, o4) = start_tool(&mut h.app, &turn, "race-4", "abc");
     h.app
         .host_observed(ObservationEvent::State(StateEvent::Toolcall {
             source: s4.clone(),
@@ -3423,11 +2898,7 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
             },
         }));
     deliver_history(&mut h.app, 503, &s4.tool_call_id, "canonical-full");
-    let call4 = card(&h.app, "hist-race")
-        .unwrap()
-        .transcript
-        .find_tool(&k4)
-        .unwrap();
+    let call4 = card_tool(&h.app, "hist-race", &k4);
     assert_eq!(call4.output_content(), ["canonical-full"]);
     assert!(call4.is_output_from_result());
     let obs = &h.app.agent_cards.observers[&key];
@@ -3435,26 +2906,10 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
     assert!(obs.closed.iter().any(|(s, c)| s == &o4 && c == "stdout"));
 
     // 5. Repeated same-position History switches back to canonical result once, idempotently.
-    let (s5, k5, o5, st5, d5, _) = synthetic_tool_events(&turn, "race-5", 504, "abc", 6);
-    h.app.host_observed(st5);
-    h.app.host_observed(d5);
+    let (s5, k5, o5) = start_tool(&mut h.app, &turn, "race-5", "abc");
     let win5 = history_with_tool_result(&base_win, &turn_id, 504, &s5.tool_call_id, "abcdef");
     let send_win5 = |app: &mut App| {
-        let ep = {
-            let obs = app.agent_cards.observers.get_mut(&key).unwrap();
-            obs.history_epoch += 1;
-            obs.reading_epoch = Some(obs.history_epoch);
-            obs.history_epoch
-        };
-        app.agent_card_read(
-            key.clone(),
-            Read::History {
-                observer_id: obs_id,
-                epoch: ep,
-                through: turn_id.clone(),
-                result: Ok(win5.clone()),
-            },
-        );
+        deliver_next_history(app, &key, obs_id, &turn_id, win5.clone());
     };
     let tool_block_rev = |app: &App, target: &ToolCallRef| {
         let transcript = &card(app, "hist-race").unwrap().transcript;
@@ -3466,11 +2921,7 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
         transcript.revisions().nth(at).unwrap()
     };
     send_win5(&mut h.app);
-    let call5 = card(&h.app, "hist-race")
-        .unwrap()
-        .transcript
-        .find_tool(&k5)
-        .unwrap();
+    let call5 = card_tool(&h.app, "hist-race", &k5);
     assert_eq!(call5.output_content(), ["abc"]);
     assert!(!call5.is_output_from_result());
     assert!(
@@ -3493,11 +2944,7 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
             },
         }));
     send_win5(&mut h.app);
-    let call5 = card(&h.app, "hist-race")
-        .unwrap()
-        .transcript
-        .find_tool(&k5)
-        .unwrap();
+    let call5 = card_tool(&h.app, "hist-race", &k5);
     assert_eq!(call5.output_content(), ["abcdef"]);
     assert!(call5.is_output_from_result());
     let rev_after = tool_block_rev(&h.app, &k5);
@@ -3509,18 +2956,9 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
     assert_eq!(tool_block_rev(&h.app, &k5), rev_after);
 
     // 6. Preserved running tool accepts reconnect baseline output_positions.
-    let (s6, k6, o6, st6, d6, f6) = synthetic_tool_events(&turn, "race-6", 505, "abc", 6);
-    h.app.host_observed(st6);
-    h.app.host_observed(d6);
+    let (s6, k6, o6) = start_tool(&mut h.app, &turn, "race-6", "abc");
     deliver_history(&mut h.app, 505, &s6.tool_call_id, "abcdef");
-    assert!(
-        !card(&h.app, "hist-race")
-            .unwrap()
-            .transcript
-            .find_tool(&k6)
-            .unwrap()
-            .is_output_from_result()
-    );
+    assert!(!card_tool(&h.app, "hist-race", &k6).is_output_from_result());
     let mut baseline = host_baseline(&h, [EventCategory::State, EventCategory::Output]).await;
     baseline.initial_states.push(StateEvent::Toolcall {
         source: s6.clone(),
@@ -3552,23 +2990,18 @@ async fn history_tool_result_before_tool_finished_preserves_streamed_prefix_and_
     );
     assert!(h.app.agent_cards.observers[&key].outputs.iter().any(|o| {
         o.matches(&o6, "stdout")
-            && o.reading
+            && o.request_id.is_some()
             && o.buffer
                 .next_read(16 * 1024)
                 .is_some_and(|req| req.start == 3 && req.end == 6)
     }));
     h.app.agent_card_read(
         key.clone(),
-        tool_channel_read(obs_id, &s6, "stdout", 3, 6, "def"),
+        tool_reply(&h.app, &key, obs_id, &s6, "stdout", Ok((3, 6, "def"))),
     );
-    h.app.host_observed(f6);
+    finish_stdout(&mut h.app, &s6, 505, 6);
     assert_eq!(
-        card(&h.app, "hist-race")
-            .unwrap()
-            .transcript
-            .find_tool(&k6)
-            .unwrap()
-            .output_content(),
+        card_tool(&h.app, "hist-race", &k6).output_content(),
         ["abcdef"]
     );
     let obs = &h.app.agent_cards.observers[&key];

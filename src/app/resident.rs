@@ -2,7 +2,7 @@
 
 use super::{Action, App, NoticeLevel, Overlay, Session};
 use minicore_host_protocol::{
-    BindingExpectation, BindingRevision, HostId, HostIncarnation, SessionRef,
+    BindingExpectation, BindingRevision, HostId, HostIncarnation, SessionId, SessionRef,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl App {
     /// Invalidate decisions taken under the previous binding, including A → B → A.
     pub(super) fn invalidate_binding(
         &mut self,
-        id: &minicore_host_protocol::SessionId,
+        id: &SessionId,
         revision: BindingRevision,
         agent: &minicore_host_protocol::AgentId,
     ) {
@@ -137,7 +137,7 @@ impl App {
         Option<minicore_host_protocol::BootstrapFitPolicy>,
     ) {
         self.resident
-            .find_mut(&target.session)
+            .find_exact_mut(&target.session)
             .filter(|session| session.binding_revision() == target.binding_revision)
             .map(|s| {
                 (
@@ -245,9 +245,10 @@ impl Sessions {
         self.items.iter_mut().find(|session| session.epoch == epoch)
     }
     pub fn find(&self, target: &SessionRef) -> Option<&Session> {
-        self.items
-            .iter()
-            .find(|session| session.info.id == target.session_id)
+        self.find_by_id(&target.session_id)
+    }
+    pub(super) fn find_by_id(&self, id: &SessionId) -> Option<&Session> {
+        self.items.iter().find(|session| &session.info.id == id)
     }
     pub(super) fn find_exact(&self, target: &SessionRef) -> Option<&Session> {
         self.find(target)
@@ -299,10 +300,9 @@ impl Sessions {
         }
     }
     pub fn insert(&mut self, session: Session) {
-        if self.find(&session.address()).is_some() {
-            return;
+        if self.find_by_id(&session.info.id).is_none() {
+            self.items.push(session);
         }
-        self.items.push(session);
     }
     pub fn remove(&mut self, target: &SessionRef) {
         self.items

@@ -43,13 +43,18 @@ impl RefreshGate {
     }
 }
 
+pub(crate) struct TurnDelivery {
+    pub position: u64,
+    pub turn_id: TurnId,
+    pub state: RemoteDeliveryState,
+}
+
 pub struct Session {
     pub info: SessionInfo,
     pub pending_reconcile: Option<(HostIncarnation, OperationId)>,
     pub pending_bootstrap_fit: Option<BootstrapFitPolicy>,
     pub pending_history_scope: Option<HistoryScope>,
-    pub last_external_delivery: Option<RemoteDeliveryState>,
-    pub(super) last_delivery_position: Option<u64>,
+    pub(crate) last_external_delivery: Option<TurnDelivery>,
     pub(super) binding_pending: bool,
     pub(super) preview_generation: u64,
     pub(super) info_generation: u64,
@@ -57,7 +62,8 @@ pub struct Session {
     pub client: SessionClient,
     pub state: SessionSnapshot,
     pub transcript: Transcript,
-    pub history: Option<HistoryWindow>,
+    pub history: HistoryWindow,
+    /// Catch-up advances independently of the backward cursor's fixed window.
     pub history_upper_bound: u64,
     pub loading_older: bool,
     pub jump_to_top: bool,
@@ -190,6 +196,7 @@ impl Session {
         state: SessionSnapshot,
         epoch: u64,
         client: SessionClient,
+        history: HistoryWindow,
     ) -> Self {
         let mut session = Self {
             pending_reconcile: info
@@ -201,7 +208,6 @@ impl Session {
             pending_bootstrap_fit: None,
             pending_history_scope: None,
             last_external_delivery: None,
-            last_delivery_position: None,
             binding_pending: false,
             preview_generation: 0,
             info,
@@ -209,8 +215,8 @@ impl Session {
             epoch,
             client,
             transcript: Transcript::default(),
-            history: None,
-            history_upper_bound: 0,
+            history_upper_bound: history.upper_bound,
+            history,
             loading_older: false,
             jump_to_top: false,
             history_gate: RefreshGate::default(),
@@ -244,6 +250,7 @@ impl Session {
             turn_revisions: HashMap::new(),
             tool_revisions: HashMap::new(),
         };
+        session.merge_state_origin();
         session.sync_interaction();
         session
     }
@@ -349,10 +356,7 @@ impl Session {
         })
     }
     pub(super) fn loaded_history_floor(&self) -> Option<u64> {
-        self.history
-            .as_ref()
-            .filter(|history| history.has_more())
-            .map(|history| history.lower_bound)
+        self.history.has_more().then_some(self.history.lower_bound)
     }
     pub fn hidden_items(&self) -> usize {
         self.loaded_history_floor().unwrap_or(0) as usize
@@ -417,9 +421,7 @@ impl Session {
         self.state.data.pending_reconcile_operation_id = None;
         self.info.agent_id = agent.clone();
         self.info.binding_revision = revision;
-        if let Some(window) = &mut self.history {
-            window.source.agent_id = agent.clone();
-        }
+        self.history.source.agent_id = agent.clone();
         self.state.agent_id = agent;
         self.state.binding_revision = revision;
         self.state.data.binding_revision = revision;
@@ -430,6 +432,24 @@ impl Session {
         self.branch = None;
         self.context = None;
         self.queue = None;
+    }
+
+    pub(super) fn origin_presence(&self) -> (bool, bool) {
+        (
+            self.info.delegated_by.is_some(),
+            self.info.delegation_root.is_some(),
+        )
+    }
+
+    fn merge_state_origin(&mut self) {
+        if let Some(delegation) = self.state.data.delegation.as_deref() {
+            super::state::merge_delegation_origin(
+                &mut self.info.delegated_by,
+                &mut self.info.delegation_root,
+                Some(&delegation.parent),
+                delegation.root.as_ref(),
+            );
+        }
     }
 
     pub fn apply_state(&mut self, snapshot: SessionSnapshot) -> bool {
@@ -445,14 +465,7 @@ impl Session {
             self.state.data.external_continuity = continuity;
             self.state.data.pending_reconcile_operation_id = pending;
         }
-        if let Some(delegation) = self.state.data.delegation.as_deref() {
-            super::state::merge_delegation_origin(
-                &mut self.info.delegated_by,
-                &mut self.info.delegation_root,
-                Some(&delegation.parent),
-                delegation.root.as_ref(),
-            );
-        }
+        self.merge_state_origin();
         if self.state.data.controller_revision > previous_controller {
             self.sync_reconcile(self.state.data.pending_reconcile_operation_id.clone());
         }

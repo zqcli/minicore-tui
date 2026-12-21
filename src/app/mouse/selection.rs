@@ -117,12 +117,10 @@ impl App {
             let layout = self.selection_layout();
             let area = layout.viewport.area();
             let can_load_older = !self.tasks_fallback_active()
-                && self.resident.current().is_some_and(|session| {
-                    session
-                        .history
-                        .as_ref()
-                        .is_some_and(|w| w.next_cursor.is_some())
-                });
+                && self
+                    .resident
+                    .current()
+                    .is_some_and(|s| s.history.has_more());
             Some((
                 area,
                 layout.viewport.top,
@@ -308,12 +306,10 @@ impl App {
         }
         self.extend_selection(last_cell);
         let can_load_older = !fallback
-            && self.resident.current().is_some_and(|session| {
-                session
-                    .history
-                    .as_ref()
-                    .is_some_and(|w| w.next_cursor.is_some())
-            });
+            && self
+                .resident
+                .current()
+                .is_some_and(|s| s.history.has_more());
         if dir > 0 {
             new_top < max_top
         } else {

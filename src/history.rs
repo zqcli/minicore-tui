@@ -30,6 +30,19 @@ pub struct HistoryWindow {
 }
 
 impl HistoryWindow {
+    #[cfg(test)]
+    pub(crate) fn empty_tail(source: SessionIdentity) -> Self {
+        Self {
+            source,
+            upper_bound: 0,
+            next_cursor: None,
+            items: Vec::new(),
+            lower_bound: 0,
+            boundary: 0,
+            direction: HistoryDirection::Backward,
+        }
+    }
+
     /// A rebind changes the observer's Agent, not the append-only Session log.
     pub(crate) fn same_log(&self, source: &SessionIdentity) -> bool {
         self.source.host_id == source.host_id

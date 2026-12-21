@@ -69,6 +69,16 @@ async fn complete_turn(native: &mut NativeHost) {
     .await;
 }
 
+async fn usage_session(native: &NativeHost) -> crate::app::Session {
+    let client = native.client.session(&native.target.session_id);
+    let info = client.info(CallOptions::default()).await.unwrap();
+    let state = client.state(CallOptions::default()).await.unwrap();
+    let history = crate::history::HistoryWindow::tail(&client, 60)
+        .await
+        .unwrap();
+    crate::app::Session::new(info, state, 1, client, history)
+}
+
 #[tokio::test]
 async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -78,13 +88,9 @@ async fn scoped_usage_query_reuses_reads_without_loading_transcript_history() {
         complete_turn(&mut native).await;
     }
     let target = native.target.clone();
-    let client = native.client.session(&target.session_id);
-    let info = client.info(CallOptions::default()).await.unwrap();
-    let state = client.state(CallOptions::default()).await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
-    app.resident
-        .insert(crate::app::Session::new(info, state, 1, client));
+    app.resident.insert(usage_session(&native).await);
     app.resident.select(Some(1));
     // A header retains just the three token fields; a full read must not reuse it.
     app.query_session_usage(target.clone(), false, true);
@@ -252,7 +258,10 @@ async fn resident_usage_uses_live_context_without_parallel_configuration() {
         load_id: state.data.load_id.clone(),
     };
     context.data.source = AgentSource::External("agy".parse().unwrap());
-    let mut session = crate::app::Session::new(info, state, 1, client);
+    let history = crate::history::HistoryWindow::tail(&client, 60)
+        .await
+        .unwrap();
+    let mut session = crate::app::Session::new(info, state, 1, client, history);
     session.context = Some(context);
 
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
@@ -1045,9 +1054,12 @@ mod external_compaction {
 
 #[tokio::test]
 async fn usage_target_discovery_skips_card_output_but_keeps_baselines() {
-    use crate::app::agent_cards::Read;
+    use crate::app::{agent_cards::Read, control::OutputChannel};
     use crate::transcript::agent_card::DelegationKey;
-    use minicore_host_protocol::{CallError, ModelOutputIdentity, OutputSource, TurnId};
+    use minicore_host_core::ActivityEvent;
+    use minicore_host_protocol::{
+        CallError, ModelOutputIdentity, OutputDelta, OutputSource, TurnId,
+    };
 
     let mut h = crate::app::tests::harness::Harness::opened().await;
     h.app.open_usage(UsageTab::Session);
@@ -1057,19 +1069,36 @@ async fn usage_target_discovery_skips_card_output_but_keeps_baselines() {
         child: session.address(),
         task_message_id: MessageId::new().unwrap(),
     };
+    let model = ModelOutputIdentity {
+        turn: TurnIdentity {
+            session: session.identity(),
+            turn_id: TurnId::new().unwrap(),
+            load_id: None,
+        },
+        response_index: 0,
+    };
+    let source = OutputSource::Model {
+        source: model.clone(),
+    };
+    let mut outputs = Vec::new();
+    let at = OutputChannel::get_or_insert(&mut outputs, &source, "text");
+    outputs[at]
+        .apply_event(&ObservationEvent::Activity(ActivityEvent::ModelOutput {
+            source: model,
+            data: OutputDelta {
+                channel: "text".into(),
+                start: 1,
+                end: 2,
+                text: "b".into(),
+            },
+        }))
+        .unwrap();
+    let (request_id, request) = outputs[at].next_read(1).unwrap();
     let output = Read::Output {
         observer_id: 1,
-        source: OutputSource::Model {
-            source: ModelOutputIdentity {
-                turn: TurnIdentity {
-                    session: session.identity(),
-                    turn_id: TurnId::new().unwrap(),
-                    load_id: None,
-                },
-                response_index: 0,
-            },
-        },
-        channel: "text".into(),
+        request_id,
+        source,
+        channel: request.channel,
         result: Box::new(Err(CallError::WaitTimeout { wait_timeout_ms: 1 })),
     };
     let baseline = Read::Baseline {
@@ -1131,13 +1160,9 @@ async fn leaving_usage_via_global_key_cancels_inflight_and_blocks_late_snapshots
     let mut native = NativeHost::new().await;
     complete_turn(&mut native).await;
     let target = native.target.clone();
-    let client = native.client.session(&target.session_id);
-    let info = client.info(CallOptions::default()).await.unwrap();
-    let state = client.state(CallOptions::default()).await.unwrap();
     let (tx, _rx) = tokio::sync::mpsc::channel(128);
     let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
-    app.resident
-        .insert(crate::app::Session::new(info, state, 1, client));
+    app.resident.insert(usage_session(&native).await);
     app.resident.select(Some(1));
 
     for key in [
@@ -1183,13 +1208,9 @@ async fn remote_started_leaving_usage_cancels_inflight_and_blocks_late_snapshots
     let mut native = NativeHost::new().await;
     complete_turn(&mut native).await;
     let target = native.target.clone();
-    let client = native.client.session(&target.session_id);
-    let info = client.info(CallOptions::default()).await.unwrap();
-    let state = client.state(CallOptions::default()).await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let mut app = App::new(native.client.clone(), tx, std::env::temp_dir());
-    app.resident
-        .insert(crate::app::Session::new(info, state, 1, client));
+    app.resident.insert(usage_session(&native).await);
     app.resident.select(Some(1));
 
     app.on_action(crate::app::Action::RemoteStart(Some(

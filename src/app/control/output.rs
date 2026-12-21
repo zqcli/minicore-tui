@@ -1,12 +1,16 @@
 //! Streaming model and tool output buffering, gap recovery, and transcript emission.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use minicore_host::OutputBuffer;
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 
 use super::{output_turn, tool_known_finished, tool_ref};
 use crate::app::{App, NoticeLevel, tasks::OutputRead};
-use crate::transcript::{Block, RequestKey};
+use crate::transcript::{Block, RequestKey, Transcript};
+
+static NEXT_READ_ID: AtomicU64 = AtomicU64::new(1);
 
 const OUTPUT_PAGE_BYTES: u64 = 64 * 1024;
 
@@ -14,7 +18,7 @@ pub(in crate::app) struct OutputChannel {
     pub buffer: OutputBuffer,
     pub channel: String,
     pub rendered: u64,
-    pub reading: bool,
+    pub request_id: Option<u64>,
     pub failed: bool,
     pub error: Option<String>,
     pub fixed_final: bool,
@@ -32,7 +36,7 @@ impl OutputChannel {
             buffer: OutputBuffer::new(source.clone(), channel.to_owned()),
             channel: channel.to_owned(),
             rendered: 0,
-            reading: false,
+            request_id: None,
             failed: false,
             error: None,
             fixed_final: false,
@@ -44,54 +48,117 @@ impl OutputChannel {
         self.buffer.source() == source && self.channel == channel
     }
 
-    pub fn restart(outputs: &mut Vec<Self>, source: &OutputSource, channel: &str) -> bool {
-        let Some(at) = outputs.iter().position(|output| {
-            output.matches(source, channel)
-                && (output.rendered > 0 || !output.buffer.text().is_empty())
-        }) else {
+    pub fn restart(
+        outputs: &mut Vec<Self>,
+        transcript: &mut Transcript,
+        source: &OutputSource,
+        channel: &str,
+        key: &RequestKey,
+    ) -> bool {
+        // With only a pending gap, byte zero may simply fill the missing prefix.
+        let Some(at) = outputs
+            .iter()
+            .position(|out| out.matches(source, channel) && out.buffer.end() > 0)
+        else {
             return false;
         };
         outputs.remove(at);
-        true
+        if let Block::Assistant {
+            reasoning,
+            text,
+            streaming: true,
+            ..
+        } = transcript.assistant_mut(key)
+            && let Some(body) = model_channel(channel, text, reasoning)
+            && !body.is_empty()
+        {
+            body.clear();
+            return true;
+        }
+        false
+    }
+
+    fn terminal(&self) -> bool {
+        self.fixed_final || self.buffer.is_complete()
+    }
+
+    pub fn settled(&self, page_bytes: u64) -> bool {
+        self.terminal()
+            && self.request_id.is_none()
+            && self.rendered == self.buffer.end()
+            && self.buffer.next_read(page_bytes).is_none()
+    }
+
+    pub fn position(&self) -> OutputPosition {
+        OutputPosition {
+            source: self.buffer.source().clone(),
+            channel: self.channel.clone(),
+            end: self.buffer.end(),
+        }
+    }
+
+    pub fn retry(outputs: &mut [Self], include_models: bool) -> bool {
+        let mut retried = false;
+        for out in outputs {
+            if out.failed
+                && (include_models || matches!(out.buffer.source(), OutputSource::Toolcall { .. }))
+            {
+                out.failed = false;
+                retried = true;
+            }
+        }
+        retried
     }
 
     pub fn apply_event(&mut self, event: &ObservationEvent) -> Result<(), String> {
-        self.buffer.event(event).map(drop).map_err(|error| {
-            let message = error.to_string();
-            self.failed = true;
-            self.error = Some(message.clone());
-            message
-        })
+        self.fixed_final |= matches!(
+            event,
+            ObservationEvent::Activity(ActivityEvent::ToolFinished { .. })
+        );
+        self.buffer
+            .event(event)
+            .map(drop)
+            .map_err(|error| self.fail(error))
     }
 
-    pub fn finish_read(&mut self, result: Result<OutputRead, CallError>) -> Result<(), String> {
-        self.reading = false;
+    fn fail(&mut self, error: CallError) -> String {
+        let message = crate::fault::call_error_details(&error);
+        self.failed = true;
+        self.error = Some(message.clone());
+        message
+    }
+
+    pub fn finish_read(
+        outputs: &mut [Self],
+        source: &OutputSource,
+        channel: &str,
+        request_id: u64,
+        result: Result<OutputRead, CallError>,
+    ) -> Option<Result<(), String>> {
+        let out = outputs
+            .iter_mut()
+            .find(|out| out.request_id == Some(request_id) && out.matches(source, channel))?;
+        out.request_id = None;
         let outcome = result
-            .map_err(|error| crate::fault::call_error_details(&error))
-            .and_then(|read| {
-                match read {
-                    OutputRead::Model(read) => self.buffer.model_read(&read),
-                    OutputRead::Tool(read) => self.buffer.tool_read(&read),
-                }
-                .map_err(|error| error.to_string())
-            });
-        match &outcome {
-            Ok(()) => self.error = None,
-            Err(message) => {
-                self.failed = true;
-                self.error = Some(message.clone());
-            }
+            .and_then(|read| match read {
+                OutputRead::Model(read) => out.buffer.model_read(&read),
+                OutputRead::Tool(read) => out.buffer.tool_read(&read),
+            })
+            .map_err(|error| out.fail(error));
+        if !out.failed {
+            out.error = None;
         }
-        outcome
+        Some(outcome)
     }
 
-    pub fn next_read(&mut self, bytes: u64) -> Option<TextReadRequest> {
-        if self.reading || self.failed {
+    pub fn next_read(&mut self, bytes: u64) -> Option<(u64, TextReadRequest)> {
+        if self.request_id.is_some() || self.failed {
             return None;
         }
         let request = self.buffer.next_read(bytes)?;
-        self.reading = true;
-        Some(request)
+        let id = NEXT_READ_ID.fetch_add(1, Ordering::Relaxed);
+        self.request_id = Some(id);
+        Some((id, request))
     }
 
     // Both the retained preview and the full transcript track absolute offsets.
@@ -117,116 +184,82 @@ impl App {
     }
 
     pub(super) fn observe_output(&mut self, epoch: u64, event: &ObservationEvent) -> bool {
-        let (source, channels) = match event {
-            ObservationEvent::Activity(ActivityEvent::ModelOutput { source, data }) => (
-                OutputSource::Model {
-                    source: source.clone(),
-                },
-                vec![data.channel.clone()],
-            ),
-            ObservationEvent::Activity(ActivityEvent::ToolOutput { source, data }) => (
-                OutputSource::Toolcall {
-                    source: source.clone(),
-                },
-                vec![data.channel.clone()],
-            ),
-            ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) => (
-                OutputSource::Model {
-                    source: source.clone(),
-                },
-                data.output_positions
-                    .iter()
-                    .map(|position| position.channel.clone())
-                    .collect(),
-            ),
-            ObservationEvent::Activity(ActivityEvent::ToolFinished { source, data }) => (
-                OutputSource::Toolcall {
-                    source: source.clone(),
-                },
-                data.output_positions
-                    .iter()
-                    .map(|position| position.channel.clone())
-                    .collect(),
-            ),
-            _ => return false,
+        let ObservationEvent::Activity(activity) = event else {
+            return false;
         };
-        let is_tool_finished = matches!(
-            event,
-            ObservationEvent::Activity(ActivityEvent::ToolFinished { .. })
-        );
-        // A retry after partial streaming restarts the model output from byte 0;
-        // drop the stale buffer and unfinished block text before feeding the new attempt.
+        let (source, delta, positions): (_, Option<&OutputDelta>, &[ChannelPosition]) =
+            match activity {
+                ActivityEvent::ModelOutput { source, data } => (
+                    OutputSource::Model {
+                        source: source.clone(),
+                    },
+                    Some(data),
+                    &[],
+                ),
+                ActivityEvent::ToolOutput { source, data } => (
+                    OutputSource::Toolcall {
+                        source: source.clone(),
+                    },
+                    Some(data),
+                    &[],
+                ),
+                ActivityEvent::ModelFinished { source, data } => (
+                    OutputSource::Model {
+                        source: source.clone(),
+                    },
+                    None,
+                    &data.output_positions,
+                ),
+                ActivityEvent::ToolFinished { source, data } => (
+                    OutputSource::Toolcall {
+                        source: source.clone(),
+                    },
+                    None,
+                    &data.output_positions,
+                ),
+                _ => return false,
+            };
         let mut reset = false;
-        if let ObservationEvent::Activity(ActivityEvent::ModelOutput {
-            source: model,
-            data,
-        }) = event
-            && data.start == 0
-        {
-            let key = RequestKey::response(model.turn.turn_id.clone(), model.response_index);
-            let session = self.session_mut(epoch);
-            if session.completed.contains(&model.turn.turn_id)
-                || session.transcript.has_committed_response(&key)
-            {
-                return false;
-            }
-            if OutputChannel::restart(&mut session.outputs, &source, &data.channel) {
-                session
-                    .closed_outputs
-                    .retain(|closed| !(closed.source == source && closed.channel == data.channel));
-                if let Block::Assistant {
-                    reasoning,
-                    text,
-                    streaming: true,
-                    ..
-                } = session.transcript.assistant_mut(&key)
-                    && let Some(body) = model_channel(&data.channel, text, reasoning)
-                {
-                    reset = !body.is_empty();
-                    body.clear();
-                }
-            }
-        }
+        let channels = delta
+            .map(|data| &data.channel)
+            .into_iter()
+            .chain(positions.iter().map(|pos| &pos.channel));
         for channel in channels {
             let session = self.session_mut(epoch);
             if session
                 .closed_outputs
                 .iter()
-                .any(|closed| closed.source == source && closed.channel == channel)
+                .any(|closed| closed.source == source && &closed.channel == channel)
             {
                 continue;
             }
-            let has_buffer = session
-                .outputs
-                .iter()
-                .any(|output| output.matches(&source, &channel));
-            if !has_buffer {
-                let admit = match &source {
-                    OutputSource::Model { source: model } => {
-                        let key =
-                            RequestKey::response(model.turn.turn_id.clone(), model.response_index);
-                        !session.completed.contains(&model.turn.turn_id)
-                            && !session.transcript.has_committed_response(&key)
-                    }
-                    OutputSource::Toolcall { source: tool } => {
-                        let key = tool_ref(tool);
-                        session.transcript.find_tool(&key).is_some()
-                            || !tool_known_finished(
-                                &session.completed,
-                                &session.tool_revisions,
-                                &key,
-                            )
-                    }
-                };
-                if !admit {
+            // ToolOutput and ToolFinished already checked the invocation in on_session_event.
+            let restart = delta.is_some_and(|data| data.start == 0);
+            if let OutputSource::Model { source: model } = &source
+                && (restart
+                    || !session
+                        .outputs
+                        .iter()
+                        .any(|out| out.matches(&source, channel)))
+            {
+                let key = RequestKey::response(model.turn.turn_id.clone(), model.response_index);
+                if session.completed.contains(&model.turn.turn_id)
+                    || session.transcript.has_committed_response(&key)
+                {
                     continue;
                 }
+                if restart {
+                    reset = OutputChannel::restart(
+                        &mut session.outputs,
+                        &mut session.transcript,
+                        &source,
+                        channel,
+                        &key,
+                    );
+                }
             }
-            let index = self.output_index(epoch, &source, &channel);
-            let output = &mut self.session_mut(epoch).outputs[index];
-            if is_tool_finished {
-                output.fixed_final = true;
-            }
+            let index = OutputChannel::get_or_insert(&mut session.outputs, &source, channel);
+            let output = &mut session.outputs[index];
             if let Err(error) = output.apply_event(event) {
                 self.session_mut(epoch).observation_error = Some(error.clone());
                 self.error(error);
@@ -240,21 +273,22 @@ impl App {
         epoch: u64,
         source: OutputSource,
         channel: String,
+        request_id: u64,
         result: Result<OutputRead, CallError>,
     ) {
         if !self.output_source_matches(epoch, &source) {
             return;
         }
-        let Some(at) = self
-            .session_mut(epoch)
-            .outputs
-            .iter()
-            .position(|output| output.matches(&source, &channel))
-        else {
+        let Some(outcome) = OutputChannel::finish_read(
+            &mut self.session_mut(epoch).outputs,
+            &source,
+            &channel,
+            request_id,
+            result,
+        ) else {
             return;
         };
-        let output = &mut self.session_mut(epoch).outputs[at];
-        if let Err(error) = output.finish_read(result) {
+        if let Err(error) = outcome {
             self.session_mut(epoch).observation_error = Some(error.clone());
             self.notice(NoticeLevel::Error, error);
         }
@@ -305,12 +339,9 @@ impl App {
             }
         }
         session.transcript.regroup_turns(regroup);
-        let mut closed = Vec::new();
+        let mut reads = Vec::new();
         session.outputs.retain_mut(|output| {
-            let (completed_or_canonical_model, orphan_tool, has_tool_host, is_model) = match output
-                .buffer
-                .source()
-            {
+            let (model_done, hosted) = match output.buffer.source() {
                 OutputSource::Model { source } => {
                     let done = session.completed.contains(&source.turn.turn_id)
                         || session
@@ -319,65 +350,46 @@ impl App {
                                 source.turn.turn_id.clone(),
                                 source.response_index,
                             ));
-                    (done, false, false, true)
+                    (done, true)
                 }
                 OutputSource::Toolcall { source } => {
                     let key = tool_ref(source);
                     let hosted = session.transcript.find_tool(&key).is_some();
-                    let orphan = !hosted
-                        && tool_known_finished(&session.completed, &session.tool_revisions, &key);
-                    (false, orphan, hosted, false)
+                    if !hosted
+                        && tool_known_finished(&session.completed, &session.tool_revisions, &key)
+                    {
+                        return false;
+                    }
+                    (false, hosted)
                 }
             };
-            let is_terminal = output.fixed_final || output.buffer.is_complete();
             if output.failed {
-                if orphan_tool || completed_or_canonical_model {
-                    return false;
-                }
-                if is_terminal && output.rendered == 0 && !output.reading {
-                    return false;
-                }
-                if output.rendered > 0
-                    && (has_tool_host || is_model)
-                    && output.rendered == output.buffer.end()
+                if model_done
+                    || (output.terminal() && output.rendered == 0 && output.request_id.is_none())
                 {
+                    return false;
+                }
+                if output.rendered > 0 && hosted && output.rendered == output.buffer.end() {
                     output.buffer.retain_tail(0);
                 }
                 return true;
             }
-            if orphan_tool {
+            if model_done || output.settled(OUTPUT_PAGE_BYTES) {
+                session.closed_outputs.push(output.position());
                 return false;
             }
-            let complete = completed_or_canonical_model
-                || (is_terminal
-                    && !output.reading
-                    && output.buffer.next_read(OUTPUT_PAGE_BYTES).is_none()
-                    && output.rendered == output.buffer.end());
-            if complete {
-                closed.push(OutputPosition {
-                    source: output.buffer.source().clone(),
-                    channel: output.channel.clone(),
-                    end: output.buffer.end(),
-                });
-                false
-            } else {
-                true
+            if let Some((id, request)) = output.next_read(OUTPUT_PAGE_BYTES) {
+                reads.push((output.buffer.source().clone(), id, request));
             }
+            true
         });
-        session.closed_outputs.extend(closed);
-        let mut reads = Vec::new();
-        for output in &mut session.outputs {
-            if let Some(request) = output.next_read(OUTPUT_PAGE_BYTES) {
-                reads.push((output.buffer.source().clone(), request));
-            }
-        }
-        for (source, request) in reads {
-            self.read_output(epoch, source, request);
+        for (source, request_id, request) in reads {
+            self.read_output(epoch, source, request_id, request);
         }
     }
 }
 
-fn model_channel<'a>(
+pub(in crate::app) fn model_channel<'a>(
     channel: &str,
     text: &'a mut String,
     reasoning: &'a mut String,

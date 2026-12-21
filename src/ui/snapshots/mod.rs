@@ -121,7 +121,14 @@ pub(super) fn session(app: &App, index: u64, title: &str) -> Session {
         "active_turn_id":null,"pending_interactions":[],"next_step":[],"next_turn":[],
         "block_reason":null,"last_result":null}
     })).unwrap();
-    Session::new(info, state, index, app.host.client.session(target))
+    let history =
+        crate::history::HistoryWindow::empty_tail(minicore_host_protocol::SessionIdentity {
+            host_id: state.host_id.clone(),
+            host_incarnation: state.host_incarnation.clone(),
+            agent_id: state.agent_id.clone(),
+            session_id: state.session_id.clone(),
+        });
+    Session::new(info, state, index, app.host.client.session(target), history)
 }
 pub(super) fn catalog(session: &Session) -> SessionSummary {
     let info = &session.info;

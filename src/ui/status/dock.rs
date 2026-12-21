@@ -75,12 +75,19 @@ pub fn dock_with_footer(
                 styles.failure(),
             ));
         }
-        if matches!(
-            session.last_external_delivery,
-            Some(minicore_host_protocol::RemoteDeliveryState::UncertainOrInterrupted)
-        ) {
+        if let Some(delivery) = &session.last_external_delivery
+            && delivery.state == minicore_host_protocol::RemoteDeliveryState::UncertainOrInterrupted
+        {
+            let label = if session.is_busy()
+                && session.state.data.active_turn_id.as_ref() != Some(&delivery.turn_id)
+            {
+                let id = crate::app::overlay::short_session_id(delivery.turn_id.as_str());
+                format!("Turn {id} · Delivery uncertain")
+            } else {
+                "Remote delivery uncertain".to_owned()
+            };
             above.push(padded(
-                "Remote delivery uncertain · check before resending to avoid duplicates",
+                &format!("{label} · check before resending to avoid duplicates"),
                 width,
                 styles.warning(),
             ));

@@ -415,10 +415,7 @@ impl App {
             offset: 0,
         };
         if let Some(session) = self.resident.current_mut()
-            && session
-                .history
-                .as_ref()
-                .is_some_and(crate::history::HistoryWindow::has_more)
+            && session.history.has_more()
         {
             session.jump_to_top = true;
             self.load_older();

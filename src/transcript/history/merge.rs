@@ -14,10 +14,11 @@ impl Transcript {
     pub(super) fn install_records(
         &mut self,
         records: &[HistoryRecordData],
-        preview: bool,
         active_turn: Option<&TurnId>,
-        preserving_tools: Option<&HashSet<ToolCallRef>>,
+        preview_tools: Option<&HashSet<ToolCallRef>>,
     ) -> HashSet<TurnId> {
+        // Even an empty set selects preview mode: no live outputs need preserving.
+        let preview = preview_tools.is_some();
         let mut changed = HashSet::new();
         if records.is_empty() {
             return changed;
@@ -81,7 +82,7 @@ impl Transcript {
                         }
                     }
                     if matched_source
-                        && preview
+                        && let Some(tools) = preview_tools
                         && let HistoryItemData::ToolResult {
                             tool_call_id,
                             result,
@@ -91,9 +92,7 @@ impl Transcript {
                         && call.key.tool_call_id() == tool_call_id
                         && !call.output.is_empty()
                         && !call.is_output_from_result()
-                        && !preserving_tools.is_some_and(|tools| {
-                            call.key.call_ref().is_some_and(|key| tools.contains(key))
-                        })
+                        && !call.key.call_ref().is_some_and(|key| tools.contains(key))
                     {
                         call.apply_preview_result(result);
                         enriched = true;
@@ -103,7 +102,7 @@ impl Transcript {
                     }
                 }
             } else {
-                append_record(self, &mut index, record, preview, preserving_tools);
+                append_record(self, &mut index, record, preview_tools);
                 added = true;
                 changed.extend(record.turn_id.iter().cloned());
                 // Filling the gap just before a loaded Turn can prove its start.

@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.26.6` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -189,6 +189,10 @@ effective or suggested model, history coverage and any cross-backend warning.
 Only a current, compatible, unblocked preview offers confirmation. Keep
 remote interruption and reconciliation notices separate from `F8`; historical
 execution labels use the Agent recorded for that Turn.
+Show `Remote delivery uncertain` above the composer. While a different Turn
+runs, use `Turn <short ID> · Delivery uncertain` for the affected Turn. Keep
+the duplicate warning until delivery is confirmed; an undispatched attempt
+cannot clear it. Preserve the interrupted Turn's notice in history.
 
 `/usage` fills every calendar cell in the activity heatmap with shaded solid
 tiles using a fixed 3-cell stride (distinct shades for no-date/future, quiet
@@ -245,7 +249,7 @@ Leave one blank row above and below the three borderless rows. Place the M
 beside the name and build-time package version, workspace and shortcuts:
 
 ```
-██▄  ▄██  MiniCore  v0.26.6
+██▄  ▄██  MiniCore  v0.26.7
 ██ ▀▀ ██  /work/project
 ██    ██  ctrl+r sessions   f1 help
 ```
@@ -265,6 +269,8 @@ and a right-edge scrollbar when overflowing. Show all three tab counts when
 they fit; otherwise keep all three labels. `Active` includes running,
 compacting, waiting for input, paused and blocked sessions. `Recently` uses
 Host catalog activity within the last 24 hours, including the cutoff.
+Exclude confirmed delegated children from every Sessions tab. Memory mode
+or fork ancestry alone does not establish delegation.
 The tabs share the same ordering:
 - Only `Running` goes first, by full Session ID ascending.
 - Other sessions sort from newer to older **displayed** age (e.g. `10m`, `1h`,
@@ -491,6 +497,9 @@ group so inter-agent exchanges never chop the Turn's progress or final answer:
   `cache <pct>%` (green at 70% or higher). `Working` can also show an external
   agent's live occupancy as `ctx <used>/<window>` or `ctx <used>` with no
   known window. That live label disappears when the group settles to `Worked`.
+- Keep each Turn's steps together as older pages arrive. A terminal Turn stops
+  Thinking and search animations. Show interrupted partial searches as
+  `Web search incomplete` without implying success or failure.
   The `TurnEnd` (`completed`) line does not repeat token or cache metrics.
 
 ### Async tasks and delegated Agents

@@ -4,8 +4,8 @@ use minicore_host_core::*;
 use minicore_host_protocol::*;
 
 use super::{
-    event_session, event_turn, mark_tool_finished, record_tool_revision, session_snapshot,
-    tool_known_finished, tool_ref,
+    OutputChannel, event_session, event_turn, mark_tool_finished, record_tool_revision,
+    record_turn_revision, session_snapshot, tool_known_finished, tool_ref,
 };
 use crate::app::{App, LiveTurn};
 use crate::transcript::{Block, RequestKey, WebSearchKey};
@@ -43,7 +43,8 @@ impl App {
                 self.apply_turn_state(epoch, source, *data)
             }
             ObservationEvent::State(StateEvent::Toolcall { source, data }) => {
-                self.apply_tool_state(epoch, source, &data, None)
+                self.observe_tool_origins(&data);
+                self.apply_tool_state(epoch, &source, &data, None)
             }
             ObservationEvent::Activity(ActivityEvent::MessageAccepted { source, data, .. }) => {
                 self.refresh_inputs(epoch);
@@ -89,12 +90,8 @@ impl App {
                 }
                 self.refresh_inputs(epoch);
             }
-            ObservationEvent::Activity(ActivityEvent::ModelOutput { .. }) => {
+            ObservationEvent::Activity(ActivityEvent::ModelOutput { ref source, .. }) => {
                 let restarted = self.observe_output(epoch, &event);
-                let ObservationEvent::Activity(ActivityEvent::ModelOutput { source, .. }) = event
-                else {
-                    unreachable!();
-                };
                 self.apply_outputs(epoch, restarted.then_some(&source.turn.turn_id));
             }
             ObservationEvent::Activity(ActivityEvent::WebSearch { source, data }) => {
@@ -135,11 +132,7 @@ impl App {
                     session.transcript.regroup(&turn_id);
                 }
             }
-            ObservationEvent::Activity(ActivityEvent::ToolOutput { .. }) => {
-                let ObservationEvent::Activity(ActivityEvent::ToolOutput { source, .. }) = &event
-                else {
-                    unreachable!();
-                };
+            ObservationEvent::Activity(ActivityEvent::ToolOutput { ref source, .. }) => {
                 let key = tool_ref(source);
                 let (has_tool, finished) = {
                     let session = self.session_mut(epoch);
@@ -157,12 +150,10 @@ impl App {
                 }
                 self.advance_outputs(epoch);
             }
-            ObservationEvent::Activity(ActivityEvent::ModelFinished { .. }) => {
-                let ObservationEvent::Activity(ActivityEvent::ModelFinished { source, data }) =
-                    &event
-                else {
-                    unreachable!();
-                };
+            ObservationEvent::Activity(ActivityEvent::ModelFinished {
+                ref source,
+                ref data,
+            }) => {
                 let turn_id = source.turn.turn_id.clone();
                 let response_index = source.response_index;
                 let below_floor = self
@@ -179,7 +170,6 @@ impl App {
                     let removed = {
                         let session = self.session_mut(epoch);
                         let removed = session.transcript.remove_unpositioned_response(&key);
-                        let mut closed = Vec::new();
                         session.outputs.retain(|output| {
                             let matches = matches!(
                                 output.buffer.source(),
@@ -188,17 +178,10 @@ impl App {
                                         && model.response_index == response_index
                             );
                             if matches {
-                                closed.push(OutputPosition {
-                                    source: output.buffer.source().clone(),
-                                    channel: output.channel.clone(),
-                                    end: output.buffer.end(),
-                                });
-                                false
-                            } else {
-                                true
+                                session.closed_outputs.push(output.position());
                             }
+                            !matches
                         });
-                        session.closed_outputs.extend(closed);
                         if let Some(live) = &mut session.live
                             && live.turn_id == turn_id
                         {
@@ -259,12 +242,10 @@ impl App {
                 self.regroup_tool(epoch, &key.turn_id, relink);
                 self.advance_outputs(epoch);
             }
-            ObservationEvent::Activity(ActivityEvent::ToolFinished { .. }) => {
-                let ObservationEvent::Activity(ActivityEvent::ToolFinished { source, data }) =
-                    &event
-                else {
-                    unreachable!();
-                };
+            ObservationEvent::Activity(ActivityEvent::ToolFinished {
+                ref source,
+                ref data,
+            }) => {
                 let key = tool_ref(source);
                 let (floor, invocation) = {
                     let session = self.session_mut(epoch);
@@ -329,22 +310,11 @@ impl App {
         data: TurnStateData,
     ) {
         let session = self.session_mut(epoch);
-        if !session.turn_matches(&source) {
-            return;
-        }
-        if session
-            .turn_revisions
-            .get(&source.turn_id)
-            .is_some_and(|(load, revision)| {
-                load == &source.load_id && *revision >= data.runner_revision
-            })
+        if !session.turn_matches(&source)
+            || !record_turn_revision(&mut session.turn_revisions, &source, data.runner_revision)
         {
             return;
         }
-        session.turn_revisions.insert(
-            source.turn_id.clone(),
-            (source.load_id.clone(), data.runner_revision),
-        );
         if session.state.data.active_turn_id.as_ref() == Some(&source.turn_id)
             && session.state.data.load_id == source.load_id
         {
@@ -465,17 +435,7 @@ impl App {
         }
     }
 
-    fn apply_tool_state(
-        &mut self,
-        epoch: u64,
-        source: ToolCallIdentity,
-        data: &ToolCallStateData,
-        details: Option<&ToolCallData>,
-    ) {
-        let key = tool_ref(&source);
-        if !self.session_mut(epoch).turn_matches(&source.turn) {
-            return;
-        }
+    pub(super) fn observe_tool_origins(&mut self, data: &ToolCallStateData) {
         for association in &data.delegations {
             self.observe_delegation_origin(
                 &association.child,
@@ -484,7 +444,20 @@ impl App {
                 true,
             );
         }
+    }
+
+    pub(super) fn apply_tool_state(
+        &mut self,
+        epoch: u64,
+        source: &ToolCallIdentity,
+        data: &ToolCallStateData,
+        details: Option<&ToolCallData>,
+    ) {
+        let key = tool_ref(source);
         let session = self.session_mut(epoch);
+        if !session.turn_matches(&source.turn) {
+            return;
+        }
         let fresh = record_tool_revision(
             &mut session.tool_revisions,
             &key,
@@ -496,8 +469,7 @@ impl App {
             return;
         }
         if session.transcript.find_tool(&key).is_none()
-            && (data.state == ToolCallState::Finished
-                || tool_known_finished(&session.completed, &session.tool_revisions, &key))
+            && tool_known_finished(&session.completed, &session.tool_revisions, &key)
         {
             return;
         }
@@ -524,7 +496,7 @@ impl App {
         regroup |= state != call.state;
         if fresh {
             for association in &data.delegations {
-                self.register_delegation(association);
+                self.attach_delegation(association);
             }
         }
         if regroup {
@@ -545,9 +517,13 @@ impl App {
     }
 
     pub(in crate::app) fn install_tool(&mut self, epoch: u64, snapshot: ToolCallSnapshot) {
+        if !self.session_mut(epoch).turn_matches(&snapshot.source.turn) {
+            return;
+        }
+        self.observe_tool_origins(&snapshot.data.state);
         self.apply_tool_state(
             epoch,
-            snapshot.source,
+            &snapshot.source,
             &snapshot.data.state,
             Some(&snapshot.data),
         );
@@ -584,13 +560,7 @@ impl App {
         let session = self.session_mut(epoch);
         let turns: Vec<_> = session.failed_turn_reads.keys().cloned().collect();
         let tools: Vec<_> = session.failed_tool_reads.keys().cloned().collect();
-        let mut retry_outputs = false;
-        for output in &mut session.outputs {
-            if output.failed {
-                output.failed = false;
-                retry_outputs = true;
-            }
-        }
+        let retry_outputs = OutputChannel::retry(&mut session.outputs, true);
         for turn in turns {
             self.read_turn(epoch, turn);
         }

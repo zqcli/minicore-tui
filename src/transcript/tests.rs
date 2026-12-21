@@ -895,6 +895,26 @@ fn remove_unpositioned_tool_detaches_card_relinks_and_keeps_positioned_tools() {
     );
     assert_eq!(transcript.len(), 3);
 
+    let mut batch = transcript.clone();
+    let other = RequestKey::response("00000000000000000002".parse().unwrap(), 0);
+    batch.assistant_mut(&other);
+    let second = ToolCallRef {
+        turn_id: turn.clone(),
+        tool_call_id: "create-2".parse().unwrap(),
+    };
+    let mut call = ToolCall::new(second.clone(), "agent");
+    call.agent_card = batch.find_tool_mut(&card_key).unwrap().agent_card.clone();
+    batch.push(Block::Tool(Box::new(call)));
+    let (removed, cards) = batch.remove_unpositioned_turn(&turn);
+    assert!(removed);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0].0, second);
+    assert_eq!(cards[1].0, card_key);
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch.tool_index(&positioned_key), Some(0));
+    assert_eq!(batch.history_source(0).unwrap().position, 1);
+    assert!(matches!(&batch.blocks[1], Block::Assistant { key, .. } if key == &other));
+
     let detached = transcript
         .remove_unpositioned_tool(&card_key)
         .expect("unpositioned card tool removed")
@@ -903,6 +923,44 @@ fn remove_unpositioned_tool_detaches_card_relinks_and_keeps_positioned_tools() {
     assert_eq!(transcript.len(), 2);
     assert!(!transcript.metadata[0].absorbed);
     assert!(matches!(transcript.grouping(0), Grouping::Head { .. }));
+}
+
+#[test]
+fn preview_retires_responses_before_clipping_and_preserves_the_floor() {
+    use std::collections::{HashMap, HashSet};
+
+    let turn: TurnId = "00000000000000000001".parse().unwrap();
+    let other: TurnId = "00000000000000000002".parse().unwrap();
+    let ts: Timestamp = serde_json::from_value(serde_json::json!("2026-11-13T10:00:00Z")).unwrap();
+    let mut transcript = Transcript::default();
+    let seed = RequestKey::History { position: 0 };
+    transcript.assistant_mut(&seed);
+    for index in 0..agent_card::PREVIEW_BLOCKS as u64 {
+        transcript.assistant_mut(&RequestKey::response(turn.clone(), index));
+    }
+    let floor = RequestKey::response(turn.clone(), 1);
+    for request in [RequestKey::response(turn.clone(), 0), floor.clone()] {
+        transcript.upsert_web_search(
+            WebSearchKey {
+                request,
+                id: "ws".into(),
+            },
+            WebSearchPhase::Searching,
+            None,
+            ts,
+        );
+    }
+    transcript.assistant_mut(&RequestKey::response(other, 0));
+    let floors = HashMap::from([(turn.clone(), 1)]);
+    transcript.install_preview_records_with(&[], &floors, Some(&turn), &HashSet::new());
+    assert_eq!(transcript.len(), agent_card::PREVIEW_BLOCKS);
+    assert!(matches!(&transcript.blocks[0], Block::WebSearch(step) if step.key.request == floor));
+    assert!(matches!(&transcript.blocks[1], Block::Assistant { key, .. } if key == &floor));
+    let epoch = transcript.mutation_epoch;
+    assert!(!transcript.retire_unpositioned_responses(&floors, Some(&turn)));
+    assert_eq!(transcript.mutation_epoch, epoch);
+    assert!(transcript.remove_unpositioned_response(&floor));
+    assert_eq!(transcript.len(), agent_card::PREVIEW_BLOCKS - 2);
 }
 
 #[test]
@@ -969,6 +1027,11 @@ fn sort_history_anchors_unpositioned_blocks_within_their_turn_across_all_sources
         transcript.blocks().iter().map(label).collect::<Vec<_>>(),
         ["A", "thinkA", "end", "B"]
     );
+    assert_eq!(transcript.history_source(0).unwrap().position, 10);
+    assert_eq!(transcript.history_source(3).unwrap().position, 11);
+    let epoch = transcript.mutation_epoch;
+    transcript.sort_history();
+    assert_eq!(transcript.mutation_epoch, epoch);
 
     // Positioned TurnEnd A anchors unpositioned Thinking A immediately before TurnEnd A.
     let mut with_end = Transcript::default();

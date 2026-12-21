@@ -1381,14 +1381,14 @@ async fn closing_memory_session_retains_readable_history_without_reclaimed_error
     assert_eq!(h.app.resident.current().unwrap().address(), first);
 
     let current = h.app.resident.current_mut().unwrap();
-    current.history.as_mut().unwrap().next_cursor = Some("stale-cursor".into());
+    current.history.next_cursor = Some("stale-cursor".into());
     h.app.on_action(Action::LoadOlder);
 
     let closed = h.app.resident.current().unwrap();
     assert_eq!(closed.state.data.lifecycle, SessionLifecycle::Closed);
     assert!(closed.is_reclaimed_memory());
     assert!(!closed.loading_older);
-    assert!(closed.history.as_ref().unwrap().next_cursor.is_none());
+    assert!(closed.history.next_cursor.is_none());
     assert_eq!(
         closed.transcript.last_answer(),
         Some("saved in resident memory")

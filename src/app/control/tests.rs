@@ -39,8 +39,11 @@ async fn app() -> App {
     let state = session.state(CallOptions::default()).await.unwrap();
     let (tx, _) = tokio::sync::mpsc::channel(crate::app::tasks::MESSAGE_CAPACITY);
     let mut app = App::new(client, tx, std::path::PathBuf::from("."));
+    let history = crate::history::HistoryWindow::tail(&session, 60)
+        .await
+        .unwrap();
     app.resident
-        .insert(super::super::Session::new(info, state, 1, session));
+        .insert(super::super::Session::new(info, state, 1, session, history));
     app.resident.select(Some(1));
     app
 }
@@ -178,12 +181,14 @@ async fn canonical_completion_closes_streams_after_unicode_gap_recovery() {
     );
     app.on_session_event(1, delta(&source, 4, 8, "🙂"));
     assert!(app.session_mut(1).transcript.last_answer().is_none());
+    let request_id = app.session_mut(1).outputs[0].request_id.unwrap();
     app.output_read_result(
         1,
         OutputSource::Model {
             source: source.clone(),
         },
         "text".into(),
+        request_id,
         Ok(OutputRead::Model(ModelTextSnapshot {
             source: source.clone(),
             data: TextRangeData {
@@ -618,8 +623,11 @@ async fn explicit_recovery_retries_a_failed_read_of_an_already_finished_native_t
     let state = client.state(CallOptions::default()).await.unwrap();
     let (tx, mut messages) = tokio::sync::mpsc::channel(super::super::tasks::MESSAGE_CAPACITY);
     let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
+    let history = crate::history::HistoryWindow::tail(&client, 60)
+        .await
+        .unwrap();
     app.resident
-        .insert(super::super::Session::new(info, state, 1, client));
+        .insert(super::super::Session::new(info, state, 1, client, history));
     app.resident.select(Some(1));
     app.on_session_event(1, event);
     real_bounded(async {
@@ -774,10 +782,12 @@ async fn failed_hosted_tool_output_keeps_offset_and_never_enters_closed_outputs(
             }),
         }),
     );
+    let request_id = app.session_mut(1).outputs[0].request_id.unwrap();
     app.output_read_result(
         1,
         output_source.clone(),
         "stdout".into(),
+        request_id,
         Err(CallError::Connection {
             message: "boom".into(),
         }),
@@ -794,10 +804,26 @@ async fn failed_hosted_tool_output_keeps_offset_and_never_enters_closed_outputs(
         assert!(channel.buffer.text().is_empty());
     }
     app.retry_failed_reads(1);
+    let retry_id = app.session_mut(1).outputs[0].request_id.unwrap();
+    assert_ne!(retry_id, request_id);
+    // A late failure for the same source and channel must not consume the retry.
+    app.output_read_result(
+        1,
+        output_source.clone(),
+        "stdout".into(),
+        request_id,
+        Err(CallError::Connection {
+            message: "late failure".into(),
+        }),
+    );
+    let channel = &app.session_mut(1).outputs[0];
+    assert_eq!(channel.request_id, Some(retry_id));
+    assert!(!channel.failed);
     app.output_read_result(
         1,
         output_source,
         "stdout".into(),
+        retry_id,
         Ok(OutputRead::Tool(ToolTextSnapshot {
             source: tool_source,
             data: TextRangeData {

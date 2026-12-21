@@ -4,7 +4,7 @@ mod history;
 mod observer;
 mod output;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use minicore_host_core::*;
@@ -80,7 +80,7 @@ pub(super) struct Observer {
     pub(super) model_floor: HashMap<TurnId, u64>,
     pub(super) turn_revisions: HashMap<TurnId, (Option<LoadId>, u64)>,
     pub(super) tool_revisions: HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
-    pub(super) finished_turns: Vec<TurnId>,
+    pub(super) finished_turns: HashSet<TurnId>,
 }
 
 impl Observer {
@@ -112,7 +112,7 @@ impl Observer {
             model_floor: HashMap::new(),
             turn_revisions: HashMap::new(),
             tool_revisions: HashMap::new(),
-            finished_turns: Vec::new(),
+            finished_turns: HashSet::new(),
         }
     }
 }
@@ -141,6 +141,7 @@ pub enum Read {
     },
     Output {
         observer_id: u64,
+        request_id: u64,
         source: OutputSource,
         channel: String,
         result: Box<Result<OutputRead, CallError>>,
@@ -161,7 +162,11 @@ impl Read {
 impl Cards {
     pub(super) fn is_reading(&self) -> bool {
         self.observers.values().any(|observer| {
-            observer.reading_epoch.is_some() || observer.outputs.iter().any(|output| output.reading)
+            observer.reading_epoch.is_some()
+                || observer
+                    .outputs
+                    .iter()
+                    .any(|output| output.request_id.is_some())
         })
     }
 
@@ -293,11 +298,7 @@ impl App {
             self.view.selection = None;
             self.agent_cards.location = None;
         } else if !session.loading_older {
-            if session
-                .history
-                .as_ref()
-                .is_some_and(HistoryWindow::has_more)
-            {
+            if session.history.has_more() {
                 self.load_older();
             } else {
                 self.agent_cards.location = None;
@@ -342,13 +343,18 @@ impl App {
             association.root.as_ref(),
             trigger_catalog_refresh,
         );
+        self.attach_delegation(association);
+        became_delegated
+    }
+
+    pub(in crate::app) fn attach_delegation(&mut self, association: &DelegationAssociation) {
         let root = association.root.as_ref().unwrap_or(&association.parent);
         let direct_epoch = self
             .resident
             .find(&association.parent)
             .map(|session| session.epoch);
         let Some(epoch) = direct_epoch.or_else(|| self.resident.find(root).map(|s| s.epoch)) else {
-            return became_delegated;
+            return;
         };
         let key = DelegationKey {
             incarnation: self.host.client.initial_info().host_incarnation.clone(),
@@ -459,11 +465,7 @@ impl App {
                 observer.location = Some((epoch, association.origin.clone()));
                 app.agent_cards.pending.retain(|pending| pending != &key);
             }
-            let end_changed = card.history_end() != previous_end.as_ref();
-            if end_changed && card.history_end().is_none() {
-                observer.pending_baseline = None;
-            }
-            if (end_changed && card.history_end().is_some())
+            if card.history_end() != previous_end.as_ref()
                 || (card.outcome().is_some()
                     && (observer.history_epoch == 0
                         || !was_complete
@@ -477,7 +479,6 @@ impl App {
                 self.agent_cards.observers.remove(&expired);
             }
         }
-        became_delegated
     }
 
     pub(in crate::app) fn detach_agent_card(
@@ -574,19 +575,18 @@ impl App {
             let Some(card) = agent_card(&self.resident, observer) else {
                 continue;
             };
+            if !card.contains_turn(source) {
+                continue;
+            }
             if card
                 .turn
                 .as_ref()
                 .is_some_and(|(turn, _)| turn.turn_id == source.turn_id)
+                || card.outcome().is_none()
             {
                 return Some(key.clone());
             }
-            if card.contains_turn(source) {
-                if card.outcome().is_none() {
-                    return Some(key.clone());
-                }
-                fallback.get_or_insert_with(|| key.clone());
-            }
+            fallback.get_or_insert_with(|| key.clone());
         }
         fallback
     }

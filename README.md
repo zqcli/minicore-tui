@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.26.6` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -20,8 +20,10 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 
-This release pins `minicore-host` `0.26.4` (`a5f30e1`) and `minicore-extension`
-`0.26.3` (`16390e4`).
+`Cargo.toml` still pins `minicore-host` `0.26.4` (`a5f30e1`) and
+`minicore-extension` `0.26.3` (`16390e4`). AGY prompt inactivity tracking
+and same-session recovery require the local Host `0.26.5` and Extension
+`0.26.6` working trees. Neither update has been pushed or pinned here.
 
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.
@@ -67,7 +69,7 @@ or configuration fail before fullscreen with exit code `2`.
 - **Local panels (Unix)**: configure [`extensions.json` and `depends_on`](docs/guide.md#local-pty-panels),
   then use `F6` or `/<ext>:ui:<panel_id>` to open a workspace or modal. `F6` returns
   to the Agent. `/usage` shows only local Session and historical statistics;
-  an optional `/agy:ui:quota` modal runs a separately installed quota program.
+  an optional `/agy-quota:ui:quota` modal runs a separately installed quota program.
 - **Safe native operations**: `Enter` steer vs `Alt+Enter`/`Ctrl+Enter`
   follow-up, `/pause` & `/continue` (cascading to delegated subagents),
   `F8` local queue for uncertain sends (edit, copy, confirm resend or forget;

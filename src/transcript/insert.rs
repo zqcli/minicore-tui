@@ -260,25 +260,17 @@ impl Transcript {
         &mut self,
         key: &ToolCallRef,
     ) -> Option<Option<Box<agent_card::AgentCard>>> {
-        let at = self
-            .blocks
-            .iter()
-            .zip(&self.metadata)
-            .rposition(|(block, meta)| {
-                meta.history.is_empty()
-                    && matches!(block, Block::Tool(call) if call.key.call_ref() == Some(key))
-            })?;
-        let Block::Tool(mut call) = self.blocks.remove(at) else {
-            unreachable!()
-        };
-        let card = call.agent_card.take();
-        let relink = card.is_some() || call.name == "agent" || call.is_delegation_receipt();
-        self.metadata.remove(at);
-        self.mark_mutated();
-        if relink {
-            self.link_delegations();
-        }
-        self.regroup(&key.turn_id);
+        let at = (0..self.len()).rfind(|&at| {
+            self.metadata[at].history.is_empty()
+                && matches!(&self.blocks[at], Block::Tool(call) if call.key.call_ref() == Some(key))
+        })?;
+        let mut card = None;
+        self.remove_unpositioned(
+            at..at + 1,
+            Some(&key.turn_id),
+            |_, _| true,
+            |_, detached| card = Some(detached),
+        );
         Some(card)
     }
 
@@ -288,60 +280,21 @@ impl Transcript {
         &mut self,
         turn: &TurnId,
     ) -> (bool, Vec<(ToolCallRef, Box<agent_card::AgentCard>)>) {
-        let mut removed = false;
-        let mut relink = false;
         let mut detached = Vec::new();
-        for at in (0..self.blocks.len()).rev() {
-            if !self.metadata[at].history.is_empty() || self.turn_of(at) != Some(turn) {
-                continue;
-            }
-            let block = self.blocks.remove(at);
-            self.metadata.remove(at);
-            removed = true;
-            if let Block::Tool(mut call) = block {
-                let card = call.agent_card.take();
-                relink |= card.is_some() || call.name == "agent" || call.is_delegation_receipt();
-                if let (Some(call_ref), Some(card)) = (call.key.call_ref().cloned(), card) {
-                    detached.push((call_ref, card));
-                }
-            }
-        }
-        if removed {
-            self.mark_mutated();
-            if relink {
-                self.link_delegations();
-            }
-            self.regroup(turn);
-        }
+        let removed = self.remove_unpositioned(
+            0..self.len(),
+            Some(turn),
+            |transcript, at| transcript.turn_of(at) == Some(turn),
+            |key, card| detached.push((key.clone(), card)),
+        );
+        detached.reverse();
         (removed, detached)
     }
 
     /// Removes unpositioned Assistant and WebSearch blocks for a single response
     /// confirmed to lie below the loaded history floor.
     pub(crate) fn remove_unpositioned_response(&mut self, target: &RequestKey) -> bool {
-        let mut removed = false;
-        for at in (0..self.blocks.len()).rev() {
-            if !self.metadata[at].history.is_empty() {
-                continue;
-            }
-            let key = match &self.blocks[at] {
-                Block::Assistant { key, .. } => key,
-                Block::WebSearch(step) => &step.key.request,
-                _ => continue,
-            };
-            if key == target {
-                self.blocks.remove(at);
-                self.metadata.remove(at);
-                removed = true;
-            }
-        }
-        if removed {
-            self.mark_mutated();
-            if let Some(turn_id) = target.turn_id() {
-                self.regroup(turn_id);
-            }
-        }
-        removed
+        self.remove_responses(target.turn_id(), |key| key == target)
     }
 
     /// Removes unpositioned streaming Assistant and WebSearch blocks already
@@ -351,37 +304,79 @@ impl Transcript {
         floors: &HashMap<TurnId, u64>,
         active_turn: Option<&TurnId>,
     ) -> bool {
-        let mut removed = false;
-        for at in (0..self.blocks.len()).rev() {
-            if !self.metadata[at].history.is_empty() {
-                continue;
-            }
-            let key = match &self.blocks[at] {
-                Block::Assistant { key, .. } => key,
-                Block::WebSearch(step) => &step.key.request,
-                _ => continue,
-            };
+        self.remove_responses(None, |key| {
             let RequestKey::Response {
                 turn_id,
                 response_index,
             } = key
             else {
-                continue;
+                return false;
             };
-            let superseded = floors
+            floors
                 .get(turn_id)
                 .is_some_and(|floor| *response_index < *floor)
-                || active_turn.is_some_and(|current| turn_id != current);
-            if superseded {
-                self.blocks.remove(at);
-                self.metadata.remove(at);
-                removed = true;
+                || active_turn.is_some_and(|current| turn_id != current)
+        })
+    }
+
+    fn remove_responses(
+        &mut self,
+        regroup: Option<&TurnId>,
+        remove: impl Fn(&RequestKey) -> bool,
+    ) -> bool {
+        self.remove_unpositioned(
+            0..self.len(),
+            regroup,
+            |transcript, at| match &transcript.blocks[at] {
+                Block::Assistant { key, .. } => remove(key),
+                Block::WebSearch(step) => remove(&step.key.request),
+                _ => false,
+            },
+            |_, _| unreachable!(),
+        )
+    }
+
+    fn remove_unpositioned(
+        &mut self,
+        range: std::ops::Range<usize>,
+        regroup: Option<&TurnId>,
+        remove: impl Fn(&Self, usize) -> bool,
+        mut detach: impl FnMut(&ToolCallRef, Box<agent_card::AgentCard>),
+    ) -> bool {
+        // Compact survivors in order, then shift any suffix only once.
+        let mut write = range.start;
+        let end = range.end;
+        let mut relink = false;
+        for at in range {
+            if self.metadata[at].history.is_empty() && remove(self, at) {
+                if let Block::Tool(call) = &mut self.blocks[at] {
+                    relink |= call.agent_card.is_some()
+                        || call.name == "agent"
+                        || call.is_delegation_receipt();
+                    if let (Some(key), Some(card)) = (call.key.call_ref(), call.agent_card.take()) {
+                        detach(key, card);
+                    }
+                }
+                continue;
             }
+            if write != at {
+                self.swap_blocks(write, at);
+            }
+            write += 1;
         }
-        if removed {
-            self.mark_mutated();
+        if write == end {
+            return false;
         }
-        removed
+        self.blocks.drain(write..end);
+        self.metadata.drain(write..end);
+        self.mark_mutated();
+        if relink {
+            self.link_delegations();
+        }
+        if let Some(turn) = regroup {
+            self.regroup(turn);
+        }
+        true
     }
 
     /// Settles live assistant streams and hosted web searches belonging to
@@ -527,94 +522,72 @@ impl Transcript {
     }
 
     pub(super) fn sort_history(&mut self) {
-        if self.metadata.iter().all(|meta| !meta.history.is_empty()) {
-            let key = |at: usize| {
-                let first = &self.metadata[at].history[0];
-                (first.position, first.part)
-            };
-            if (0..self.blocks.len()).map(key).is_sorted() {
-                return;
+        #[derive(Default)]
+        struct TurnAnchor {
+            end: Option<u64>,
+            live_end: bool,
+            last: Option<u64>,
+        }
+        let mut anchors: HashMap<&TurnId, TurnAnchor> = HashMap::new();
+        if self.metadata.iter().any(|meta| meta.history.is_empty()) {
+            for (at, meta) in self.metadata.iter().enumerate() {
+                if let Block::TurnEnd { turn_id, .. } = &self.blocks[at] {
+                    let anchor = anchors.entry(turn_id).or_default();
+                    if let Some(first) = meta.history.first() {
+                        let end = anchor.end.get_or_insert(first.position);
+                        *end = (*end).min(first.position);
+                    } else {
+                        anchor.live_end = true;
+                    }
+                }
+                // A tool result may be later than the invocation that sorts its row.
+                let owner = self.turn_of(at);
+                for source in &meta.history {
+                    if let Some(turn) = source.turn_id.as_ref().or(owner) {
+                        let anchor = anchors.entry(turn).or_default();
+                        anchor.last = anchor.last.max(Some(source.position));
+                    }
+                }
             }
-            let mut order: Vec<_> = (0..self.blocks.len()).collect();
-            order.sort_by_key(|&at| key(at));
-            self.apply_order(order);
+        }
+        let key = |at: usize| {
+            if let Some(first) = self.metadata[at].history.first() {
+                return (first.position, 1u8, first.part);
+            }
+            if let Some(anchor) = self.turn_of(at).and_then(|turn| anchors.get(turn)) {
+                let is_end = matches!(self.blocks[at], Block::TurnEnd { .. });
+                if !is_end && let Some(end) = anchor.end {
+                    return (end, 0, 0);
+                }
+                if anchor.live_end
+                    && let Some(last) = anchor.last
+                {
+                    return (last, if is_end { 3 } else { 2 }, 0);
+                }
+            }
+            (u64::MAX, 4, 0)
+        };
+        if (0..self.len()).map(key).is_sorted() {
             return;
         }
-        let order = {
-            let mut turn_end_pos: HashMap<&TurnId, u64> = HashMap::new();
-            let mut turn_unpositioned_end: HashSet<&TurnId> = HashSet::new();
-            let mut turn_max_pos: HashMap<&TurnId, u64> = HashMap::new();
-            for at in 0..self.blocks.len() {
-                let sources = &self.metadata[at].history;
-                if sources.is_empty() {
-                    if let Block::TurnEnd { turn_id, .. } = &self.blocks[at] {
-                        turn_unpositioned_end.insert(turn_id);
-                    }
-                    continue;
-                }
-                if let Block::TurnEnd { turn_id, .. } = &self.blocks[at] {
-                    let pos = sources[0].position;
-                    turn_end_pos
-                        .entry(turn_id)
-                        .and_modify(|min| *min = (*min).min(pos))
-                        .or_insert(pos);
-                }
-                let owner = self.turn_of(at);
-                for source in sources {
-                    if let Some(turn_id) = source.turn_id.as_ref().or(owner) {
-                        turn_max_pos
-                            .entry(turn_id)
-                            .and_modify(|max| *max = (*max).max(source.position))
-                            .or_insert(source.position);
-                    }
-                }
+        let mut order: Vec<_> = (0..self.len()).collect();
+        order.sort_by_key(|&at| key(at));
+        self.mark_mutated();
+        // order[destination] is the old index. Close each cycle in place.
+        for start in 0..order.len() {
+            let mut at = start;
+            while order[at] != start {
+                let next = order[at];
+                self.swap_blocks(at, next);
+                order[at] = at;
+                at = next;
             }
-            let key = |at: usize| {
-                if let Some(first) = self.metadata[at].history.first() {
-                    return (first.position, 1u8, first.part);
-                }
-                if let Block::TurnEnd { turn_id, .. } = &self.blocks[at] {
-                    if let Some(&max_pos) = turn_max_pos.get(turn_id) {
-                        return (max_pos, 3, 0);
-                    }
-                    return (u64::MAX, 4, 0);
-                }
-                if let Some(turn_id) = self.turn_of(at) {
-                    if let Some(&end_pos) = turn_end_pos.get(turn_id) {
-                        return (end_pos, 0, 0);
-                    }
-                    if turn_unpositioned_end.contains(turn_id)
-                        && let Some(&max_pos) = turn_max_pos.get(turn_id)
-                    {
-                        return (max_pos, 2, 0);
-                    }
-                }
-                (u64::MAX, 4, 0)
-            };
-            if (0..self.blocks.len()).map(key).is_sorted() {
-                return;
-            }
-            let mut order: Vec<_> = (0..self.blocks.len()).collect();
-            order.sort_by_key(|&at| key(at));
-            order
-        };
-        self.apply_order(order);
+            order[at] = at;
+        }
     }
 
-    fn apply_order(&mut self, order: Vec<usize>) {
-        self.mark_mutated();
-        let mut blocks: Vec<_> = std::mem::take(&mut self.blocks)
-            .into_iter()
-            .map(Some)
-            .collect();
-        let mut metadata: Vec<_> = std::mem::take(&mut self.metadata)
-            .into_iter()
-            .map(Some)
-            .collect();
-        for at in order {
-            self.blocks.push(blocks[at].take().expect("permutation"));
-            self.metadata
-                .push(metadata[at].take().expect("permutation"));
-        }
+    fn swap_blocks(&mut self, a: usize, b: usize) {
+        self.blocks.swap(a, b);
+        self.metadata.swap(a, b);
     }
 }

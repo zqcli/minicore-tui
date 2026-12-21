@@ -370,6 +370,7 @@ impl App {
         &self,
         epoch: u64,
         source: OutputSource,
+        request_id: u64,
         request: TextReadRequest,
     ) {
         let client = self
@@ -382,6 +383,7 @@ impl App {
             let channel = request.channel.clone();
             let result = output(&client, &source, request).await;
             SessionOp::Output {
+                request_id,
                 source,
                 channel,
                 result,
@@ -406,14 +408,7 @@ pub(in crate::app) async fn output(
             .await
             .map(OutputRead::Model),
         OutputSource::Toolcall { source } => client
-            .tool_output(
-                ToolCallRef {
-                    turn_id: source.turn.turn_id.clone(),
-                    tool_call_id: source.tool_call_id.clone(),
-                },
-                request,
-                options(),
-            )
+            .tool_output(crate::app::control::tool_ref(source), request, options())
             .await
             .map(OutputRead::Tool),
     }

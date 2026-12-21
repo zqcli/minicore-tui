@@ -89,8 +89,7 @@ pub fn render_with_reserve(
         } else if app
             .resident
             .find(&root)
-            .and_then(|session| session.history.as_ref())
-            .is_some_and(crate::history::HistoryWindow::has_more)
+            .is_some_and(|session| session.history.has_more())
         {
             "No async tasks loaded · Home loads earlier history"
         } else {

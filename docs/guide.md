@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.26.6` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -388,6 +388,12 @@ not trigger `c` or `s`.
   (`Enter` previews), `r` reviews resend and `d` reviews forgetting the entry.
   `y` confirms; `n`, `Esc` or `Enter` cancels the confirmation. Check the
   target and duplicate warning: resends use a fresh Message ID and are never automatic.
+- **Remote delivery uncertain**: check the original Turn before resending. While
+  another Turn runs, the dock names the affected Turn by short ID. Confirmed
+  delivery clears the dock warning; the earlier interruption stays in history.
+  `/continue` resumes scheduling without resending. With the [local AGY pairing](../README.md#quick-start),
+  AGY must reuse or resume the original conversation before dispatching new
+  input. Failed resume stops dispatch. The current pins lack this guarantee.
 - **Conversation tree sheet (`/tree`, `/fork`, `/duplicate pick`)**: opens as a
   non-fullscreen adaptive bottom sheet (keeping the live transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
   for earlier-page parents) with the active path to `●` highlighted. `↑↓`/`PgUp`/`PgDn`

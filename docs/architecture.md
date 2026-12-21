@@ -1,14 +1,14 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`). Source targets Host and Extension 0.26.2;
-the [paired release](development.md#paired-release-with-minicore-host) is pending.
+dev `minicore-host-provider`). The [current pins](../README.md#quick-start)
+remain separate from the local Host `0.26.5` / Extension `0.26.6` pairing.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
@@ -132,6 +132,9 @@ Inbox waits for an authoritative binding before reading an unopened queue;
 cache entries, scoped views and confirmations expire on a revision change.
 Append-only history is keyed by Host, incarnation and Session, so late pages
 can still enrich earlier turns with execution and remote delivery facts.
+The dock tracks `TurnFinished` position, Turn ID and delivery together. Ignore
+`NotDispatched` and older evidence; at equal position only `Delivered` for the
+same Turn can supersede uncertainty.
 Reconciliation clears only the pending operation named by the request.
 
 `Overlay::AgentRebind` separates preview from confirmation. The reducer checks
@@ -262,8 +265,10 @@ history. Replacing the frontend pump leaves the Turn running.
 
 `OutputBuffer` is the native SDK implementation. It tracks source/channel byte
 positions, overlap, UTF-8 boundaries, gaps and fixed final positions. Missing
-ranges are read with explicit ends; completed streams are replaced by canonical
-history records. Once complete content is installed, heavy output buffers are
+ranges are read with explicit ends. Sessions and Agent cards share per-channel
+`OutputChannel` reads keyed by request ID. Stale replies cannot replace a new
+read. A `ToolResult` does not discard streamed output or outstanding channel
+tails. Once complete content is installed, heavy output buffers are
 released and small identities suppress late replay. Tool arguments are accepted
 only from complete native invocation/snapshot facts.
 
@@ -279,9 +284,11 @@ identify one history occurrence.
 
 History is read through native `HistoryReadRequest` and opaque cursors. A
 window has a source, fixed upper bound and ascending record positions; backward
-pages are prepended without changing the window. Catch-up verifies all positions
-between its prior upper bound and a fresh native tail. Reading older pages does
-not imply that a newer gap has been recovered.
+pages extend the loaded range without moving its fixed upper bound. While an
+older cursor exists, `HistoryWindow.lower_bound` limits baseline and record
+projection. Catch-up advances a separate watermark after checking the gap.
+Committed response indices retire model and search streams without hiding
+overlapping uncommitted output. A terminal Turn ends their live indicators.
 
 `history_position`, `recorded_at`, Turn ID and response index identify canonical
 content. They reconcile live output, late results and history rereads without
@@ -365,7 +372,9 @@ follow-up Turns within the original task. Live previews may use a Turn confirmed
 by the child's current delegation and active Turn identity. A missing historical
 endpoint never falls back to the child's latest output; the parent's recorded
 result and any genuine observed preview remain available. The Host-wide subscription starts before
-dispatch so fast children can be observed without opening them. Native output
+dispatch so fast children can be observed without opening them. Each card
+holds baseline positions until its matching history epoch is ready. A terminal
+update can invalidate a pending read even at an unchanged endpoint. Native output
 ranges and history supply recent child previews; no child body store or second
 execution lifecycle is introduced. A later send links to the original card,
 while a later delegation into the same Session has a new task identity. Missing retained history is shown explicitly. Child activity preserves the
@@ -432,7 +441,9 @@ input. Approval allows one call or denies it; native Session policy changes use
 `Sidebar::Sessions` (`Ctrl+R`) and `Sidebar::Tasks` (`Ctrl+B`) share a
 `SidebarShell` for filtering, scope, focus and hit areas. `AsyncTaskItem`
 populates `Tasks` solely from delegated `AgentCard` entries with native
-associations (standalone history-only delegation pseudo-tasks were removed).
+associations. Catalog rows, in-flight updates and resident Session info merge
+known parent and root independently. Stale reads cannot return a confirmed
+delegated child to `Sessions`, even if its parent is not resident.
 `TasksSidebar`
 anchors `root: SessionRef` (protecting it from resident eviction and scoping
 the task list) while selecting any live or retained child Session switches

@@ -18,7 +18,7 @@ impl App {
         root: Option<&SessionRef>,
         trigger_catalog_refresh: bool,
     ) -> bool {
-        let (_, became_delegated) = self.catalog.note_delegation(child, parent, root);
+        let became_delegated = self.catalog.note_delegation(child, parent, root);
         if became_delegated {
             self.sync_sessions_catalog();
             if trigger_catalog_refresh {
@@ -47,24 +47,28 @@ impl App {
         mut info: SessionInfo,
     ) {
         let session = self.session_mut(epoch);
-        if info.id == session.info.id && info.binding_revision > session.binding_revision() {
+        if info.id != session.info.id {
+            return;
+        }
+        if info.binding_revision > session.binding_revision() {
             self.refresh_control_for(epoch);
             return;
         }
-        if info.id == session.info.id
+        if generation == session.info_generation
             && info.binding_revision == session.binding_revision()
             && info.agent_id == session.info.agent_id
             && info.config_revision >= session.info.config_revision
         {
             let workspace_changed = session.info.config.workspace != info.config.workspace;
-            if generation == session.info_generation
-                && controller == session.state.data.controller_revision
-            {
+            if controller == session.state.data.controller_revision {
                 session.sync_reconcile(info.pending_reconcile_operation_id.clone());
             } else {
                 info.pending_reconcile_operation_id
                     .clone_from(&session.info.pending_reconcile_operation_id);
+                info.external_continuity
+                    .clone_from(&session.info.external_continuity);
             }
+            info.last_activity_at = info.last_activity_at.max(session.info.last_activity_at);
             crate::app::state::merge_delegation_origin(
                 &mut info.delegated_by,
                 &mut info.delegation_root,
@@ -76,22 +80,16 @@ impl App {
                 session.branch = None;
                 session.transcript.bump_first();
             }
-            let new_workspace = session
-                .info
-                .config
-                .workspace
-                .as_ref()
-                .map(|ws| std::path::PathBuf::from(&ws.path));
             if workspace_changed || (session.workspace_gate.due && !session.workspace_gate.loading)
             {
                 session.workspace_gate.clear();
                 self.refresh_workspace_for(epoch);
             }
             if workspace_changed
-                && self.resident.is_current(epoch)
-                && let Some(path) = new_workspace
+                && let Some(current) = self.resident.current().filter(|s| s.epoch == epoch)
+                && let Some(workspace) = &current.info.config.workspace
             {
-                self.nav.workspace = path;
+                self.nav.workspace = std::path::PathBuf::from(&workspace.path);
             }
         }
     }
@@ -256,21 +254,8 @@ impl App {
                         if settled_compaction_key(previous_compaction, &snapshot).is_some() {
                             self.refresh_usage_for(&target);
                         }
-                        let became_delegated = !is_removed(&snapshot.data)
-                            && snapshot
-                                .data
-                                .delegation
-                                .as_deref()
-                                .is_some_and(|delegation| {
-                                    self.observe_delegation_origin(
-                                        &target,
-                                        Some(&delegation.parent),
-                                        delegation.root.as_ref(),
-                                        false,
-                                    )
-                                });
-                        let delegated = deferred_delegated || became_delegated;
-                        self.project_catalog_state_inner(&snapshot, delegated);
+                        let delegated =
+                            self.project_observed_state(&target, &snapshot, deferred_delegated);
                         if delegated
                             || old_catalog.as_ref() != Some(&catalog_facts(&snapshot))
                             || !self.sessions().any(|session| {
@@ -286,12 +271,8 @@ impl App {
                 }
             }
             StateEvent::Turn { ref source, .. } => {
-                let target = SessionRef {
-                    agent_id: source.session.agent_id.clone(),
-                    session_id: source.session.session_id.clone(),
-                };
-                if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
-                    self.on_session_event(epoch, ObservationEvent::State(event));
+                if let Some(session) = self.resident.find_by_id(&source.session.session_id) {
+                    self.on_session_event(session.epoch, ObservationEvent::State(event));
                 }
             }
             StateEvent::Toolcall {
@@ -304,20 +285,10 @@ impl App {
                 {
                     return;
                 }
-                for association in &data.delegations {
-                    self.observe_delegation_origin(
-                        &association.child,
-                        Some(&association.parent),
-                        association.root.as_ref(),
-                        true,
-                    );
-                }
-                let target = SessionRef {
-                    agent_id: source.turn.session.agent_id.clone(),
-                    session_id: source.turn.session.session_id.clone(),
-                };
-                if let Some(epoch) = self.resident.find(&target).map(|session| session.epoch) {
-                    self.on_session_event(epoch, ObservationEvent::State(event));
+                // The parent may not be resident; the child still has an origin.
+                self.observe_tool_origins(data);
+                if let Some(session) = self.resident.find_by_id(&source.turn.session.session_id) {
+                    self.apply_tool_state(session.epoch, source, data, None);
                 }
             }
         }
@@ -360,59 +331,36 @@ impl App {
         }
         let mut pending_tools = Vec::new();
         for position in baseline.output_positions {
-            if !self.output_source_matches(epoch, &position.source) {
-                continue;
-            }
             let session = self.session_mut(epoch);
-            if session.closed_outputs.iter().any(|closed| {
-                closed.source == position.source
-                    && closed.channel == position.channel
-                    && closed.end >= position.end
-            }) {
-                continue;
-            }
-            let has_buffer = session
-                .outputs
-                .iter()
-                .any(|output| output.matches(&position.source, &position.channel));
-            match &position.source {
+            let baseline_final = match &position.source {
                 OutputSource::Model { source } => {
                     let key =
                         RequestKey::response(source.turn.turn_id.clone(), source.response_index);
                     if session.completed.contains(&source.turn.turn_id)
                         || session.transcript.has_committed_response(&key)
-                        || (!has_buffer && position.end == 0)
+                        || !accepts_position(session, &position, true)
                     {
                         continue;
                     }
-                    let baseline_final = baseline_finished_turns.contains(&source.turn.turn_id);
-                    let index = self.output_index(epoch, &position.source, &position.channel);
-                    let output = &mut self.session_mut(epoch).outputs[index];
-                    output.fixed_final |= baseline_final;
-                    output.failed = false;
-                    output.buffer.position(&position);
+                    baseline_finished_turns.contains(&source.turn.turn_id)
                 }
                 OutputSource::Toolcall { source } => {
                     let tool = tool_ref(source);
                     let baseline_final = baseline_finished_tools.contains(&tool)
                         || baseline_finished_turns.contains(&tool.turn_id);
-                    if session.transcript.find_tool(&tool).is_some() {
-                        if baseline_final && position.end == 0 && !has_buffer {
-                            continue;
-                        }
-                        let index = self.output_index(epoch, &position.source, &position.channel);
-                        let output = &mut self.session_mut(epoch).outputs[index];
-                        output.fixed_final |= baseline_final;
-                        output.failed = false;
-                        output.buffer.position(&position);
-                    } else if is_resubscribe
-                        && !out_of_window_turns.contains(&tool.turn_id)
-                        && !(baseline_final && position.end == 0 && !has_buffer)
-                    {
-                        pending_tools.push((position, baseline_final));
+                    if !accepts_position(session, &position, baseline_final) {
+                        continue;
                     }
+                    if session.transcript.find_tool(&tool).is_none() {
+                        if is_resubscribe && !out_of_window_turns.contains(&tool.turn_id) {
+                            pending_tools.push((position, baseline_final));
+                        }
+                        continue;
+                    }
+                    baseline_final
                 }
-            }
+            };
+            self.install_output_position(epoch, &position, baseline_final);
         }
         if !pending_tools.is_empty() {
             self.session_mut(epoch).pending_tool_outputs = Some((generation, pending_tools));
@@ -420,57 +368,39 @@ impl App {
         self.advance_outputs(epoch);
     }
 
+    fn install_output_position(
+        &mut self,
+        epoch: u64,
+        position: &OutputPosition,
+        baseline_final: bool,
+    ) {
+        let index = self.output_index(epoch, &position.source, &position.channel);
+        let output = &mut self.session_mut(epoch).outputs[index];
+        output.fixed_final |= baseline_final;
+        output.failed = false;
+        output.buffer.position(position);
+    }
+
     pub(in crate::app) fn apply_pending_tool_outputs(&mut self, epoch: u64, generation: u64) {
-        let pending = {
-            let session = self.session_mut(epoch);
-            if generation != session.subscription_generation {
-                return;
-            }
-            match session.pending_tool_outputs.as_ref() {
-                Some((pending_gen, _)) if *pending_gen == generation => {
-                    session.pending_tool_outputs.take().map(|(_, items)| items)
-                }
-                _ => return,
-            }
-        };
-        let Some(pending) = pending else {
+        let session = self.session_mut(epoch);
+        let Some((_, pending)) = session
+            .pending_tool_outputs
+            .take_if(|(pending, _)| *pending == generation)
+        else {
             return;
         };
         let mut applied = false;
         for (position, baseline_final) in pending {
-            if !matches!(&position.source, OutputSource::Toolcall { .. })
-                || !self.output_source_matches(epoch, &position.source)
-            {
-                continue;
-            }
             let OutputSource::Toolcall { source } = &position.source else {
-                unreachable!();
+                continue;
             };
-            let tool = tool_ref(source);
             let session = self.session_mut(epoch);
-            if session.transcript.find_tool(&tool).is_none() {
-                continue;
+            if accepts_position(session, &position, baseline_final)
+                && session.transcript.find_tool(&tool_ref(source)).is_some()
+            {
+                self.install_output_position(epoch, &position, baseline_final);
+                applied = true;
             }
-            if session.closed_outputs.iter().any(|closed| {
-                closed.source == position.source
-                    && closed.channel == position.channel
-                    && closed.end >= position.end
-            }) {
-                continue;
-            }
-            let has_buffer = session
-                .outputs
-                .iter()
-                .any(|output| output.matches(&position.source, &position.channel));
-            if baseline_final && position.end == 0 && !has_buffer {
-                continue;
-            }
-            let index = self.output_index(epoch, &position.source, &position.channel);
-            let output = &mut self.session_mut(epoch).outputs[index];
-            output.fixed_final |= baseline_final;
-            output.failed = false;
-            output.buffer.position(&position);
-            applied = true;
         }
         if applied {
             self.advance_outputs(epoch);
@@ -487,38 +417,28 @@ impl App {
         snapshot: SessionSnapshot,
         deferred_delegated: bool,
     ) {
-        let previous = self.resident.get(epoch).map(|session| &session.state);
-        let old_catalog = previous.map(catalog_facts);
-        let old_binding = previous.map(|state| state.binding_revision);
-        let old_revision = previous.map(|state| state.data.controller_revision);
-        let previous_compaction_key = previous.and_then(active_compaction_key);
-        let previous_interaction = self
-            .resident
-            .get(epoch)
-            .and_then(|session| session.interaction.as_ref())
+        let session = self.session_mut(epoch);
+        let previous = &session.state;
+        let old_catalog = catalog_facts(previous);
+        let old_binding = previous.binding_revision;
+        let old_revision = previous.data.controller_revision;
+        let previous_compaction_key = active_compaction_key(previous);
+        let previous_interaction = session
+            .interaction
+            .as_ref()
             .map(|pending| pending.data.interaction_id.clone());
-        let previous_compaction = previous.and_then(|s| s.data.owned_work.compaction.clone());
-        let old_delegation = self.resident.get(epoch).map(|session| {
-            (
-                session.info.delegated_by.clone(),
-                session.info.delegation_root.clone(),
-            )
-        });
-        if !self.session_mut(epoch).apply_state(snapshot) {
+        let previous_compaction = previous.data.owned_work.compaction.clone();
+        let old_origin = session.origin_presence();
+        if !session.apply_state(snapshot) {
             if deferred_delegated {
                 self.refresh_catalogs();
             }
             return;
         }
-        let (snapshot, info_delegation_changed) = {
-            let session = self.session_mut(epoch);
-            let changed = old_delegation.as_ref().is_some_and(|(by, root)| {
-                session.info.delegated_by != *by || session.info.delegation_root != *root
-            });
-            (session.state.clone(), changed)
-        };
-        let mut refresh_catalog = false;
-        if old_binding != Some(snapshot.binding_revision) {
+        let snapshot = session.state.clone();
+        let target = session.address();
+        let rebound = old_binding != snapshot.binding_revision;
+        if rebound {
             self.invalidate_binding(
                 &snapshot.session_id,
                 snapshot.binding_revision,
@@ -528,37 +448,17 @@ impl App {
                 self.catalog.selected_agent = Some(snapshot.agent_id.clone());
             }
             self.refresh_session_details_for(epoch);
-            refresh_catalog = true;
-        } else if info_delegation_changed {
+        } else if old_origin != session.origin_presence() {
             self.refresh_session_info_for(epoch);
         }
-        let target = SessionRef {
-            agent_id: snapshot.agent_id.clone(),
-            session_id: snapshot.session_id.clone(),
-        };
-        let became_delegated = !is_removed(&snapshot.data)
-            && snapshot
-                .data
-                .delegation
-                .as_deref()
-                .is_some_and(|delegation| {
-                    self.observe_delegation_origin(
-                        &target,
-                        Some(&delegation.parent),
-                        delegation.root.as_ref(),
-                        false,
-                    )
-                });
-        let delegated = deferred_delegated || became_delegated;
         if let Some(key) = settled_compaction_key(previous_compaction_key, &snapshot)
             && self.session_mut(epoch).reported_compaction.as_ref() != Some(&key)
         {
             // Context only shows the latest compaction and can miss this completion.
-            let target = self.session_mut(epoch).address();
             self.refresh_usage_for(&target);
         }
-        self.project_catalog_state_inner(&snapshot, delegated);
-        if refresh_catalog || delegated || old_catalog.as_ref() != Some(&catalog_facts(&snapshot)) {
+        let delegated = self.project_observed_state(&target, &snapshot, deferred_delegated);
+        if rebound || delegated || old_catalog != catalog_facts(&snapshot) {
             self.refresh_catalogs();
         }
         if self.session_mut(epoch).is_reclaimed_memory() {
@@ -576,7 +476,7 @@ impl App {
             }
             return;
         }
-        let controller_changed = old_revision != Some(snapshot.data.controller_revision);
+        let controller_changed = old_revision != snapshot.data.controller_revision;
         if controller_changed {
             self.refresh_inputs(epoch);
         }
@@ -604,6 +504,21 @@ impl App {
         {
             self.read_turn(epoch, result.turn_id);
         }
+    }
+
+    fn project_observed_state(
+        &mut self,
+        target: &SessionRef,
+        snapshot: &SessionSnapshot,
+        deferred: bool,
+    ) -> bool {
+        let became_delegated = !is_removed(&snapshot.data)
+            && snapshot.data.delegation.as_ref().is_some_and(|d| {
+                self.observe_delegation_origin(target, Some(&d.parent), d.root.as_ref(), false)
+            });
+        let delegated = deferred || became_delegated;
+        self.project_catalog_state_inner(snapshot, delegated);
+        delegated
     }
 
     pub(in crate::app) fn project_catalog_state(&mut self, snapshot: &SessionSnapshot) {
@@ -778,6 +693,25 @@ impl App {
             self.retire_agent_observers();
         }
     }
+}
+
+fn accepts_position(
+    session: &session::Session,
+    position: &OutputPosition,
+    skip_empty: bool,
+) -> bool {
+    session.turn_matches(super::output_turn(&position.source))
+        && !session.closed_outputs.iter().any(|closed| {
+            closed.source == position.source
+                && closed.channel == position.channel
+                && closed.end >= position.end
+        })
+        && (!skip_empty
+            || position.end > 0
+            || session
+                .outputs
+                .iter()
+                .any(|output| output.matches(&position.source, &position.channel)))
 }
 
 fn is_removed(state: &SessionStateData) -> bool {

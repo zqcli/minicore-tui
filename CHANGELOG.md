@@ -1,10 +1,16 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.6` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+### 0.26.7 — pending paired release
+
+- Attribute uncertain delivery to the affected Turn while a successor runs. Later confirmed delivery clears the dock warning without erasing history.
+- Share history-window and output-read handling across Sessions and Agent cards. Preserve tool channel tails through history updates and keep delegated children out of Sessions across stale catalog reads.
+- AGY inactivity tracking and original-session recovery require the local Host and Extension pairing; dependency pins are unchanged.
 
 ## [0.26.6] - 2026-12-20
 

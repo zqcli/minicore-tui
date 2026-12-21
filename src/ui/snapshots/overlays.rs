@@ -358,38 +358,98 @@ fn session_picker_keeps_ids_when_narrow_rows_have_long_unicode_metadata() {
     }
 }
 
+fn install_terminal(app: &mut App, record: Value) {
+    let session = app.resident.current().unwrap();
+    let op = crate::app::SessionOp::Older {
+        window: session.history.clone(),
+        result: Ok(vec![serde_json::from_value(record).unwrap()]),
+    };
+    app.on_msg(Msg::Session(session.epoch, Box::new(op)));
+}
+
 #[test]
 fn history_attribution_tracks_binding_without_rewriting_the_turn() {
     let mut app = app();
-    let record = serde_json::from_value(json!({
-        "position":0,"recorded_at":"2026-11-13T10:00:05Z","turn_id":native_id(1),
-        "execution":{"agent_id":native_id(1),"source":"native","usage_scope":"single_request"},
-        "kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
-        "requests":1,"tool_rounds":0,"model_attempts":[1],"outcome":"completed","reason":null
-    }))
-    .unwrap();
-    app.resident
-        .current_mut()
-        .unwrap()
-        .transcript
-        .install_history_records(&[record]);
+    install_terminal(
+        &mut app,
+        json!({
+            "position":0,"recorded_at":"2026-11-13T10:00:05Z","turn_id":native_id(1),
+            "execution":{"agent_id":native_id(1),"source":"native","usage_scope":"single_request"},
+            "remote_delivery":"uncertain_or_interrupted",
+            "kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
+            "requests":1,"tool_rounds":0,"model_attempts":[1],"outcome":"completed","reason":null
+        }),
+    );
     let label = format!("Agent {} · native", native_id(1));
     assert!(!render(&mut app, 90, 24).contains(&label));
     let session = app.resident.current_mut().unwrap();
     session.info.agent_id = native_id(2).parse().unwrap();
-    session.last_external_delivery =
-        Some(minicore_host_protocol::RemoteDeliveryState::UncertainOrInterrupted);
     session.pending_reconcile = Some((
         session.state.host_incarnation.clone(),
         native_id(3).parse().unwrap(),
     ));
     let changed = render(&mut app, 90, 24);
-    for fact in [label.as_str(), "Remote delivery uncertain", "/reconcile"] {
+    for fact in [
+        label.as_str(),
+        "Remote delivery uncertain · check",
+        "/reconcile",
+    ] {
         assert!(changed.contains(fact), "{changed}");
     }
     assert!(!changed.contains("F8 review"));
     app.resident.current_mut().unwrap().info.agent_id = native_id(1).parse().unwrap();
     assert!(!render(&mut app, 90, 24).contains(&label));
+}
+
+#[test]
+fn uncertain_delivery_stays_with_its_turn_until_confirmed_delivery() {
+    fn finish(app: &mut App, position: u64, id: &str, delivery: &str) {
+        install_terminal(
+            app,
+            json!({
+                "position":position,"recorded_at":"2026-11-13T10:00:05Z","turn_id":id,
+                "kind":"turn_finished","finished_at":"2026-11-13T10:00:05Z",
+                "requests":1,"tool_rounds":0,"model_attempts":[1],"outcome":"completed",
+                "remote_delivery":delivery
+            }),
+        );
+    }
+
+    let mut app = app();
+    let old = "12345600000000000001";
+    finish(&mut app, 2, old, "uncertain_or_interrupted");
+    finish(&mut app, 2, &native_id(2), "delivered");
+    assert!(render(&mut app, 90, 24).contains("Remote delivery uncertain · check"));
+    finish(&mut app, 3, &native_id(3), "not_dispatched");
+    finish(&mut app, 1, &native_id(1), "delivered");
+    set_running(app.resident.current_mut().unwrap(), live(4));
+    for palette in [Palette::dark(), Palette::light()] {
+        app.view.styles = Styles::of(palette);
+        for width in [90, 40] {
+            let screen = render(&mut app, width, 24);
+            let label = "Turn 123456 · Delivery uncertain";
+            assert!(screen.contains(label), "{screen}");
+            let dock = crate::ui::status::dock(&app, app.view.styles, width, 24, true);
+            assert!(dock.above.iter().flat_map(|line| &line.spans).any(|span| {
+                span.content.starts_with(label) && span.style == app.view.styles.warning()
+            }));
+            assert!(!screen.contains("F8 review"));
+        }
+    }
+    finish(&mut app, 4, &native_id(4), "delivered");
+    finish(&mut app, 2, old, "uncertain_or_interrupted");
+    let screen = render(&mut app, 90, 24);
+    assert!(!screen.contains("check before resending"), "{screen}");
+    assert!(
+        screen.contains("Remote delivery uncertain or interrupted"),
+        "{screen}"
+    );
+    let latest = native_id(5);
+    finish(&mut app, 5, &latest, "uncertain_or_interrupted");
+    assert!(render(&mut app, 90, 24).contains("check before resending"));
+    finish(&mut app, 5, &latest, "delivered");
+    finish(&mut app, 5, &latest, "uncertain_or_interrupted");
+    assert!(!render(&mut app, 90, 24).contains("check before resending"));
 }
 
 #[test]

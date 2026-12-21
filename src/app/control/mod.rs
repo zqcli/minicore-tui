@@ -3,7 +3,7 @@
 mod catalog;
 mod events;
 mod output;
-pub(super) use output::OutputChannel;
+pub(super) use output::{OutputChannel, model_channel};
 mod records;
 #[cfg(test)]
 mod tests;
@@ -99,6 +99,21 @@ pub(super) fn baseline_terminal_sources(
     (finished_turns, finished_tools)
 }
 
+pub(super) fn record_turn_revision(
+    revisions: &mut HashMap<TurnId, (Option<LoadId>, u64)>,
+    source: &TurnIdentity,
+    revision: u64,
+) -> bool {
+    if revisions
+        .get(&source.turn_id)
+        .is_some_and(|(load, old)| load == &source.load_id && *old >= revision)
+    {
+        return false;
+    }
+    revisions.insert(source.turn_id.clone(), (source.load_id.clone(), revision));
+    true
+}
+
 pub(super) fn tool_known_finished(
     completed: &HashSet<TurnId>,
     tool_revisions: &HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
@@ -121,9 +136,7 @@ pub(super) fn record_tool_revision(
 ) -> bool {
     match revisions.get_mut(tool) {
         Some((known_load, known_revision, known_finished)) if *known_load == load_id => {
-            if finished {
-                *known_finished = true;
-            }
+            *known_finished |= finished;
             if revision > *known_revision {
                 *known_revision = revision;
                 true
@@ -143,12 +156,5 @@ pub(super) fn mark_tool_finished(
     tool: &ToolCallRef,
     load_id: Option<&LoadId>,
 ) {
-    match revisions.get_mut(tool) {
-        Some((known_load, _, known_finished)) if known_load.as_ref() == load_id => {
-            *known_finished = true;
-        }
-        _ => {
-            revisions.insert(tool.clone(), (load_id.cloned(), 0, true));
-        }
-    }
+    record_tool_revision(revisions, tool, load_id.cloned(), 0, true);
 }

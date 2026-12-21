@@ -38,15 +38,7 @@ impl Transcript {
         records: &[HistoryRecordData],
         active_turn: Option<&TurnId>,
     ) -> HashSet<TurnId> {
-        self.install_records(records, false, active_turn, None)
-    }
-
-    pub fn install_preview_records(&mut self, records: &[HistoryRecordData]) {
-        let start = records
-            .len()
-            .saturating_sub(super::agent_card::PREVIEW_BLOCKS);
-        self.install_records(&records[start..], true, None, None);
-        self.retain_recent(super::agent_card::PREVIEW_BLOCKS);
+        self.install_records(records, active_turn, None)
     }
 
     pub(crate) fn install_preview_records_with(
@@ -59,7 +51,7 @@ impl Transcript {
         let start = records
             .len()
             .saturating_sub(super::agent_card::PREVIEW_BLOCKS);
-        self.install_records(&records[start..], true, None, Some(preserving_tools));
+        self.install_records(&records[start..], None, Some(preserving_tools));
         self.retire_unpositioned_responses(floors, active_turn);
         self.retain_recent(super::agent_card::PREVIEW_BLOCKS);
     }

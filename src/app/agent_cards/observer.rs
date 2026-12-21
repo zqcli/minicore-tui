@@ -5,13 +5,16 @@ use std::collections::HashMap;
 use minicore_host_core::*;
 use minicore_host_protocol::*;
 
-use super::history::apply_or_stash_baseline;
+use super::Observer;
+use super::history::Baseline;
 use super::output::{
     advance_model_floor, close_output, closed, ensure_tool, live_positions, observe_output, output,
-    output_turn, reset_model_output, retire_agent_outputs, tool_known_finished, tool_ref,
+    output_turn, retire_agent_outputs, tool_known_finished, tool_ref,
 };
-use super::{Observer, agent_card as observer_card, sync_observation_error};
-use crate::app::App;
+use crate::app::{
+    App,
+    control::{mark_tool_finished, record_tool_revision, record_turn_revision},
+};
 use crate::transcript::agent_card::{self, AgentCard, DelegationKey};
 use crate::transcript::{Block, RequestKey, WebSearchKey};
 
@@ -50,12 +53,16 @@ impl App {
 
     pub(in crate::app) fn host_baseline(&mut self, baseline: SubscribeResult<StateEvent>) {
         let positions = live_positions(&baseline);
-        let reconnect = self.feedback.ready;
+        let origin = if self.feedback.ready {
+            Baseline::Reconnect
+        } else {
+            Baseline::Initial
+        };
         let before_epochs: HashMap<_, _> = self
             .agent_cards
             .observers
             .iter()
-            .map(|(key, observer)| (key.clone(), observer.history_epoch))
+            .map(|(key, observer)| (key.clone(), (observer.id, observer.history_epoch)))
             .collect();
         for state in baseline.initial_states {
             self.host_observed(ObservationEvent::State(state));
@@ -67,82 +74,11 @@ impl App {
             };
             grouped.entry(key).or_default().push(position);
         }
-        for (key, observer) in &mut self.agent_cards.observers {
-            if before_epochs.contains_key(key) || grouped.contains_key(key) {
-                observer.baseline_generation = observer.baseline_generation.saturating_add(1);
-            }
-        }
-        let retry_failed: Vec<_> = if reconnect {
-            self.agent_cards
-                .observers
-                .iter()
-                .filter(|(_, observer)| observer.outputs.iter().any(|out| out.failed))
-                .map(|(key, _)| key.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let host_recovered: Vec<_> = self
-            .agent_cards
-            .observers
-            .iter()
-            .filter(|(_, observer)| observer.host_error.is_some())
-            .map(|(key, _)| key.clone())
-            .collect();
-        let invalidate: Vec<_> = self
-            .agent_cards
-            .observers
-            .iter()
-            .filter_map(|(key, observer)| {
-                let card = observer_card(&self.resident, observer)?;
-                let has_positions = grouped.contains_key(key);
-                let unchanged = before_epochs.get(key) == Some(&observer.history_epoch);
-                let recovery = (observer.host_error.is_some() || observer.history_error.is_some())
-                    && !card.history_unavailable
-                    && (unchanged || observer.reading_epoch.is_none());
-                let initial = observer.history_epoch == 0
-                    && (card.historical || active_for_card(key, card) || has_positions);
-                let refresh = reconnect
-                    && unchanged
-                    && card.history_end().is_some()
-                    && (card.outcome().is_none() || has_positions);
-                (recovery || initial || refresh).then(|| key.clone())
-            })
-            .collect();
-        for key in host_recovered {
-            self.edit_agent_card(&key, |_, observer, card| {
-                observer.host_error = None;
-                sync_observation_error(observer, card);
-            });
-        }
-        for key in invalidate {
-            self.edit_agent_card(&key, |app, observer, card| {
-                app.request_agent_history(&key, observer, card);
-            });
-        }
-        for (key, card_positions) in grouped {
-            self.edit_agent_card(&key, |app, observer, card| {
-                apply_or_stash_baseline(observer, card, card_positions);
-                app.sync_agent_card(&key, observer, card, false);
-            });
-        }
-        for key in retry_failed {
-            self.edit_agent_card(&key, |app, observer, card| {
-                let history_synced = observer.synced_epoch == observer.history_epoch;
-                let mut retried = false;
-                for out in &mut observer.outputs {
-                    if out.failed
-                        && (history_synced
-                            || matches!(out.buffer.source(), OutputSource::Toolcall { .. }))
-                    {
-                        out.failed = false;
-                        retried = true;
-                    }
-                }
-                if retried {
-                    app.sync_agent_card(&key, observer, card, false);
-                }
-            });
+        let keys: Vec<_> = self.agent_cards.observers.keys().cloned().collect();
+        for key in keys {
+            let before = before_epochs.get(&key).copied();
+            let positions = grouped.remove(&key).unwrap_or_default();
+            self.sync_agent_baseline(&key, origin, before, positions);
         }
         self.feedback.ready = true;
     }
@@ -178,11 +114,7 @@ impl App {
                         None => card.state = Some(snapshot),
                     }
                     if card.history_end() != previous_end.as_ref() {
-                        if card.history_end().is_some() {
-                            app.request_agent_history(&key, observer, card);
-                        } else {
-                            observer.pending_baseline = None;
-                        }
+                        app.request_agent_history(&key, observer, card);
                     }
                 });
             }
@@ -204,15 +136,12 @@ impl App {
             match event {
                 ObservationEvent::State(StateEvent::Turn { source, data })
                 | ObservationEvent::Activity(ActivityEvent::TurnFinished { source, data }) => {
-                    if data.state == TurnState::Finished
-                        && !observer.finished_turns.contains(&source.turn_id)
-                    {
-                        observer.finished_turns.push(source.turn_id.clone());
+                    if data.state == TurnState::Finished {
+                        observer.finished_turns.insert(source.turn_id.clone());
                     }
-                    if newer(
+                    if record_turn_revision(
                         &mut observer.turn_revisions,
-                        source.turn_id.clone(),
-                        &source.load_id,
+                        source,
                         data.runner_revision,
                     ) {
                         let previous_end = card.history_end().cloned();
@@ -221,28 +150,23 @@ impl App {
                         if data.state == TurnState::Finished {
                             let finished = HashMap::from([(source.turn_id.clone(), data.outcome)]);
                             card.transcript.settle_turns_streams(&finished);
+                        }
+                        if end_changed || data.state == TurnState::Finished {
                             app.request_agent_history(&key, observer, card);
-                        } else if end_changed {
-                            if card.history_end().is_some() {
-                                app.request_agent_history(&key, observer, card);
-                            } else {
-                                observer.pending_baseline = None;
-                            }
                         }
                     }
                 }
                 ObservationEvent::State(StateEvent::Toolcall { source, data }) => {
                     let tool = tool_ref(source);
                     let is_finished = data.state == ToolCallState::Finished;
-                    if newer_tool(
+                    if record_tool_revision(
                         &mut observer.tool_revisions,
-                        tool.clone(),
-                        &source.turn.load_id,
+                        &tool,
+                        source.turn.load_id.clone(),
                         data.runner_revision,
                         is_finished,
                     ) && (card.transcript.find_tool(&tool).is_some()
-                        || (!is_finished
-                            && !tool_known_finished(observer, &tool, &source.turn.load_id)))
+                        || !tool_known_finished(observer, &tool, &source.turn.load_id))
                     {
                         ensure_tool(card, &tool, &data.name).apply_state(data);
                     }
@@ -310,27 +234,22 @@ impl App {
                     let was_finished = tool_known_finished(observer, &tool, &source.turn.load_id);
                     mark_tool_finished(
                         &mut observer.tool_revisions,
-                        tool.clone(),
-                        &source.turn.load_id,
+                        &tool,
+                        source.turn.load_id.as_ref(),
                     );
                     let output_source = OutputSource::Toolcall {
                         source: source.clone(),
                     };
                     if hosted || !was_finished {
                         for position in &data.output_positions {
-                            if !closed(observer, &output_source, &position.channel)
-                                && !(position.end == 0
-                                    && !observer
-                                        .outputs
-                                        .iter()
-                                        .any(|out| out.matches(&output_source, &position.channel)))
+                            if position.end > 0
+                                && !closed(observer, &output_source, &position.channel)
                             {
                                 output(observer, &output_source, &position.channel);
                             }
                         }
                         for out in &mut observer.outputs {
                             if out.buffer.source() == &output_source {
-                                out.fixed_final = true;
                                 let _ = out.apply_event(event);
                             }
                         }
@@ -348,9 +267,6 @@ impl App {
                     let output_source = OutputSource::Model {
                         source: source.clone(),
                     };
-                    if data.start == 0 {
-                        reset_model_output(observer, card, source, &output_source, &data.channel);
-                    }
                     observe_output(observer, card, output_source, &data.channel, event);
                 }
                 ObservationEvent::Activity(ActivityEvent::ToolOutput { source, data }) => {
@@ -399,55 +315,4 @@ pub(super) fn active_for_card(key: &DelegationKey, card: &AgentCard) -> bool {
         .and_then(|state| state.data.delegation.as_deref())
         .is_some_and(|delegation| delegation.task_message_id == key.task_message_id)
         && card.turn.is_some()
-}
-
-fn newer<K: Eq + std::hash::Hash>(
-    revisions: &mut HashMap<K, (Option<LoadId>, u64)>,
-    key: K,
-    load: &Option<LoadId>,
-    revision: u64,
-) -> bool {
-    if revisions
-        .get(&key)
-        .is_some_and(|(known, old)| known == load && *old >= revision)
-    {
-        return false;
-    }
-    revisions.insert(key, (load.clone(), revision));
-    true
-}
-
-fn newer_tool(
-    revisions: &mut HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
-    key: ToolCallRef,
-    load: &Option<LoadId>,
-    revision: u64,
-    finished: bool,
-) -> bool {
-    if let Some((known, old, was_finished)) = revisions.get_mut(&key)
-        && known == load
-    {
-        *was_finished |= finished;
-        if *old >= revision {
-            return false;
-        }
-        *old = revision;
-        return true;
-    }
-    revisions.insert(key, (load.clone(), revision, finished));
-    true
-}
-
-fn mark_tool_finished(
-    revisions: &mut HashMap<ToolCallRef, (Option<LoadId>, u64, bool)>,
-    key: ToolCallRef,
-    load: &Option<LoadId>,
-) {
-    if let Some((known, _, finished)) = revisions.get_mut(&key)
-        && known == load
-    {
-        *finished = true;
-    } else {
-        revisions.insert(key, (load.clone(), 0, true));
-    }
 }

@@ -41,47 +41,35 @@ impl App {
             return epoch;
         }
         let epoch = self.nav.next_epoch();
+        let records = std::mem::take(&mut opened.history.items);
+        let origin = (
+            opened.info.delegated_by.is_some(),
+            opened.info.delegation_root.is_some(),
+        );
         let mut session = Session::new(
             opened.info,
             opened.state,
             epoch,
             self.host.client.session(&target.session_id),
+            opened.history,
         );
-        session.history_upper_bound = opened.history.upper_bound;
         if let Some(activity) = opened.context.data.compaction.as_ref()
             && matches!(activity.state, CompactionState::Finished { .. })
         {
             session.reported_compaction = Some(compaction_key(&activity.source));
         }
         session.context = Some(opened.context);
-        let records = std::mem::take(&mut opened.history.items);
-        session.history = Some(opened.history);
         let opened_binding = session.binding_revision();
-        let mut info_delegation_backfilled = false;
-        if let Some(delegation) = session.state.data.delegation.as_deref() {
-            info_delegation_backfilled |= super::state::merge_delegation_origin(
-                &mut session.info.delegated_by,
-                &mut session.info.delegation_root,
-                Some(&delegation.parent),
-                delegation.root.as_ref(),
-            );
-        }
-        let prior_delegation = (
-            session.info.delegated_by.clone(),
-            session.info.delegation_root.clone(),
-        );
         if let Some(newer) = self.nav.pending_states.remove(&target) {
             session.apply_state(newer);
         }
-        info_delegation_backfilled |= session.info.delegated_by != prior_delegation.0
-            || session.info.delegation_root != prior_delegation.1;
         let owner = session.target();
         if let Some(row) = self
             .catalog
             .session_summary(&owner.session)
             .filter(|row| row.binding_revision == owner.binding_revision)
         {
-            info_delegation_backfilled |= super::state::merge_delegation_origin(
+            super::state::merge_delegation_origin(
                 &mut session.info.delegated_by,
                 &mut session.info.delegation_root,
                 row.delegated_by.as_ref(),
@@ -91,7 +79,7 @@ impl App {
         if opened_binding == owner.binding_revision
             && let Some(pending) = self.catalog.pending_updates.get(&owner.session)
         {
-            info_delegation_backfilled |= super::state::merge_delegation_origin(
+            super::state::merge_delegation_origin(
                 &mut session.info.delegated_by,
                 &mut session.info.delegation_root,
                 pending.delegated_by.as_ref(),
@@ -131,7 +119,7 @@ impl App {
         }
         let session = self.session_mut(epoch);
         let info_stale = session.binding_revision() != opened_binding
-            || info_delegation_backfilled
+            || session.origin_presence() != origin
             || session
                 .context
                 .as_ref()
@@ -212,7 +200,10 @@ impl App {
             },
             SessionOp::Info(generation, controller, result) => match result {
                 Ok(info) => self.install_info(epoch, generation, controller, info),
-                Err(error) => self.report_read_error(epoch, &error),
+                Err(error) if generation == self.session_mut(epoch).info_generation => {
+                    self.report_read_error(epoch, &error);
+                }
+                Err(_) => {}
             },
             SessionOp::Inputs(revision, result) => {
                 let session = self.session_mut(epoch);
@@ -234,10 +225,7 @@ impl App {
                 match result {
                     Ok(context) => {
                         let session = self.session_mut(epoch);
-                        if context.source.host_id == session.state.host_id
-                            && context.source.host_incarnation == session.state.host_incarnation
-                            && context.source.agent_id == session.info.agent_id
-                            && context.source.session_id == session.info.id
+                        if session.identity_matches(&context.source)
                             && context.data.config_revision >= session.info.config_revision
                             && context.data.load_id == session.state.data.load_id
                             && session.context.as_ref().is_none_or(|old| {
@@ -321,46 +309,29 @@ impl App {
                 }
             }
             SessionOp::History { generation, result } => {
-                let due = self.session_mut(epoch).history_gate.finish();
-                let will_retry = due && !self.session_mut(epoch).is_reclaimed_memory();
+                let session = self.session_mut(epoch);
+                let will_retry = session.history_gate.finish() && !session.is_reclaimed_memory();
                 match result {
-                    Ok(window) if !window.same_log(&self.session_mut(epoch).identity()) => {}
-                    Ok(mut window) => {
-                        window.source.agent_id = self.session_mut(epoch).info.agent_id.clone();
-                        let (shrunk, anchor_mismatch) = {
-                            let session = self.session_mut(epoch);
-                            let previous_upper = session.history_upper_bound;
-                            let shrunk = window.upper_bound < previous_upper;
-                            let anchor_mismatch = previous_upper > 0
-                                && window
-                                    .items
-                                    .iter()
-                                    .find(|r| r.position == previous_upper - 1)
-                                    .is_some_and(|r| {
-                                        !session.transcript.matches_history_anchor(
-                                            r.position,
-                                            r.recorded_at,
-                                            r.turn_id.as_ref(),
-                                        )
-                                    });
-                            (shrunk, anchor_mismatch)
-                        };
-                        if shrunk || anchor_mismatch {
+                    _ if generation != session.subscription_generation => {}
+                    Ok(window) if !window.same_log(&session.identity()) => {}
+                    Ok(window) => {
+                        let upper = session.history_upper_bound;
+                        let start = window.items.partition_point(|r| r.position < upper);
+                        let mismatch = window.items[..start].last().is_some_and(|r| {
+                            r.position + 1 == upper
+                                && !session.transcript.matches_history_anchor(
+                                    r.position,
+                                    r.recorded_at,
+                                    r.turn_id.as_ref(),
+                                )
+                        });
+                        if window.upper_bound < upper || mismatch {
                             self.reopen_history(epoch);
                             return;
-                        } else {
-                            let previous_upper = self.session_mut(epoch).history_upper_bound;
-                            let mut records = std::mem::take(&mut window.items);
-                            records.retain(|r| r.position >= previous_upper);
-                            self.install_records(epoch, &records);
-                            let session = self.session_mut(epoch);
-                            session.history_upper_bound =
-                                session.history_upper_bound.max(window.upper_bound);
-                            if session.history.is_none() {
-                                session.history = Some(window);
-                            }
-                            self.apply_pending_tool_outputs(epoch, generation);
                         }
+                        session.history_upper_bound = window.upper_bound;
+                        self.install_records(epoch, &window.items[start..]);
+                        self.apply_pending_tool_outputs(epoch, generation);
                     }
                     Err(error) => {
                         if invalid_cursor(&error) {
@@ -368,18 +339,12 @@ impl App {
                             return;
                         }
                         if !will_retry {
-                            let session = self.session_mut(epoch);
-                            if generation == session.subscription_generation
-                                && session
-                                    .pending_tool_outputs
-                                    .as_ref()
-                                    .is_some_and(|(pending_gen, _)| *pending_gen == generation)
-                            {
-                                session.pending_tool_outputs = None;
-                            }
+                            session
+                                .pending_tool_outputs
+                                .take_if(|(pending, _)| *pending == generation);
                         }
-                        if let Some(error) = self.session_mut(epoch).history_error(&error) {
-                            self.session_mut(epoch).observation_error = Some(error.clone());
+                        if let Some(error) = session.history_error(&error) {
+                            session.observation_error = Some(error.clone());
                             self.error(error);
                         }
                     }
@@ -395,27 +360,28 @@ impl App {
                 }
                 Err(error) => {
                     let session = self.session_mut(epoch);
-                    session.history_gate.loading = false;
+                    let retry = session.history_gate.finish() && !session.is_reclaimed_memory();
                     session.observation_error = Some(error.clone());
                     self.error(error);
+                    if retry {
+                        self.refresh_history(epoch);
+                    }
                 }
             },
             SessionOp::Older { mut window, result } => {
                 let session = self.session_mut(epoch);
+                session.loading_older = false;
+                session.transcript.bump_first();
                 if !window.same_log(&session.identity()) {
+                    session.jump_to_top = false;
                     return;
                 }
                 window.source.agent_id = session.info.agent_id.clone();
                 let has_more = window.has_more();
-                {
-                    let session = self.session_mut(epoch);
-                    session.loading_older = false;
-                    session.history = Some(window);
-                    session.transcript.bump_first();
-                }
+                session.history = window;
                 match result {
                     Ok(records) => {
-                        let jump_to_top = self.session_mut(epoch).jump_to_top;
+                        let jump_to_top = session.jump_to_top;
                         self.install_records(epoch, &records);
                         if jump_to_top {
                             self.set_scroll_for(
@@ -491,8 +457,9 @@ impl App {
             SessionOp::Output {
                 source,
                 channel,
+                request_id,
                 result,
-            } => self.output_read_result(epoch, source, channel, result),
+            } => self.output_read_result(epoch, source, channel, request_id, result),
             SessionOp::Mutation {
                 binding_revision,
                 label,

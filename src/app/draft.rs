@@ -322,8 +322,11 @@ mod tests {
         let mut app = App::new(fixture.client.clone(), tx, std::path::PathBuf::from("."));
         app.catalog.launch.model = Some("fixture/next-session".parse().unwrap());
         app.catalog.launch.reasoning = Some(ReasoningPreference::High);
+        let history = crate::history::HistoryWindow::tail(&client, 60)
+            .await
+            .unwrap();
         app.resident
-            .insert(crate::app::Session::new(info, state, 1, client));
+            .insert(crate::app::Session::new(info, state, 1, client, history));
         app.resident.select(Some(1));
         assert_eq!(app.model_id(), Some(model.as_str()));
         assert_eq!(app.reasoning(), Some(reasoning));

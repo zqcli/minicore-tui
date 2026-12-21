@@ -216,20 +216,15 @@ pub(super) fn merge_delegation_origin(
     parent: Option<&SessionRef>,
     root: Option<&SessionRef>,
 ) -> bool {
-    let mut changed = false;
-    if delegated_by.is_none()
-        && let Some(parent) = parent
-    {
-        *delegated_by = Some(parent.clone());
-        changed = true;
+    let add_parent = delegated_by.is_none() && parent.is_some();
+    let add_root = delegation_root.is_none() && root.is_some();
+    if add_parent {
+        *delegated_by = parent.cloned();
     }
-    if delegation_root.is_none()
-        && let Some(root) = root
-    {
-        *delegation_root = Some(root.clone());
-        changed = true;
+    if add_root {
+        *delegation_root = root.cloned();
     }
-    changed
+    add_parent || add_root
 }
 
 #[derive(Clone, Debug, Default)]
@@ -308,38 +303,28 @@ impl CatalogState {
         let Some(row) = self.session_summary_mut(target) else {
             return false;
         };
+        let became_delegated = row.delegated_by.is_none() && parent.is_some();
         merge_delegation_origin(
             &mut row.delegated_by,
             &mut row.delegation_root,
             parent,
             root,
-        )
+        );
+        became_delegated
     }
 
     /// Records observed delegation origin on an existing catalog row and, while
     /// a catalog read is in flight, in `pending_updates`.
-    /// Returns `(row_changed, became_delegated)`.
+    /// Returns whether the row became delegated.
     pub(super) fn note_delegation(
         &mut self,
         child: &SessionRef,
         parent: Option<&SessionRef>,
         root: Option<&SessionRef>,
-    ) -> (bool, bool) {
+    ) -> bool {
         if parent.is_none() && root.is_none() {
-            return (false, false);
+            return false;
         }
-        let (row_changed, became_delegated) = if let Some(row) = self.session_summary_mut(child) {
-            let was_delegated = row.delegated_by.is_some();
-            let changed = merge_delegation_origin(
-                &mut row.delegated_by,
-                &mut row.delegation_root,
-                parent,
-                root,
-            );
-            (changed, !was_delegated && row.delegated_by.is_some())
-        } else {
-            (false, false)
-        };
         if self.loading {
             let pending = self.pending_updates.entry(child.clone()).or_default();
             merge_delegation_origin(
@@ -349,7 +334,7 @@ impl CatalogState {
                 root,
             );
         }
-        (row_changed, became_delegated)
+        self.advance_delegation(child, parent, root)
     }
 
     pub fn context_window(&self, model: &ModelRef) -> Option<u64> {

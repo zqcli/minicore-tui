@@ -18,9 +18,9 @@ pub(super) fn append_record(
     transcript: &mut Transcript,
     index: &mut HistoryIndex,
     record: &HistoryRecordData,
-    preview: bool,
-    preserving_tools: Option<&HashSet<ToolCallRef>>,
+    preview_tools: Option<&HashSet<ToolCallRef>>,
 ) {
+    let preview = preview_tools.is_some();
     match &record.item {
         HistoryItemData::User {
             received_at,
@@ -97,12 +97,11 @@ pub(super) fn append_record(
             if let Block::Tool(call) = &mut transcript.blocks[at] {
                 call.response_index = record.response_index.or(call.response_index);
                 call.recorded_at = call.recorded_at.or(Some(record.recorded_at));
-                if preview {
-                    let preserve = preserving_tools.is_some_and(|tools| {
-                        call.key.call_ref().is_some_and(|key| tools.contains(key))
-                    }) && !call.output.is_empty()
-                        && !call.is_output_from_result();
-                    if preserve {
+                if let Some(tools) = preview_tools {
+                    if !call.output.is_empty()
+                        && !call.is_output_from_result()
+                        && call.key.call_ref().is_some_and(|key| tools.contains(key))
+                    {
                         call.apply_preview_result_preserving_output(result);
                     } else {
                         call.apply_preview_result(result);
@@ -237,11 +236,7 @@ pub(super) fn append_response(
             }
         }
     }
-    let search_count = content
-        .iter()
-        .filter(|part| matches!(part, AssistantPart::WebSearch(_)))
-        .count();
-    let mut search_ord = 0usize;
+    let mut search_count = 0;
     for part in content {
         let AssistantPart::WebSearch(call) = part else {
             continue;
@@ -281,8 +276,8 @@ pub(super) fn append_response(
                 at
             }
         };
-        index.source(transcript, ws_at, source(record, search_ord));
-        search_ord += 1;
+        index.source(transcript, ws_at, source(record, search_count));
+        search_count += 1;
     }
     let at = match index.responses.get(&key).copied() {
         Some(at) => {

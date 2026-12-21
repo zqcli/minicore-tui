@@ -6,7 +6,7 @@ use minicore_host_core::*;
 use minicore_host_protocol::*;
 
 use super::output_turn;
-use crate::app::{App, Scroll};
+use crate::app::{App, Scroll, session::TurnDelivery};
 use crate::transcript::{Block, HistorySource, RequestKey, ToolKey, WebSearchKey};
 
 impl App {
@@ -27,8 +27,7 @@ impl App {
             let recovered = session.failed_turn_reads.remove(turn);
             session.clear_read_error(recovered);
             let removed_detached = session.transcript.remove_unpositioned_turn(turn);
-            let mut finished = HashMap::new();
-            finished.insert(turn.clone(), outcome);
+            let finished = HashMap::from([(turn.clone(), outcome)]);
             let affected = session.transcript.settle_turns_streams(&finished);
             session.transcript.regroup_turns(affected);
             session
@@ -54,27 +53,25 @@ impl App {
         result: TurnResultSnapshot,
     ) {
         let source = result.identity();
-        let floor = {
-            let session = self.session_mut(epoch);
-            if &source.turn_id != turn || !session.turn_matches(&source) {
-                return;
+        let session = self.session_mut(epoch);
+        if &source.turn_id != turn || !session.turn_matches(&source) {
+            return;
+        }
+        let (position, outcome) = match &result.origin {
+            TurnResultOrigin::Retained { info, .. } => (info.history_position, info.outcome),
+            TurnResultOrigin::Saved { terminal, .. } => {
+                (Some(terminal.position), Some(terminal.outcome))
             }
-            let recovered = session.failed_turn_reads.remove(turn);
-            session.clear_read_error(recovered);
-            session.loaded_history_floor()
         };
-        let terminal_position = match &result.origin {
-            TurnResultOrigin::Retained { info, .. } => info.history_position,
-            TurnResultOrigin::Saved { terminal, .. } => Some(terminal.position),
-        };
-        if terminal_position.is_some_and(|pos| floor.is_some_and(|f| pos < f)) {
-            let outcome = match &result.origin {
-                TurnResultOrigin::Retained { info, .. } => info.outcome,
-                TurnResultOrigin::Saved { terminal, .. } => Some(terminal.terminal.outcome),
-            };
+        if position
+            .zip(session.loaded_history_floor())
+            .is_some_and(|(pos, floor)| pos < floor)
+        {
             self.discard_out_of_window_turn(epoch, turn, outcome);
             return;
         }
+        let recovered = session.failed_turn_reads.remove(turn);
+        session.clear_read_error(recovered);
         let project = |record| match record {
             TurnRecordData::Item(record) => HistoryRecordData {
                 execution: None,
@@ -97,12 +94,8 @@ impl App {
                 },
             },
         };
-        match result.origin {
-            TurnResultOrigin::Retained { info, records, .. } => {
-                let records: Vec<_> = records.into_iter().map(project).collect();
-                self.install_records(epoch, &records);
-                self.apply_turn_state(epoch, source, *info);
-            }
+        let (records, info, terminal) = match result.origin {
+            TurnResultOrigin::Retained { info, records, .. } => (records, Some(info), None),
             TurnResultOrigin::Saved {
                 terminal: saved,
                 records,
@@ -119,9 +112,13 @@ impl App {
                         terminal: saved.terminal,
                     },
                 };
-                let records: Vec<_> = records.into_iter().map(project).chain([terminal]).collect();
-                self.install_records(epoch, &records);
+                (records, None, Some(terminal))
             }
+        };
+        let records: Vec<_> = records.into_iter().map(project).chain(terminal).collect();
+        self.install_records(epoch, &records);
+        if let Some(info) = info {
+            self.apply_turn_state(epoch, source, *info);
         }
     }
 
@@ -195,11 +192,70 @@ impl App {
         records: &[HistoryRecordData],
         finish: Option<(&TurnId, &TurnStateData, TurnOutcome)>,
     ) {
-        let ProjectedRecords {
-            mut changed,
-            mut finished,
-            canonical_models,
-        } = self.project_records(epoch, records);
+        // Host pages and Turn results are ordered by native position.
+        let start = self
+            .session_mut(epoch)
+            .loaded_history_floor()
+            .map_or(0, |floor| {
+                records.partition_point(|record| record.position < floor)
+            });
+        let records = &records[start..];
+        let anchor = self.capture_anchor(epoch);
+        let session = self.session_mut(epoch);
+        let mut changed = session
+            .transcript
+            .install_observed_history(records, session.state.data.active_turn_id.as_ref());
+        if let Some(live) = &mut session.live
+            && live.bound_at.is_none()
+            && changed.contains(&live.turn_id)
+        {
+            live.bound_at = session.transcript.turn_started_at(&live.turn_id);
+        }
+        let mut finished = HashMap::new();
+        let mut responses = HashSet::new();
+        for record in records {
+            let Some(turn) = &record.turn_id else {
+                continue;
+            };
+            match (&record.item, record.response_index) {
+                (
+                    HistoryItemData::TurnFinished {
+                        terminal,
+                        remote_delivery,
+                    },
+                    _,
+                ) => {
+                    session.completed.insert(turn.clone());
+                    finished.insert(turn.clone(), Some(terminal.outcome));
+                    if let Some(state) = *remote_delivery
+                        && state != RemoteDeliveryState::NotDispatched
+                        && session.last_external_delivery.as_ref().is_none_or(|last| {
+                            record.position > last.position
+                                || (record.position == last.position
+                                    && turn == &last.turn_id
+                                    && state == RemoteDeliveryState::Delivered)
+                        })
+                    {
+                        session.last_external_delivery = Some(TurnDelivery {
+                            position: record.position,
+                            turn_id: turn.clone(),
+                            state,
+                        });
+                    }
+                }
+                (
+                    HistoryItemData::Assistant { .. } | HistoryItemData::Partial { .. },
+                    Some(index),
+                ) if !session.outputs.is_empty() => {
+                    responses.insert((turn, index));
+                }
+                _ => {}
+            }
+        }
+        if !records.is_empty() {
+            self.restore_anchor(epoch, anchor);
+            self.install_delegation_records(epoch, records);
+        }
         if let Some((turn, data, outcome)) = finish {
             finished.insert(turn.clone(), Some(outcome));
             if self.set_terminal_facts(epoch, turn, data, outcome) {
@@ -207,32 +263,22 @@ impl App {
             }
         }
         let session = self.session_mut(epoch);
-        if !finished.is_empty() {
-            changed.extend(session.transcript.settle_turns_streams(&finished));
-        }
-        if !finished.is_empty() || !canonical_models.is_empty() {
-            let mut closed = Vec::new();
+        changed.extend(session.transcript.settle_turns_streams(&finished));
+        // Tool-only responses can lack an assistant block. Retire failed channels too.
+        if !finished.is_empty() || !responses.is_empty() {
             session.outputs.retain(|output| {
                 let OutputSource::Model { source } = output.buffer.source() else {
                     return true;
                 };
-                let release = finished.contains_key(&source.turn.turn_id)
-                    || canonical_models
-                        .contains(&(source.turn.turn_id.clone(), source.response_index));
-                if release {
-                    closed.push(OutputPosition {
-                        source: output.buffer.source().clone(),
-                        channel: output.channel.clone(),
-                        end: output.buffer.end(),
-                    });
-                    false
-                } else {
-                    true
+                let done = finished.contains_key(&source.turn.turn_id)
+                    || responses.contains(&(&source.turn.turn_id, source.response_index));
+                if done {
+                    session.closed_outputs.push(output.position());
                 }
+                !done
             });
-            session.closed_outputs.extend(closed);
         }
-        self.session_mut(epoch).transcript.regroup_turns(changed);
+        session.transcript.regroup_turns(changed);
         self.advance_outputs(epoch);
     }
 
@@ -253,79 +299,6 @@ impl App {
             self.set_scroll_for(epoch, Scroll::Anchor { block, offset });
         }
     }
-
-    fn project_records(&mut self, epoch: u64, records: &[HistoryRecordData]) -> ProjectedRecords {
-        let floor = self.session_mut(epoch).loaded_history_floor();
-        let filtered_storage;
-        let records = match floor {
-            Some(floor) if records.iter().any(|record| record.position < floor) => {
-                filtered_storage = records
-                    .iter()
-                    .filter(|record| record.position >= floor)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                filtered_storage.as_slice()
-            }
-            _ => records,
-        };
-        if records.is_empty() {
-            return ProjectedRecords::default();
-        }
-        let anchor = self.capture_anchor(epoch);
-        let session = self.session_mut(epoch);
-        let changed = session
-            .transcript
-            .install_observed_history(records, session.state.data.active_turn_id.as_ref());
-        if let Some(live) = &mut session.live
-            && live.bound_at.is_none()
-            && changed.contains(&live.turn_id)
-        {
-            live.bound_at = session.transcript.turn_started_at(&live.turn_id);
-        }
-        let mut finished = HashMap::new();
-        let mut canonical_models = Vec::new();
-        for record in records {
-            if let HistoryItemData::TurnFinished {
-                remote_delivery: Some(delivery),
-                ..
-            } = &record.item
-                && session
-                    .last_delivery_position
-                    .is_none_or(|last| last <= record.position)
-            {
-                session.last_external_delivery = Some(*delivery);
-                session.last_delivery_position = Some(record.position);
-            }
-            if let HistoryItemData::TurnFinished { terminal, .. } = &record.item
-                && let Some(turn) = &record.turn_id
-            {
-                session.completed.insert(turn.clone());
-                finished.insert(turn.clone(), Some(terminal.outcome));
-            }
-            if matches!(
-                record.item,
-                HistoryItemData::Assistant { .. } | HistoryItemData::Partial { .. }
-            ) && let (Some(turn), Some(response_index)) =
-                (&record.turn_id, record.response_index)
-            {
-                canonical_models.push((turn.clone(), response_index));
-            }
-        }
-        self.restore_anchor(epoch, anchor);
-        self.install_delegation_records(epoch, records);
-        ProjectedRecords {
-            changed,
-            finished,
-            canonical_models,
-        }
-    }
-}
-
-#[derive(Default)]
-struct ProjectedRecords {
-    changed: HashSet<TurnId>,
-    finished: HashMap<TurnId, Option<TurnOutcome>>,
-    canonical_models: Vec<(TurnId, u64)>,
 }
 
 pub(super) enum Anchor {

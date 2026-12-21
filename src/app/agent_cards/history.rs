@@ -11,10 +11,17 @@ use super::output::{
     advance_model_floor, eligible_baseline_position, live_positions, output, tool_known_finished,
     tool_ref,
 };
-use super::{Observer, Read, sync_observation_error};
+use super::{Observer, OutputChannel, Read, agent_card as observer_card, sync_observation_error};
 use crate::app::{App, Msg, session::is_session_unavailable};
 use crate::history::{HistoryError, HistoryWindow};
 use crate::transcript::agent_card::{self, AgentCard, DelegationKey};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Baseline {
+    Initial,
+    Reconnect,
+    Card,
+}
 
 impl App {
     pub(super) fn request_agent_history(
@@ -30,9 +37,6 @@ impl App {
         }
         observer.history_epoch = observer.history_epoch.saturating_add(1);
         observer.pending_baseline = None;
-        if observer.reading_epoch.is_some() {
-            return;
-        }
         self.start_agent_history(key, observer, card);
     }
 
@@ -66,15 +70,10 @@ impl App {
     }
 
     pub(in crate::app) fn agent_card_read(&mut self, key: DelegationKey, read: Read) {
-        let Some((observer_id, baseline_generation)) = self
-            .agent_cards
-            .observers
-            .get(&key)
-            .map(|observer| (observer.id, observer.baseline_generation))
-        else {
+        let Some(observer) = self.agent_cards.observers.get(&key) else {
             return;
         };
-        if observer_id != read.observer_id() {
+        if observer.id != read.observer_id() {
             return;
         }
         if let Read::Baseline {
@@ -84,10 +83,11 @@ impl App {
             ..
         } = read
         {
-            if self.resident.get(epoch).is_none() || baseline_generation != generation {
+            if self.resident.get(epoch).is_none() || observer.baseline_generation != generation {
                 return;
             }
-            self.agent_baseline(key, result);
+            let before = (observer.id, observer.history_epoch);
+            self.agent_baseline(key, before, result);
             return;
         }
         self.edit_agent_card(&key, |app, observer, card| {
@@ -103,27 +103,18 @@ impl App {
                         return;
                     }
                     observer.reading_epoch = None;
-                    let end_matches = card.history_end() == Some(&through);
-                    if epoch < observer.history_epoch {
-                        if end_matches
-                            && let Ok(window) = result
-                            && window.source.host_incarnation == key.incarnation
-                        {
-                            install_history_window(&key, observer, card, &window, &through, false);
+                    let latest = epoch == observer.history_epoch;
+                    if card.history_end() != Some(&through) {
+                        if latest {
+                            app.request_agent_history(&key, observer, card);
                         }
-                        app.start_agent_history(&key, observer, card);
-                    } else if epoch == observer.history_epoch {
-                        if !end_matches {
-                            observer.pending_baseline = None;
-                            if card.history_end().is_some() {
-                                app.request_agent_history(&key, observer, card);
-                            }
-                        } else {
-                            match result {
-                                Ok(window) if window.source.host_incarnation == key.incarnation => {
-                                    install_history_window(
-                                        &key, observer, card, &window, &through, true,
-                                    );
+                    } else {
+                        match result {
+                            Ok(window) if window.source.host_incarnation == key.incarnation => {
+                                install_history_window(&key, observer, card, &window, &through);
+                                if latest {
+                                    observer.history_error = None;
+                                    card.history_unavailable = false;
                                     observer.synced_epoch = epoch;
                                     if let Some((pending_epoch, positions)) =
                                         observer.pending_baseline.take()
@@ -132,35 +123,41 @@ impl App {
                                         apply_baseline_positions(observer, card, positions);
                                     }
                                 }
-                                Ok(_) => {
-                                    observer.pending_baseline = None;
-                                }
-                                Err(error) => {
-                                    observer.pending_baseline = None;
-                                    card.history_unavailable = matches!(
-                                        &error,
-                                        HistoryError::Host(call) if is_session_unavailable(call)
-                                    );
-                                    observer.history_error = Some(error.to_string());
-                                    sync_observation_error(observer, card);
-                                }
                             }
+                            Ok(_) if latest => observer.pending_baseline = None,
+                            Err(error) if latest => {
+                                // Keep pending positions for an explicit retry of this window.
+                                card.history_unavailable = matches!(
+                                    &error, HistoryError::Host(call) if is_session_unavailable(call)
+                                );
+                                observer.history_error =
+                                    Some(crate::fault::history_error_details(&error));
+                            }
+                            _ => {}
                         }
+                    }
+                    // A terminal update can invalidate a read without moving its endpoint.
+                    if !latest {
+                        app.start_agent_history(&key, observer, card);
                     }
                 }
                 Read::Output {
                     source,
                     channel,
+                    request_id,
                     result,
                     ..
                 } => {
-                    if let Some(output) = observer
-                        .outputs
-                        .iter_mut()
-                        .find(|output| output.matches(&source, &channel))
+                    if OutputChannel::finish_read(
+                        &mut observer.outputs,
+                        &source,
+                        &channel,
+                        request_id,
+                        *result,
+                    )
+                    .is_none()
                     {
-                        let _ = output.finish_read(*result);
-                        sync_observation_error(observer, card);
+                        return;
                     }
                 }
             }
@@ -187,18 +184,20 @@ impl App {
             .collect();
         for key in keys {
             self.edit_agent_card(&key, |app, observer, card| {
-                let mut retried = false;
-                for output in &mut observer.outputs {
-                    if output.failed {
-                        output.failed = false;
-                        retried = true;
-                    }
-                }
+                let mut retried = OutputChannel::retry(&mut observer.outputs, true);
                 if observer.history_error.is_some()
                     && !card.history_unavailable
                     && observer.reading_epoch.is_none()
                 {
+                    let failed_epoch = observer.history_epoch;
+                    let pending = observer.pending_baseline.take();
                     app.request_agent_history(&key, observer, card);
+                    if let Some((epoch, positions)) = pending
+                        && epoch == failed_epoch
+                        && let Some(retry_epoch) = observer.reading_epoch
+                    {
+                        observer.pending_baseline = Some((retry_epoch, positions));
+                    }
                     retried = true;
                 }
                 if retried {
@@ -211,6 +210,7 @@ impl App {
     fn agent_baseline(
         &mut self,
         key: DelegationKey,
+        before: (u64, u64),
         result: Result<SubscribeResult<StateEvent>, CallError>,
     ) {
         let baseline = match result {
@@ -219,15 +219,13 @@ impl App {
                 self.edit_agent_card(&key, |_, observer, card| {
                     observer.pending_baseline = None;
                     card.history_unavailable = is_session_unavailable(&error);
-                    observer.history_error = Some(error.to_string());
+                    observer.history_error = Some(crate::fault::call_error_details(&error));
                     sync_observation_error(observer, card);
                 });
                 return;
             }
         };
-        let mut before_epoch = None;
-        self.edit_agent_card(&key, |_, observer, card| {
-            before_epoch = Some(observer.history_epoch);
+        self.edit_agent_card(&key, |_, _, card| {
             card.historical = !baseline.initial_states.iter().any(|event| {
                 matches!(
                     event,
@@ -241,74 +239,116 @@ impl App {
         for state in baseline.initial_states {
             self.host_observed(ObservationEvent::State(state));
         }
-        self.edit_agent_card(&key, |app, observer, card| {
-            let unchanged = before_epoch == Some(observer.history_epoch);
-            let recovery = observer.history_error.is_some()
-                && !card.history_unavailable
-                && (unchanged || observer.reading_epoch.is_none());
-            let initial = observer.history_epoch == 0
-                && (card.historical || active_for_card(&key, card) || !positions.is_empty());
-            let refresh = unchanged
-                && observer.history_epoch > 0
-                && observer.synced_epoch < observer.history_epoch
-                && observer.reading_epoch.is_none()
-                && card.history_end().is_some()
-                && (card.outcome().is_none() || !positions.is_empty());
-            if recovery || initial || refresh {
-                app.request_agent_history(&key, observer, card);
+        self.sync_agent_baseline(&key, Baseline::Card, Some(before), positions);
+    }
+
+    pub(super) fn sync_agent_baseline(
+        &mut self,
+        key: &DelegationKey,
+        origin: Baseline,
+        before: Option<(u64, u64)>,
+        positions: Vec<OutputPosition>,
+    ) {
+        let Some(observer) = self.agent_cards.observers.get_mut(key) else {
+            return;
+        };
+        let previous = before.filter(|(id, _)| *id == observer.id);
+        let has_positions = !positions.is_empty();
+        if origin == Baseline::Card {
+            if previous.is_none() {
+                return;
             }
-            if observer.history_error.is_some() && card.history_end().is_none() {
+        } else if previous.is_some() || has_positions {
+            observer.baseline_generation = observer.baseline_generation.saturating_add(1);
+        }
+        let Some(card) = observer_card(&self.resident, observer) else {
+            return;
+        };
+        let host_recovered = origin != Baseline::Card && observer.host_error.is_some();
+        let unchanged = previous == Some((observer.id, observer.history_epoch));
+        let idle = observer.reading_epoch.is_none();
+        let recovery = (host_recovered || observer.history_error.is_some())
+            && !card.history_unavailable
+            && (unchanged || idle);
+        let initial = observer.history_epoch == 0
+            && (card.historical || active_for_card(key, card) || has_positions);
+        let refresh = unchanged
+            && card.history_end().is_some()
+            && (card.outcome().is_none() || has_positions)
+            && match origin {
+                Baseline::Initial => false,
+                Baseline::Reconnect => true,
+                Baseline::Card => idle && observer.synced_epoch < observer.history_epoch,
+            };
+        let request_history = recovery || initial || refresh;
+        let retry = origin == Baseline::Reconnect && observer.outputs.iter().any(|out| out.failed);
+        if origin != Baseline::Card
+            && !host_recovered
+            && !has_positions
+            && !request_history
+            && !retry
+        {
+            return;
+        }
+        self.edit_agent_card(key, |app, observer, card| {
+            if host_recovered {
+                observer.host_error = None;
+            }
+            if request_history {
+                app.request_agent_history(key, observer, card);
+            }
+            if origin == Baseline::Card
+                && observer.history_error.is_some()
+                && card.history_end().is_none()
+            {
                 observer.history_error = None;
                 card.history_unavailable = false;
+            }
+            if has_positions {
+                apply_or_stash_baseline(observer, card, positions);
+            }
+            let retried = retry
+                && OutputChannel::retry(
+                    &mut observer.outputs,
+                    observer.synced_epoch == observer.history_epoch,
+                );
+            if origin == Baseline::Card || has_positions || retried {
+                app.sync_agent_card(key, observer, card, false);
+            } else if host_recovered {
                 sync_observation_error(observer, card);
             }
-            apply_or_stash_baseline(observer, card, positions);
-            app.sync_agent_card(&key, observer, card, false);
         });
     }
 }
 
-pub(super) fn apply_or_stash_baseline(
+fn apply_or_stash_baseline(
     observer: &mut Observer,
     card: &AgentCard,
     positions: Vec<OutputPosition>,
 ) {
-    let eligible: Vec<_> = positions
-        .into_iter()
-        .filter(|position| eligible_baseline_position(observer, card, position))
-        .collect();
-    if observer.synced_epoch < observer.history_epoch {
-        if observer.reading_epoch.is_none() {
-            observer.pending_baseline = None;
-            return;
+    if observer.synced_epoch == observer.history_epoch {
+        apply_baseline_positions(observer, card, positions);
+        return;
+    }
+    if observer.reading_epoch.is_none() {
+        return;
+    }
+    for pos in positions {
+        if !eligible_baseline_position(observer, card, &pos) {
+            continue;
         }
-        if eligible.is_empty() {
-            if observer
-                .pending_baseline
-                .as_ref()
-                .is_some_and(|(epoch, _)| *epoch != observer.history_epoch)
-            {
-                observer.pending_baseline = None;
-            }
-            return;
+        // Every epoch change clears the previous window's positions.
+        let (_, pending) = observer
+            .pending_baseline
+            .get_or_insert_with(|| (observer.history_epoch, Vec::new()));
+        if let Some(current) = pending
+            .iter_mut()
+            .find(|cur| cur.source == pos.source && cur.channel == pos.channel)
+        {
+            current.end = current.end.max(pos.end);
+        } else {
+            pending.push(pos);
         }
-        match &mut observer.pending_baseline {
-            Some((epoch, existing)) if *epoch == observer.history_epoch => {
-                for pos in eligible {
-                    if let Some(current) = existing
-                        .iter_mut()
-                        .find(|cur| cur.source == pos.source && cur.channel == pos.channel)
-                    {
-                        current.end = current.end.max(pos.end);
-                    } else {
-                        existing.push(pos);
-                    }
-                }
-            }
-            slot => *slot = Some((observer.history_epoch, eligible)),
-        }
-    } else {
-        apply_baseline_positions(observer, card, eligible);
     }
 }
 
@@ -318,7 +358,6 @@ fn install_history_window(
     card: &mut AgentCard,
     window: &HistoryWindow,
     through: &TurnId,
-    latest_epoch: bool,
 ) {
     let mut finished = HashMap::new();
     let mut has_through = false;
@@ -339,9 +378,7 @@ fn install_history_window(
         if let (Some(turn), HistoryItemData::TurnFinished { terminal, .. }) =
             (&record.turn_id, &record.item)
         {
-            if !observer.finished_turns.contains(turn) {
-                observer.finished_turns.push(turn.clone());
-            }
+            observer.finished_turns.insert(turn.clone());
             finished.insert(turn.clone(), Some(terminal.outcome));
         }
         if let HistoryItemData::User {
@@ -361,7 +398,7 @@ fn install_history_window(
         .filter_map(|out| match out.buffer.source() {
             OutputSource::Toolcall { source }
                 if out.fixed_final
-                    || out.reading
+                    || out.request_id.is_some()
                     || out.failed
                     || (out.rendered > 0
                         && !tool_known_finished(
@@ -385,20 +422,14 @@ fn install_history_window(
         for output in &observer.outputs {
             if let OutputSource::Model { source } = output.buffer.source()
                 && &source.turn.turn_id != through
-                && !observer.finished_turns.contains(&source.turn.turn_id)
             {
-                observer.finished_turns.push(source.turn.turn_id.clone());
+                observer.finished_turns.insert(source.turn.turn_id.clone());
             }
         }
     }
     if !finished.is_empty() {
         card.transcript.settle_turns_streams(&finished);
     }
-    if latest_epoch {
-        observer.history_error = None;
-        card.history_unavailable = false;
-    }
-    sync_observation_error(observer, card);
 }
 
 fn apply_baseline_positions(

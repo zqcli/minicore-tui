@@ -1361,7 +1361,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
     session.transcript = crate::transcript::Transcript::default();
     session.transcript.install_history_records(&records);
     let lower_bound = window.lower_bound;
-    session.history = Some(window);
+    session.history = window;
     // A forced full read upgrades any outstanding header query for this child.
     h.app.load_session_usage(child.clone(), true);
     h.until(|app| app.usage_complete(&child)).await;
@@ -1374,7 +1374,7 @@ async fn ctrl_b_inspector_loads_real_child_conversation_filters_scrolls_and_mess
         Some(930),
         "Host 0.17 generated_tokens counts output when reasoning is absent"
     );
-    assert_eq!(session.history.as_ref().unwrap().lower_bound, lower_bound);
+    assert_eq!(session.history.lower_bound, lower_bound);
 
     // 7. Closing Ctrl+B returns foreground to parent root AND restores parent's saved draft!
     h.ctrl(KeyCode::Char('b'));
@@ -1703,7 +1703,7 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
     let session = h.app.resident.current_mut().unwrap();
     session.transcript = crate::transcript::Transcript::default();
     session.transcript.install_history_records(&records);
-    session.history = Some(window);
+    session.history = window;
     assert!(session.hidden_items() > 0);
 
     let before = h.render_text(100, 20);
@@ -1715,12 +1715,9 @@ async fn home_loads_all_earlier_history_pages_and_lands_at_the_top() {
     h.app
         .on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
     h.until(|app| {
-        app.resident.current().is_some_and(|s| {
-            !s.loading_older
-                && s.history
-                    .as_ref()
-                    .is_some_and(|history| !history.has_more())
-        })
+        app.resident
+            .current()
+            .is_some_and(|s| !s.loading_older && !s.history.has_more())
     })
     .await;
 
@@ -1779,7 +1776,7 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     let session = h.app.resident.current_mut().unwrap();
     session.transcript = crate::transcript::Transcript::default();
     session.transcript.install_history_records(&records);
-    session.history = Some(window);
+    session.history = window;
     assert!(session.hidden_items() > 0);
 
     let before = h.render_text(110, 24);
@@ -1794,13 +1791,9 @@ async fn ctrl_b_inspector_home_loads_earlier_child_history_pages() {
     h.app
         .on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
     h.until(|app| {
-        app.resident.current().is_some_and(|s| {
-            s.address() == child
-                && !s.loading_older
-                && s.history
-                    .as_ref()
-                    .is_some_and(|history| !history.has_more())
-        })
+        app.resident
+            .current()
+            .is_some_and(|s| s.address() == child && !s.loading_older && !s.history.has_more())
     })
     .await;
 
@@ -2334,7 +2327,7 @@ async fn child_message_inspects_open_memory_child_without_its_dispatch_in_the_ta
     let records = std::mem::take(&mut tail.items);
     let parent = h.app.resident.current_mut().unwrap();
     parent.transcript = crate::transcript::Transcript::default();
-    parent.history = Some(tail);
+    parent.history = tail;
     let epoch = parent.epoch;
     h.app.retire_agent_observers();
     h.app.install_records(epoch, &records);

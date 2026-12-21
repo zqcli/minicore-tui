@@ -29,8 +29,11 @@ async fn agent_picker_previews_then_rebinds_the_same_resident_and_fences_old_sta
     assert!(app.resident.current().is_none());
     assert!(app.overlay.is_none());
     assert!(commands::execute("default-session", "").is_none());
+    let history = crate::history::HistoryWindow::tail(&client, 60)
+        .await
+        .unwrap();
     app.resident
-        .insert(Session::new(info, state.clone(), 1, client));
+        .insert(Session::new(info, state.clone(), 1, client, history));
     app.resident.select(Some(1));
     app.open_panel(Panel::Agents);
     press(&mut app, KeyCode::Enter);

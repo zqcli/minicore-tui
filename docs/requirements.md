@@ -1,7 +1,7 @@
 # TUI Requirements & Bug Tracker
 
 > - **Purpose**: Active feature roadmap and verified frontend bugs owned by `minicore-tui` (keep items version-free).
-> - **Baseline**: `0.26.2` · **Updated**: `2026-12-19`
+> - **Baseline**: `0.26.7` · **Updated**: `2026-12-21`
 > - **Update when**: Adding a new TUI requirement or verified bug, moving status (`[ ]` / `[-]` / `[x]`), or closing completed work.
 > - **Cross-repo**: Backend / protocol / runtime → `../minicore-host/docs/requirements.md` · Web frontend → `../minicore-web/AGENTS.md`
 > - **Status legend**: `[ ]` Planned · `[-]` In progress · `[x]` Completed
@@ -39,6 +39,10 @@ Each item states the observed behavior and the required outcome. See the [combin
 
 ### P1 — Target Ownership & Draft Safety
 
+- [-] **`T27` [P1] Attribute uncertain AGY delivery to the affected Turn** (Host [H24](../../minicore-host/docs/requirements.md#shutdown--lifecycle))
+  - **Status**: Implemented, pending paired release. The dock tracks `TurnFinished` position and Turn ID, naming the affected Turn while a successor runs. Older replies and `NotDispatched` cannot clear uncertainty. Later confirmed delivery clears only the dock warning. History, F8 confirmation and `/continue` retain their semantics.
+  - **Integration**: Verify that new input in the same Session continues the original AGY conversation after interruption. Show a recovery failure if it cannot resume; never silently start a replacement or resend. Host and Extension own recovery, idle timeout and delivery evidence (H24).
+
 - [x] **`T25` [P1] Remove Host `usage.quota` consumption from `/usage` (Host H20)**
   - **Resolution**: `src/app/usage/` and `src/ui/views/usage/` retain local Session and historical statistics only. AGY quota can use a [separately installed modal](guide.md#local-pty-panels).
 
@@ -47,7 +51,7 @@ Each item states the observed behavior and the required outcome. See the [combin
   - **Platform boundary**: Windows panels use ConPTY and private Jobs. Verify native input, process-tree cleanup and handoff on Windows as part of the panel test matrix.
 
 - [x] **`T1` [P1] Tasks list live reordering can send a child draft to the wrong child Session**
-  - **Resolution**: Sessions and Tasks share `SidebarShell` (`src/app/overlay/sidebar.rs`). `TaskSelection` distinguishes `Unanchored`, `Session(SessionRef)` and `History` rows. Live selection activates the addressed child with its own draft; history-only previews stay read-only. Eviction verification is tracked under T2.
+  - **Resolution**: Sessions and Tasks share `SidebarShell` (`src/app/overlay/sidebar.rs`). Tasks anchors selection by child `SessionRef` across reordering. Each available child owns its draft; reclaimed memory children have read-only previews. Eviction verification is tracked under T2.
 
 - [-] **`T2` [P1] Verify draft and F8 ownership under resident eviction**
   - **Implemented**: `src/app/resident.rs::evict_idle_except` protects current, kept, busy, compacting and interaction-bearing Sessions, nonempty drafts and `returned` entries. The global `dock.local_inputs` queue (`src/app/{state,unconfirmed}.rs`) retains the original target independently of resident rows.

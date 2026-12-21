@@ -5,7 +5,7 @@ use minicore_host_core::*;
 use minicore_host_protocol::*;
 
 use super::{Observer, OutputChannel, Read, sync_observation_error};
-use crate::app::{App, Msg, tasks};
+use crate::app::{App, Msg, control::model_channel, tasks};
 use crate::transcript::agent_card::{self, AgentCard, DelegationKey, PREVIEW_BYTES};
 use crate::transcript::{Block, RequestKey, ToolCall};
 
@@ -21,21 +21,12 @@ impl App {
         for output in &mut observer.outputs {
             let source = output.buffer.source();
             let turn_id = &output_turn(source).turn_id;
-            let is_model = matches!(source, OutputSource::Model { .. });
-            let orphaned_tool = matches!(
-                source,
-                OutputSource::Toolcall { source }
-                    if output.fixed_final && card.transcript.find_tool(&tool_ref(source)).is_none()
-            );
-            if retired_model(observer.model_floor.get(turn_id), source)
-                || orphaned_tool
-                || (is_model
-                    && (canonical(card, source) || observer.finished_turns.contains(turn_id)))
-                || (!is_model
-                    && !output.fixed_final
-                    && canonical(card, source)
-                    && !tool_preserved(card, source))
-            {
+            if superseded(
+                output,
+                card,
+                observer.model_floor.get(turn_id),
+                observer.finished_turns.contains(turn_id),
+            ) {
                 continue;
             }
             let start = output.buffer.start();
@@ -57,24 +48,12 @@ impl App {
                             source.turn.turn_id.clone(),
                             source.response_index,
                         );
-                        if observer.finished_turns.contains(&source.turn.turn_id)
-                            || retired_model(
-                                observer.model_floor.get(&source.turn.turn_id),
-                                output.buffer.source(),
-                            )
-                            || card.transcript.has_canonical_response(&response)
-                        {
-                            continue;
-                        }
                         if let Block::Assistant {
                             reasoning, text, ..
                         } = card.transcript.assistant_mut(&response)
+                            && let Some(body) = model_channel(&output.channel, text, reasoning)
                         {
-                            card.truncated |= match output.channel.as_str() {
-                                "text" => agent_card::append(text, delta),
-                                "reasoning" => agent_card::append(reasoning, delta),
-                                _ => false,
-                            };
+                            card.truncated |= agent_card::append(body, delta);
                         }
                         output.rendered = output.buffer.end();
                     }
@@ -93,7 +72,7 @@ impl App {
                 }
             }
             output.buffer.retain_tail(PREVIEW_BYTES);
-            if let Some(request) = output.next_read(OUTPUT_PAGE_BYTES) {
+            if let Some((request_id, request)) = output.next_read(OUTPUT_PAGE_BYTES) {
                 let source = output.buffer.source().clone();
                 let client = self.host.client.session(&key.child.session_id);
                 let observer_id = observer.id;
@@ -105,6 +84,7 @@ impl App {
                         key,
                         Box::new(Read::Output {
                             observer_id,
+                            request_id,
                             source,
                             channel,
                             result: Box::new(result),
@@ -117,22 +97,33 @@ impl App {
     }
 }
 
+fn superseded(
+    output: &OutputChannel,
+    card: &AgentCard,
+    floor: Option<&u64>,
+    turn_done: bool,
+) -> bool {
+    let source = output.buffer.source();
+    match source {
+        OutputSource::Model { .. } => {
+            turn_done || retired_model(floor, source) || canonical(card, source)
+        }
+        OutputSource::Toolcall { source: tool } if output.fixed_final => {
+            card.transcript.find_tool(&tool_ref(tool)).is_none()
+        }
+        OutputSource::Toolcall { .. } => canonical(card, source) && !tool_preserved(card, source),
+    }
+}
+
 pub(super) fn retire_agent_outputs(observer: &mut Observer, card: &mut AgentCard) {
     observer.outputs.retain(|output| {
         let source = output.buffer.source();
         let turn_id = &output_turn(source).turn_id;
-        let is_model = matches!(source, OutputSource::Model { .. });
-        let is_retired = retired_model(observer.model_floor.get(turn_id), source);
-        let orphaned_tool = matches!(
-            source,
-            OutputSource::Toolcall { source }
-                if output.fixed_final && card.transcript.find_tool(&tool_ref(source)).is_none()
-        );
-        let is_canonical = if is_model {
-            canonical(card, source)
-        } else {
-            !output.fixed_final && canonical(card, source) && !tool_preserved(card, source)
-        };
+        if output.request_id.is_some() {
+            return true;
+        }
+        let turn_done = observer.finished_turns.contains(turn_id);
+        let obsolete = superseded(output, card, observer.model_floor.get(turn_id), turn_done);
         let retain_failed_tool = matches!(
             source,
             OutputSource::Toolcall { source }
@@ -140,20 +131,15 @@ pub(super) fn retire_agent_outputs(observer: &mut Observer, card: &mut AgentCard
                     && output.rendered > 0
                     && card.transcript.find_tool(&tool_ref(source)).is_some()
         );
-        let settled_tail = (output.fixed_final || output.buffer.is_complete())
-            && output.buffer.next_read(OUTPUT_PAGE_BYTES).is_none()
-            && output.rendered == output.buffer.end();
-        let turn_done = observer.finished_turns.contains(turn_id)
-            && (is_model
-                || (!output.fixed_final && output.buffer.next_read(OUTPUT_PAGE_BYTES).is_none()));
-        let finished = is_canonical
-            || is_retired
-            || orphaned_tool
-            || (!output.failed && settled_tail)
-            || (output.failed && card.outcome().is_some() && !retain_failed_tool)
-            || (!retain_failed_tool && turn_done);
-        if finished && !output.reading {
-            if !output.failed || orphaned_tool {
+        let finished = obsolete
+            || (!output.failed && output.settled(OUTPUT_PAGE_BYTES))
+            || (!retain_failed_tool
+                && ((output.failed && card.outcome().is_some())
+                    || (turn_done
+                        && !output.fixed_final
+                        && output.buffer.next_read(OUTPUT_PAGE_BYTES).is_none())));
+        if finished {
+            if !output.failed || (obsolete && output.fixed_final) {
                 observer
                     .closed
                     .push((source.clone(), output.channel.clone()));
@@ -167,39 +153,6 @@ pub(super) fn retire_agent_outputs(observer: &mut Observer, card: &mut AgentCard
         observer.closed.drain(..observer.closed.len() - 64);
     }
     sync_observation_error(observer, card);
-}
-
-pub(super) fn reset_model_output(
-    observer: &mut Observer,
-    card: &mut AgentCard,
-    source: &ModelOutputIdentity,
-    output_source: &OutputSource,
-    channel: &str,
-) {
-    let response = RequestKey::response(source.turn.turn_id.clone(), source.response_index);
-    if closed(observer, output_source, channel) || card.transcript.has_committed_response(&response)
-    {
-        return;
-    }
-    if !OutputChannel::restart(&mut observer.outputs, output_source, channel) {
-        return;
-    }
-    observer
-        .closed
-        .retain(|(closed, name)| !(closed == output_source && name == channel));
-    if let Block::Assistant {
-        reasoning,
-        text,
-        streaming: true,
-        ..
-    } = card.transcript.assistant_mut(&response)
-    {
-        match channel {
-            "text" => text.clear(),
-            "reasoning" => reasoning.clear(),
-            _ => {}
-        }
-    }
 }
 
 // Completed sources are recovered from positioned history, never replayed as
@@ -305,14 +258,7 @@ pub(super) fn ensure_tool<'a>(
     key: &ToolCallRef,
     name: &str,
 ) -> &'a mut ToolCall {
-    if card.transcript.find_tool(key).is_none() {
-        card.transcript
-            .push(Block::Tool(Box::new(ToolCall::new(key.clone(), name))));
-    }
-    let tool = card
-        .transcript
-        .find_tool_mut(key)
-        .expect("preview tool inserted");
+    let (tool, _) = card.transcript.ensure_tool(key, name);
     if name != "tool" {
         tool.name = name.to_owned();
     }
@@ -345,31 +291,28 @@ pub(super) fn observe_output(
     if canonical(card, &source) && !(exists && tool_preserved(card, &source)) {
         return;
     }
-    if !exists {
-        match &source {
-            OutputSource::Model { source } => {
-                let response =
-                    RequestKey::response(source.turn.turn_id.clone(), source.response_index);
-                if card.transcript.has_committed_response(&response) {
-                    return;
-                }
-            }
-            OutputSource::Toolcall { source } => {
-                let tool = tool_ref(source);
-                if card.transcript.find_tool(&tool).is_none()
-                    && tool_known_finished(observer, &tool, &source.turn.load_id)
-                {
-                    return;
-                }
-            }
+    if let ObservationEvent::Activity(ActivityEvent::ModelOutput {
+        source: model,
+        data,
+    }) = event
+    {
+        let response = RequestKey::response(model.turn.turn_id.clone(), model.response_index);
+        if (!exists || data.start == 0) && card.transcript.has_committed_response(&response) {
+            return;
+        }
+        if data.start == 0 {
+            OutputChannel::restart(
+                &mut observer.outputs,
+                &mut card.transcript,
+                &source,
+                channel,
+                &response,
+            );
         }
     }
     let output = output(observer, &source, channel);
-    if output.failed {
-        return;
-    }
-    if output.apply_event(event).is_err() {
-        sync_observation_error(observer, card);
+    if !output.failed {
+        let _ = output.apply_event(event);
     }
 }
 

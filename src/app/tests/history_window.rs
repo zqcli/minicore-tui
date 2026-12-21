@@ -9,10 +9,13 @@ use minicore_host_runtime::tools::{ToolOutput, ToolResultOutcome};
 use serde_json::json;
 
 use super::harness::Harness;
-use crate::app::{Action, App, Msg, Scroll, Session, SessionOp, tasks::OutputRead};
+use crate::app::{
+    Action, App, Msg, Scroll, Session, SessionOp,
+    tasks::{self, OutputRead},
+};
 use crate::history::{HistoryError, HistoryWindow};
-use crate::testing::real_bounded;
-use crate::transcript::{Block, Grouping, RequestKey};
+use crate::testing::{ModelCall, real_bounded};
+use crate::transcript::{Block, Grouping, HistorySource, RequestKey};
 
 fn stamp(ms: i64) -> Timestamp {
     Timestamp::from_unix_milliseconds(ms).unwrap()
@@ -245,6 +248,63 @@ fn assert_no_duplicate_heads(session: &Session) {
     );
 }
 
+async fn inspect_rounds(
+    h: &mut Harness,
+    mut call: ModelCall,
+    prefix: &str,
+    count: usize,
+) -> ModelCall {
+    for idx in 0..count {
+        call.tool(
+            &format!("{prefix}_{idx}"),
+            json!({"action": "inspect", "target": "team"}),
+        );
+        call = h.next_call().await;
+    }
+    call
+}
+
+fn stdout_request(session: &Session, source: &OutputSource, start: u64, end: u64) -> u64 {
+    let output = session
+        .outputs
+        .iter()
+        .find(|out| out.matches(source, "stdout"))
+        .expect("stdout channel");
+    let request = output.buffer.next_read(64 * 1024).expect("stdout gap");
+    assert_eq!((request.start, request.end), (start, end));
+    output.request_id.expect("stdout read in flight")
+}
+
+fn read_stdout(
+    app: &mut App,
+    epoch: u64,
+    source: ToolCallIdentity,
+    start: u64,
+    end: u64,
+    text: impl Into<String>,
+) {
+    let output = OutputSource::Toolcall {
+        source: source.clone(),
+    };
+    let request_id = stdout_request(app.session_mut(epoch), &output, start, end);
+    app.output_read_result(
+        epoch,
+        output,
+        "stdout".into(),
+        request_id,
+        Ok(OutputRead::Tool(ToolTextSnapshot {
+            source,
+            data: TextRangeData {
+                channel: "stdout".into(),
+                start,
+                end,
+                text: text.into(),
+                has_more: false,
+            },
+        })),
+    );
+}
+
 async fn seed_completed_turns(
     h: &mut Harness,
     target: &SessionRef,
@@ -442,7 +502,7 @@ async fn active_long_turn_and_detached_agent_card_respect_history_floor() {
     );
     let first = h.next_call().await;
     let second = h.next_call().await;
-    let (mut parent, child) = if first.context.loop_id == parent_loop {
+    let (parent, child) = if first.context.loop_id == parent_loop {
         (first, second)
     } else {
         (second, first)
@@ -486,13 +546,7 @@ async fn active_long_turn_and_detached_agent_card_respect_history_floor() {
     let origin = association.origin.clone();
 
     // Generate 60 additional records inside the same active turn.
-    for idx in 0..30 {
-        parent.tool(
-            &format!("insp_{idx}"),
-            json!({"action": "inspect", "target": "team"}),
-        );
-        parent = h.next_call().await;
-    }
+    let parent = inspect_rounds(&mut h, parent, "insp", 30).await;
 
     let client = h.native.client.session(&target.session_id);
     let head = real_bounded(HistoryWindow::forward(&client, 10))
@@ -636,13 +690,7 @@ async fn active_long_turn_and_detached_agent_card_respect_history_floor() {
 async fn acp_overlap_keeps_uncommitted_ri0_stream_when_phase_is_tools() {
     let mut h = Harness::opened().await;
     let target = h.native.target.clone();
-    let call = h.submit_call("acp overlap").await;
-    h.until(|app| {
-        app.resident
-            .find(&target)
-            .is_some_and(|s| s.state.data.active_turn_id.is_some())
-    })
-    .await;
+    let call = h.start_turn_in(&target, "acp overlap").await;
     let epoch = h.app.resident.current().unwrap().epoch;
     let (turn_src, ri0_src, turn_id) = {
         let s = h.app.resident.get(epoch).unwrap();
@@ -701,39 +749,41 @@ async fn acp_overlap_keeps_uncommitted_ri0_stream_when_phase_is_tools() {
     h.finish().await;
 }
 
+fn start_stream(
+    app: &mut App,
+    epoch: u64,
+    turn: &TurnId,
+    id: &str,
+    prefix: &str,
+) -> ToolCallIdentity {
+    let source = tool_ident(app.session_mut(epoch), turn, id);
+    app.on_session_event(epoch, tool_started(source.clone(), "bash", json!({})));
+    app.on_session_event(
+        epoch,
+        tool_delta(source.clone(), 0, prefix.len() as u64, prefix),
+    );
+    source
+}
+
+fn assert_stdout(session: &Session, key: &ToolCallRef, expected: &str) {
+    assert_eq!(
+        session.transcript.find_tool(key).unwrap().output_content(),
+        [expected]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
     let mut h = Harness::opened().await;
     let target = h.native.target.clone();
-    let call = h.submit_call("tool streaming cases").await;
-    h.until(|app| {
-        app.resident
-            .find(&target)
-            .is_some_and(|s| s.state.data.active_turn_id.is_some())
-    })
-    .await;
-    let epoch = h.app.resident.current().unwrap().epoch;
-    let tid = h
-        .app
-        .resident
-        .get(epoch)
-        .unwrap()
-        .state
-        .data
-        .active_turn_id
-        .clone()
-        .unwrap();
+    let call = h.start_turn_in(&target, "tool streaming cases").await;
+    let session = h.app.resident.current().unwrap();
+    let epoch = session.epoch;
+    let tid = session.state.data.active_turn_id.clone().unwrap();
 
     // 4a: prefix -> Finished state -> ToolFinished with larger end fills tail.
-    let s4a = tool_ident(h.app.resident.get(epoch).unwrap(), &tid, "t4a");
+    let s4a = start_stream(&mut h.app, epoch, &tid, "t4a", "abc");
     let k4a = tool_key(&s4a);
-    let o4a = OutputSource::Toolcall {
-        source: s4a.clone(),
-    };
-    h.app
-        .on_session_event(epoch, tool_started(s4a.clone(), "bash", json!({})));
-    h.app
-        .on_session_event(epoch, tool_delta(s4a.clone(), 0, 3, "abc"));
     h.app.on_session_event(
         epoch,
         ObservationEvent::State(StateEvent::Toolcall {
@@ -741,54 +791,20 @@ async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
             data: tool_state_data("bash", ToolCallState::Finished, 10, 0),
         }),
     );
-    assert_eq!(
-        h.app
-            .session_mut(epoch)
-            .transcript
-            .find_tool(&k4a)
-            .unwrap()
-            .output_content(),
-        ["abc"]
-    );
+    assert_stdout(h.app.session_mut(epoch), &k4a, "abc");
     h.app.on_session_event(
         epoch,
         tool_finished(s4a.clone(), 1, 6, ToolResultOutcome::Success),
     );
-    h.app.output_read_result(
-        epoch,
-        o4a,
-        "stdout".into(),
-        Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: s4a,
-            data: TextRangeData {
-                channel: "stdout".into(),
-                start: 3,
-                end: 6,
-                text: "def".into(),
-                has_more: false,
-            },
-        })),
-    );
-    assert_eq!(
-        h.app
-            .session_mut(epoch)
-            .transcript
-            .find_tool(&k4a)
-            .unwrap()
-            .output_content(),
-        ["abcdef"]
-    );
+    read_stdout(&mut h.app, epoch, s4a, 3, 6, "def");
+    assert_stdout(h.app.session_mut(epoch), &k4a, "abcdef");
 
     // 4b: T0 Running@100 baseline must not freeze fixed_final from local rev=20 Finished.
-    let s4b = tool_ident(h.app.resident.get(epoch).unwrap(), &tid, "t4b");
+    let s4b = start_stream(&mut h.app, epoch, &tid, "t4b", "head");
     let k4b = tool_key(&s4b);
     let o4b = OutputSource::Toolcall {
         source: s4b.clone(),
     };
-    h.app
-        .on_session_event(epoch, tool_started(s4b.clone(), "bash", json!({})));
-    h.app
-        .on_session_event(epoch, tool_delta(s4b.clone(), 0, 4, "head"));
     h.app.on_session_event(
         epoch,
         ObservationEvent::State(StateEvent::Toolcall {
@@ -819,21 +835,7 @@ async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
             .unwrap();
         assert!(!ch.fixed_final);
     }
-    h.app.output_read_result(
-        epoch,
-        o4b.clone(),
-        "stdout".into(),
-        Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: s4b.clone(),
-            data: TextRangeData {
-                channel: "stdout".into(),
-                start: 4,
-                end: 100,
-                text: "x".repeat(96),
-                has_more: false,
-            },
-        })),
-    );
+    read_stdout(&mut h.app, epoch, s4b.clone(), 4, 100, "x".repeat(96));
     assert!(
         h.app
             .session_mut(epoch)
@@ -845,31 +847,9 @@ async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
         epoch,
         tool_finished(s4b.clone(), 2, 120, ToolResultOutcome::Success),
     );
-    h.app.output_read_result(
-        epoch,
-        o4b.clone(),
-        "stdout".into(),
-        Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: s4b,
-            data: TextRangeData {
-                channel: "stdout".into(),
-                start: 100,
-                end: 120,
-                text: "y".repeat(20),
-                has_more: false,
-            },
-        })),
-    );
+    read_stdout(&mut h.app, epoch, s4b, 100, 120, "y".repeat(20));
     let expected = format!("head{}{}", "x".repeat(96), "y".repeat(20));
-    assert_eq!(
-        h.app
-            .session_mut(epoch)
-            .transcript
-            .find_tool(&k4b)
-            .unwrap()
-            .output_content(),
-        [expected.as_str()]
-    );
+    assert_stdout(h.app.session_mut(epoch), &k4b, &expected);
     assert!(
         h.app
             .session_mut(epoch)
@@ -879,27 +859,28 @@ async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
     );
 
     // 4c: failed prefix read stays open and resumes without duplicating bytes.
-    let s4c = tool_ident(h.app.resident.get(epoch).unwrap(), &tid, "t4c");
+    let s4c = start_stream(&mut h.app, epoch, &tid, "t4c", "abc");
     let k4c = tool_key(&s4c);
     let o4c = OutputSource::Toolcall {
         source: s4c.clone(),
     };
-    h.app
-        .on_session_event(epoch, tool_started(s4c.clone(), "bash", json!({})));
-    h.app
-        .on_session_event(epoch, tool_delta(s4c.clone(), 0, 3, "abc"));
     h.app.on_session_event(
         epoch,
         tool_finished(s4c.clone(), 3, 6, ToolResultOutcome::Success),
     );
-    h.app.output_read_result(
-        epoch,
-        o4c.clone(),
-        "stdout".into(),
-        Err(CallError::Connection {
-            message: "drop".into(),
-        }),
-    );
+    let failed_id = stdout_request(h.app.session_mut(epoch), &o4c, 3, 6);
+    let fail_read = |app: &mut App| {
+        app.output_read_result(
+            epoch,
+            o4c.clone(),
+            "stdout".into(),
+            failed_id,
+            Err(CallError::Connection {
+                message: "drop".into(),
+            }),
+        );
+    };
+    fail_read(&mut h.app);
     {
         let s = h.app.session_mut(epoch);
         assert!(s.closed_outputs.iter().all(|c| c.source != o4c));
@@ -908,10 +889,15 @@ async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
             .iter()
             .find(|o| o.matches(&o4c, "stdout"))
             .unwrap();
+        assert!(ch.request_id.is_none());
         assert!(ch.failed && ch.rendered == 3 && ch.buffer.end() == 3);
         assert!(ch.buffer.text().is_empty());
     }
     h.app.on_action(Action::RetryRecovery);
+    let retry_id = stdout_request(h.app.session_mut(epoch), &o4c, 3, 6);
+    assert_ne!(retry_id, failed_id);
+    // Replaying the old failure must not consume or fail the new read.
+    fail_read(&mut h.app);
     {
         let ch = h
             .app
@@ -921,31 +907,10 @@ async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
             .find(|o| o.matches(&o4c, "stdout"))
             .unwrap();
         assert!(!ch.failed);
+        assert_eq!(ch.request_id, Some(retry_id));
     }
-    h.app.output_read_result(
-        epoch,
-        o4c.clone(),
-        "stdout".into(),
-        Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: s4c,
-            data: TextRangeData {
-                channel: "stdout".into(),
-                start: 3,
-                end: 6,
-                text: "def".into(),
-                has_more: false,
-            },
-        })),
-    );
-    assert_eq!(
-        h.app
-            .session_mut(epoch)
-            .transcript
-            .find_tool(&k4c)
-            .unwrap()
-            .output_content(),
-        ["abcdef"]
-    );
+    read_stdout(&mut h.app, epoch, s4c, 3, 6, "def");
+    assert_stdout(h.app.session_mut(epoch), &k4c, "abcdef");
     assert!(
         h.app
             .session_mut(epoch)
@@ -961,93 +926,102 @@ async fn tool_output_tail_completion_baseline_isolation_and_failed_recovery() {
     h.finish().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn resubscribe_pending_tool_outputs_survive_stale_history_ok_and_err() {
-    let mut h = Harness::with_agent_tool().await;
-    let target = h.native.target.clone();
-    let epoch = h.app.resident.current().unwrap().epoch;
+// Intercept the Host reply without finishing the old generation's loading gate.
+async fn hold_history(h: &mut Harness, epoch: u64) -> (u64, HistoryWindow) {
     let old_gen = h.app.session_mut(epoch).subscription_generation;
-
-    // Start an old-generation History refresh and hold its reply.
     h.app.refresh_history(epoch);
-    let old_window = real_bounded(async {
+    let window = real_bounded(async {
         loop {
-            let msg = h.messages.recv().await.unwrap();
-            if let Msg::Session(e, op) = msg
+            if let Msg::Session(e, op) = h.messages.recv().await.unwrap()
                 && e == epoch
-                && let SessionOp::History {
-                    generation,
-                    result: Ok(window),
-                } = *op
+                && let SessionOp::History { generation, result } = *op
                 && generation == old_gen
             {
-                break window;
+                break result.unwrap();
             }
         }
     })
     .await;
+    (old_gen, window)
+}
 
-    // Run a real tool turn on Host without reducing it into App yet.
+// Drive Host directly so the App cannot install this tool before resubscribe.
+async fn missed_tool(h: &mut Harness, target: &SessionRef, tool: &str) -> TurnId {
     let mut events = real_bounded(crate::app::tasks::subscribe_session(
         &h.native.client,
         target.clone(),
     ))
     .await
     .unwrap();
-    send_raw(&h, &target, "run race tool").await;
+    send_raw(h, target, "run tool").await;
     let call = real_bounded(h.native.calls.recv()).await.unwrap();
-    call.tool("race_tool", json!({"action": "inspect", "target": "team"}));
+    call.tool(tool, json!({"action": "inspect", "target": "team"}));
     let call = real_bounded(h.native.calls.recv()).await.unwrap();
-    call.text("race done");
+    call.text("done");
     call.finish();
-
-    real_bounded(async {
-        loop {
-            let notification = events.recv().await.unwrap().unwrap();
-            if let ObservationNotification::Event(push) = notification
-                && matches!(
-                    push.event,
-                    ObservationEvent::Activity(ActivityEvent::TurnFinished { .. })
-                )
-            {
-                break;
-            }
-        }
-    })
-    .await;
-    drop(events);
+    wait_for_turn_finished(&mut events).await;
     let client = h.native.client.session(&target.session_id);
     let tail = real_bounded(HistoryWindow::tail(&client, 60))
         .await
         .unwrap();
-    let race_tid = tail
-        .items
+    tail.items
         .iter()
         .find_map(|r| match &r.item {
-            HistoryItemData::ToolResult { tool_call_id, .. }
-                if tool_call_id.as_str() == "race_tool" =>
-            {
+            HistoryItemData::ToolResult { tool_call_id, .. } if tool_call_id.as_str() == tool => {
                 r.turn_id.clone()
             }
             _ => None,
         })
-        .unwrap();
+        .unwrap()
+}
+
+async fn assert_pending_read(
+    h: &mut Harness,
+    epoch: u64,
+    source: ToolCallIdentity,
+    text: &str,
+    expected: &str,
+) {
+    let key = tool_key(&source);
+    let output = OutputSource::Toolcall {
+        source: source.clone(),
+    };
+    h.until(|app| {
+        app.resident
+            .get(epoch)
+            .unwrap()
+            .pending_tool_outputs
+            .is_none()
+    })
+    .await;
+    let s = h.app.session_mut(epoch);
+    assert!(s.transcript.find_tool(&key).is_some());
+    assert!(
+        s.outputs
+            .iter()
+            .any(|o| o.matches(&output, "stdout") && o.request_id.is_some())
+    );
+    read_stdout(&mut h.app, epoch, source, 0, 6, text);
+    let s = h.app.session_mut(epoch);
+    assert_stdout(s, &key, expected);
+    assert!(s.outputs.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn resubscribe_pending_tool_outputs_survive_stale_history_ok_and_err() {
+    let mut h = Harness::with_agent_tool().await;
+    let target = h.native.target.clone();
+    let epoch = h.app.resident.current().unwrap().epoch;
+    let (old_gen, old_window) = hold_history(&mut h, epoch).await;
+
+    let race_tid = missed_tool(&mut h, &target, "race_tool").await;
 
     // Advance subscription generation and install resubscribe baseline.
     let new_gen = old_gen + 1;
-    let race_src = {
-        let s = h.app.session_mut(epoch);
-        s.subscription_generation = new_gen;
-        ToolCallIdentity {
-            turn: TurnIdentity {
-                session: s.identity(),
-                turn_id: race_tid.clone(),
-                load_id: None,
-            },
-            tool_call_id: "race_tool".parse().unwrap(),
-        }
-    };
-    let race_key = tool_key(&race_src);
+    let s = h.app.session_mut(epoch);
+    s.subscription_generation = new_gen;
+    let mut race_src = tool_ident(s, &race_tid, "race_tool");
+    race_src.turn.load_id = None;
     let race_out = OutputSource::Toolcall {
         source: race_src.clone(),
     };
@@ -1063,7 +1037,7 @@ async fn resubscribe_pending_tool_outputs_survive_stale_history_ok_and_err() {
                     data: tool_state_data("agent", ToolCallState::Finished, 1, 0),
                 }],
                 output_positions: vec![OutputPosition {
-                    source: race_out.clone(),
+                    source: race_out,
                     channel: "stdout".into(),
                     end: 6,
                 }],
@@ -1089,6 +1063,7 @@ async fn resubscribe_pending_tool_outputs_survive_stale_history_ok_and_err() {
         &h.app.session_mut(epoch).pending_tool_outputs,
         Some((pending_gen, _)) if *pending_gen == new_gen
     ));
+    assert!(h.app.session_mut(epoch).observation_error.is_none());
 
     // Stale Ok must not clear pending_tool_outputs; queued due refreshes new_gen.
     h.app.session_mut(epoch).history_gate.loading = true;
@@ -1105,53 +1080,7 @@ async fn resubscribe_pending_tool_outputs_survive_stale_history_ok_and_err() {
         Some((pending_gen, _)) if *pending_gen == new_gen
     ));
 
-    h.until(|app| {
-        app.resident
-            .get(epoch)
-            .unwrap()
-            .pending_tool_outputs
-            .is_none()
-    })
-    .await;
-    assert!(
-        h.app
-            .session_mut(epoch)
-            .transcript
-            .find_tool(&race_key)
-            .is_some()
-    );
-    assert!(
-        h.app
-            .session_mut(epoch)
-            .outputs
-            .iter()
-            .any(|o| o.matches(&race_out, "stdout") && o.reading)
-    );
-    h.app.output_read_result(
-        epoch,
-        race_out,
-        "stdout".into(),
-        Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: race_src,
-            data: TextRangeData {
-                channel: "stdout".into(),
-                start: 0,
-                end: 6,
-                text: "proc!\n".into(),
-                has_more: false,
-            },
-        })),
-    );
-    assert_eq!(
-        h.app
-            .session_mut(epoch)
-            .transcript
-            .find_tool(&race_key)
-            .unwrap()
-            .output_content(),
-        ["proc!"]
-    );
-    assert!(h.app.session_mut(epoch).outputs.is_empty());
+    assert_pending_read(&mut h, epoch, race_src, "proc!\n", "proc!").await;
     h.finish().await;
 }
 
@@ -1431,31 +1360,9 @@ fn block_belongs_to_turn(block: &Block, turn: &TurnId) -> bool {
     }
 }
 
-async fn open_before_history(h: &mut Harness, target: &SessionRef) -> u64 {
-    let client = h.native.client.session(&target.session_id);
-    let sub = real_bounded(crate::app::tasks::native_session_subscription(
-        &h.native.client,
-        target.clone(),
-    ))
-    .await
-    .unwrap();
-    let info = real_bounded(client.info(CallOptions::default()))
-        .await
-        .unwrap();
-    let state = real_bounded(client.state(CallOptions::default()))
-        .await
-        .unwrap();
-    h.app.resident.remove(target);
-    let epoch = h.app.nav.next_epoch();
-    h.app
-        .resident
-        .insert(Session::new(info, state, epoch, client));
-    h.app.select_session(Some(epoch));
-    h.app.pump_subscription(epoch, sub, false);
-    epoch
-}
-
-async fn wait_for_turn_finished(events: &mut minicore_host::ClientSubscription) {
+async fn wait_for_turn_finished(
+    events: &mut minicore_host::ClientSubscription,
+) -> ObservationEvent {
     real_bounded(async {
         loop {
             let notification = events.recv().await.unwrap().unwrap();
@@ -1465,14 +1372,44 @@ async fn wait_for_turn_finished(events: &mut minicore_host::ClientSubscription) 
                     ObservationEvent::Activity(ActivityEvent::TurnFinished { .. })
                 )
             {
-                break;
+                break push.event;
             }
         }
     })
-    .await;
+    .await
 }
 
-fn assert_anchor_source(app: &App, epoch: u64, expected: &crate::transcript::HistorySource) {
+async fn open_snapshot(h: &Harness, target: &SessionRef) -> Box<tasks::Opened> {
+    real_bounded(tasks::open(
+        h.native.client.clone(),
+        target.clone(),
+        Default::default(),
+        None,
+    ))
+    .await
+    .unwrap()
+}
+
+fn anchor_history(
+    app: &mut App,
+    epoch: u64,
+    matches: impl Fn(&Block, &HistorySource) -> bool,
+) -> HistorySource {
+    let transcript = &app.resident.get(epoch).unwrap().transcript;
+    let (block, source) = transcript
+        .blocks()
+        .iter()
+        .enumerate()
+        .find_map(|(i, block)| {
+            let source = transcript.history_source(i)?;
+            matches(block, source).then(|| (i, source.clone()))
+        })
+        .unwrap();
+    app.view.scroll = Scroll::Anchor { block, offset: 2 };
+    source
+}
+
+fn assert_anchor_source(app: &App, epoch: u64, expected: &HistorySource) {
     let Scroll::Anchor { block, offset: 2 } = app.view.scroll else {
         panic!("expected preserved Scroll::Anchor: {:?}", app.view.scroll);
     };
@@ -1486,35 +1423,70 @@ fn assert_anchor_source(app: &App, epoch: u64, expected: &crate::transcript::His
     );
 }
 
-// Mixed boundary: real in-process Host produces Turn A/B, native subscription,
-// tail(60) HistoryWindow, and turn_result; synthetic reducer events inject
-// deterministic pre-tail unpositioned residuals, pending_tool_outputs, and
-// out-of-window backlog replays (ModelFinished/TurnFinished).
+// Hold the real subscription and TurnFinished while the Host tail slides past A.
+// Replay unpositioned stream fragments and ModelFinished before releasing TurnFinished.
 #[tokio::test(start_paused = true)]
 async fn subscribe_before_tail_discards_slid_out_turn_without_residuals() {
     let mut h = Harness::with_agent_tool().await;
     let target = h.native.target.clone();
 
-    // T0: Turn A starts, and Subscribe completes before HistoryWindow::tail arrives.
     let call_a = h.submit_call("turn A").await;
-    let epoch = open_before_history(&mut h, &target).await;
-    let (turn_a, turn_a_src, turn_a_m0, turn_a_tool, sub_gen) = {
-        let s = h.app.resident.get(epoch).unwrap();
-        assert_eq!(s.loaded_history_floor(), None);
-        let turn_a = s
-            .state
-            .data
-            .active_turn_id
-            .clone()
-            .expect("Turn A active at T0");
-        (
-            turn_a.clone(),
-            turn_ident(s, &turn_a),
-            model_ident(s, &turn_a, 0),
-            tool_ident(s, &turn_a, "ta_tool"),
-            s.subscription_generation,
-        )
-    };
+    let mut opened = open_snapshot(&h, &target).await;
+    assert!(!opened.history.has_more());
+    let turn_a = opened
+        .state
+        .data
+        .active_turn_id
+        .clone()
+        .expect("Turn A active at T0");
+    call_a.reasoning("think A");
+    call_a.text("answer A");
+    call_a.finish();
+    let finished_a = wait_for_turn_finished(&mut opened.subscription).await;
+
+    // Turn B runs 30 tool rounds without reducing the subscription into App.
+    send_raw(&h, &target, "turn B").await;
+    let mut call_b = real_bounded(h.native.calls.recv()).await.unwrap();
+    for idx in 0..30 {
+        call_b.tool(
+            &format!("tb_{idx}"),
+            json!({"action": "inspect", "target": "team"}),
+        );
+        call_b = real_bounded(h.native.calls.recv()).await.unwrap();
+    }
+    call_b.text("answer B");
+    call_b.finish();
+    wait_for_turn_finished(&mut opened.subscription).await;
+
+    let turns = finished_turns_from_host(&h, &target).await;
+    let (host_turn_a, turn_a_pos, _) = turns[0].clone();
+    assert_eq!(host_turn_a, turn_a);
+    assert!(matches!(
+        &finished_a,
+        ObservationEvent::Activity(ActivityEvent::TurnFinished { source, data })
+            if source.turn_id == turn_a && data.history_position == Some(turn_a_pos)
+    ));
+    let turn_b = turns[1].0.clone();
+    let client = h.native.client.session(&target.session_id);
+    let turn_a_result = real_bounded(client.turn_result(turn_a.clone(), CallOptions::default()))
+        .await
+        .unwrap();
+
+    // Keep the original baseline and install the real window read after B finished.
+    opened.history = real_bounded(HistoryWindow::tail(&client, 60))
+        .await
+        .unwrap();
+    h.app.resident.remove(&target);
+    let epoch = h.app.install_opened(*opened, true);
+    let s = h.app.resident.get(epoch).unwrap();
+    let floor = s
+        .loaded_history_floor()
+        .expect("tail should exclude Turn A");
+    assert!(turn_a_pos < floor);
+    let sub_gen = s.subscription_generation;
+    let turn_a_m0 = model_ident(s, &turn_a, 0);
+    let turn_a_tool = tool_ident(s, &turn_a, "ta_tool");
+    let turn_b_tool = tool_ident(s, &turn_b, "tb_keep");
     h.app.on_session_event(
         epoch,
         model_delta(turn_a_m0.clone(), "reasoning", 0, 7, "think A"),
@@ -1545,77 +1517,9 @@ async fn subscribe_before_tail_discards_slid_out_turn_without_residuals() {
             .count()
             >= 3
     );
-
-    // T1: Turn A finishes and Turn B runs 30 tool rounds on Host so Turn A slides below floor.
-    let mut host_events = real_bounded(crate::app::tasks::subscribe_session(
-        &h.native.client,
-        target.clone(),
-    ))
-    .await
-    .unwrap();
-    call_a.reasoning("think A");
-    call_a.text("answer A");
-    call_a.finish();
-    wait_for_turn_finished(&mut host_events).await;
-
-    send_raw(&h, &target, "turn B").await;
-    let mut call_b = real_bounded(h.native.calls.recv()).await.unwrap();
-    for idx in 0..30 {
-        call_b.tool(
-            &format!("tb_{idx}"),
-            json!({"action": "inspect", "target": "team"}),
-        );
-        call_b = real_bounded(h.native.calls.recv()).await.unwrap();
-    }
-    call_b.text("answer B");
-    call_b.finish();
-    wait_for_turn_finished(&mut host_events).await;
-    drop(host_events);
-
-    let turns = finished_turns_from_host(&h, &target).await;
-    let (host_turn_a, turn_a_pos, _) = turns[0].clone();
-    assert_eq!(host_turn_a, turn_a);
-    let turn_b = turns[1].0.clone();
-    let turn_b_tool = tool_ident(h.app.resident.get(epoch).unwrap(), &turn_b, "tb_keep");
-    let client = h.native.client.session(&target.session_id);
-    let turn_a_result = real_bounded(client.turn_result(turn_a.clone(), CallOptions::default()))
-        .await
-        .unwrap();
-
-    // T2: Install Turn B's real 60-record tail to establish the loaded history floor.
-    let tail = real_bounded(HistoryWindow::tail(&client, 60))
-        .await
-        .unwrap();
-    h.app.on_op(
-        epoch,
-        SessionOp::History {
-            generation: sub_gen,
-            result: Ok(tail),
-        },
-    );
-    let floor = h
-        .app
-        .resident
-        .get(epoch)
-        .unwrap()
-        .loaded_history_floor()
-        .expect("tail should exclude Turn A");
-    assert!(turn_a_pos < floor);
-    let (anchor_idx, anchor_source) = {
-        let s = h.app.resident.get(epoch).unwrap();
-        let idx = (0..s.transcript.len())
-            .find(|&i| {
-                s.transcript
-                    .history_source(i)
-                    .is_some_and(|src| src.turn_id.as_ref() == Some(&turn_b))
-            })
-            .unwrap();
-        (idx, s.transcript.history_source(idx).unwrap().clone())
-    };
-    h.app.view.scroll = Scroll::Anchor {
-        block: anchor_idx,
-        offset: 2,
-    };
+    let anchor_source = anchor_history(&mut h.app, epoch, |_, src| {
+        src.turn_id.as_ref() == Some(&turn_b)
+    });
 
     // Seed Turn A and Turn B pending_tool_outputs plus a failed read for Turn A.
     {
@@ -1686,9 +1590,12 @@ async fn subscribe_before_tail_discards_slid_out_turn_without_residuals() {
     assert_anchor_source(&h.app, epoch, &anchor_source);
 
     // TurnFinished(< floor) invokes discard_out_of_window_turn and clears remaining Turn A state.
-    h.app.on_session_event(
+    h.app.on_op(
         epoch,
-        turn_finished_event(turn_a_src, TurnOutcome::Completed, Some(turn_a_pos), 9),
+        SessionOp::Observed {
+            generation: sub_gen,
+            event: Box::new(finished_a),
+        },
     );
     {
         let s = h.app.resident.get(epoch).unwrap();
@@ -1745,19 +1652,13 @@ async fn subscribe_before_tail_discards_slid_out_turn_without_residuals() {
 
 // Mixed boundary: real in-process Host produces the active 31-tool Turn,
 // native subscription, and tail(60) HistoryWindow; synthetic reducer events
-// inject pre-tail ri=0 Assistant/WebSearch residuals and ModelFinished(< floor).
+// replay the ri=0 Assistant/WebSearch backlog and ModelFinished(< floor).
 #[tokio::test(start_paused = true)]
 async fn out_of_window_ri0_model_finished_clears_only_ri0_in_active_long_turn() {
     let mut h = Harness::with_agent_tool().await;
     let target = h.native.target.clone();
-    let mut call = h.submit_call("single long turn").await;
-    for idx in 0..31 {
-        call.tool(
-            &format!("sl_{idx}"),
-            json!({"action": "inspect", "target": "team"}),
-        );
-        call = h.next_call().await;
-    }
+    let call = h.submit_call("single long turn").await;
+    let call = inspect_rounds(&mut h, call, "sl", 31).await;
     let client = h.native.client.session(&target.session_id);
     let head = real_bounded(HistoryWindow::forward(&client, 5))
         .await
@@ -1773,11 +1674,18 @@ async fn out_of_window_ri0_model_finished_clears_only_ri0_in_active_long_turn() 
         })
         .unwrap();
 
-    let epoch = open_before_history(&mut h, &target).await;
-    let (ri0_src, sub_gen) = {
-        let s = h.app.resident.get(epoch).unwrap();
-        (model_ident(s, &turn_id, 0), s.subscription_generation)
-    };
+    // Keep the real cursor and floor. Defer projecting the records until the
+    // backlog lands: higher committed responses would reject ri=0 on arrival.
+    let mut opened = open_snapshot(&h, &target).await;
+    let records = std::mem::take(&mut opened.history.items);
+    h.app.resident.remove(&target);
+    let epoch = h.app.install_opened(*opened, true);
+    let s = h.app.resident.get(epoch).unwrap();
+    let floor = s
+        .loaded_history_floor()
+        .expect("long active turn should truncate");
+    assert!(ri0_pos < floor);
+    let ri0_src = model_ident(s, &turn_id, 0);
     let ri0_key = RequestKey::response(turn_id.clone(), 0);
     let ri0_out = OutputSource::Model {
         source: ri0_src.clone(),
@@ -1795,39 +1703,10 @@ async fn out_of_window_ri0_model_finished_clears_only_ri0_in_active_long_turn() 
         ws_event(ri0_src.clone(), "ws_ri0", WebSearchPhase::Searching, 5),
     );
 
-    let tail = real_bounded(HistoryWindow::tail(&client, 60))
-        .await
-        .unwrap();
-    h.app.on_op(
-        epoch,
-        SessionOp::History {
-            generation: sub_gen,
-            result: Ok(tail),
-        },
-    );
-    let floor = h
-        .app
-        .resident
-        .get(epoch)
-        .unwrap()
-        .loaded_history_floor()
-        .expect("long active turn should truncate");
-    assert!(ri0_pos < floor);
-
-    let (anchor_idx, anchor_source) = {
-        let s = h.app.resident.get(epoch).unwrap();
-        let idx = (0..s.transcript.len())
-            .find(|&i| {
-                matches!(s.transcript.blocks().get(i), Some(Block::Tool(_)))
-                    && s.transcript.history_source(i).is_some()
-            })
-            .unwrap();
-        (idx, s.transcript.history_source(idx).unwrap().clone())
-    };
-    h.app.view.scroll = Scroll::Anchor {
-        block: anchor_idx,
-        offset: 2,
-    };
+    h.app.install_records(epoch, &records);
+    let anchor_source = anchor_history(&mut h.app, epoch, |block, _| {
+        matches!(block, Block::Tool(_))
+    });
 
     // ri=0 blocks exist before ModelFinished(< floor) sweeps them.
     {
@@ -1892,26 +1771,7 @@ async fn assert_retry_recovery_survives_stale_history(stale_is_err: bool) {
     let mut h = Harness::with_agent_tool().await;
     let target = h.native.target.clone();
     let epoch = h.app.resident.current().unwrap().epoch;
-    let old_gen = h.app.session_mut(epoch).subscription_generation;
-
-    // Start a real old-gen History refresh and intercept its reply while leaving gate loading.
-    h.app.refresh_history(epoch);
-    let old_window = real_bounded(async {
-        loop {
-            let msg = h.messages.recv().await.unwrap();
-            if let Msg::Session(e, op) = msg
-                && e == epoch
-                && let SessionOp::History {
-                    generation,
-                    result: Ok(window),
-                } = *op
-                && generation == old_gen
-            {
-                break window;
-            }
-        }
-    })
-    .await;
+    let (old_gen, old_window) = hold_history(&mut h, epoch).await;
 
     // Drop the old observation stream first so the subsequent Host turn is missed by App.
     if let Some(task) = h.app.session_mut(epoch).subscription_task.take() {
@@ -1931,52 +1791,13 @@ async fn assert_retry_recovery_survives_stale_history(stale_is_err: bool) {
     assert!(h.app.session_mut(epoch).observation_error.is_some());
 
     // Run a real tool turn on Host while the stream is disconnected.
-    let mut events = real_bounded(crate::app::tasks::subscribe_session(
-        &h.native.client,
-        target.clone(),
-    ))
-    .await
-    .unwrap();
-    send_raw(&h, &target, "run pipeline tool").await;
-    let call = real_bounded(h.native.calls.recv()).await.unwrap();
-    call.tool("pipe_tool", json!({"action": "inspect", "target": "team"}));
-    let call = real_bounded(h.native.calls.recv()).await.unwrap();
-    call.text("pipeline done");
-    call.finish();
-    wait_for_turn_finished(&mut events).await;
-    drop(events);
-
+    let pipe_tid = missed_tool(&mut h, &target, "pipe_tool").await;
     let client = h.native.client.session(&target.session_id);
-    let tail = real_bounded(HistoryWindow::tail(&client, 60))
-        .await
-        .unwrap();
-    let pipe_tid = tail
-        .items
-        .iter()
-        .find_map(|r| match &r.item {
-            HistoryItemData::ToolResult { tool_call_id, .. }
-                if tool_call_id.as_str() == "pipe_tool" =>
-            {
-                r.turn_id.clone()
-            }
-            _ => None,
-        })
-        .unwrap();
     let host_state = real_bounded(client.state(CallOptions::default()))
         .await
         .unwrap();
-    let pipe_src = {
-        let s = h.app.resident.get(epoch).unwrap();
-        ToolCallIdentity {
-            turn: TurnIdentity {
-                session: s.identity(),
-                turn_id: pipe_tid,
-                load_id: host_state.data.load_id,
-            },
-            tool_call_id: "pipe_tool".parse().unwrap(),
-        }
-    };
-    let pipe_key = tool_key(&pipe_src);
+    let mut pipe_src = tool_ident(h.app.session_mut(epoch), &pipe_tid, "pipe_tool");
+    pipe_src.turn.load_id = host_state.data.load_id;
     let pipe_out = OutputSource::Toolcall {
         source: pipe_src.clone(),
     };
@@ -2044,54 +1865,14 @@ async fn assert_retry_recovery_survives_stale_history(stale_is_err: bool) {
             result: stale_result,
         },
     );
+    assert!(h.app.session_mut(epoch).observation_error.is_none());
     assert!(matches!(
         &h.app.session_mut(epoch).pending_tool_outputs,
         Some((pending_gen, items)) if *pending_gen == new_gen && items.len() == 1
     ));
 
-    h.until(|app| {
-        app.resident
-            .get(epoch)
-            .unwrap()
-            .pending_tool_outputs
-            .is_none()
-    })
-    .await;
-    assert!(
-        h.app
-            .session_mut(epoch)
-            .transcript
-            .find_tool(&pipe_key)
-            .is_some()
-    );
-    assert!(
-        h.app
-            .session_mut(epoch)
-            .outputs
-            .iter()
-            .any(|o| o.matches(&pipe_out, "stdout") && o.reading)
-    );
-    h.app.output_read_result(
-        epoch,
-        pipe_out.clone(),
-        "stdout".into(),
-        Ok(OutputRead::Tool(ToolTextSnapshot {
-            source: pipe_src,
-            data: TextRangeData {
-                channel: "stdout".into(),
-                start: 0,
-                end: 6,
-                text: "tail!\n".into(),
-                has_more: false,
-            },
-        })),
-    );
+    assert_pending_read(&mut h, epoch, pipe_src, "tail!\n", "tail!").await;
     let s = h.app.session_mut(epoch);
-    assert_eq!(
-        s.transcript.find_tool(&pipe_key).unwrap().output_content(),
-        ["tail!"]
-    );
-    assert!(s.outputs.is_empty());
     assert!(
         s.closed_outputs
             .iter()
@@ -2114,14 +1895,8 @@ async fn real_retry_recovery_pipeline_preserves_pending_tool_outputs() {
 async fn active_long_turn_reopen_blocks_below_floor_finished_tool_without_mutating_revisions() {
     let mut h = Harness::with_agent_tool().await;
     let target = h.native.target.clone();
-    let mut call = h.submit_call("61 tool calls in one turn").await;
-    for idx in 0..61 {
-        call.tool(
-            &format!("long_{idx}"),
-            json!({"action": "inspect", "target": "team"}),
-        );
-        call = h.next_call().await;
-    }
+    let call = h.submit_call("61 tool calls in one turn").await;
+    let call = inspect_rounds(&mut h, call, "long", 61).await;
     let client = h.native.client.session(&target.session_id);
     let head = real_bounded(HistoryWindow::forward(&client, 10))
         .await

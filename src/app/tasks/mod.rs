@@ -114,6 +114,7 @@ pub enum SessionOp {
     Output {
         source: OutputSource,
         channel: String,
+        request_id: u64,
         result: Result<OutputRead, CallError>,
     },
     Mutation {

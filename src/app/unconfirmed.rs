@@ -646,8 +646,11 @@ mod tests {
             let state = session.state(CallOptions::default()).await.unwrap();
             let (tx, messages) = mpsc::channel(super::super::tasks::MESSAGE_CAPACITY);
             let mut app = App::new(client, tx, std::env::temp_dir());
+            let history = crate::history::HistoryWindow::tail(&session, 60)
+                .await
+                .unwrap();
             app.resident
-                .insert(super::super::Session::new(info, state, 1, session));
+                .insert(super::super::Session::new(info, state, 1, session, history));
             app.resident.select(Some(1));
             app.nav.epoch = 1;
             app.feedback.ready = true;
