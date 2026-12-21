@@ -7,8 +7,10 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 
-use minicore_host_core::{SessionTreeData, SessionTreeNode};
-use minicore_host_protocol::{SessionForkOrigin, SessionForkPlacement, SessionRef, TurnId};
+use minicore_host_core::{SessionTreeData, SessionTreeNode, SessionTreeNodeKind};
+use minicore_host_protocol::{
+    SessionForkOrigin, SessionForkPlacement, SessionRef, SessionTreeAnchor,
+};
 
 use crate::app::filter_list::FilterList;
 use crate::app::tasks;
@@ -72,6 +74,15 @@ pub enum RowKind {
     Root,
     User,
     Assistant,
+    Partial,
+    Failed,
+    Cancelled,
+}
+
+impl RowKind {
+    pub fn can_select(self) -> bool {
+        matches!(self, Self::Root | Self::User | Self::Assistant)
+    }
 }
 
 /// One enclosing fork level's vertical continuation column (`│  ` or `   `).
@@ -95,8 +106,8 @@ pub enum RowBranch {
 #[derive(Debug)]
 pub struct TreeRow {
     pub kind: RowKind,
-    pub turn_id: Option<TurnId>,
-    pub parent: Option<TurnId>,
+    pub anchor: Option<SessionTreeAnchor>,
+    pub parent: Option<SessionTreeAnchor>,
     pub text: String,
     /// Single-line whitespace-collapsed preview precomputed when the page loads
     /// so `ui::views::tree::render` performs zero string splitting per frame.
@@ -106,10 +117,6 @@ pub struct TreeRow {
     pub detached_parent: bool,
     pub stems: Vec<TreeStem>,
     pub branch: RowBranch,
-    /// Ancestor stems and branch connector of the owning Turn, used when an
-    /// `Assistant` row is promoted to primary display (`Replies`/`Fork` modes).
-    pub turn_stems: Vec<TreeStem>,
-    pub turn_branch: RowBranch,
 }
 
 #[derive(Clone, Debug)]
@@ -117,7 +124,7 @@ pub enum PageFocus {
     Current,
     First,
     Last,
-    Row(Option<TurnId>, RowKind),
+    Row(Option<SessionTreeAnchor>, RowKind),
 }
 
 #[derive(Debug)]
@@ -160,11 +167,7 @@ impl TreeState {
             origin: None,
             target,
             mode,
-            view_filter: if mode == TreeMode::Browse {
-                TreeFilter::All
-            } else {
-                TreeFilter::Replies
-            },
+            view_filter: TreeFilter::All,
             source: None,
             parent: None,
             rows: Vec::new(),
@@ -187,7 +190,7 @@ impl TreeState {
         if self.mode == TreeMode::Browse {
             self.view_filter
         } else {
-            TreeFilter::Replies
+            TreeFilter::All
         }
     }
 
@@ -204,11 +207,16 @@ impl TreeState {
                 .visible
                 .iter()
                 .position(|&i| self.rows[i].current)
+                .or_else(|| {
+                    self.visible
+                        .iter()
+                        .rposition(|&i| self.rows[i].on_active_path)
+                })
                 .unwrap_or(0),
             PageFocus::Row(id, kind) => self
                 .visible
                 .iter()
-                .position(|&i| self.rows[i].turn_id == id && self.rows[i].kind == kind)
+                .position(|&i| self.rows[i].anchor == id && self.rows[i].kind == kind)
                 .unwrap_or(0),
         };
         self.loading = false;
@@ -240,19 +248,19 @@ fn collapse_preview(text: &str) -> String {
 /// unloaded page are honestly marked as detached sub-roots (`RowBranch::Detached`).
 fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
     let n = data.nodes.len();
-    let mut rows = Vec::with_capacity(n * 2 + 1);
-    let index_by_id: HashMap<TurnId, usize> = data
+    let mut rows = Vec::with_capacity(n + 1);
+    let index_by_id: HashMap<SessionTreeAnchor, usize> = data
         .nodes
         .iter()
         .enumerate()
-        .map(|(i, node)| (node.turn_id.clone(), i))
+        .map(|(i, node)| (node.anchor.clone(), i))
         .collect();
 
     // Trace active path upward from `data.selected` through parents on this page.
     let mut active_indices = HashSet::new();
     let mut cursor = data.selected.clone();
-    while let Some(turn_id) = cursor {
-        let Some(&idx) = index_by_id.get(&turn_id) else {
+    while let Some(anchor) = cursor {
+        let Some(&idx) = index_by_id.get(&anchor) else {
             break;
         };
         if !active_indices.insert(idx) {
@@ -277,13 +285,19 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
         }
     }
 
+    top_attached.sort_by_key(|i| !active_indices.contains(i));
+    top_detached.sort_by_key(|i| !active_indices.contains(i));
+    for children in &mut children_of {
+        children.sort_by_key(|i| !active_indices.contains(i));
+    }
+
     let root_active =
         data.selected.is_none() || top_attached.iter().any(|&i| active_indices.contains(&i));
 
     if data.start_offset == 0 {
         rows.push(TreeRow {
             kind: RowKind::Root,
-            turn_id: None,
+            anchor: None,
             parent: None,
             text: "Start of conversation".into(),
             preview: "Start of conversation".into(),
@@ -292,14 +306,12 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
             detached_parent: false,
             stems: Vec::new(),
             branch: RowBranch::Root,
-            turn_stems: Vec::new(),
-            turn_branch: RowBranch::Root,
         });
     }
 
     struct Ctx<'a> {
         nodes: &'a [SessionTreeNode],
-        selected: Option<&'a TurnId>,
+        selected: Option<&'a SessionTreeAnchor>,
         children_of: &'a [Vec<usize>],
         active_indices: &'a HashSet<usize>,
         rows: &'a mut Vec<TreeRow>,
@@ -316,7 +328,7 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
     fn emit_subtree(ctx: &mut Ctx<'_>, idx: usize, ancestors: &mut Vec<TreeStem>, kind: EmitKind) {
         let node = &ctx.nodes[idx];
         let on_active = ctx.active_indices.contains(&idx);
-        let is_current = ctx.selected == Some(&node.turn_id);
+        let is_current = ctx.selected == Some(&node.anchor);
         let detached_parent = matches!(kind, EmitKind::Detached);
 
         let turn_stems = ancestors.clone();
@@ -342,61 +354,26 @@ fn tree_rows(data: SessionTreeData) -> Vec<TreeRow> {
             _ => false,
         };
 
-        let paired_branch = match kind {
-            EmitKind::RootLinear | EmitKind::Detached => RowBranch::Linear,
-            EmitKind::InBranchLinear | EmitKind::Fork { .. } => RowBranch::Continuation,
+        let (row_kind, label) = match node.kind {
+            SessionTreeNodeKind::User => (RowKind::User, ""),
+            SessionTreeNodeKind::Assistant => (RowKind::Assistant, ""),
+            SessionTreeNodeKind::Completed => (RowKind::Assistant, "Completed Turn"),
+            SessionTreeNodeKind::Partial => (RowKind::Partial, "Incomplete output"),
+            SessionTreeNodeKind::Failed => (RowKind::Failed, "Turn failed"),
+            SessionTreeNodeKind::Cancelled => (RowKind::Cancelled, "Turn cancelled"),
         };
-
-        let has_prompt = node.prompt.is_some();
-        if let Some(prompt) = &node.prompt {
-            let text = crate::wrap::sanitize(prompt).into_owned();
-            let preview = collapse_preview(&text);
-            ctx.rows.push(TreeRow {
-                kind: RowKind::User,
-                turn_id: Some(node.turn_id.clone()),
-                parent: node.parent.clone(),
-                text,
-                preview,
-                current: false,
-                on_active_path: on_active,
-                detached_parent,
-                stems: turn_stems.clone(),
-                branch: turn_branch,
-                turn_stems: turn_stems.clone(),
-                turn_branch,
-            });
-        }
-
-        let reply_stems = if has_prompt {
-            ancestors.clone()
-        } else {
-            turn_stems.clone()
-        };
-        let reply_branch = if has_prompt {
-            paired_branch
-        } else {
-            turn_branch
-        };
-
-        let reply_text = node
-            .reply
-            .as_deref()
-            .map(|reply| crate::wrap::sanitize(reply).into_owned())
-            .unwrap_or_else(|| "Completed Turn".into());
-        let reply_preview = collapse_preview(&reply_text);
+        let text = crate::wrap::sanitize(node.preview.as_deref().unwrap_or(label)).into_owned();
         ctx.rows.push(TreeRow {
-            kind: RowKind::Assistant,
+            kind: row_kind,
             current: is_current,
             on_active_path: on_active,
             detached_parent,
-            turn_id: Some(node.turn_id.clone()),
+            anchor: Some(node.anchor.clone()),
             parent: node.parent.clone(),
-            text: reply_text,
-            preview: reply_preview,
-            stems: reply_stems,
-            branch: reply_branch,
-            turn_stems,
-            turn_branch,
+            preview: collapse_preview(&text),
+            text,
+            stems: turn_stems,
+            branch: turn_branch,
         });
 
         let children = &ctx.children_of[idx];

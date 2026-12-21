@@ -322,7 +322,10 @@ fn session_info_lines(app: &App, styles: Styles, width: usize) -> Vec<Line<'stat
                 "{} / {} @ {}",
                 source.session.agent_id,
                 source.session.session_id,
-                source.turn_id.as_ref().map_or("root", |id| id.as_str())
+                source
+                    .anchor
+                    .as_ref()
+                    .map_or_else(|| "root".into(), tree::anchor_label)
             ),
             None,
         ));

@@ -1211,3 +1211,39 @@ fn partial_non_terminal_web_search_projects_incomplete_while_terminal_phases_sta
         assert!(!step.is_live());
     }
 }
+
+#[test]
+fn known_history_tail_interrupts_only_inactive_tools_and_keeps_real_results() {
+    use crate::transcript::{Grouping, ToolState};
+
+    let first = assistant(0);
+    let first_id = first.turn_id.clone().unwrap();
+    let mut second = assistant(1);
+    let second_id = minicore_host_protocol::TurnId::new().unwrap();
+    second.turn_id = Some(second_id.clone());
+    let mut transcript = Transcript::default();
+    let rows = [first, second];
+    let changed = transcript.install_observed_history(&rows, Some(&second_id));
+    transcript.regroup_turns(changed);
+    let tool = |transcript: &Transcript, turn: &minicore_host_protocol::TurnId| {
+        transcript
+            .tool_calls()
+            .find(|call| call.key.turn_id() == Some(turn))
+            .unwrap()
+            .state
+    };
+    assert_eq!(tool(&transcript, &first_id), ToolState::Pending);
+
+    let changed = transcript.history_projection(Some(&second_id), 2, &rows);
+    transcript.regroup_turns(changed);
+    assert_eq!(tool(&transcript, &first_id), ToolState::Interrupted);
+    assert_eq!(tool(&transcript, &second_id), ToolState::Pending);
+    assert!((0..transcript.len()).any(|index| {
+        matches!(transcript.grouping(index), Grouping::Head { turn, summary, .. }
+            if *turn == first_id && summary.interrupted && !summary.live)
+    }));
+
+    transcript.install_history_records(&[result(2)]);
+    assert_eq!(tool(&transcript, &first_id), ToolState::Succeeded);
+    assert_eq!(tool(&transcript, &second_id), ToolState::Pending);
+}

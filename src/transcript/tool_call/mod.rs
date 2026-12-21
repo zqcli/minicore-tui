@@ -94,6 +94,7 @@ pub enum ToolState {
     Failed,
     Denied,
     Cancelled,
+    Interrupted,
 }
 
 impl ToolState {
@@ -159,7 +160,9 @@ impl ToolCall {
     }
 
     pub fn set_state(&mut self, state: ToolState) {
-        if !self.state.is_terminal() || state.is_terminal() {
+        if (!self.state.is_terminal() && self.state != ToolState::Interrupted)
+            || state.is_terminal()
+        {
             self.state = state;
         }
     }

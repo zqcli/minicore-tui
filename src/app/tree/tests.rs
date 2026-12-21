@@ -3,17 +3,16 @@ use crate::ui::theme::{Palette, Styles};
 use minicore_host_core::SessionTreeNode;
 use ratatui::{Terminal, backend::TestBackend};
 
-fn id(n: usize) -> TurnId {
-    format!("{n:020}").parse().unwrap()
+fn id(n: usize) -> SessionTreeAnchor {
+    SessionTreeAnchor::Message(n as u64)
 }
 
-fn node(n: usize, parent: Option<usize>, depth: u32) -> SessionTreeNode {
+fn node(n: usize, parent: Option<usize>, _depth: u32) -> SessionTreeNode {
     SessionTreeNode {
-        turn_id: id(n),
+        anchor: id(n),
         parent: parent.map(id),
-        depth,
-        prompt: Some(format!("prompt {n}")),
-        reply: Some(format!("reply {n}")),
+        kind: SessionTreeNodeKind::Assistant,
+        preview: Some(format!("reply {n}")),
     }
 }
 
@@ -35,6 +34,7 @@ fn dfs_groups_interleaved_branches_and_lights_active_path() {
     let mut tree = state(
         SessionTreeData {
             start_offset: 0,
+            copy_anchor: None,
             selected: Some(id(6)),
             nodes: vec![
                 node(1, None, 0),
@@ -48,51 +48,39 @@ fn dfs_groups_interleaved_branches_and_lights_active_path() {
         },
         TreeMode::Browse,
     );
-    // DFS groups T2's children (T3, T5) under T2 before T4 -> T6!
-    let user_turns: Vec<TurnId> = tree
+    // Active subtree T4 → T6 precedes the inactive subtree.
+    let user_turns: Vec<SessionTreeAnchor> = tree
         .rows
         .iter()
-        .filter(|r| r.kind == RowKind::User)
-        .filter_map(|r| r.turn_id.clone())
+        .filter(|r| r.kind == RowKind::Assistant)
+        .filter_map(|r| r.anchor.clone())
         .collect();
-    assert_eq!(user_turns, [id(1), id(2), id(3), id(5), id(4), id(6)]);
+    assert_eq!(user_turns, [id(1), id(4), id(6), id(2), id(3), id(5)]);
     // Active path: Root -> T1 -> T4 -> T6 (T2, T3, T5 are inactive).
-    let active_users: Vec<TurnId> = tree
+    let active_users: Vec<SessionTreeAnchor> = tree
         .rows
         .iter()
-        .filter(|r| r.kind == RowKind::User && r.on_active_path)
-        .filter_map(|r| r.turn_id.clone())
+        .filter(|r| r.kind == RowKind::Assistant && r.on_active_path)
+        .filter_map(|r| r.anchor.clone())
         .collect();
     assert_eq!(active_users, [id(1), id(4), id(6)]);
-    // T1 is linear (0 stems), T2 is ForkMid, T4 is ForkLast, T6 is linear under T4 (1 stem, no bar).
+    // The active branch stays first and its continuation retains the sibling stem.
     let row_of = |t: usize| {
         tree.rows
             .iter()
-            .find(|r| r.kind == RowKind::User && r.turn_id == Some(id(t)))
+            .find(|r| r.kind == RowKind::Assistant && r.anchor == Some(id(t)))
             .unwrap()
     };
     assert_eq!(row_of(1).branch, RowBranch::Linear);
     assert!(row_of(1).stems.is_empty());
-    assert_eq!(row_of(2).branch, RowBranch::ForkMid);
-    assert_eq!(row_of(4).branch, RowBranch::ForkLast);
+    assert_eq!(row_of(2).branch, RowBranch::ForkLast);
+    assert_eq!(row_of(4).branch, RowBranch::ForkMid);
     assert_eq!(row_of(6).branch, RowBranch::Continuation);
     assert_eq!(row_of(6).stems.len(), 1);
-    assert!(!row_of(6).stems[0].bar);
-    // Tab filter cycles All -> User -> Replies while preserving current Turn.
+    assert!(row_of(6).stems[0].bar);
     tree.set_view_filter(TreeFilter::User);
-    assert!(
-        tree.visible
-            .iter()
-            .all(|&i| tree.rows[i].kind != RowKind::Assistant)
-    );
-    assert_eq!(tree.current().unwrap().turn_id, Some(id(6)));
+    assert_eq!(tree.current().unwrap().kind, RowKind::Root);
     tree.set_view_filter(TreeFilter::Replies);
-    assert!(
-        tree.visible
-            .iter()
-            .all(|&i| tree.rows[i].kind != RowKind::User)
-    );
-    assert_eq!(tree.current().unwrap().turn_id, Some(id(6)));
 }
 
 #[test]
@@ -100,6 +88,7 @@ fn page_preserves_native_order_ancestry_and_copy_boundaries() {
     let mut tree = state(
         SessionTreeData {
             start_offset: 0,
+            copy_anchor: None,
             selected: Some(id(3)),
             nodes: vec![node(1, None, 0), node(2, Some(1), 1), node(3, Some(1), 1)],
             next_offset: None,
@@ -111,31 +100,24 @@ fn page_preserves_native_order_ancestry_and_copy_boundaries() {
             .iter()
             .map(|r| r.text.as_str())
             .collect::<Vec<_>>(),
-        [
-            "Start of conversation",
-            "prompt 1",
-            "reply 1",
-            "prompt 2",
-            "reply 2",
-            "prompt 3",
-            "reply 3"
-        ]
+        ["Start of conversation", "reply 1", "reply 3", "reply 2"]
     );
-    assert_eq!(tree.current().unwrap().turn_id, Some(id(3)));
-    assert_eq!(tree.rows[5].parent, Some(id(1)));
+    assert_eq!(tree.current().unwrap().anchor, Some(id(3)));
+    assert_eq!(tree.rows[3].parent, Some(id(1)));
     tree.list.filter = "reply 2".into();
     tree.filter_changed();
-    assert_eq!(tree.current().unwrap().turn_id, Some(id(2)));
+    assert_eq!(tree.current().unwrap().anchor, Some(id(2)));
     tree.mode = TreeMode::Fork;
     tree.list.filter.clear();
     tree.filter_changed();
-    assert_eq!(tree.visible, [0, 2, 4, 6]);
+    assert_eq!(tree.visible, [0, 1, 2, 3]);
 }
 
 #[test]
-fn fifty_thousand_turn_history_needs_only_one_hundred_render_rows() {
+fn fifty_thousand_turn_history_needs_only_fifty_render_rows() {
     let began = std::time::Instant::now();
     let data = SessionTreeData {
+        copy_anchor: None,
         selected: Some(id(50_000)),
         start_offset: 49_950,
         nodes: (49_951..=50_000)
@@ -145,8 +127,8 @@ fn fifty_thousand_turn_history_needs_only_one_hundred_render_rows() {
     };
     let mut tree = state(data, TreeMode::Browse);
     let build = began.elapsed();
-    assert_eq!(tree.rows.len(), 100);
-    assert_eq!(tree.current().unwrap().turn_id, Some(id(50_000)));
+    assert_eq!(tree.rows.len(), 50);
+    assert_eq!(tree.current().unwrap().anchor, Some(id(50_000)));
     let allocation = tree.visible.as_ptr();
     let mut terminal = Terminal::new(TestBackend::new(45, 18)).unwrap();
     let styles = Styles::of(Palette::dark());
@@ -182,7 +164,41 @@ fn fifty_thousand_turn_history_needs_only_one_hundred_render_rows() {
         line.contains("reply 50000"),
         "deep indentation hid the selected row: {line}"
     );
-    eprintln!(
-        "tree 50k-position page: 50 Turns/100 rows, build {build:?}, 100 narrow frames {draw:?}"
+    eprintln!("tree 50k-position page: 50 rows, build {build:?}, 100 narrow frames {draw:?}");
+}
+
+#[test]
+fn failed_branch_shows_saved_messages_and_read_only_output() {
+    let mut failed = vec![
+        node(1, None, 0),
+        node(2, Some(1), 1),
+        node(3, Some(2), 2),
+        node(4, Some(3), 3),
+        node(5, Some(4), 4),
+    ];
+    failed[1].kind = SessionTreeNodeKind::User;
+    failed[1].preview = Some("Continue".into());
+    failed[3].kind = SessionTreeNodeKind::Partial;
+    failed[4].kind = SessionTreeNodeKind::Failed;
+    let tree = state(
+        SessionTreeData {
+            selected: Some(id(5)),
+            copy_anchor: Some(id(3)),
+            nodes: failed.clone(),
+            ..Default::default()
+        },
+        TreeMode::Browse,
     );
+    assert_eq!(tree.current().unwrap().kind, RowKind::Failed);
+    assert_eq!(tree.rows[2].text, "Continue");
+    assert_eq!(tree.rows[3].text, "reply 3");
+    assert!(!tree.rows[4].kind.can_select());
+    let tree = state(
+        SessionTreeData {
+            nodes: failed,
+            ..Default::default()
+        },
+        TreeMode::Fork,
+    );
+    assert_eq!(tree.visible, [0, 1, 2, 3]);
 }

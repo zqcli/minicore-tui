@@ -455,6 +455,7 @@ impl Session {
     pub fn apply_state(&mut self, snapshot: SessionSnapshot) -> bool {
         let previous_controller = self.state.data.controller_revision;
         let previous_load = self.state.data.load_id.clone();
+        let previous_active = self.state.data.active_turn_id.clone();
         if !merge_snapshot(&mut self.state, snapshot) {
             return false;
         }
@@ -488,6 +489,14 @@ impl Session {
                 .iter()
                 .find(|tool| tool.state == minicore_host_core::ToolCallState::Running)
                 .map(|tool| tool.name.clone());
+        }
+        if previous_active != self.state.data.active_turn_id {
+            let changed = self.transcript.history_projection(
+                self.state.data.active_turn_id.as_ref(),
+                self.history_upper_bound,
+                &[],
+            );
+            self.transcript.regroup_turns(changed);
         }
         self.sync_interaction();
         true

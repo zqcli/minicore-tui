@@ -235,7 +235,7 @@ async fn fork_and_duplicate_keep_independent_history_and_explicit_source_navigat
     complete(&mut h, "inherited", "inherited answer").await;
     tree(&mut h, TreeMode::Fork).await;
     if let Overlay::Tree(t) = &h.app.overlay {
-        assert!(t.visible.iter().all(|&i| t.rows[i].kind != RowKind::User));
+        assert!(t.visible.iter().any(|&i| t.rows[i].kind == RowKind::User));
     }
     h.press(KeyCode::Enter);
     h.until(|app| app.overlay.is_none() && app.resident.current().unwrap().address() != original)
@@ -300,8 +300,13 @@ async fn fork_and_duplicate_keep_independent_history_and_explicit_source_navigat
         .await
         .unwrap();
     assert_eq!(
-        native_tree.data.nodes.len(),
-        1,
+        native_tree
+            .data
+            .nodes
+            .iter()
+            .filter_map(|row| row.preview.as_deref())
+            .collect::<Vec<_>>(),
+        ["inherited", "inherited answer"],
         "copy execution must not change source history"
     );
     h.finish().await;
@@ -351,7 +356,7 @@ async fn history_opens_at_current_page_and_reads_neighbors_only_on_navigation() 
     };
     assert_eq!(
         (page.start_offset, page.turn_count, page.rows.len()),
-        (1, 50, 100)
+        (52, 50, 50)
     );
     assert_eq!(page.current().unwrap().text, "answer 51");
     assert_eq!(page.next_offset, None);
@@ -364,10 +369,10 @@ async fn history_opens_at_current_page_and_reads_neighbors_only_on_navigation() 
     };
     assert_eq!(
         (page.start_offset, page.turn_count, page.rows.len()),
-        (0, 1, 3)
+        (2, 50, 50)
     );
-    assert_eq!(page.current().unwrap().text, "answer 1");
-    assert_eq!(page.next_offset, Some(1));
+    assert_eq!(page.current().unwrap().text, "answer 26");
+    assert_eq!(page.next_offset, Some(52));
     let request_id = page.id;
     h.press(KeyCode::Char('/'));
     h.type_text("answer 51");
@@ -387,8 +392,8 @@ async fn history_opens_at_current_page_and_reads_neighbors_only_on_navigation() 
     let Overlay::Tree(page) = &h.app.overlay else {
         panic!("tree missing")
     };
-    assert_eq!((page.start_offset, page.turn_count), (1, 50));
-    assert_eq!(page.current().unwrap().text, "prompt 2");
+    assert_eq!((page.start_offset, page.turn_count), (52, 50));
+    assert_eq!(page.current().unwrap().text, "prompt 27");
     h.press(KeyCode::Char('c'));
     h.until(|app| matches!(&app.overlay, Overlay::Tree(t) if !t.loading))
         .await;
@@ -404,7 +409,7 @@ async fn history_opens_at_current_page_and_reads_neighbors_only_on_navigation() 
     };
     assert_eq!(
         (page.start_offset, page.turn_count, page.rows.len()),
-        (0, 50, 101)
+        (0, 50, 51)
     );
     assert_eq!(page.current().unwrap().kind, RowKind::Root);
     h.finish().await;
@@ -439,9 +444,9 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         .data
         .nodes
         .iter()
-        .find(|node| node.prompt.as_deref() == Some("old prompt 1"))
+        .find(|node| node.preview.as_deref() == Some("old answer 1"))
         .unwrap()
-        .turn_id
+        .anchor
         .clone();
 
     // Reopening uses the normal production 60-record tail and an older-page cursor.
@@ -466,7 +471,7 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         .tree_select(
             SessionTreeSelectRequest {
                 binding: minicore_host_protocol::BindingExpectation::Current {},
-                turn_id: Some(turn1),
+                anchor: Some(turn1),
                 edit_prompt: false,
             },
             tasks::options(),
@@ -658,5 +663,70 @@ async fn tree_sheet_mouse_clicks_filter_tabs_and_drags_scrollbar_without_confirm
     assert!(!t.pending);
     assert_eq!(t.list.selected, total - 1);
 
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn slash_tree_shows_failed_input_and_can_fork_it_as_an_unsent_draft() {
+    let mut h = Harness::opened().await;
+    complete(&mut h, "base question", "base answer").await;
+    h.submit_call("continue after failure")
+        .await
+        .fail("test provider failure");
+    h.until(|app| !app.is_busy() && users(app) == ["base question", "continue after failure"])
+        .await;
+
+    h.type_text("/tree");
+    h.press(KeyCode::Enter);
+    h.until(|app| matches!(&app.overlay, Overlay::Tree(t) if !t.loading))
+        .await;
+    let screen = h.render_text(90, 24);
+    assert!(screen.contains("continue after failure"), "{screen}");
+    assert!(screen.contains("failed:"), "{screen}");
+
+    let original = h.native.target.clone();
+    select_row(&mut h, RowKind::User, "continue after failure");
+    h.press(KeyCode::Char('f'));
+    h.until(|app| app.overlay.is_none() && app.resident.current().unwrap().address() != original)
+        .await;
+    assert_eq!(users(&h.app), ["base question"]);
+    assert_eq!(h.app.composer.text(), "continue after failure");
+    assert!(h.native.calls.try_recv().is_err());
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn tree_fork_before_saved_tool_result_shows_interrupted_without_running_again() {
+    use crate::transcript::ToolState;
+
+    let mut h = Harness::with_agent_tool().await;
+    let call = h.submit_call("check team").await;
+    call.text("Checking now");
+    call.tool(
+        "inspect",
+        serde_json::json!({"action":"inspect","target":"team"}),
+    );
+    let next = h.next_call().await;
+    next.text("Check complete");
+    next.finish();
+    h.until(|app| reply_finished(app, "Check complete")).await;
+
+    tree(&mut h, TreeMode::Browse).await;
+    select_row(&mut h, RowKind::Assistant, "Checking now");
+    let source = h.native.target.clone();
+    h.press(KeyCode::Char('f'));
+    h.until(|app| app.overlay.is_none() && app.resident.current().unwrap().address() != source)
+        .await;
+
+    let session = h.app.resident.current().unwrap();
+    assert_eq!(
+        session.transcript.tool_calls().next().unwrap().state,
+        ToolState::Interrupted
+    );
+    assert!(!session.is_busy());
+    let screen = h.render_text(90, 24);
+    assert!(screen.contains("Interrupted"), "{screen}");
+    assert!(!screen.contains("Worked"), "{screen}");
+    assert!(h.native.calls.try_recv().is_err());
     h.finish().await;
 }

@@ -1,41 +1,15 @@
 //! Async Host page loading and tree history mutations (select, fork, duplicate).
 
-use minicore_host::{HostClient, SessionClient};
-use minicore_host_core::{HistoryItemData, SessionTreeData, TurnRecordData};
+use minicore_host::HostClient;
+use minicore_host_core::SessionTreeData;
 use minicore_host_protocol::{
-    CallError, FaultKind, SessionForkPlacement, SessionForkRequest, SessionRef, SessionTreeRequest,
-    SessionTreeSelectRequest, TurnId,
+    SessionForkPlacement, SessionForkRequest, SessionRef, SessionTreeAnchor, SessionTreeRequest,
+    SessionTreeSelectRequest,
 };
 
 use super::{PAGE, PageFocus, TreeFilter, TreeMode, TreeResult, TreeState};
 use crate::app::filter_list::FilterList;
 use crate::app::{App, LaunchSettings, Msg, NoticeLevel, Overlay, SessionOp, tasks};
-
-// Tree rows are previews. Only the first input of the full Turn is its prompt.
-async fn original_prompt(
-    session: &SessionClient,
-    turn: Option<TurnId>,
-) -> Result<TreeResult, String> {
-    let turn = turn.ok_or("Original prompt unavailable")?;
-    let result = session
-        .turn_result(turn.clone(), tasks::options())
-        .await
-        .map_err(|e| crate::fault::call_error_details(&e))?;
-    if result.turn_id != turn {
-        return Err("Prompt belongs to a different Turn".into());
-    }
-    for record in result.records() {
-        if let TurnRecordData::Item(item) = record
-            && let HistoryItemData::User { text, .. } = &item.item
-        {
-            return Ok(TreeResult::Prompt {
-                source: result.session.clone(),
-                text: text.clone(),
-            });
-        }
-    }
-    Err("Original prompt unavailable".into())
-}
 
 async fn changed(client: HostClient, target: SessionRef, draft: Option<String>) -> TreeResult {
     let opened = tasks::open(client, target.clone(), LaunchSettings::default(), None).await;
@@ -63,11 +37,7 @@ impl App {
                 .as_ref()
                 .and_then(|source| self.capture_target(&source.session)),
             mode,
-            view_filter: if mode == TreeMode::Browse {
-                TreeFilter::All
-            } else {
-                TreeFilter::Replies
-            },
+            view_filter: TreeFilter::All,
             source: session.info.forked_from.clone(),
             parent: session.info.tree_parent.clone(),
             rows: Vec::new(),
@@ -225,13 +195,13 @@ impl App {
                 .await
                 .map_err(|e| crate::fault::call_error_details(&e))?
                 .data
-                .selected;
+                .copy_anchor;
             let target = session
                 .fork_session(
                     SessionForkRequest {
                         binding,
                         operation_id: tasks::operation_id()?,
-                        turn_id: selected,
+                        anchor: selected,
                         placement: SessionForkPlacement::Sibling,
                     },
                     tasks::options(),
@@ -239,14 +209,14 @@ impl App {
                 .await
                 .map_err(|e| crate::fault::call_error_details(&e))?
                 .data;
-            Ok(changed(client, target, None).await)
+            Ok(changed(client, target.session, target.draft).await)
         });
     }
 
     pub(super) fn change_tree(
         &mut self,
         target: SessionRef,
-        turn_id: Option<TurnId>,
+        anchor: Option<SessionTreeAnchor>,
         edit_prompt: bool,
         placement: Option<SessionForkPlacement>,
     ) {
@@ -281,11 +251,6 @@ impl App {
             self.notice(NoticeLevel::Usage, super::FIXED_HISTORY_HINT);
             return;
         }
-        let read_only = bound
-            || self
-                .resident
-                .find_exact(&target)
-                .is_some_and(|s| s.info.config.source.as_str() == "agy");
         tree.pending = true;
         tree.error = None;
         let binding = frozen.binding();
@@ -297,7 +262,7 @@ impl App {
                         SessionForkRequest {
                             binding,
                             operation_id: tasks::operation_id()?,
-                            turn_id,
+                            anchor,
                             placement,
                         },
                         tasks::options(),
@@ -305,30 +270,28 @@ impl App {
                     .await
                     .map_err(|e| crate::fault::call_error_details(&e))?
                     .data;
-                return Ok(changed(client, forked, None).await);
-            }
-            if read_only && edit_prompt {
-                return original_prompt(&session, turn_id).await;
+                return Ok(changed(client, forked.session, forked.draft).await);
             }
             let selection = session
                 .tree_select(
                     SessionTreeSelectRequest {
                         binding,
-                        turn_id: turn_id.clone(),
+                        anchor,
                         edit_prompt,
                     },
                     tasks::options(),
                 )
-                .await;
-            match selection {
-                Ok(selection) => Ok(changed(client, target, selection.data.draft).await),
-                Err(CallError::Business(fault))
-                    if edit_prompt && fault.kind() == Some(FaultKind::SessionTreeUnsupported) =>
-                {
-                    original_prompt(&session, turn_id).await
-                }
-                Err(error) => Err(crate::fault::call_error_details(&error)),
+                .await
+                .map_err(|e| crate::fault::call_error_details(&e))?;
+            if selection.data.read_only
+                && let Some(text) = selection.data.draft
+            {
+                return Ok(TreeResult::Prompt {
+                    source: selection.source,
+                    text,
+                });
             }
+            Ok(changed(client, target, selection.data.draft).await)
         });
     }
 

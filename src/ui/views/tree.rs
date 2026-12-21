@@ -61,14 +61,14 @@ pub fn render(
     let title = tree.mode.title();
     let status = if tree.visible.is_empty() {
         format!(
-            "{} · Turns {}–{}",
+            "{} · Messages {}–{}",
             short_session_id(tree.target.session_id.as_str()),
             range_start,
             range_end
         )
     } else {
         format!(
-            "Turns {}–{} · {} of {}",
+            "Messages {}–{} · {} of {}",
             range_start,
             range_end,
             tree.list.selected.min(tree.visible.len() - 1) + 1,
@@ -99,9 +99,9 @@ pub fn render(
     let mut body = Vec::new();
     if let Some(source) = &tree.source {
         let anchor = source
-            .turn_id
+            .anchor
             .as_ref()
-            .map_or("root", |id| short_session_id(id.as_str()));
+            .map_or_else(|| "root".into(), anchor_label);
         let mut spans = vec![
             Span::raw("  "),
             Span::styled(
@@ -183,25 +183,27 @@ pub fn render(
     } else {
         let total = tree.visible.len();
         let selected = tree.list.selected.min(total - 1);
-        let max_tree_w = usize::from(area.width.saturating_sub(2)) / 3;
         let effective_filter = tree.effective_filter();
+        let max_tree_w = usize::from(area.width.saturating_sub(2)) / 3;
+
         let notes = tree
             .current()
             .map(|row| {
                 let parent = row
                     .parent
                     .as_ref()
-                    .map_or("root", |id| short_session_id(id.as_str()));
+                    .map_or_else(|| "root".into(), anchor_label);
                 let turn = row
-                    .turn_id
+                    .anchor
                     .as_ref()
-                    .map_or("root", |id| short_session_id(id.as_str()));
+                    .map_or_else(|| "root".into(), anchor_label);
                 let parent_note = if row.detached_parent {
                     format!("parent {parent} (earlier page)")
                 } else {
                     format!("parent {parent}")
                 };
                 let hint = match (tree.mode, row.kind) {
+                    (_, kind) if !kind.can_select() => "View only",
                     (TreeMode::Browse, RowKind::User) => "Enter: edit prompt (not sent)",
                     (TreeMode::Browse, _) if fixed => FIXED_HISTORY_HINT,
                     (TreeMode::Browse, _) => "Enter: continue here (files unchanged)",
@@ -214,7 +216,7 @@ pub fn render(
                     } else {
                         styles.dim()
                     };
-                let meta = format!("  Turn {turn} · {parent_note} · ");
+                let meta = format!("  At {turn} · {parent_note} · ");
                 let hint_room = usize::from(area.width).saturating_sub(width(&meta));
                 vec![Line::from(vec![
                     Span::styled(meta, styles.meta()),
@@ -246,10 +248,8 @@ pub fn render(
                 let index = tree.visible[position];
                 let is_selected = position == selected;
                 let row = &tree.rows[index];
-                let promote =
-                    row.kind == RowKind::Assistant && effective_filter == TreeFilter::Replies;
-                let stems = if promote { &row.turn_stems } else { &row.stems };
-                let branch = if promote { row.turn_branch } else { row.branch };
+                let stems = &row.stems;
+                let branch = row.branch;
 
                 let mut prefix_spans: Vec<Span<'static>> = Vec::with_capacity(stems.len() + 5);
                 let max_stems = max_tree_w / 3;
@@ -349,6 +349,9 @@ pub fn render(
 
                 let (role, role_style) = match row.kind {
                     RowKind::Root => ("", styles.meta()),
+                    RowKind::Partial => ("partial: ", styles.dim()),
+                    RowKind::Failed => ("failed: ", styles.meta()),
+                    RowKind::Cancelled => ("cancelled: ", styles.meta()),
                     RowKind::User => (
                         "you: ",
                         if is_selected {
@@ -399,6 +402,14 @@ pub fn render(
     hit
 }
 
+pub(super) fn anchor_label(anchor: &minicore_host_protocol::SessionTreeAnchor) -> String {
+    use minicore_host_protocol::SessionTreeAnchor;
+    match anchor {
+        SessionTreeAnchor::Turn(id) => short_session_id(id.as_str()).into(),
+        SessionTreeAnchor::Message(position) => format!("#{position}"),
+    }
+}
+
 fn footer_items(tree: &TreeState, fixed: bool, source_fixed: bool) -> Vec<FooterItem> {
     if tree.pending {
         return vec![FooterItem::prompt("Waiting for Host", Tone::Accent)];
@@ -415,7 +426,9 @@ fn footer_items(tree: &TreeState, fixed: bool, source_fixed: bool) -> Vec<Footer
     }
     let mut items = vec![FooterItem::key("↑↓", "move")];
     match tree.mode {
-        TreeMode::Browse if !fixed => items.push(FooterItem::key("enter", "select")),
+        TreeMode::Browse if !fixed && tree.current().is_some_and(|r| r.kind.can_select()) => {
+            items.push(FooterItem::key("enter", "select"))
+        }
         TreeMode::Browse if tree.current().is_some_and(|r| r.kind == RowKind::User) => {
             items.push(FooterItem::key("enter", "restore"));
         }
@@ -424,7 +437,9 @@ fn footer_items(tree: &TreeState, fixed: bool, source_fixed: bool) -> Vec<Footer
     }
     if tree.mode == TreeMode::Browse {
         items.push(FooterItem::key("tab", "view"));
-        items.push(FooterItem::key("f/d", "fork/dup"));
+        if tree.current().is_some_and(|r| r.kind.can_select()) {
+            items.push(FooterItem::key("f/d", "fork/dup"));
+        }
     }
     items.push(FooterItem::key("/", "filter"));
     items.push(FooterItem::key("←→", "page"));
@@ -438,24 +453,23 @@ fn footer_items(tree: &TreeState, fixed: bool, source_fixed: bool) -> Vec<Footer
 
 #[cfg(test)]
 mod tests {
-    use minicore_host_core::{SessionTreeData, SessionTreeNode};
-    use minicore_host_protocol::{SessionRef, TurnId};
+    use minicore_host_core::{SessionTreeData, SessionTreeNode, SessionTreeNodeKind};
+    use minicore_host_protocol::{SessionRef, SessionTreeAnchor};
 
     use super::*;
     use crate::ui::theme::Palette;
     use crate::ui::views::capture;
 
-    fn id(n: usize) -> TurnId {
-        format!("{n:020}").parse().unwrap()
+    fn id(n: usize) -> SessionTreeAnchor {
+        SessionTreeAnchor::Message(n as u64)
     }
 
-    fn node(n: usize, parent: Option<usize>, depth: u32) -> SessionTreeNode {
+    fn node(n: usize, parent: Option<usize>, _depth: u32) -> SessionTreeNode {
         SessionTreeNode {
-            turn_id: id(n),
+            anchor: id(n),
             parent: parent.map(id),
-            depth,
-            prompt: Some(format!("Prompt number {n}")),
-            reply: Some(format!("Reply number {n}")),
+            kind: SessionTreeNodeKind::Assistant,
+            preview: Some(format!("Reply number {n}")),
         }
     }
 
@@ -471,6 +485,7 @@ mod tests {
         let styles = Styles::of(Palette::dark());
         let data = SessionTreeData {
             start_offset: 0,
+            copy_anchor: None,
             selected: Some(id(4)),
             nodes: vec![
                 node(1, None, 0),
@@ -490,10 +505,10 @@ mod tests {
                 hit = render(frame, frame.area(), styles, &mut state, &Default::default());
             },
             90,
-            18,
+            14,
         );
         assert!(
-            lines[0].starts_with("─ Tree ") && lines[0].contains("Turns 1–7"),
+            lines[0].starts_with("─ Tree ") && lines[0].contains("Messages 1–7"),
             "panel-style top border: {lines:?}"
         );
         assert!(
@@ -541,6 +556,7 @@ mod tests {
         let styles = Styles::of(Palette::dark());
         let data = SessionTreeData {
             start_offset: 0,
+            copy_anchor: None,
             selected: Some(id(10)),
             nodes: (1..=10)
                 .map(|n| node(n, (n > 1).then_some(n - 1), (n - 1) as u32))
@@ -568,6 +584,7 @@ mod tests {
         let styles = Styles::of(Palette::dark());
         let data = SessionTreeData {
             start_offset: 50,
+            copy_anchor: None,
             selected: Some(id(51)),
             nodes: vec![node(51, Some(50), 50)],
             next_offset: None,

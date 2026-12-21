@@ -778,7 +778,7 @@ mod external_compaction {
         assert!(app.resident.remote_bound(&fixture.target));
 
         // The Host retains the remote binding even if the current Agent no longer
-        // reports AGY. Exercise a real tree_select rejection and read-only recovery.
+        // reports AGY. The Host response still marks prompt restoration as read-only.
         app.composer.clear();
         app.on_action(Action::OpenTree(TreeMode::Browse));
         until(

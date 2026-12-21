@@ -1,10 +1,16 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.9` · **Updated**: `2026-12-21`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.9] - 2026-12-21
+
+- Show saved user and assistant messages in `/tree`, including unfinished turns. Select or fork a saved message without replaying its tool calls.
+- Show historical unfinished tool calls and their work groups as `Interrupted`, while keeping active turns and confirmed tool outcomes intact.
+- The TUI embeds Host `0.26.9`. Upgrade separately deployed Hosts and their clients together for the message-anchored tree API and its explicit read-only selection receipt.
 
 ### 0.26.8 — AGY recovery and remote history
 

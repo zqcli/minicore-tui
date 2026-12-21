@@ -437,16 +437,16 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         .data
         .nodes
         .iter()
-        .find(|node| node.prompt.as_deref() == Some("remote prompt one"))
+        .find(|node| node.preview.as_deref() == Some("remote reply one"))
         .unwrap()
-        .turn_id
+        .anchor
         .clone();
     host.session_tree_select(
         &caller,
         &target,
         SessionTreeSelectRequest {
             binding: minicore_host_protocol::BindingExpectation::Current {},
-            turn_id: Some(turn1.clone()),
+            anchor: Some(turn1.clone()),
             edit_prompt: false,
         },
     )
@@ -539,7 +539,7 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         &target,
         SessionTreeSelectRequest {
             binding: minicore_host_protocol::BindingExpectation::Current {},
-            turn_id: Some(turn1),
+            anchor: Some(turn1),
             edit_prompt: false,
         },
     )

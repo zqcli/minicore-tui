@@ -67,6 +67,7 @@ pub struct Transcript {
     last_preview_usage: Option<u64>,
     latest_response: Option<LatestResponseMetrics>,
     latest_compaction_position: Option<u64>,
+    history_projection: Option<(Option<TurnId>, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +156,7 @@ impl Grouping {
 pub struct GroupSummary {
     /// Still running: `Working` instead of `Worked`.
     pub live: bool,
+    pub interrupted: bool,
     /// The newest step is still actively streaming thinking.
     pub thinking: bool,
     pub started_at: Option<Timestamp>,

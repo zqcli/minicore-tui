@@ -105,6 +105,7 @@ pub(in crate::ui) fn group_row(
     width: usize,
 ) -> Line<'static> {
     let label = match summary.duration {
+        _ if summary.interrupted => "Interrupted".to_owned(),
         _ if summary.live && summary.waiting_on_tasks => "Waiting on tasks".to_owned(),
         _ if summary.live => "Working".to_owned(),
         Some(duration) if summary.started_at.is_none() => {

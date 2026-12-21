@@ -40,7 +40,11 @@ pub(in crate::ui) fn tool(
         }
         (ToolState::Succeeded, false) => (styles.card_success_rail(), styles.card_success()),
         (
-            ToolState::Pending | ToolState::Running | ToolState::Denied | ToolState::Cancelled,
+            ToolState::Pending
+            | ToolState::Running
+            | ToolState::Denied
+            | ToolState::Cancelled
+            | ToolState::Interrupted,
             false,
         ) => (styles.card_rail(), styles.card()),
     };
@@ -209,7 +213,7 @@ pub(in crate::ui) fn tool_glyph(call: &ToolCall, styles: Styles) -> (&'static st
         {
             ("✓", styles.success())
         }
-        ToolState::Denied | ToolState::Cancelled => ("⊘", styles.meta()),
+        ToolState::Denied | ToolState::Cancelled | ToolState::Interrupted => ("⊘", styles.meta()),
         _ => ("✗", styles.failure()),
     }
 }
@@ -310,6 +314,7 @@ pub(super) fn meta(call: &ToolCall, styles: Styles) -> Vec<Span<'static>> {
     let end = command_end_label(call);
     match call.state {
         ToolState::Denied => push_meta(&mut spans, "denied".into(), styles.meta()),
+        ToolState::Interrupted => push_meta(&mut spans, "interrupted".into(), styles.meta()),
         ToolState::Cancelled => push_meta(&mut spans, "cancelled".into(), styles.meta()),
         ToolState::Failed if end.is_none() => {
             push_meta(&mut spans, "failed".into(), styles.failure());

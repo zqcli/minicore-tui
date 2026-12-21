@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.9` · **Updated**: `2026-12-21`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -505,6 +505,10 @@ group so inter-agent exchanges never chop the Turn's progress or final answer:
   Thinking and search animations. Show interrupted partial searches as
   `Web search incomplete` without implying success or failure.
   The `TurnEnd` (`completed`) line does not repeat token or cache metrics.
+- In replayed history, a tool call without a result in an inactive Turn keeps
+  its command and shows `interrupted` without animation. An unclosed work group
+  shows `Interrupted`, not `Worked`. Actual tool results and the Host-owned
+  active Turn take precedence. A branch cut before its result uses the same view.
 
 ### Async tasks and delegated Agents
 
@@ -745,20 +749,23 @@ with `← Title`: the arrow says Esc goes back.
 - **Conversation tree (`/tree`, `/fork`, `/duplicate pick`)** renders as a
   **non-fullscreen adaptive bottom sheet** in the composer slot (up to ~60%
   viewport height / 24 rows, leaving the live transcript visible
-  above). It uses the sheet border language (`─ Title · Turns a–b ─── k of n ─`,
+  above). It uses the sheet border language (`─ Title · Messages a–b ─── k of n ─`,
   toolbar above header key hints, section divider, vertical breathing room, and
   quiet bottom rule), distinguishes `Copied from` from `Tree parent`, pairs a
   unified `/ Filter this page` bar with clickable `Tab` view tabs
-  (`[All] User Replies`; copy modes lock to `Replies`), and renders a real
-  in-page DFS tree with branch-only indentation: linear turns stay vertically
+  (`[All] User Replies`; copy modes include selectable messages), and renders a real
+  in-page DFS tree with branch-only indentation: linear messages stay vertically
   aligned (`│`), forks branch with `├─ ` / `└─ ` / `│  ` (capped at 1/3 viewport
   width with `… ` overflow), cross-page parents use an honest dashed `┆ `
   marker (never fabricating connections), the active path to `●` lights up in
   accent color while inactive branches dim, selected rows paint the full-width
   highlight band + `▎ ` rail with a right-edge tracked scrollbar (`┃`/`│`), and
-  a compact bottom detail bar shows `Turn <id> · parent <id>` plus the `Enter`
-  action hint. First page opens near the current anchor (≤50 Turns / 100 rows)
-  with adjacent pages loaded on demand; single-click selects and double-click
+  a compact bottom detail bar shows `At <anchor> · parent <anchor>` plus the `Enter`
+  action hint. First page opens near the current anchor (≤50 messages plus the conversation root)
+  with adjacent pages loaded on demand. Failed and cancelled turns retain recorded
+  messages. Partial output and failure status are view-only. A user message
+  reopens the prefix before it and returns its text as an unsent draft; a saved
+  assistant message selects the prefix through that message. Single-click selects and double-click
   confirms. For any Host-confirmed remote binding, replace route selection with
   `/fork to branch · Remote history is fixed`. Hide `g` for a confirmed remote
   source. Read-only prompt restoration only fills an empty editor, including

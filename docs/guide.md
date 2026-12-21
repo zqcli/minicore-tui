@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.9` · **Updated**: `2026-12-21`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -400,17 +400,19 @@ not trigger `c` or `s`.
   non-fullscreen adaptive bottom sheet (keeping the live transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
   for earlier-page parents) with the active path to `●` highlighted. `↑↓`/`PgUp`/`PgDn`
   move within the loaded page (crossing an edge or `←`/`→` loads the adjacent
-  page; ≤50 Turns / 100 previews per page); `Tab` (or clicking `[All]`/`User`/`Replies`)
+  page; up to 50 message/status rows per page); `Tab` (or clicking `[All]`/`User`/`Replies`)
   cycles the view filter; `Home` opens Root, `End` jumps to the loaded page
   bottom, `c` returns to the `●` current anchor; `/` filters only the loaded
   page (`Enter` finishes, `Esc` clears); `f` forks a child, `d` duplicates a
   sibling, `g` explicitly opens the original source Session at its copy anchor,
   `r` refreshes without repeating a failed mutation; single-click selects and
   double-click confirms. In `/tree`, `Enter` on a reply switches the route
-  without reverting files; `Enter` on a user row restores the exact prompt into
-  an empty editor without sending. AGY restores prompts without moving the
-  route even before confirmation. Bound remote Sessions cannot switch branches, including via `g`
-  on a copy. Use `/fork` to continue from a different reply. Restoring a prompt
+  without reverting files, even if that reply was saved before the turn failed.
+  Selecting or forking a user row prepares the history before the message and
+  restores its exact text as an unsent draft. Failed, cancelled and partial
+  rows are for viewing only. Bound remote Sessions cannot switch branches,
+  including via `g` on a copy; restoring a prompt there leaves the branch
+  unchanged. Use `/fork` to continue from a different reply. Restoring a prompt
   remains available after switching Agents. Release and press `Enter` again
   to submit the restored draft or run its command.
 - **Diff (`/diff`)**: top `[Git]  Session` tabs switch between live Git worktree

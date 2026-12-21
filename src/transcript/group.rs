@@ -51,7 +51,9 @@ fn latest(transcript: &Transcript, index: usize) -> Option<(StepKind, String)> {
         Block::Tool(call) => {
             let kind = match call.state {
                 ToolState::Pending | ToolState::Running => StepKind::Running,
-                ToolState::Denied | ToolState::Cancelled => StepKind::Stopped,
+                ToolState::Denied | ToolState::Cancelled | ToolState::Interrupted => {
+                    StepKind::Stopped
+                }
                 _ if failed(call) => StepKind::Failed,
                 _ => StepKind::Done,
             };
@@ -248,6 +250,33 @@ impl Transcript {
         }
     }
 
+    /// A fetched tail covers every position up to its bound within the loaded
+    /// window. Live observations beyond that bound do not prove a missing result.
+    pub(crate) fn history_projection(
+        &mut self,
+        active: Option<&TurnId>,
+        upper_bound: u64,
+        records: &[minicore_host_core::HistoryRecordData],
+    ) -> HashSet<TurnId> {
+        let next = (active.cloned(), upper_bound);
+        if self.history_projection.as_ref() == Some(&next) {
+            return HashSet::new();
+        }
+        let previous = self.history_projection.replace(next);
+        let old_bound = previous.as_ref().map_or(0, |(_, bound)| *bound);
+        previous
+            .and_then(|(turn, _)| turn)
+            .into_iter()
+            .chain(active.cloned())
+            .chain(
+                records
+                    .iter()
+                    .filter(|record| (old_bound..upper_bound).contains(&record.position))
+                    .filter_map(|record| record.turn_id.clone()),
+            )
+            .collect()
+    }
+
     fn regroup_range(&mut self, turn: &TurnId, first: usize, last: usize) {
         let end = self.blocks[first..=last]
             .iter()
@@ -261,6 +290,39 @@ impl Transcript {
                 } if turn_id == turn => Some((*duration, *changes)),
                 _ => None,
             });
+        let inactive_bound = self
+            .history_projection
+            .as_ref()
+            .and_then(|(active, bound)| (active.as_ref() != Some(turn)).then_some(*bound));
+        let interrupted = end.is_none()
+            && inactive_bound.is_some_and(|bound| {
+                (first..=last).any(|index| {
+                    self.turn_of(index) == Some(turn)
+                        && self
+                            .history_source(index)
+                            .is_some_and(|source| source.position < bound)
+                })
+            });
+        for index in first..=last {
+            if self.turn_of(index) != Some(turn) {
+                continue;
+            }
+            let can_project = inactive_bound.is_some_and(|bound| {
+                self.history_source(index)
+                    .is_some_and(|source| source.position < bound)
+            });
+            let Block::Tool(call) = &mut self.blocks[index] else {
+                continue;
+            };
+            match (call.state, can_project) {
+                (ToolState::Pending | ToolState::Running, true) => {
+                    call.state = ToolState::Interrupted
+                }
+                (ToolState::Interrupted, false) => call.state = ToolState::Pending,
+                _ => continue,
+            }
+            self.bump(index);
+        }
         let mut segments = Vec::new();
         let mut opened = None;
         let mut blocks = Vec::new();
@@ -295,7 +357,7 @@ impl Transcript {
         let count = segments.len();
         for (segment, (started_at, blocks)) in segments.into_iter().enumerate() {
             let final_run = segment + 1 == count;
-            let live = end.is_none() && final_run;
+            let live = end.is_none() && !interrupted && final_run;
             // While a run goes on everything in it folds, Agent dispatch cards
             // and notes included. Once it is done, only the final assistant
             // answer stays outside; all earlier steps, notes and thinking
@@ -315,7 +377,7 @@ impl Transcript {
             let is_work_step = |block: &Block| {
                 is_tool_step(block) || is_search_step(block) || is_agent_step(block)
             };
-            let tail_block = (!live)
+            let tail_block = (!live && !interrupted)
                 .then(|| {
                     // The last answer is only final for this run if no later tool,
                     // web search, or compaction step followed it.
@@ -364,7 +426,7 @@ impl Transcript {
             let has_reasoning = |index: usize| matches!(&self.blocks[index], Block::Assistant { reasoning, .. } if !reasoning.trim().is_empty());
             let tail_thinking = tail_block.is_some_and(has_reasoning);
             let has_thinking = tail_thinking || steps.iter().copied().any(has_reasoning);
-            let grouped = if live {
+            let grouped = if live || interrupted {
                 !steps.is_empty()
             } else {
                 (steps.len() >= 2 && (tools > 0 || searches > 0 || agent_steps > 0))
@@ -411,6 +473,7 @@ impl Transcript {
                 let newest = steps.last().filter(|_| live).copied();
                 Box::new(GroupSummary {
                     live,
+                    interrupted,
                     thinking: newest.is_some_and(|index| self.blocks[index].is_thinking()),
                     started_at,
                     duration,

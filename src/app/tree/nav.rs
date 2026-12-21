@@ -11,18 +11,18 @@ impl TreeState {
         if self.mode != TreeMode::Browse || self.view_filter == filter {
             return;
         }
-        let previous = self.current().map(|row| (row.turn_id.clone(), row.kind));
+        let previous = self.current().map(|row| (row.anchor.clone(), row.kind));
         self.view_filter = filter;
         self.filter_changed();
-        if let Some((turn_id, kind)) = previous
+        if let Some((anchor, kind)) = previous
             && let Some(pos) = self
                 .visible
                 .iter()
-                .position(|&i| self.rows[i].turn_id == turn_id && self.rows[i].kind == kind)
+                .position(|&i| self.rows[i].anchor == anchor && self.rows[i].kind == kind)
                 .or_else(|| {
                     self.visible
                         .iter()
-                        .position(|&i| self.rows[i].turn_id == turn_id)
+                        .position(|&i| self.rows[i].anchor == anchor)
                 })
         {
             self.list.selected = pos;
@@ -43,10 +43,13 @@ impl TreeState {
             .filter_map(|(i, row)| {
                 let kind_ok = match view_filter {
                     TreeFilter::All => true,
-                    TreeFilter::User => row.kind != RowKind::Assistant,
+                    TreeFilter::User => matches!(row.kind, RowKind::Root | RowKind::User),
                     TreeFilter::Replies => row.kind != RowKind::User,
                 };
-                (kind_ok && filter_list::fuzzy_match(&row.text, query)).then_some(i)
+                (kind_ok
+                    && (self.mode == TreeMode::Browse || row.kind.can_select())
+                    && filter_list::fuzzy_match(&row.text, query))
+                .then_some(i)
             })
             .collect();
         self.list.selected = 0;
@@ -140,7 +143,7 @@ impl App {
                     tree.turn_count as u16
                 };
                 let focus = tree.current().map_or(PageFocus::First, |row| {
-                    PageFocus::Row(row.turn_id.clone(), row.kind)
+                    PageFocus::Row(row.anchor.clone(), row.kind)
                 });
                 self.load_tree_page(Some(offset), limit, focus);
             }
@@ -154,7 +157,7 @@ impl App {
             }
             KeyCode::Char('g') if plain => {
                 if let Some(source) = tree.source.clone() {
-                    self.change_tree(source.session, source.turn_id, false, None);
+                    self.change_tree(source.session, source.anchor, false, None);
                 }
             }
             _ => {}
@@ -169,11 +172,8 @@ impl App {
             return;
         }
         let Some(row) = tree.current() else { return };
-        if placement.is_some() && row.kind == RowKind::User {
-            self.notice(
-                NoticeLevel::Info,
-                "Select a completed reply to copy through that Turn, or the previous reply to copy before this prompt",
-            );
+        if !row.kind.can_select() {
+            self.notice(NoticeLevel::Info, "This row is for viewing only");
             return;
         }
         let edit_prompt = row.kind == RowKind::User;
@@ -186,7 +186,7 @@ impl App {
         }
         self.change_tree(
             tree.target.clone(),
-            row.turn_id.clone(),
+            row.anchor.clone(),
             edit_prompt,
             placement,
         );

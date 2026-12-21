@@ -205,6 +205,11 @@ impl App {
         let mut changed = session
             .transcript
             .install_observed_history(records, session.state.data.active_turn_id.as_ref());
+        changed.extend(session.transcript.history_projection(
+            session.state.data.active_turn_id.as_ref(),
+            session.history_upper_bound,
+            records,
+        ));
         if let Some(live) = &mut session.live
             && live.bound_at.is_none()
             && changed.contains(&live.turn_id)

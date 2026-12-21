@@ -104,6 +104,7 @@ pub(super) fn agent_send_card(call: &ToolCall, styles: Styles, width: usize) -> 
         ToolState::Succeeded if call.result_error.is_none() => Some(("accepted", styles.success())),
         ToolState::Denied => Some(("denied", styles.meta())),
         ToolState::Cancelled => Some(("cancelled", styles.meta())),
+        ToolState::Interrupted => Some(("interrupted", styles.meta())),
         _ => Some(("failed", styles.failure())),
     };
     if let Some((status, style)) = status_text {
