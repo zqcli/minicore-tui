@@ -391,12 +391,11 @@ not trigger `c` or `s`.
 - **Remote delivery uncertain**: check the original Turn before resending. While
   another Turn runs, the dock names the affected Turn by short ID. Confirmed
   delivery clears the dock warning; the earlier interruption stays in history.
-  `/continue` resumes scheduling without resending. With the [local AGY pairing](../README.md#quick-start),
+  `/continue` resumes scheduling without resending. With [AGY enabled](../README.md#quick-start),
   AGY must reuse or resume the original conversation before dispatching new
   input. A Host Session stays paired with one AGY conversation for life.
-  Failed resume stops dispatch. Use `/new` to start over. The current pins
-  lack this guarantee. AGY errors (`4299`) retain the original message and
-  line breaks separately from delivery warnings.
+  Failed resume stops dispatch. Use `/new` to start over. AGY errors (`4299`)
+  retain the original message and line breaks separately from delivery warnings.
 - **Conversation tree sheet (`/tree`, `/fork`, `/duplicate pick`)**: opens as a
   non-fullscreen adaptive bottom sheet (keeping the live transcript visible above) showing an in-page DFS tree (`│`, `├─`, `└─`, `┆`
   for earlier-page parents) with the active path to `●` highlighted. `↑↓`/`PgUp`/`PgDn`

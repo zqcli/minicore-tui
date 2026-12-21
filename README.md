@@ -20,11 +20,8 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 
-This branch requires the matching Host `0.26.8` Session API, including for
-pure TUI builds. Until the [paired release](docs/development.md#paired-release-with-minicore-host),
-the tracked pins (Host `0.26.4`, Extension `0.26.3`) cannot build this checkout.
-Use the paired working trees for development. For AGY, use `/new` for a fresh
-conversation or `/fork` to branch.
+TUI `0.26.8` pins Host `0.26.8` (`13b0abe`) and Extension `0.26.8` (`e72b1ca`).
+For AGY, use `/new` for a fresh conversation or `/fork` to branch.
 
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.

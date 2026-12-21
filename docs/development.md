@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.26.6` · **Updated**: `2026-12-20`
+> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -114,8 +114,9 @@ from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
 
-`Cargo.toml` and `Cargo.lock` pin `minicore-host` `0.26.4` (`a5f30e1`) and
-`minicore-extension` `0.26.3` (`16390e4`) directly without `[patch]`.
+`Cargo.toml` and `Cargo.lock` pin `minicore-host` `0.26.8` (`13b0abe`) and
+`minicore-extension` `0.26.8` (`e72b1ca`) directly without `[patch]`.
+Linux CI builds the pure TUI before packaging the default AGY build.
 
 `[features]` in `Cargo.toml` is the only build-time extension selector. Disable
 defaults for a pure TUI, then add only the features you want. For multiple

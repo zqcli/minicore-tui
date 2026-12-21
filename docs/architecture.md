@@ -7,8 +7,8 @@
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`). The [current pins](../README.md#quick-start)
-remain separate from the local Host `0.26.5` / Extension `0.26.6` pairing.
+dev `minicore-host-provider`). The [pinned Extension](../README.md#quick-start)
+uses the same Host revision as the TUI.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or

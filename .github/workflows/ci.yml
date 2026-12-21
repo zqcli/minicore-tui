@@ -80,6 +80,11 @@ jobs:
           target: ${{ matrix.target }}
           cache-key: ${{ matrix.target }}
           rustflags: ""
+      - name: Verify pure TUI build
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release --no-default-features --target "$TARGET"
       - name: Build
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Stage
