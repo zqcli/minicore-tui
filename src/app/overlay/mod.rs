@@ -19,10 +19,10 @@ use super::find;
 
 pub(crate) use pickers::approval_label;
 pub use pickers::{matching_agents, matching_models, matching_networks, network_description};
-pub(crate) use sessions::session_age;
 pub use sessions::{
     matching_sessions, session_label, session_target, session_title, short_session_id,
 };
+pub(crate) use sessions::{session_age, session_display_label};
 pub(crate) use sidebar::SessionScopeCounts;
 pub use sidebar::{
     EvictedPreviewState, SessionScope, SessionsSidebar, Sidebar, TaskFocus, TasksSidebar,

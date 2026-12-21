@@ -1,12 +1,15 @@
 use minicore_host_core::{ModelDescription, SessionSummary};
-use minicore_host_protocol::Timestamp;
+use minicore_host_protocol::{SessionOrigin, Timestamp};
 use ratatui::text::Line;
 use serde_json::json;
 
 use super::approval::{Subject, approval_sheet, find_sheet};
 use super::inbox::inbox_sheet;
 use super::pickers::{agents_sheet, models_sheet, provider};
-use super::{COMPLETION_ROWS, completion_sheet, model_details, relative_age, session_label};
+use super::{
+    COMPLETION_ROWS, completion_sheet, model_details, relative_age, session_display_label,
+};
+use crate::app::overlay::session_label;
 use crate::app::{Overlay, overlay};
 use crate::ui::blocks::plural;
 use crate::ui::panel::{FooterItem, Sheet, Tone};
@@ -167,6 +170,19 @@ fn session_labels_use_titles_then_user_previews_then_ids() {
     assert!(matches(&info, "network latency"));
     assert!(matches(&info, "1acdef"));
     assert!(matches(&info, info.id.as_str()));
+    assert_eq!(session_display_label(&info), "Fix the parser");
+    info.origin = SessionOrigin::Automation {
+        automation_id: "scheduler".parse().unwrap(),
+    };
+    assert!(matches(&info, "scheduler"));
+    assert_eq!(
+        session_display_label(&info),
+        "[auto:scheduler] Fix the parser"
+    );
+    assert_eq!(session_label(&info), "Fix the parser");
+    info.origin = SessionOrigin::Agent {};
+    assert_eq!(session_display_label(&info), "[agent] Fix the parser");
+    assert!(!matches(&info, "scheduler"));
     info.title = Some("  ".into());
     assert_eq!(session_label(&info), "Investigate network latency");
     info.first_user_preview = None;

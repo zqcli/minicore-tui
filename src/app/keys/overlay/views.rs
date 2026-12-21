@@ -1,7 +1,6 @@
 //! Keyboard handlers for full-screen views and bottom sheets (`/diff`, `/inbox`, `/remote`).
 
 use crossterm::event::{KeyCode, KeyEvent};
-use minicore_host_protocol::MessageSource;
 
 use crate::app::keys::{ascii_key, is_ctrl, is_plain};
 use crate::app::{Action, App, NoticeLevel, Overlay};
@@ -201,7 +200,7 @@ impl App {
             // The queue can change between drawing the preview and receiving y.
             let valid = current_item
                 .as_ref()
-                .is_some_and(|item| item.matches_key(&pending));
+                .is_some_and(|item| item.matches_removal(&pending));
             match code {
                 KeyCode::Char('y') if plain && valid => {
                     self.remove_inbox_item(pending.target, pending.message_id, None);
@@ -241,10 +240,13 @@ impl App {
             KeyCode::PageDown => self.overlay_move(10),
             KeyCode::Char('e') if plain => {
                 if let Some(item) = current_item {
-                    if matches!(item.record.source, MessageSource::Agent { .. }) {
+                    if !item.record.source.is_user() {
                         self.notice(
-                            crate::app::NoticeLevel::Info,
-                            "Agent messages cannot be edited; use c to copy",
+                            NoticeLevel::Info,
+                            format!(
+                                "{} messages cannot be edited; use c to copy",
+                                item.source_label()
+                            ),
                         );
                         return;
                     }
@@ -261,7 +263,9 @@ impl App {
                 }
             }
             KeyCode::Char('d') if plain => {
-                if let Some(key) = current_item.map(|item| item.key())
+                if let Some(key) = current_item
+                    .filter(|item| item.record.source.is_user())
+                    .map(|item| item.key())
                     && let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay
                 {
                     *confirm_delete = Some(key);

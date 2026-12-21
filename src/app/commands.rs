@@ -71,7 +71,7 @@ pub const COMMANDS: &[Command<'static>] = &[
     Command {
         name: "inbox",
         args: "[all|agent|user]",
-        description: "Inspect, edit or remove queued user and agent inbox messages",
+        description: "Inspect queued messages; edit or remove User messages",
     },
     Command {
         name: "compact",

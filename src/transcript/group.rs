@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use minicore_host_protocol::{Timestamp, TurnId};
+use minicore_host_protocol::{AgentMessageKind, MessageSource, Timestamp, TurnId};
 use minicore_host_runtime::model::WebSearchPhase;
 
 use super::{
@@ -78,11 +78,12 @@ fn latest(transcript: &Transcript, index: usize) -> Option<(StepKind, String)> {
             if transcript.metadata[index].delegated.is_none() =>
         {
             let sender = crate::ui::blocks::agent_sender_label(source);
+            let prefix = if source.is_agent() { "agent " } else { "" };
             let preview = first(text);
             let line = if preview.is_empty() {
-                format!("agent {sender}")
+                format!("{prefix}{sender}")
             } else {
-                format!("agent {sender} · {preview}")
+                format!("{prefix}{sender} · {preview}")
             };
             Some((StepKind::Note, line))
         }
@@ -227,7 +228,7 @@ impl Transcript {
         }
     }
 
-    // Human inputs (prompts, steering, follow-ups) and a child Session's
+    // User and Automation inputs (prompts, steering, follow-ups) and a child Session's
     // initial delegated task start a new work run. Inter-agent exchanges
     // (outgoing `agent send`, incoming `AgentMessage`, and settled `[final]`
     // results) stay inside the Turn's unified `Working`/`Worked` group so
@@ -240,8 +241,9 @@ impl Transcript {
             Block::User { kind, .. } => *kind != UserKind::Delegated,
             Block::AgentMessage {
                 source:
-                    minicore_host_protocol::MessageSource::Agent {
-                        message_kind: Some(minicore_host_protocol::AgentMessageKind::Task),
+                    MessageSource::Automation { .. }
+                    | MessageSource::Agent {
+                        message_kind: Some(AgentMessageKind::Task),
                         ..
                     },
                 ..
@@ -367,11 +369,13 @@ impl Transcript {
             let is_agent_step = |block: &Block| {
                 matches!(
                     block,
-                    Block::AgentMessage { .. }
-                        | Block::User {
-                            kind: UserKind::Delegated,
-                            ..
-                        }
+                    Block::AgentMessage {
+                        source: MessageSource::Agent { .. },
+                        ..
+                    } | Block::User {
+                        kind: UserKind::Delegated,
+                        ..
+                    }
                 )
             };
             let is_work_step = |block: &Block| {

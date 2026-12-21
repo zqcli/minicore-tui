@@ -17,7 +17,7 @@ Options:
   --agent-id <ID>        select this Host Agent; with --session, require its current binding
   --workspace <DIR>      workspace for a new session [default: cwd; same as WORKSPACE]
   --session <ID>         open this session
-  --continue            open the most recent session in this workspace
+  --continue            open the most recent user session in this workspace
   --model <REF>          full model override for the selected/new session
   --reasoning <LEVEL>    auto|disabled|low|medium|high|xhigh|max|ultra
   --theme <THEME>        dark|light

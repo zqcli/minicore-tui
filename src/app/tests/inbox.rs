@@ -559,6 +559,93 @@ async fn take_inbox_removal(h: &mut Harness, expected_id: &MessageId) -> Msg {
 }
 
 #[tokio::test]
+async fn stale_inbox_edit_cannot_remove_a_replacement_with_the_same_id() {
+    let mut h = Harness::opened().await;
+    let ids = open_paused_user_inbox(&mut h, &["old user input"]).await;
+    let owner = h.app.resident.current().unwrap().target();
+    let client = h.native.client.session(&owner.session.session_id);
+    let original = h.app.inbox_queue(&owner.session).unwrap().clone();
+
+    // Hold subscription delivery so the editor still sees the original User
+    // record while the real Host removes it and accepts a replacement.
+    client
+        .remove_input(
+            owner.binding(),
+            tasks::operation_id().unwrap(),
+            ids[0].clone(),
+            Some(original.controller_revision),
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    client
+        .send(
+            owner.binding(),
+            MessageInput {
+                text: "replacement".into(),
+                ..original.next_turn[0].input.clone()
+            },
+            tasks::options(),
+        )
+        .await
+        .unwrap();
+    let replacement = client.inputs(tasks::options()).await.unwrap();
+    assert!(replacement.controller_revision > original.controller_revision);
+    assert_eq!(replacement.next_turn[0].input.message_id, ids[0]);
+    assert_eq!(h.app.inbox_queue(&owner.session), Some(&original));
+    h.press(KeyCode::Char('e'));
+
+    let reply = real_bounded(async {
+        loop {
+            let message = h.messages.recv().await.unwrap();
+            if matches!(message, Msg::InboxRemoved { .. }) {
+                break message;
+            }
+            h.app.on_msg(message);
+        }
+    })
+    .await;
+    assert!(matches!(&reply, Msg::InboxRemoved {
+        edit: Some(edit), result: Err(CallError::Business(fault)), ..
+    } if edit.text == "old user input" && fault.kind() == Some(FaultKind::SessionInputInvalid)));
+    assert_eq!(client.inputs(tasks::options()).await.unwrap(), replacement);
+
+    // The in-process fixture sends as Operator. Project the same surviving
+    // record as Automation before the stale edit reply reaches the reducer.
+    let mut automation = replacement;
+    automation.next_turn[0].source = minicore_host_protocol::MessageSource::Automation {
+        automation_id: "cron".parse().unwrap(),
+    };
+    assert!(h.app.install_inbox_queue(&owner, automation.clone()));
+    h.app.on_msg(reply);
+    assert_eq!(h.app.inbox_queue(&owner.session), Some(&automation));
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    assert!(h.app.dock.inbox_edit.is_none() && h.app.dock.inbox_edit_handoff.is_none());
+    finish_after_removing_paused_inputs(h, &client, ids).await;
+}
+
+#[tokio::test]
+async fn bulk_recall_advances_the_revision_after_each_removal() {
+    let mut h = Harness::opened().await;
+    open_paused_user_inbox(&mut h, &["first", "second"]).await;
+    let client = h.native.client.session(&h.native.target.session_id);
+    h.press(KeyCode::Esc);
+    h.app.composer.clear();
+    h.app.on_action(Action::RecallQueued);
+    h.until(|app| !app.composer.is_empty()).await;
+    assert_eq!(h.app.composer.text(), "firstsecond");
+    assert!(
+        client
+            .inputs(tasks::options())
+            .await
+            .unwrap()
+            .next_turn
+            .is_empty()
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn inbox_removal_cancels_on_row_click_and_queue_reorder() {
     let mut h = Harness::opened().await;
     let ids = open_paused_user_inbox(&mut h, &["First queued", "Second queued"]).await;
@@ -1544,6 +1631,96 @@ async fn dual_channel_inbox_isolates_editor_bar_and_routes_every_entry_point() {
 }
 
 #[tokio::test]
+async fn inbox_keeps_automation_read_only_even_with_a_pending_user_confirmation() {
+    let mut h = Harness::opened().await;
+    open_paused_user_inbox(&mut h, &["nightly report"]).await;
+    h.app.select_inbox_tab(InboxTab::All);
+    h.press(KeyCode::Char('d'));
+    assert!(matches!(
+        h.app.overlay,
+        Overlay::Inbox {
+            confirm_delete: Some(_),
+            ..
+        }
+    ));
+
+    // Project an Automation record on the same channel and key before y arrives.
+    let session = h.app.resident.current_mut().unwrap();
+    let queue = session.queue.as_mut().unwrap();
+    let mut automation = queue.next_turn[0].clone();
+    automation.source = minicore_host_protocol::MessageSource::Automation {
+        automation_id: "cron".parse().unwrap(),
+    };
+    automation.order += 1;
+    queue.next_turn.push(automation);
+    assert!(inbox::has_ambiguous_user_ids(queue));
+    h.press(KeyCode::Char('y'));
+    assert_eq!(
+        h.notices().last(),
+        Some(&"Cannot remove a queued message with a duplicate ID")
+    );
+    h.press(KeyCode::Char('d'));
+    let queue = h
+        .app
+        .resident
+        .current_mut()
+        .unwrap()
+        .queue
+        .as_mut()
+        .unwrap();
+    queue.next_turn.remove(0);
+    let before = queue.clone();
+    let items = inbox::collect_items(&h.app, None);
+    let item = &items[0];
+    let key = item.key();
+    assert!(!item.matches_removal(&key));
+    assert_eq!(inbox::filter_items(&items, &InboxTab::All, "cron").len(), 1);
+    assert!(inbox::filter_items(&items, &InboxTab::User, "").is_empty());
+    assert!(inbox::filter_items(&items, &InboxTab::Agent, "").is_empty());
+    assert_eq!(
+        inbox::tabs_for(&items, None)
+            .iter()
+            .map(|t| t.2)
+            .collect::<Vec<_>>(),
+        [1, 0, 0]
+    );
+
+    h.press(KeyCode::Char('y'));
+    assert_no_inbox_confirmation(&h);
+    let screen = h.render_text(120, 24);
+    assert!(screen.contains("[auto:cron]"), "{screen}");
+    assert!(
+        !screen.contains("e edit") && !screen.contains("d remove"),
+        "{screen}"
+    );
+    h.app.feedback.notices.clear();
+    h.press(KeyCode::Char('e'));
+    assert_eq!(
+        h.notices(),
+        ["Automation messages cannot be edited; use c to copy"]
+    );
+    h.press(KeyCode::Char('d'));
+    assert_no_inbox_confirmation(&h);
+    h.press(KeyCode::Char('y'));
+    let message_id = key.message_id.clone();
+    // The removal action must enforce the same rule even without the key handler.
+    h.app.remove_inbox_item(
+        key.target,
+        key.message_id,
+        Some(inbox::PendingInboxEdit {
+            target_label: "current".into(),
+            original_mode: MessageMode::FollowUp,
+            text: "nightly report".into(),
+        }),
+    );
+    assert_eq!(h.app.composer.text(), OLD_DRAFT);
+    assert!(h.app.dock.inbox_edit.is_none() && h.app.dock.inbox_edit_handoff.is_none());
+    assert_eq!(h.app.inbox_queue(&h.native.target), Some(&before));
+    let client = h.native.client.session(&h.native.target.session_id);
+    finish_after_removing_paused_inputs(h, &client, [message_id]).await;
+}
+
+#[tokio::test]
 async fn inbox_rejects_agent_edits_without_removing_or_resending_messages() {
     let mut h = Harness::from_native(NativeHost::with_agent_tool().await).await;
     h.app.composer.set_text("Coordinate worker");
@@ -1586,6 +1763,9 @@ async fn inbox_rejects_agent_edits_without_removing_or_resending_messages() {
             h.notices(),
             ["Agent messages cannot be edited; use c to copy"]
         );
+        h.press(KeyCode::Char('d'));
+        assert_no_inbox_confirmation(&h);
+        h.press(KeyCode::Char('y'));
         assert!(h.app.dock.inbox_edit.is_none());
         assert!(matches!(h.app.overlay, Overlay::Inbox { .. }));
         assert_eq!(h.app.composer.text(), "Keep my draft");

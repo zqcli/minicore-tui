@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.26.9` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.10` · **Updated**: `2026-12-21`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -34,7 +34,7 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 | `--agent-id <ID>` | Select an existing Host Agent |
 | `--workspace <DIR>`, `[WORKSPACE]` | Workspace override for a newly created Session (e.g. `minicore-tui .`); defaults to CWD |
 | `--session <ID>` | Open this Session by stable ID; an explicit `--agent-id` must match its current Agent |
-| `--continue` | Open the most recently active Session in the workspace |
+| `--continue` | Open the most recently active open, non-delegated User Session in the workspace |
 | `--model <REF>` | Full native model reference, applied once to the startup Session or new draft |
 | `--reasoning <LEVEL>` | `auto`, `disabled`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
 | `--theme <dark\|light>` | Theme override for this invocation |
@@ -45,6 +45,11 @@ minicore-tui --config-dir ~/.minicore/config --workspace ./project
 subcommand) are rejected.
 Ordinary startup does not open an existing Session automatically. Use
 `--session`, `--continue` or the Sessions picker to return to one.
+Use `--session <ID>` to open an Agent or Automation Session explicitly.
+
+**Upgrading to Host `0.26.10`:** manually migrate v3 `session.json` metadata
+to v4 before reopening old Sessions. There is no automatic migration or v3
+Session reader. Follow the [Host migration guide](../../minicore-host/docs/guide.md#persistent-storage-format).
 
 When `host.json` is missing, startup scaffolds only missing starter files
 (`host.json`, `prompts/`, `roles/`, `agents/`, `tui.json`, `commands/`), prints
@@ -62,7 +67,7 @@ root at a time.
 | `<config-dir>/agents/*.json` | File-managed Agent declarations with stable `key` and `session_defaults` |
 | `<config-dir>/tui.json` | Local TUI preferences (`ui`, optional `remote`) |
 | `<config-dir>/commands/*.md` | Local slash-command prompt templates |
-| `<data-root>/` | Host identities, Sessions, history (`schema v3`) & `usage/` index |
+| `<data-root>/` | Host and Agent identities (v3), Session metadata (v4), history (v3) & `usage/` index |
 | `<data-root>/tui/history.jsonl` | Confirmed TUI prompt recall |
 
 `tui.json` uses strict UTF-8 JSON (no comments, unknown fields fail):
@@ -123,9 +128,12 @@ longer fall back to SSE.
 
 Full Host schema, 3-level `default_model` fallback, externalized Host prompt
 files (`host.json` `prompts` block and `<config-dir>`-relative Role/Agent
-`instructions_file`), storage format v3 and tool approval details live in
+`instructions_file`), storage formats and tool approval details live in
 the [Host guide](../../minicore-host/docs/guide.md). See [extension features](../../minicore-host/docs/guide.md#extension-features)
-for `extensions.json` configuration and package capabilities.
+for `extensions.json` configuration and package capabilities. Process extensions
+with `backend.grants.automation` can act within their granted Agent scope.
+Messages from these extensions show `[auto:<id>]` in Inbox and the transcript;
+Markdown exports include the Automation ID and message mode.
 
 Key embedded-Host rules for TUI users:
 - Prefer `"api_key": "$VARIABLE_NAME"` in `host.json` providers.
@@ -332,7 +340,7 @@ dark/light theme from any view.
 |---|---|
 | `PageUp`/`PageDown`, Wheel (`Alt+Wheel` 5×) | Scroll transcript (upward scroll anchors reading position; click `Jump to latest message · End` or press `End` to follow) |
 | `Ctrl+Home` / empty-draft `Home` | Jump to top and request an older history page |
-| `Ctrl+↑`, `Ctrl+↓` | In the conversation, jump to the previous/next user message in loaded history, skipping delegated tasks and Agent messages; after the last message, resume following |
+| `Ctrl+↑`, `Ctrl+↓` | In the conversation, jump to the previous/next user message in loaded history, skipping delegated tasks, Agent and Automation messages; after the last message, resume following |
 | `Ctrl+O` | Collapsed → All expanded → Work groups only → Collapsed; resets group overrides |
 | `Ctrl+T` | Hide or show thinking. Folded thinking follows the newest line while streaming and returns to the first line when the reply starts or the stream ends. |
 | `Ctrl+F` | Search loaded history and reveal matches in folded messages (`Enter`/`Down`/`Tab` next, `Shift+Enter`/`Up` previous). Open a child Session to search its own history. |
@@ -490,8 +498,9 @@ not trigger `c` or `s`.
   Switching Sessions or pressing `Esc` saves the edit and restores the old draft;
   `/inbox` resumes it with its original target. Failed or uncertain submissions
   retain their text in `F8`, including targets that are not open in the TUI.
-  F8 shows the edited text and target before resending. Agent messages cannot
-  be edited; `d` + `y` removes (changing rows cancels); `c` copies either origin;
+  F8 shows the edited text and target before resending. `d` + `y` removes a User
+  message (changing rows cancels). Agent and Automation messages are read-only;
+  find Automation in `All` or the target tab. `c` copies any message;
   `Enter` jumps to the target Session). Clicking the 1-line User queue preview
   above the editor opens `User`; clicking the status bar Agent inbox badge
   (`N⇥ M↳ · /inbox`) opens `Agent`.
@@ -506,9 +515,11 @@ not trigger `c` or `s`.
 
 Open `/sessions` or press `Ctrl+R` from any view. The left sidebar shows top-level
 sessions on two lines: title, status and relative age first; Agent and short ID
-second. Both Sessions and Tasks show whole minutes (`0m`–`59m`) for the first
-hour. Running sessions are first, sorted by Session ID; the rest are sorted by
-the displayed age (newest first), then by Session ID. The order stays steady
+second. Automation Sessions show `[auto:<id>]` and are searchable by extension
+ID. Agent-created Sessions without a delegating parent show `[agent]`.
+Delegated children remain in Tasks. Both Sessions and Tasks show whole minutes
+(`0m`–`59m`) for the first hour. Running sessions come first, sorted by Session
+ID. The rest sort by displayed age (newest first), then by Session ID. Order stays steady
 while browsing and updates when reopening the sidebar or switching scope. Wheel
 or drag the scrollbar to browse without changing selection. Finish inline rename
 with `Enter` or cancel with `Esc` before switching rows. Selecting a session
@@ -570,7 +581,7 @@ waiting; sent operations may still complete on Host.
 | `/workspace [path\|clear]` | Open the interactive workspace switcher sheet backed by Host `workspace_roots` (errors when none are configured; clickable on footer `▸ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
 | `/tasks` (`Ctrl+B`) | Open the unified Async Tasks sidebar (2-line cards, full `Ctrl+E` child conversation engine, `Ctrl+I` opens selected task's Inbox) |
-| `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
+| `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit or `d` remove User messages, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |
 | `/stop` | Interrupt the active Turn or compaction while keeping queued inputs (terminal-independent alternative to `Alt+X`) |
 | `/close` | Request confirmation to close the current open Session, including but not limited to delegated children |

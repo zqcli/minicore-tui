@@ -1,12 +1,13 @@
 use super::*;
 use minicore_host_core::SessionOwnedWork;
 use minicore_host_protocol::{
-    ConfigRevision, ReasoningPreference, Residency, Scheduling, SessionLifecycle, SessionRef,
-    SessionStatus, StorageMode, Timestamp, WorkspaceRef,
+    ConfigRevision, ReasoningPreference, Residency, Scheduling, SessionLifecycle, SessionOrigin,
+    SessionRef, SessionStatus, StorageMode, Timestamp, WorkspaceRef,
 };
 
 fn session(agent_id: &AgentId, workspace: &Path, activity: i64) -> SessionSummary {
     SessionSummary {
+        origin: SessionOrigin::User {},
         binding_revision: Default::default(),
         created_at: Timestamp::from_unix_milliseconds(0).unwrap(),
         last_activity_at: Timestamp::from_unix_milliseconds(activity).unwrap(),
@@ -106,19 +107,21 @@ fn recent_selection_skips_closed_and_delegated_sessions() {
         session_id: open_root.id.clone(),
     });
 
+    let mut automation = session(&selected, workspace, 300);
+    automation.origin = SessionOrigin::Automation {
+        automation_id: "scheduler".parse().unwrap(),
+    };
+    let mut orphan = session(&selected, workspace, 200);
+    orphan.origin = SessionOrigin::Agent {};
+    let skipped = [closed, closing, delegated, automation, orphan];
+    assert!(pick_recent(&skipped, None, workspace).is_none());
     assert_eq!(
         pick_recent(
-            &[
-                closed.clone(),
-                closing.clone(),
-                delegated.clone(),
-                open_root.clone(),
-            ],
+            skipped.iter().chain([&open_root]),
             Some(&selected),
             workspace,
         )
         .map(|s| &s.id),
         Some(&open_root.id)
     );
-    assert!(pick_recent(&[closed, closing, delegated], None, workspace).is_none());
 }

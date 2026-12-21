@@ -1,4 +1,4 @@
-//! User message cards and incoming Agent-to-Agent message rendering.
+//! User message cards and incoming Agent and Automation messages.
 
 use minicore_host_protocol::{
     AgentMessageKind, AgentMessageRelation, MessageMode, MessageSource, Timestamp,
@@ -91,11 +91,11 @@ fn sender_primary<'a>(member: Option<&'a str>, agent: Option<&'a str>) -> Option
         .find(|s| !s.is_empty())
 }
 
-/// Human-readable sender identity for an Agent-originated message, combining
-/// relation (`parent`/`peer`/`child`), member handle, agent name and role.
+/// Human-readable sender identity, including any Agent relationship and role.
 pub fn agent_sender_label(source: &MessageSource) -> String {
     match source {
         MessageSource::User {} => "you".to_owned(),
+        MessageSource::Automation { automation_id } => format!("[auto:{automation_id}]"),
         MessageSource::Agent {
             source,
             member,
@@ -147,7 +147,9 @@ pub fn agent_sender_label(source: &MessageSource) -> String {
 /// symmetric incoming `│ ← From <handle>` communication row and expanded card.
 fn agent_from_display(source: &MessageSource) -> (String, Option<&'static str>, Option<String>) {
     match source {
-        MessageSource::User {} => ("you".to_owned(), None, None),
+        MessageSource::User {} | MessageSource::Automation { .. } => {
+            (agent_sender_label(source), None, None)
+        }
         MessageSource::Agent {
             source,
             member,
@@ -180,7 +182,7 @@ fn agent_from_display(source: &MessageSource) -> (String, Option<&'static str>, 
     }
 }
 
-/// An incoming Agent message (parent/child/peer/external): warm amber `│ ← From <sender>`
+/// An incoming Agent or Automation message: warm amber `│ ← From <sender>`
 /// communication row contrasting with cool outgoing `→ To <target>` sends; folds to 1 compact
 /// row by default and expands in place to a symmetric indented card.
 pub(super) fn agent_message(

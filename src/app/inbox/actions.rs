@@ -224,7 +224,7 @@ impl App {
         } = &self.overlay
             && !self
                 .selected_inbox_item()
-                .is_some_and(|item| item.matches_key(key))
+                .is_some_and(|item| item.matches_removal(key))
             && let Overlay::Inbox { confirm_delete, .. } = &mut self.overlay
         {
             *confirm_delete = None;
@@ -240,6 +240,24 @@ impl App {
         message_id: MessageId,
         edit: Option<PendingInboxEdit>,
     ) {
+        // A later enqueue can reuse this ID. Bind removal to the exact snapshot
+        // that proved it identifies one User message across all queues.
+        let Some(queue) = self.inbox_queue(&target) else {
+            return;
+        };
+        let (first, duplicate) = {
+            let mut matching =
+                super::queued_records(queue).filter(|record| record.input.message_id == message_id);
+            (matching.next(), matching.next().is_some())
+        };
+        if duplicate {
+            self.error("Cannot remove a queued message with a duplicate ID");
+            return;
+        }
+        if !first.is_some_and(|record| record.source.is_user()) {
+            return;
+        }
+        let expected = queue.controller_revision;
         if !self.require_control() {
             return;
         }
@@ -278,7 +296,13 @@ impl App {
         self.spawn_msg(async move {
             let result = match tasks::operation_id() {
                 Ok(operation_id) => client
-                    .remove_input(delivery.binding(), operation_id, id, None, tasks::options())
+                    .remove_input(
+                        delivery.binding(),
+                        operation_id,
+                        id,
+                        Some(expected),
+                        tasks::options(),
+                    )
                     .await
                     .map(|receipt| receipt.result.controller_revision),
                 Err(error) => Err(CallError::Protocol { message: error }),

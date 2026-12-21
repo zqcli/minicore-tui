@@ -22,7 +22,7 @@ use crate::ui::theme::Styles;
 pub use completion::completion_sheet;
 pub use labels::{agent_label, model_details, reasoning_description, reasoning_label};
 
-pub(crate) use crate::app::overlay::{session_label, short_session_id};
+pub(crate) use crate::app::overlay::{session_display_label, short_session_id};
 pub(crate) use labels::{is_recent_session, relative_age, session_state_badge, storage_label};
 
 /// Rows of the completion list that show at once.

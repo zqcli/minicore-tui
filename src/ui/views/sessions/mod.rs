@@ -14,7 +14,7 @@ use crate::app::overlay::{SessionScope, session_target};
 use crate::app::{App, Sidebar, TaskFocus};
 use crate::ui::chrome;
 use crate::ui::panel::elide_path_left;
-use crate::ui::sheets::{self, agent_label, session_label, short_session_id};
+use crate::ui::sheets::{self, agent_label, session_display_label, short_session_id};
 use crate::ui::theme::Styles;
 use crate::ui::transcript;
 use crate::usage::ContextUsage;
@@ -132,7 +132,7 @@ fn render_detail(
     let title_room = usize::from(area.width).saturating_sub(wrap::width(&suffix));
     let header = Line::from(vec![
         Span::styled(
-            wrap::truncate(&wrap::sanitize(session_label(info)), title_room),
+            wrap::truncate(&wrap::sanitize(&session_display_label(info)), title_room),
             styles.bold(),
         ),
         Span::styled(" · ", styles.dim()),

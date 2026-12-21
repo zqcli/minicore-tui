@@ -11,6 +11,9 @@ use crate::ui::theme::Styles;
 
 fn compact_inbox_sender(item: &InboxItem<'_>) -> String {
     let raw = item.sender_label();
+    if item.record.source.is_automation() {
+        return raw;
+    }
     raw.strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(&raw)
@@ -124,14 +127,12 @@ pub(super) fn inbox_sheet(
             styles.dim(),
         )],
         Some(item) => {
-            let channel = match item.record.source.channel() {
-                InputChannel::User => "User",
-                InputChannel::Agent => "Agent",
-            };
             let target_id = short_session_id(item.target.session_id.as_str());
             let meta = format!(
-                "  Target {} ({target_id}) · {channel} · {}",
-                item.target_label, item.wait_reason
+                "  Target {} ({target_id}) · {} · {}",
+                item.target_label,
+                item.source_label(),
+                item.wait_reason
             );
             let mut lines = vec![Line::styled(meta, styles.meta())];
             let preview = item.is_result_notification().then(|| item.preview());
@@ -199,7 +200,7 @@ pub(super) fn inbox_sheet(
     };
 
     let footer = if confirm_delete
-        .is_some_and(|key| selected_item.is_some_and(|item| item.matches_key(key)))
+        .is_some_and(|key| selected_item.is_some_and(|item| item.matches_removal(key)))
     {
         vec![
             FooterItem::prompt("Remove queued message from Host?", Tone::Failure),
@@ -221,10 +222,10 @@ pub(super) fn inbox_sheet(
         if !filter.is_empty() {
             f.push(FooterItem::key("ctrl+u", "clear"));
         }
-        if !item.record.source.is_agent() {
+        if item.record.source.is_user() {
             f.push(FooterItem::key("e", "edit"));
+            f.push(FooterItem::key("d", "remove"));
         }
-        f.push(FooterItem::key("d", "remove"));
         f.push(FooterItem::key("c", "copy"));
         f.push(FooterItem::key("enter", "jump"));
         f.push(FooterItem::key("esc", "close"));

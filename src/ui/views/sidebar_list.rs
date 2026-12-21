@@ -12,7 +12,7 @@ use crate::app::usage::SessionUsageSummaryState;
 use crate::app::{App, Sidebar, TaskFocus};
 use crate::ui::chrome;
 use crate::ui::panel::Tone;
-use crate::ui::sheets::{self, agent_label, session_label, short_session_id};
+use crate::ui::sheets::{self, agent_label, session_display_label, short_session_id};
 use crate::ui::theme::Styles;
 use crate::usage::format_compact_tokens;
 use crate::wrap;
@@ -259,7 +259,7 @@ fn list_item(
                 } else {
                     ""
                 },
-                session_label(info).to_owned(),
+                session_display_label(info).into_owned(),
                 agent_label(app, &info.agent_id),
                 short_session_id(info.id.as_str()),
                 app.session_status(info).is_active(),

@@ -483,6 +483,72 @@ fn inter_agent_messages_fold_inside_work_groups_while_human_steer_and_child_task
 }
 
 #[test]
+fn automation_history_preserves_the_sender_and_opens_a_run() {
+    use crate::ui::theme::{Palette, Styles};
+    use minicore_host_core::{HistoryItemData, HistoryRecordData};
+    use minicore_host_protocol::{MessageMode, MessageSource};
+
+    let turn: TurnId = "00000000000000000001".parse().unwrap();
+    let records = [HistoryRecordData {
+        position: 0,
+        recorded_at: Timestamp::from_unix_milliseconds(0).unwrap(),
+        turn_id: Some(turn.clone()),
+        response_index: None,
+        execution: None,
+        delegations: Vec::new(),
+        item: HistoryItemData::User {
+            received_at: None,
+            text: "nightly report".into(),
+            source: Some(MessageSource::Automation {
+                automation_id: "cron".parse().unwrap(),
+            }),
+            mode: Some(MessageMode::Steer),
+            message_id: Some(MessageId::new().unwrap()),
+            in_reply_to: None,
+        },
+    }];
+    let mut transcript = Transcript::from_history(&records);
+    let response = |index| Block::Assistant {
+        key: RequestKey::response(turn.clone(), index),
+        reasoning: String::new(),
+        text: "preparing report".into(),
+        streaming: index == 1,
+        partial: false,
+        expanded: None,
+    };
+    transcript.insert(0, response(0));
+    transcript.push(response(1));
+    transcript.regroup(&turn);
+    assert_eq!(transcript.grouping(0), &Grouping::None);
+    assert_eq!(transcript.grouping(1), &Grouping::None);
+    assert!(matches!(
+        transcript.grouping(2),
+        Grouping::Head { segment: 1, .. }
+    ));
+    let block = &transcript.blocks[1];
+    assert!(matches!(
+        block,
+        Block::AgentMessage {
+            source: MessageSource::Automation { .. },
+            ..
+        }
+    ));
+    for expanded in [false, true] {
+        let fold = layout::Fold {
+            expanded,
+            ..Default::default()
+        };
+        let lines = crate::ui::blocks::render(block, Styles::of(Palette::dark()), 100, fold);
+        let senders = lines
+            .iter()
+            .filter(|line| line.to_string().contains("← From [auto:cron]"))
+            .count();
+        assert_eq!(senders, if expanded { 2 } else { 1 });
+    }
+    assert!(to_markdown(&records).contains("**Automation (cron) · steer**"));
+}
+
+#[test]
 fn independent_transcripts_never_share_cache_revisions() {
     let user = || Block::User {
         text: "same".into(),

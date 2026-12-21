@@ -386,22 +386,27 @@ impl App {
                     .inputs(tasks::options())
                     .await
                     .map_err(|e| crate::fault::call_error_details(&e))?;
+                if crate::app::inbox::has_ambiguous_user_ids(&inputs) {
+                    return Err("Cannot recall queued messages with duplicate IDs".into());
+                }
+                let mut expected = Some(inputs.controller_revision);
                 for input in inputs
                     .next_step
                     .into_iter()
                     .chain(inputs.next_turn)
-                    .filter(|input| matches!(input.source, MessageSource::User {}))
+                    .filter(|input| input.source.is_user())
                 {
-                    client
+                    let receipt = client
                         .remove_input(
                             binding,
                             tasks::operation_id()?,
                             input.input.message_id.clone(),
-                            None,
+                            expected,
                             tasks::options(),
                         )
                         .await
                         .map_err(|e| crate::fault::call_error_details(&e))?;
+                    expected = Some(receipt.result.controller_revision);
                     removed.push(input);
                 }
                 Ok::<_, String>(())

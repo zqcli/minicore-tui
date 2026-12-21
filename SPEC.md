@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.26.9` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.10` · **Updated**: `2026-12-21`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -273,8 +273,10 @@ and a right-edge scrollbar when overflowing. Show all three tab counts when
 they fit; otherwise keep all three labels. `Active` includes running,
 compacting, waiting for input, paused and blocked sessions. `Recently` uses
 Host catalog activity within the last 24 hours, including the cutoff.
-Exclude confirmed delegated children from every Sessions tab. Memory mode
-or fork ancestry alone does not establish delegation.
+Exclude confirmed delegated children from every Sessions tab. `SessionOrigin`,
+memory mode and fork ancestry alone do not establish delegation. Prefix the
+list and detail titles with `[auto:<id>]` for Automation or `[agent]` for an
+Agent without `delegated_by`. User titles have no origin prefix.
 The tabs share the same ordering:
 - Only `Running` goes first, by full Session ID ascending.
 - Other sessions sort from newer to older **displayed** age (e.g. `10m`, `1h`,
@@ -299,7 +301,7 @@ to the short ID. The catalog provides both preview and `last_activity_at`
 without reading session histories. Host message acceptance and recorded Turn
 completion advance the cached activity time even if a catalog read is in flight.
 Rename edits the real title and can clear it. Filters match title, preview,
-Session ID, Agent ID and workspace name.
+Session ID, Agent ID, Automation ID and workspace name.
 
 The right detail pane runs the full `Ctrl+E` foreground conversation engine
 (preserving standard `MIN_ROWS = 4..=12` composer geometry regardless of focus,
@@ -346,10 +348,10 @@ One row when populated. Keep the [editor gap](#vertical-rhythm) in every convers
   for **User-origin queued messages only**: `↗` steer or `↳` follow-up for the
   latest pending User message plus `(+N more · click)` or `· click / alt+↑ edit`.
   Clicking opens the unified bottom `Inbox` sheet pre-filtered to `User`; `alt+↑`
-  recalls only user-authored queued messages. Agent-origin messages never appear
-  in this lane and live in `/inbox`. Inbox editing is User-only; Agent messages
-  retain their source and queue until consumed or explicitly removed, and can
-  still be copied. Switching Sessions or pressing Esc saves an in-progress Inbox
+  recalls only user-authored queued messages. Inbox shows `e` edit and `d` remove
+  only for User messages. Agent and Automation messages can be copied. Automation
+  appears as `[auto:<id>]` in `All` and target scopes only.
+  Switching Sessions or pressing Esc saves an in-progress Inbox
   edit separately and restores the original draft; `/inbox` resumes that edit
   with its original target. Rejected or uncertain submissions remain in `F8`.
 
@@ -400,6 +402,7 @@ spinner; there is no per-second timer and no timer when idle.
 | Block | Shape |
 |---|---|
 | User message | Accent rail on the composer surface: pad row, the text with its own line breaks, a meta row with the time and `↗ steering`, pad row. More than 12 lines fold to `… N more lines` |
+| Automation message | `│ ← From [auto:<id>] [steer\|follow-up] · <preview>` on the main timeline. Expanded cards retain the sender without Agent relationship or Session ID. |
 | Agent message | Bidirectional communication row: a child Session's initial `[task]` prompt stays on the main timeline as its Turn opener, while mid-Turn incoming ordinary messages (`│ ← From <sender> [steer\|follow-up] · <preview>` in warm amber), outgoing `agent send` (`●`/`✓`/`✗`/`⊘ → To <target> [steer\|follow-up] · <preview>` in cool `hunk`), and settled child results (`✓`/`✗`/`⊘ ← From <member> [final] · <preview>` in semantic `success`/`failure`/`meta`) fold inside the Turn's unified `Working`/`Worked` group (keeping their own row only when a finished Turn has that single step alone with no tools, searches, or thinking). Expanded inside `▾ Working`/`▾ Worked`, all three unfold into symmetric indented cards (`  ▎`); child cards include a clickable `Inspect full child session · click or ctrl+b` link |
 | Assistant answer | Markdown in the content column, no rail |
 | Thinking (folded) | `∴ preview  +N` in dim italic. Follow the newest nonblank row while thinking, then show the first as soon as reply text starts or streaming ends. Click or Ctrl+O opens it. |
@@ -441,7 +444,7 @@ spinner; there is no per-second timer and no timer when idle.
 
 ### Work groups
 
-A Turn's work folds while it runs and after it ends. Only human messages
+A Turn's work folds while it runs and after it ends. User and Automation messages
 (prompts, steering, follow-ups) and a child Session's initial delegated `[task]`
 prompt start a new run; local tools, hosted `web_search` calls, Agent dispatch
 cards, outgoing `agent send`, mid-Turn incoming `AgentMessage`, and settled
@@ -883,7 +886,7 @@ and Deny rows stay available.
   Only a click on the same link at press and release opens it; dragging does not.
   No preview, confirmation dialog or separate link list is shown.
 - **Ctrl+↑/↓** in the conversation navigates the previous/next real user
-  message in loaded history, excluding delegated tasks and Agent messages.
+  message in loaded history, excluding delegated tasks, Agent and Automation messages.
   Navigation keeps the draft intact; moving past the last user message resumes
   following. Sidebar lists and local PTY panels retain their own key handling.
 - **Reading position.** Manually opening live Working pins the view. End or

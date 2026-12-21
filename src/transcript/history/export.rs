@@ -40,18 +40,18 @@ pub fn write_markdown(writer: &mut impl Write, records: &[HistoryRecordData]) ->
             HistoryItemData::User {
                 text, mode, source, ..
             } => {
+                let mode_label = match mode {
+                    Some(MessageMode::Steer) => "steer",
+                    Some(MessageMode::FollowUp) => "follow-up",
+                    None => "message",
+                };
                 let heading = match source {
-                    Some(sender @ MessageSource::Agent { .. }) => {
-                        let mode_label = match mode {
-                            Some(MessageMode::Steer) => "steer",
-                            Some(MessageMode::FollowUp) => "follow-up",
-                            None => "message",
-                        };
-                        format!(
-                            "Agent {} ({})",
-                            mode_label,
-                            crate::ui::blocks::agent_sender_label(sender)
-                        )
+                    Some(sender @ MessageSource::Agent { .. }) => format!(
+                        "Agent {mode_label} ({})",
+                        crate::ui::blocks::agent_sender_label(sender)
+                    ),
+                    Some(MessageSource::Automation { automation_id }) => {
+                        format!("Automation ({automation_id}) · {mode_label}")
                     }
                     _ if *mode == Some(MessageMode::Steer) => "Steering".to_owned(),
                     _ => "You".to_owned(),

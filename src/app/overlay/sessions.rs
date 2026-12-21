@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use minicore_host_core::SessionSummary;
-use minicore_host_protocol::{SessionRef, SessionStatus, Timestamp};
+use minicore_host_protocol::{SessionOrigin, SessionRef, SessionStatus, Timestamp};
 
 use super::{SessionScope, SessionScopeCounts};
 use crate::app::filter_list::fuzzy_match;
@@ -27,6 +27,18 @@ pub fn session_label(info: &SessionSummary) -> &str {
                 .filter(|text| !text.is_empty())
         })
         .unwrap_or_else(|| short_session_id(info.id.as_str()))
+}
+
+/// Origin is display-only: never include it in the editable title.
+pub(crate) fn session_display_label(info: &SessionSummary) -> Cow<'_, str> {
+    let label = session_label(info);
+    match &info.origin {
+        SessionOrigin::Automation { automation_id } => {
+            format!("[auto:{automation_id}] {label}").into()
+        }
+        SessionOrigin::Agent {} if info.delegated_by.is_none() => format!("[agent] {label}").into(),
+        _ => label.into(),
+    }
 }
 
 /// The folder a session's workspace ends in.
@@ -64,6 +76,10 @@ pub fn matching_sessions<'a>(
                         .is_some_and(|text| fuzzy_match(text, filter))
                     || fuzzy_match(info.id.as_str(), filter)
                     || fuzzy_match(info.agent_id.as_str(), filter)
+                    || info
+                        .origin
+                        .automation_id()
+                        .is_some_and(|id| fuzzy_match(id.as_str(), filter))
                     || workspace_name(info).is_some_and(|name| fuzzy_match(&name, filter)))
         })
         .collect()

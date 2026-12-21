@@ -47,7 +47,10 @@ pub(super) fn append_record(
                     association: association.clone(),
                 }));
                 at
-            } else if let Some(sender @ MessageSource::Agent { .. }) = sender {
+            } else if let Some(
+                sender @ (MessageSource::Agent { .. } | MessageSource::Automation { .. }),
+            ) = sender
+            {
                 transcript.push(Block::AgentMessage {
                     text: text.clone(),
                     source: sender.clone(),

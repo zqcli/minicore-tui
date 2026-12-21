@@ -1,10 +1,16 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.9` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.10` · **Updated**: `2026-12-21`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.10] - 2026-12-21
+
+- Support Host `0.26.10` process extensions granted Automation in `extensions.json`. Sessions show `SessionOrigin` badges (`[auto:<id>]` or `[agent]`); Inbox, transcripts and Markdown exports preserve each message's sender. Only User messages can be edited or removed in Inbox.
+- `--continue` resumes only open, non-delegated User Sessions. Use `--session <ID>` to open a specific Session of any origin.
+- **Breaking: manually migrate v3 Sessions.** Host Session metadata (`session.json`) is now v4. There is no automatic migration or compatibility reader for v3 Sessions. See the [Host migration guide](../minicore-host/docs/guide.md#persistent-storage-format).
 
 ## [0.26.9] - 2026-12-21
 

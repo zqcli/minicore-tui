@@ -240,7 +240,9 @@ pub(super) fn pick_recent<'a>(
         .into_iter()
         .filter(|session| agent.is_none_or(|id| &session.agent_id == id))
         .filter(|session| {
-            session.lifecycle == SessionLifecycle::Open && session.delegated_by.is_none()
+            session.lifecycle == SessionLifecycle::Open
+                && session.delegated_by.is_none()
+                && session.origin.is_user()
         })
         .filter(|session| {
             session

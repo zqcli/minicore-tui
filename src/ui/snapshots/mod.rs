@@ -95,6 +95,7 @@ pub(super) fn info(index: u64, title: &str) -> SessionInfo {
     config["workspace"] = json!({"path":"/work/minicore-tui"});
     serde_json::from_value(json!({
         "id":native_id(index),"agent_id":native_id(1),"title":title,"mode":"memory",
+        "origin": { "kind": "user" },
         "created_at":"2026-10-20T21:38:00Z","last_activity_at":"2026-10-20T21:38:00Z",
         "binding_revision":0,"external_continuity":{"kind":"none"},
         "pending_reconcile_operation_id":null,
@@ -134,6 +135,7 @@ pub(super) fn catalog(session: &Session) -> SessionSummary {
     let info = &session.info;
     let state = &session.state.data;
     SessionSummary {
+        origin: info.origin.clone(),
         binding_revision: info.binding_revision,
         created_at: info.created_at,
         last_activity_at: Timestamp::now(),

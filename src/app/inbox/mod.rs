@@ -5,8 +5,8 @@ mod actions;
 
 use minicore_host_core::SessionSnapshot;
 use minicore_host_protocol::{
-    BindingRevision, DelegationAssociation, InputChannel, InputList, InputQueue, MessageId,
-    MessageMode, MessageSource, QueuedInputRecord, SessionRef,
+    BindingRevision, DelegationAssociation, InputList, InputQueue, MessageId, MessageMode,
+    MessageSource, QueuedInputRecord, SessionRef,
 };
 
 use super::overlay::{AsyncTaskItem, Overlay, async_tasks, short_session_id};
@@ -40,11 +40,11 @@ pub(crate) struct InboxProjection<'a> {
 pub enum InboxTab {
     /// Focused on one specific child session (when opened from `Ctrl+B` Tasks).
     Target { session: SessionRef, label: String },
-    /// Every queued User and Agent message in the active collaboration scope.
+    /// Every queued message in the active collaboration scope.
     All,
     /// Only Agent-originated messages (`agent_next_step` + `agent_next_turn`).
     Agent,
-    /// Only User-originated messages (`next_step` + `next_turn`).
+    /// Only User-originated messages, excluding Automation on the same channel.
     User,
 }
 
@@ -67,8 +67,9 @@ pub struct InboxItem<'a> {
 }
 
 impl InboxItem<'_> {
-    pub fn matches_key(&self, key: &InboxEntryKey) -> bool {
-        self.binding_revision == key.binding_revision
+    pub fn matches_removal(&self, key: &InboxEntryKey) -> bool {
+        self.record.source.is_user()
+            && self.binding_revision == key.binding_revision
             && self.target == key.target
             && self.record.input.message_id == key.message_id
     }
@@ -88,12 +89,23 @@ impl InboxItem<'_> {
         }
     }
 
+    pub fn source_label(&self) -> &'static str {
+        match self.record.source {
+            MessageSource::User {} => "User",
+            MessageSource::Agent { .. } => "Agent",
+            MessageSource::Automation { .. } => "Automation",
+        }
+    }
+
     pub fn sender_label(&self) -> String {
         if let Some(summary) = self.result_summary() {
             return crate::delegated::sender_handle(&summary).into_owned();
         }
         match &self.record.source {
             MessageSource::User {} => "[you]".to_owned(),
+            MessageSource::Automation { .. } => {
+                crate::ui::blocks::agent_sender_label(&self.record.source)
+            }
             source @ MessageSource::Agent { .. } => {
                 let raw = crate::ui::blocks::agent_sender_label(source);
                 raw.strip_prefix("from ").unwrap_or(&raw).to_owned()
@@ -390,6 +402,25 @@ impl App {
     }
 }
 
+/// `input.remove` addresses a Message ID across both channels and queues.
+fn queued_records(list: &InputList) -> impl Iterator<Item = &QueuedInputRecord> {
+    list.next_step
+        .iter()
+        .chain(&list.next_turn)
+        .chain(&list.agent_next_step)
+        .chain(&list.agent_next_turn)
+}
+
+/// A recall must not target a User ID also present in any other queue entry.
+pub(super) fn has_ambiguous_user_ids(list: &InputList) -> bool {
+    let mut ids: std::collections::HashSet<_> = queued_records(list)
+        .filter(|record| !record.source.is_user())
+        .map(|record| &record.input.message_id)
+        .collect();
+    queued_records(list)
+        .any(|record| record.source.is_user() && !ids.insert(&record.input.message_id))
+}
+
 /// Collects all queued items from Host `InputList` caches across the active
 /// collaboration scope (plus an optional extra `target_scope` if not already included).
 pub fn collect_items<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> Vec<InboxItem<'a>> {
@@ -439,13 +470,7 @@ pub(crate) fn project<'a>(app: &'a App, target_scope: Option<&InboxScope>) -> In
             continue;
         };
         let wait_reason = wait_reason_for(app, &target);
-        for record in list
-            .next_step
-            .iter()
-            .chain(&list.next_turn)
-            .chain(&list.agent_next_step)
-            .chain(&list.agent_next_turn)
-        {
+        for record in queued_records(list) {
             view.items.push(InboxItem {
                 binding_revision,
                 target: target.clone(),
@@ -484,7 +509,7 @@ pub fn filter_items<'a, 'record>(
             InboxTab::Target { session, .. } => &item.target == session,
             InboxTab::All => true,
             InboxTab::Agent => item.record.source.is_agent(),
-            InboxTab::User => !item.record.source.is_agent(),
+            InboxTab::User => item.record.source.is_user(),
         })
         .filter(|item| {
             if tokens.is_empty() {
@@ -492,10 +517,7 @@ pub fn filter_items<'a, 'record>(
             }
             let haystack = format!(
                 "{} {} {} {} {} {} {} {}",
-                match item.record.source.channel() {
-                    InputChannel::User => "user",
-                    InputChannel::Agent => "agent",
-                },
+                item.source_label(),
                 item.mode_label(),
                 item.sender_label(),
                 item.target_label,
@@ -529,7 +551,7 @@ pub fn tabs_for(
     }
     let all_count = items.len();
     let agent_count = items.iter().filter(|i| i.record.source.is_agent()).count();
-    let user_count = all_count - agent_count;
+    let user_count = items.iter().filter(|i| i.record.source.is_user()).count();
     tabs.push((InboxTab::All, "All".to_owned(), all_count));
     tabs.push((InboxTab::Agent, "Agent".to_owned(), agent_count));
     tabs.push((InboxTab::User, "User".to_owned(), user_count));
