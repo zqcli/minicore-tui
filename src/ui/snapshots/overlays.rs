@@ -516,7 +516,7 @@ fn switch_fixture() -> Fixture {
 }
 
 #[test]
-fn external_switch_does_not_claim_a_remote_reset_or_replay() {
+fn external_switch_shows_local_history_without_claiming_replay() {
     use minicore_host_protocol::{
         AgentSource, ExternalContinuity, ExternalHistoryCoverage, ExternalSessionRef,
     };
@@ -627,7 +627,7 @@ fn switch_preview_keeps_disclosure_and_actions_tied_to_host_facts() {
     let mut app = switch_fixture();
     let same = render(&mut app, 92, 32);
     for label in [
-        "Model preserved · Same adapter · No history reset",
+        "Model preserved · Same adapter",
         "Tools added · read",
         "Tools removed · write",
         "Approval · Auto → Ask",

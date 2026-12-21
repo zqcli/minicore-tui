@@ -42,7 +42,7 @@ Each item states the observed behavior and the required outcome. See the [combin
 - [-] **`T27` [P1] Attribute uncertain AGY delivery to the affected Turn** (Host [H24](../../minicore-host/docs/requirements.md#shutdown--lifecycle))
   - **Status**: Implemented, pending paired release. The dock tracks `TurnFinished` position and Turn ID, naming the affected Turn while a successor runs. Older replies and `NotDispatched` cannot clear uncertainty. Later confirmed delivery clears only the dock warning. History, F8 confirmation and `/continue` retain their semantics.
   - **Integration**: Verify that new input in the same Session continues the original AGY conversation after interruption. Show a recovery failure if it cannot resume; never silently start a replacement or resend. Host and Extension own recovery, idle timeout and delivery evidence (H24).
-  - **Lifetime binding**: Use `/new` instead of resetting AGY and `/fork` to branch. Keep browsing and prompt restoration available. Preserve multiline `4299` errors independently of delivery warnings.
+  - **Lifetime binding**: Use `/new` for a fresh conversation and `/fork` to branch. Keep browsing and prompt restoration available. Preserve multiline `4299` errors independently of delivery warnings.
 
 - [x] **`T25` [P1] Remove Host `usage.quota` consumption from `/usage` (Host H20)**
   - **Resolution**: `src/app/usage/` and `src/ui/views/usage/` retain local Session and historical statistics only. AGY quota can use a [separately installed modal](guide.md#local-pty-panels).

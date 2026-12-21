@@ -12,7 +12,11 @@ use crate::app::filter_list::FilterList;
 use crate::app::{App, LaunchSettings, Msg, NoticeLevel, Overlay, SessionOp, tasks};
 
 // Tree rows are previews. Only the first input of the full Turn is its prompt.
-async fn original_prompt(session: &SessionClient, turn: TurnId) -> Result<TreeResult, String> {
+async fn original_prompt(
+    session: &SessionClient,
+    turn: Option<TurnId>,
+) -> Result<TreeResult, String> {
+    let turn = turn.ok_or("Original prompt unavailable")?;
     let result = session
         .turn_result(turn.clone(), tasks::options())
         .await
@@ -272,12 +276,13 @@ impl App {
         let Overlay::Tree(tree) = &mut self.overlay else {
             return;
         };
-        if placement.is_none() && !edit_prompt && self.resident.agy_bound(&target) {
-            self.notice(NoticeLevel::Usage, "/fork to branch · AGY history is fixed");
+        let bound = self.resident.remote_bound(&target);
+        if placement.is_none() && !edit_prompt && bound {
+            self.notice(NoticeLevel::Usage, super::FIXED_HISTORY_HINT);
             return;
         }
-        let read_only = edit_prompt
-            && self
+        let read_only = bound
+            || self
                 .resident
                 .find_exact(&target)
                 .is_some_and(|s| s.info.config.source.as_str() == "agy");
@@ -302,14 +307,13 @@ impl App {
                     .data;
                 return Ok(changed(client, forked, None).await);
             }
-            if read_only && let Some(turn) = turn_id.as_ref() {
-                return original_prompt(&session, turn.clone()).await;
+            if read_only && edit_prompt {
+                return original_prompt(&session, turn_id).await;
             }
             let selection = session
                 .tree_select(
                     SessionTreeSelectRequest {
                         binding,
-                        reset_remote: false,
                         turn_id: turn_id.clone(),
                         edit_prompt,
                     },
@@ -321,7 +325,7 @@ impl App {
                 Err(CallError::Business(fault))
                     if edit_prompt && fault.kind() == Some(FaultKind::SessionTreeUnsupported) =>
                 {
-                    original_prompt(&session, turn_id.ok_or("Original prompt unavailable")?).await
+                    original_prompt(&session, turn_id).await
                 }
                 Err(error) => Err(crate::fault::call_error_details(&error)),
             }

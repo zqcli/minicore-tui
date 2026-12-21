@@ -757,8 +757,6 @@ mod external_compaction {
         let (mut app, mut rx) = fixture.app();
         app.adopt(*opened);
         let epoch = app.resident.current().unwrap().epoch;
-        app.on_action(Action::ResetRemote);
-        assert!(app.feedback.notices.back().unwrap().text.contains("/new"));
         app.on_action(Action::OpenTree(TreeMode::Browse));
         until(
             &mut app,
@@ -777,7 +775,7 @@ mod external_compaction {
         assert!(app.on_key(repeat).is_none());
         assert_eq!(app.composer.text(), PROMPT);
         assert!(app.resident.is_current(epoch));
-        assert!(app.resident.agy_bound(&fixture.target));
+        assert!(app.resident.remote_bound(&fixture.target));
 
         // The Host retains the remote binding even if the current Agent no longer
         // reports AGY. Exercise a real tree_select rejection and read-only recovery.
@@ -789,12 +787,27 @@ mod external_compaction {
             |app| matches!(&app.overlay, Overlay::Tree(t) if !t.loading),
         )
         .await;
-        app.resident.current_mut().unwrap().info.config.source = AgentSource::Native;
+        let session = app.resident.current_mut().unwrap();
+        session.info.config.source = AgentSource::Native;
+        let confirmed = std::mem::replace(
+            &mut session.state.data.external_continuity,
+            minicore_host_protocol::ExternalContinuity::None {},
+        );
         assert!(app.on_key(KeyCode::Up.into()).is_none());
         assert!(app.on_key(KeyCode::Enter.into()).is_none());
         until(&mut app, &mut rx, |app| app.overlay.is_none()).await;
         assert_eq!(app.composer.text(), PROMPT);
         assert!(app.resident.is_current(epoch));
+        // Route protection follows the confirmed remote, regardless of adapter.
+        let session = app.resident.current_mut().unwrap();
+        session.state.data.external_continuity = confirmed;
+        let minicore_host_protocol::ExternalContinuity::Confirmed { reference, .. } =
+            &mut session.state.data.external_continuity
+        else {
+            panic!("expected a confirmed remote binding");
+        };
+        reference.external_agent = AgentSource::External("other".parse().unwrap());
+        assert!(app.resident.remote_bound(&fixture.target));
         fixture.finish(app, rx).await;
     }
 

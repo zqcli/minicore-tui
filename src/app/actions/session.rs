@@ -32,7 +32,7 @@ impl App {
         self.spawn_open(generation, target, launch, model_info);
     }
 
-    pub(in crate::app) fn mutate(
+    fn mutate(
         &self,
         epoch: u64,
         label: &str,
@@ -394,7 +394,6 @@ impl App {
                 binding,
                 revision,
                 SessionUpdateChanges {
-                    reset_remote: false,
                     title: NullablePatch::Unchanged,
                     config,
                 },

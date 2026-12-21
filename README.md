@@ -20,10 +20,11 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 
-`Cargo.toml` still pins `minicore-host` `0.26.4` (`a5f30e1`) and
-`minicore-extension` `0.26.3` (`16390e4`). AGY inactivity tracking, recovery
-and lifetime one-to-one Session binding require the paired Host and Extension
-working trees. Use `/new` for a fresh conversation or `/fork` to branch.
+This branch requires the matching Host `0.26.8` Session API, including for
+pure TUI builds. Until the [paired release](docs/development.md#paired-release-with-minicore-host),
+the tracked pins (Host `0.26.4`, Extension `0.26.3`) cannot build this checkout.
+Use the paired working trees for development. For AGY, use `/new` for a fresh
+conversation or `/fork` to branch.
 
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.

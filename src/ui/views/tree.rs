@@ -12,7 +12,7 @@ use ratatui::{
 };
 
 use crate::app::overlay::short_session_id;
-use crate::app::tree::{RowBranch, RowKind, TreeFilter, TreeMode, TreeState};
+use crate::app::tree::{FIXED_HISTORY_HINT, RowBranch, RowKind, TreeFilter, TreeMode, TreeState};
 use crate::ui::panel::{self, FilterBar, FooterItem, Kind, Row, Sheet, TabItem, Tone};
 use crate::ui::theme::Styles;
 use crate::wrap::{truncate, width, wrap};
@@ -91,11 +91,11 @@ pub fn render(
         Vec::new()
     };
 
-    let fixed = tree.mode == TreeMode::Browse && sessions.agy_bound(&tree.target);
+    let fixed = tree.mode == TreeMode::Browse && sessions.remote_bound(&tree.target);
     let source_fixed = tree
         .source
         .as_ref()
-        .is_some_and(|s| sessions.agy_bound(&s.session));
+        .is_some_and(|s| sessions.remote_bound(&s.session));
     let mut body = Vec::new();
     if let Some(source) = &tree.source {
         let anchor = source
@@ -203,7 +203,7 @@ pub fn render(
                 };
                 let hint = match (tree.mode, row.kind) {
                     (TreeMode::Browse, RowKind::User) => "Enter: edit prompt (not sent)",
-                    (TreeMode::Browse, _) if fixed => "/fork to branch · AGY history is fixed",
+                    (TreeMode::Browse, _) if fixed => FIXED_HISTORY_HINT,
                     (TreeMode::Browse, _) => "Enter: continue here (files unchanged)",
                     (TreeMode::Fork, _) => "Enter: copy to child Session",
                     (TreeMode::Duplicate, _) => "Enter: copy to sibling Session",

@@ -462,11 +462,10 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         }
     }).await;
 
-    let selection = client
+    client
         .tree_select(
             SessionTreeSelectRequest {
                 binding: minicore_host_protocol::BindingExpectation::Current {},
-                reset_remote: false,
                 turn_id: Some(turn1),
                 edit_prompt: false,
             },
@@ -474,8 +473,6 @@ async fn stale_older_reply_after_external_branch_switch_is_rejected() {
         )
         .await
         .unwrap();
-    assert!(selection.data.route_changed);
-    assert!(!selection.data.remote_reset);
     h.app.composer.set_text("Keep this draft during refresh");
     h.app.refresh_history(epoch);
     let reopened = crate::testing::real_bounded(async {

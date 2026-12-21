@@ -3379,7 +3379,6 @@ async fn retired_card_baseline_cannot_restore_a_task_from_the_previous_branch() 
         .tree_select(
             minicore_host_protocol::SessionTreeSelectRequest {
                 binding: minicore_host_protocol::BindingExpectation::Current {},
-                reset_remote: false,
                 turn_id: None,
                 edit_prompt: false,
             },

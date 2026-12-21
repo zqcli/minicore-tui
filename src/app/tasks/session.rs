@@ -93,7 +93,6 @@ pub async fn open(
             },
             info.config_revision,
             SessionUpdateChanges {
-                reset_remote: false,
                 title: NullablePatch::Unchanged,
                 config: SessionConfigPatch {
                     model: launch.model,

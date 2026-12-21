@@ -148,14 +148,7 @@ fn preview_facts(
         && !p.cross_backend_disclosure
         && p.overrides.model.is_none();
     if preserved {
-        fact(
-            if external {
-                "Model preserved · Same adapter"
-            } else {
-                "Model preserved · Same adapter · No history reset"
-            },
-            styles.text(),
-        );
+        fact("Model preserved · Same adapter", styles.text());
     }
     if external || !preserved {
         if p.cross_backend_disclosure {

@@ -410,7 +410,7 @@ not trigger `c` or `s`.
   double-click confirms. In `/tree`, `Enter` on a reply switches the route
   without reverting files; `Enter` on a user row restores the exact prompt into
   an empty editor without sending. AGY restores prompts without moving the
-  route. Once bound, AGY history cannot switch branches, including via `g`
+  route even before confirmation. Bound remote Sessions cannot switch branches, including via `g`
   on a copy. Use `/fork` to continue from a different reply. Restoring a prompt
   remains available after switching Agents. Release and press `Enter` again
   to submit the restored draft or run its command.
@@ -568,7 +568,6 @@ waiting; sent operations may still complete on Host.
 | `/sessions` (`Ctrl+R`) | Open the [Sessions workspace](#sessions-workspace) and browse or message any session |
 | `/workspace [path\|clear]` | Open the interactive workspace switcher sheet backed by Host `workspace_roots` (errors when none are configured; clickable on footer `▸ dir@branch`; `→`/`Tab` descend, `←`/`Backspace` parent, `Enter` apply, `Ctrl+N` mkdir, `Ctrl+D` clear), set a path directly, or clear workspace |
 | `/tree`, `/fork`, `/duplicate [pick]` | Browse paged conversation branches (`Enter` selects reply or restores prompt without sending), fork an independent child Session, or duplicate a sibling Session |
-| `/reset-remote` | Reset external continuity where supported. AGY requires `/new` |
 | `/tasks` (`Ctrl+B`) | Open the unified Async Tasks sidebar (2-line cards, full `Ctrl+E` child conversation engine, `Ctrl+I` opens selected task's Inbox) |
 | `/inbox [all\|agent\|user]` | Open the unified bottom Inbox sheet (`Tab` tabs, `/` filter, `e` edit, `d` remove, `c` copy, `Enter` jump) |
 | `/pause`, `/continue` | Pause at the next safe Turn step or queue boundary and cascade `paused (parent)` to delegated subagents, or resume (blank Enter never auto-resumes; parent resume preserves explicitly paused children) |

@@ -183,10 +183,10 @@ shortcuts live in `/help` (`F1`).
 
 The Agent picker has no default Session badge or action. Selecting another
 Agent with a Session open shows a `Switch Agent` sheet. Identify the Session
-and both Agents. Show the compact model-preserved, same-adapter, no-reset
-summary only when the preview supports all three facts. Otherwise show the
+and both Agents. Show the compact model-preserved, same-adapter summary
+only when the preview supports both facts. Otherwise show the
 effective or suggested model, history coverage and any cross-backend warning.
-An external adapter alone does not establish a remote reset or history replay.
+An external adapter alone does not establish history replay.
 Only a current, compatible, unblocked preview offers confirmation. Keep
 remote interruption and reconciliation notices separate from `F8`; historical
 execution labels use the Agent recorded for that Turn.
@@ -759,10 +759,11 @@ with `← Title`: the arrow says Esc goes back.
   a compact bottom detail bar shows `Turn <id> · parent <id>` plus the `Enter`
   action hint. First page opens near the current anchor (≤50 Turns / 100 rows)
   with adjacent pages loaded on demand; single-click selects and double-click
-  confirms. For a Host-confirmed AGY binding, replace route selection with
-  a `/fork` hint. AGY prompt restoration only fills an empty editor, including
-  after switching Agents when Host rejects route changes. Lead reset feedback
-  with `/new`. Retire the old tree when its Session history is reopened.
+  confirms. For any Host-confirmed remote binding, replace route selection with
+  `/fork to branch · Remote history is fixed`. Hide `g` for a confirmed remote
+  source. Read-only prompt restoration only fills an empty editor, including
+  after switching Agents when Host rejects route changes. Retire the old tree
+  when its Session history is reopened.
 - **Single-pane scrollable pages (`F1` Help, `/error`, `/context`, `/session`)**
   share one scrollable page container with right-edge scrollbar thumbs and
   aligned key-value tables (`kv_lines`). Help toggles open/closed with `F1` and

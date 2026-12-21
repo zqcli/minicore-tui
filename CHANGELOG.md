@@ -10,7 +10,7 @@
 
 - Attribute uncertain delivery to the affected Turn while a successor runs. Later confirmed delivery clears the dock warning without erasing history.
 - Share history-window and output-read handling across Sessions and Agent cards. Preserve tool channel tails through history updates and keep delegated children out of Sessions across stale catalog reads.
-- Direct AGY `/reset-remote` to `/new`. Keep bound AGY history fixed, offer `/fork` and restore prompts without switching routes or sending. Preserve multiline `4299` errors separately from delivery warnings.
+- Keep bound remote history fixed, offer `/fork` and restore prompts without switching routes or sending. Preserve multiline `4299` errors separately from delivery warnings.
 - Require a fresh Enter press after prompt restoration. Restore prompts across Agent switches when Host rejects route changes, and attribute clicked failures to the Agent that ran the Turn.
 - AGY inactivity tracking, recovery and lifetime one-to-one binding require the local Host and Extension pairing; dependency pins are unchanged.
 

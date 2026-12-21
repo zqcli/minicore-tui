@@ -446,7 +446,6 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         &target,
         SessionTreeSelectRequest {
             binding: minicore_host_protocol::BindingExpectation::Current {},
-            reset_remote: false,
             turn_id: Some(turn1.clone()),
             edit_prompt: false,
         },
@@ -540,7 +539,6 @@ async fn remote_exit_rebuilds_history_after_remote_tree_select() {
         &target,
         SessionTreeSelectRequest {
             binding: minicore_host_protocol::BindingExpectation::Current {},
-            reset_remote: false,
             turn_id: Some(turn1),
             edit_prompt: false,
         },

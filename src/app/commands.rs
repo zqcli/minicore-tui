@@ -36,7 +36,7 @@ pub const COMMANDS: &[Command<'static>] = &[
     Command {
         name: "tree",
         args: "",
-        description: "Browse branches or restore a prompt; /fork to branch from bound AGY",
+        description: "Browse branches or restore a prompt; /fork for bound remote Sessions",
     },
     Command {
         name: "fork",
@@ -147,11 +147,6 @@ pub const COMMANDS: &[Command<'static>] = &[
         name: "close",
         args: "",
         description: "Close this session permanently (history stays readable)",
-    },
-    Command {
-        name: "reset-remote",
-        args: "",
-        description: "Reset external continuity (AGY: use /new instead)",
     },
     Command {
         name: "trim-next",
@@ -360,7 +355,6 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         "agent-start" => Executed::Action(Action::StartAgent),
         "agent-stop" => Executed::Action(Action::StopAgent),
         "agent-delete" => Executed::Panel(super::Panel::AgentDelete),
-        "reset-remote" => Executed::Action(Action::ResetRemote),
         "trim-next" => Executed::Action(Action::TrimNext),
         "reconcile" => Executed::Action(Action::ReconcileSession),
         "approval" => match arg {
@@ -794,7 +788,6 @@ mod tests {
         for (name, action) in [
             ("agent-start", Action::StartAgent),
             ("agent-stop", Action::StopAgent),
-            ("reset-remote", Action::ResetRemote),
             ("trim-next", Action::TrimNext),
             ("reconcile", Action::ReconcileSession),
             ("pause", Action::Pause),

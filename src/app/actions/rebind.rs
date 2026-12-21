@@ -415,37 +415,6 @@ impl App {
         }
     }
 
-    pub(super) fn reset_remote(&mut self) {
-        if !self.require_control() {
-            return;
-        }
-        let Some(session) = self.resident.current() else {
-            return;
-        };
-        if session.info.config.source.as_str() == "agy" {
-            self.notice(
-                NoticeLevel::Usage,
-                "/new starts a new Session · AGY cannot be reset",
-            );
-            return;
-        }
-        let client = session.client.clone();
-        let revision = session.info.config_revision;
-        let binding = session.binding();
-        self.mutate(session.epoch, "reset remote", async move {
-            tasks::update(
-                &client,
-                binding,
-                revision,
-                SessionUpdateChanges {
-                    reset_remote: true,
-                    ..Default::default()
-                },
-            )
-            .await
-        });
-    }
-
     pub(super) fn trim_next(&mut self) {
         let Some(session) = self.resident.current_mut() else {
             self.notice(NoticeLevel::Usage, "Open a Session first");

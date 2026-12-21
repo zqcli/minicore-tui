@@ -230,12 +230,11 @@ pub struct Sessions {
     selected: Option<u64>,
 }
 impl Sessions {
-    pub(crate) fn agy_bound(&self, target: &SessionRef) -> bool {
+    pub(crate) fn remote_bound(&self, target: &SessionRef) -> bool {
         self.find_exact(target).is_some_and(|session| {
             matches!(
                 &session.state.data.external_continuity,
-                ExternalContinuity::Confirmed { reference, .. }
-                    if reference.external_agent.as_str() == "agy"
+                ExternalContinuity::Confirmed { .. }
             )
         })
     }

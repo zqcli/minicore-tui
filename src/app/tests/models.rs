@@ -372,7 +372,7 @@ async fn tasks_model_sheet_and_completion_use_the_child_backend() {
     let child = app.resident.current().unwrap();
     assert_ne!(child.address(), worker);
     // An AGY Turn with no Host continuity evidence does not establish a binding.
-    assert!(!app.resident.agy_bound(&child.address()));
+    assert!(!app.resident.remote_bound(&child.address()));
     assert_eq!(child.info.delegated_by.as_ref(), Some(&root));
     assert_eq!(
         app.active_agent_source(),

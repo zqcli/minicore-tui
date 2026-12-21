@@ -84,7 +84,6 @@ pub enum Action {
     NewSessionForAgent(AgentId),
     RetireTeamScope,
     ReconcileSession,
-    ResetRemote,
     TrimNext,
     SetApproval(ApprovalMode),
     OpenUsage(crate::usage::UsageTab),
@@ -198,7 +197,6 @@ impl App {
             Action::ConfirmRebind => self.submit_rebind(false),
             Action::RetireTeamScope => self.submit_rebind(true),
             Action::ReconcileSession => self.reconcile_session(),
-            Action::ResetRemote => self.reset_remote(),
             Action::TrimNext => self.trim_next(),
             Action::SetApproval(approval) => {
                 if let Some(session) = self.resident.current() {

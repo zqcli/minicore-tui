@@ -14,6 +14,7 @@ use crate::app::filter_list::FilterList;
 use crate::app::tasks;
 
 const PAGE: u16 = 50;
+pub(crate) const FIXED_HISTORY_HINT: &str = "/fork to branch · Remote history is fixed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeMode {
