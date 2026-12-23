@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.26.11` · **Updated**: `2026-12-22`
+> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -52,7 +52,7 @@ to v4 before reopening old Sessions. There is no automatic migration or v3
 Session reader. Follow the [Host migration guide](../../minicore-host/docs/guide.md#persistent-storage-format).
 
 When `host.json` is missing, startup scaffolds only missing starter files
-(`host.json`, `prompts/`, `roles/`, `agents/`, `tui.json`, `commands/`), prints
+(`host.json`, `extensions.json`, `prompts/`, `roles/`, `agents/`, `tui.json`, `commands/`), prints
 them, and exits with status `1`. Argument or configuration failures exit with
 status `2` before entering fullscreen. Only one running process can own a data
 root at a time.
@@ -62,6 +62,7 @@ root at a time.
 | Path | Owner & purpose |
 |---|---|
 | `<config-dir>/host.json` | Embedded Host providers, models, `default_model`, `prompts`, tools, workspace roots & logging |
+| `<config-dir>/extensions.json` | Shared declarations: Host `backend` and local TUI `ui.tui.panels` |
 | `<config-dir>/prompts/*.md` | External UTF-8 Markdown prompt files (`host`, `subagent`, `compaction`, `compaction_continuation`, Roles/Agents) |
 | `<config-dir>/roles/*.json` | Reusable Role declarations referenced by Agents |
 | `<config-dir>/agents/*.json` | File-managed Agent declarations with stable `key` and `session_defaults` |
@@ -176,11 +177,16 @@ Key embedded-Host rules for TUI users:
 
 ## Local PTY panels
 
-Create `<config-dir>/extensions.json` beside `host.json`. Move extension
-declarations out of `host.json`. The `/agy-quota:ui:quota` modal uses a separate
-UI-only package ID, `agy-quota`, so it works without the AGY backend and cannot
-collide with the `agy` package when compiled in. Install `minicore-ext-agy`
-on PATH separately and replace the sample executable and profile paths.
+Edit the generated `<config-dir>/extensions.json` beside `host.json`. Create it
+if missing on an older installation and move any legacy extension declarations
+out of `host.json`. Host manages process extensions through `backend`. The TUI
+launches local panels from `ui.tui.panels`. The UI-only `agy-quota` package
+provides `/agy-quota:ui:quota` even when the `agy` backend is absent.
+
+Install standalone binaries under `~/.minicore/extensions/<id>/`, for example
+`~/.minicore/extensions/agy/minicore-ext-agy`. Use the actual absolute path in
+`command` or add the executable's directory to PATH for the bare name below.
+Replace the sample executable and profile paths with your own.
 Panels run with your OS permissions. Windows uses the system ConPTY API
 (Windows 10 version 1809 or newer). For example, a Windows workspace entry is:
 

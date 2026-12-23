@@ -1,10 +1,14 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.11` · **Updated**: `2026-12-22`
+> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.12] - 2026-12-23
+
+- Removed the `ext-agy` build feature and compile-time AGY dependency. Install the AGY executable separately and configure its process in `<config-dir>/extensions.json`. Host manages `backend`; the TUI launches `ui.tui.panels` such as the independent `agy-quota` modal.
 
 ## [0.26.11] - 2026-12-22
 

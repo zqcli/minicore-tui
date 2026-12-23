@@ -1,7 +1,7 @@
 # Development, Testing & Release Guide
 
 > - **Purpose**: Operational playbook for verification commands, snapshots & Visual QA workflow, Windows compatibility notes, CI, and paired Host-TUI release packaging. Engineering rules live in [docs/rules.md](rules.md).
-> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
 > - **Update when**: Verification commands, snapshot/Visual QA procedures, CI pipelines, or release/packaging procedures change.
 
 ## Table of Contents
@@ -71,7 +71,7 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
   (`120×34`) and wide/narrow (`180×42`, `80×28`, `64×28`) viewports, and
   visually inspect alignment, spacing, contrast, wrapping and overflow before
   considering UI work complete. Inspect JSON truncation and further-page hints.
-  On Unix, check workspace and modal resizing, clickable return targets, `F6`
+  On Unix PTY and Windows ConPTY, check workspace and modal resizing, clickable return targets, `F6`
   focus changes, pending approvals and exit/restart messages. Confirm Overall
   shows only local history and retains scoped query errors.
 - **Performance checks**:
@@ -114,33 +114,23 @@ from `Cargo.lock`.
 
 ### Paired release with `minicore-host`
 
-`Cargo.toml` and `Cargo.lock` pin `minicore-host` `0.26.8` (`13b0abe`) and
-`minicore-extension` `0.26.8` (`e72b1ca`) directly without `[patch]`.
-Linux CI builds the pure TUI before packaging the default AGY build.
-
-`[features]` in `Cargo.toml` is the only build-time extension selector. Disable
-defaults for a pure TUI, then add only the features you want. For multiple
-extensions use comma-separated names (`--no-default-features --features ext-a,ext-b`;
-only `ext-agy` is currently declared). `Cargo.lock` pins the resolved dependency
-graph; keep `--locked` on builds. After pairing and refreshing the lockfile, verify
-both builds:
+The TUI pins only `minicore-host` among MiniCore repositories. All four targets
+build the same TUI without bundled extensions. Install [process extensions](guide.md#local-pty-panels)
+separately and check compatibility against the Host extension protocol version.
+After pairing and refreshing the lockfile, verify the release build:
 
 ```bash
-cargo build --release --locked --no-default-features # pure TUI
-cargo build --release --locked --no-default-features --features ext-agy # AGY (default)
+cargo build --release --locked
 ```
 
-1. Verify `../minicore-host` first, then `../minicore-extension` against that Host.
-   Push each only with explicit authorization.
+1. Verify `../minicore-host` first. Push only with explicit authorization.
 2. Update `version` and every consolidated `minicore-host*` crate (`minicore-host`,
    `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, and
    dev `minicore-host-provider`) `rev` + `version` pin in
    `Cargo.toml` to that exact pushed `minicore-host` commit SHA (never commit
    local `[patch]` path overrides in `.cargo/config.toml`).
-   Pin `minicore-ext-agy` to its pushed version and revision. Record both full
-   40-character SHAs in `Cargo.toml`.
 3. Refresh `Cargo.lock` against GitHub. Inspect `git diff Cargo.lock` for the
-   five direct Host dependencies and the optional direct `minicore-ext-agy`;
+   five direct Host dependencies;
    verify one pushed Host revision and investigate unrelated changes. Update
    `CHANGELOG.md` and version snapshots, run all `--locked` checks and push
    `dev` only with explicit authorization.

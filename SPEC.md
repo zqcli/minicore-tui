@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.26.11` · **Updated**: `2026-12-22`
+> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -875,8 +875,10 @@ and Deny rows stay available.
   prompt restore leaves the draft untouched; navigation keys still repeat.
   Use `//` to send a literal leading slash, including built-in command names.
 - The palette lists commands from enabled, ready packages in `host.extensions`.
-  Add eligible `/<ext>:ui:<panel_id>` entries from local `extensions.json`
-  after `enabled`, `depends_on` and backend readiness checks. Fuzzy Enter
+  Host owns `backend` in the [shared `extensions.json`](docs/guide.md#local-pty-panels).
+  Add eligible `/<ext>:ui:<panel_id>` entries from `ui.tui.panels` after
+  `enabled`, `depends_on` and backend readiness checks. A UI-only package
+  such as `agy-quota` needs no Host registration. Fuzzy Enter
   completes the name; a second Enter runs it. Reserve both syntaxes and
   malformed qualified names even during discovery or on failure.
   There is no standalone `/ext` command. If the command

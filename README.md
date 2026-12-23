@@ -1,7 +1,7 @@
 # minicore-tui
 
 > - **Purpose**: Human landing page, quickstart, and top-level documentation index for `minicore-tui`.
-> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
 > - **Update when**: Installation/run commands, headline capabilities, or top-level doc links change. Keep keybindings and config details in `docs/guide.md`.
 
 `minicore-tui` is a fullscreen terminal frontend for
@@ -20,30 +20,27 @@ access key unless you set [`remote.access_key` in `tui.json`](docs/guide.md).
 
 ## Quick start
 
-TUI `0.26.8` pins Host `0.26.8` (`13b0abe`) and Extension `0.26.8` (`e72b1ca`).
-For AGY, use `/new` for a fresh conversation or `/fork` to branch.
-
 Use current stable Rust and a terminal supporting alternate screen, raw mode,
 bracketed paste and mouse reporting.
 
 ```bash
-# Pure TUI
-cargo build --release --locked --no-default-features
-# Or include the AGY backend (default)
-cargo build --release --locked --no-default-features --features ext-agy
+cargo build --release --locked
 target/release/minicore-tui --config-dir ./config --workspace ./project
 ```
 
-Choose extensions from `[features]` in [Cargo.toml](Cargo.toml). Currently only
-`ext-agy` is available. To compile multiple extensions, list their feature names
-with commas (replace the placeholders in `cargo build --release --locked
---no-default-features --features ext-a,ext-b`). `Cargo.lock` pins dependencies.
-
 On first run in a fresh configuration directory, the TUI writes starter files
-(`host.json`, `roles/`, `agents/`, `prompts/`, `tui.json`, `commands/`) and exits with code `1` so
+(`host.json`, `extensions.json`, `roles/`, `agents/`, `prompts/`, `tui.json`,
+`commands/`) and exits with code `1` so
 you can configure your provider `baseurl`, `api` (`chat_completions` or
 `responses`), `"$ENV_VAR"` `api_key` reference and `models`. Invalid arguments
 or configuration fail before fullscreen with exit code `2`.
+
+Install optional extension binaries separately under `~/.minicore/extensions/<id>/`,
+for example `~/.minicore/extensions/agy/minicore-ext-agy`. Edit the generated
+[`<config-dir>/extensions.json`](docs/guide.md#local-pty-panels), creating it
+only if missing on older installations. Host manages `backend` processes and
+the TUI launches `ui.tui.panels` independently. For AGY, use `/new` for a fresh
+conversation or `/fork` to branch.
 
 ## Highlights
 
@@ -64,7 +61,7 @@ or configuration fail before fullscreen with exit code `2`.
   `/session` and categorized `F1` Help.
 - **Host extensions**: discover `/<ext>:<cmd>` in the [command palette](docs/guide.md#slash-commands),
   run Host or Session commands and inspect bounded JSON results. Use `//` for a literal leading slash.
-- **Local panels (Unix)**: configure [`extensions.json` and `depends_on`](docs/guide.md#local-pty-panels),
+- **Local panels (Unix PTY and Windows ConPTY)**: configure [`extensions.json` and `depends_on`](docs/guide.md#local-pty-panels),
   then use `F6` or `/<ext>:ui:<panel_id>` to open a workspace or modal. `F6` returns
   to the Agent. `/usage` shows only local Session and historical statistics;
   an optional `/agy-quota:ui:quota` modal runs a separately installed quota program.

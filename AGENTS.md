@@ -1,14 +1,14 @@
 # AGENTS.md
 
 > - **Purpose**: AI agent entry point and progressive-disclosure navigation map for `minicore-tui`.
-> - **Baseline**: `0.26.11` · **Updated**: `2026-12-22`
+> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
 > - **Update when**: Repository layout, verification commands, doc routes, or non-negotiable rules change. Current package version and pinned Host revision live in `Cargo.toml`.
 
 `minicore-tui` is a Rust 2024 fullscreen terminal frontend (ratatui + crossterm)
 embedding `minicore-host` in-process via `HostClient::in_process`. Host owns
 execution, Agents, Sessions, tools, credentials, persistence and workspace
 operations; TUI owns terminal interaction and presentation. Current package
-version and pinned Host/Extension revisions live in `Cargo.toml`. Host owns
+version and pinned Host revision live in `Cargo.toml`. Host owns
 compact text handoffs and the built-in `find_history` tool. See `Switch Agent`
 in [SPEC.md](SPEC.md) for coverage and capacity wording.
 Keep `SessionOrigin` separate from message provenance. Check `is_user()` for
@@ -17,7 +17,7 @@ See the [guide](docs/guide.md#cli-options--startup) for manual v3 Session migrat
 
 ## Commands
 
-- Build: `cargo build --release --locked --no-default-features` (pure TUI); use `--no-default-features --features ext-agy` for AGY (default). Combine declared `Cargo.toml` features with commas (`--features ext-a,ext-b` is illustrative).
+- Build: `cargo build --release --locked`
 - Format: `cargo fmt --all -- --check`
 - Lint: `cargo clippy --locked --all-targets -- -D warnings`
 - Test: `cargo test --locked --all-targets`
@@ -62,7 +62,7 @@ See the [guide](docs/guide.md#cli-options--startup) for manual v3 Session migrat
 ## Cross-Repo Navigation
 
 MiniCore repositories under the same parent directory:
-- **Extensions (`../minicore-extension`)**: optional AGY backend and standalone quota executable.
+- **Extensions (`../minicore-extension`)**: independent process extensions, built and installed separately from the TUI. See [configuration](docs/guide.md#local-pty-panels).
 - **Backend (`../minicore-host`)**: execution, protocol, storage, compaction, tools, `usage.query` → `../minicore-host/AGENTS.md` (requirements: `../minicore-host/docs/requirements.md`, error codes: `../minicore-host/docs/error-codes.md`).
 - **Terminal Frontend (`../minicore-tui`)**: this repository.
 - **Web Frontend (`../minicore-web`)**: browser client connecting over WSS/WS → `../minicore-web/AGENTS.md`.

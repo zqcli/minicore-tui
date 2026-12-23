@@ -1,14 +1,14 @@
 # Architecture
 
 > - **Purpose**: Project module overview, embedded Host integration, state synchronization, identity/revision rules, history pagination, and shutdown contracts.
-> - **Baseline**: `0.26.8` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
 > - **Update when**: Adding/reorganizing major modules, changing Host RPC/state-sync/history/shutdown contracts, or altering ownership boundaries. Keep visual layout rules in `SPEC.md`.
 
 The executable owns one persistent MiniCore Host and one terminal application.
 The TUI has five direct Host dependencies (`minicore-host`,
 `minicore-host-core`, `minicore-host-protocol`, `minicore-host-runtime`, plus
-dev `minicore-host-provider`). The [pinned Extension](../README.md#quick-start)
-uses the same Host revision as the TUI.
+dev `minicore-host-provider`). Process extensions are built separately and
+communicate with Host through its versioned extension protocol.
 The frontend calls
 `HostClient::in_process` and the typed `SessionClient` APIs. There is no
 frontend protocol model, child Agent, transport adapter, Webpage service or
@@ -76,7 +76,8 @@ remains available.
 
 Configuration preparation occurs before entering fullscreen.
 `minicore_host_core::config::{resolve_config_paths, create_config_directory}`
-resolve `--config-dir` and `--data-root` and generate initial Host resources.
+resolve `--config-dir` and `--data-root` and generate initial Host resources,
+including the shared `<config-dir>/extensions.json`.
 The TUI adds and reads `tui.json`, then prepares `minicore_host::default_host_builder()`
 with remote key exclusions for `Host::open_directory_configured`. Host alone parses
 business files and retains the exclusive data-root lease for its lifetime.
@@ -191,8 +192,9 @@ result. Bound formatting before wrapping and caching (depth 32, 2,000 lines,
 128 KiB). Keys, wheel and edge selection use `scroll_view`. Closing drops the
 local waiter; admitted Host work may finish.
 
-`PanelSupervisor` gets executable declarations only from local
-[`extensions.json`](guide.md#local-pty-panels). The reader skips `backend`
+Host manages `backend` processes. `PanelSupervisor` gets executable declarations
+only from `ui.tui.panels` in the same [local catalog](guide.md#local-pty-panels).
+The TUI reader skips `backend`
 contents and `ui.web`, retaining backend presence for `depends_on` checks.
 `LocalExtensions::load` validates the graph and records a stable dependency-first
 order. Each reconciliation uses this order and the latest Host readiness to
