@@ -414,16 +414,4 @@ impl App {
             }
         }
     }
-
-    pub(super) fn trim_next(&mut self) {
-        let Some(session) = self.resident.current_mut() else {
-            self.notice(NoticeLevel::Usage, "Open a Session first");
-            return;
-        };
-        session.pending_bootstrap_fit = Some(BootstrapFitPolicy::ExplicitTrimToolOutputsThenOldest);
-        self.notice(
-            NoticeLevel::Info,
-            "Next send only: trim tool outputs, then oldest history if needed",
-        );
-    }
 }

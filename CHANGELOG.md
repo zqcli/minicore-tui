@@ -1,10 +1,15 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.10` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.11` · **Updated**: `2026-12-22`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.11] - 2026-12-22
+
+- Host automatically prepares a compact package for the first text handoff. Manual trimming is no longer needed. Targets with tool support can use the built-in `find_history` tool to look up original text on demand.
+- Switch Agent shows omitted Turns and truncated items for compact handoffs. Capacity estimates describe the original effective history before packing.
 
 ## [0.26.10] - 2026-12-21
 

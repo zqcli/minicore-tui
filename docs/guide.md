@@ -1,7 +1,7 @@
 # TUI Configuration, Keys & Commands Guide
 
 > - **Purpose**: User and operator manual for CLI options, `tui.json`, `extensions.json`, Host resource overview, prompt templates, macOS terminal setup, keyboard shortcuts, and slash commands.
-> - **Baseline**: `0.26.10` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.11` · **Updated**: `2026-12-22`
 > - **Update when**: Any CLI flag, `tui.json` or `extensions.json` field, keybinding, mouse behavior, or slash command is added, changed, or removed. Keep visual/layout rules in `SPEC.md`.
 
 ## Table of Contents
@@ -385,6 +385,11 @@ not trigger `c` or `s`.
 - **Switch Agent** (`/agents`): with a Session open, select another Agent to
   preview the change. A compatible same-adapter switch can preserve the model
   and history. Review any warning about sending history to another backend.
+  Capacity estimates refer to the original effective history. For the first
+  text handoff, Host automatically builds a compact package without changing
+  local history. Compact handoff coverage shows how many Turns were omitted
+  and how many items were shortened. Targets that support tools can use the
+  built-in `find_history` tool to look up original text on demand.
   Use `m` to preview a suggested compatible model, `t` to review team retirement,
   `r` to reconcile an uncertain switch or refresh a stale preview, and `Enter`
   to confirm when eligible. `n` starts a separate Session; `Esc` goes back.

@@ -133,20 +133,11 @@ impl App {
     pub(super) fn take_send_options(
         &mut self,
         target: &Target,
-    ) -> (
-        Option<minicore_host_protocol::HistoryScope>,
-        Option<minicore_host_protocol::BootstrapFitPolicy>,
-    ) {
+    ) -> Option<minicore_host_protocol::HistoryScope> {
         self.resident
             .find_exact_mut(&target.session)
             .filter(|session| session.binding_revision() == target.binding_revision)
-            .map(|s| {
-                (
-                    s.pending_history_scope.take(),
-                    s.pending_bootstrap_fit.take(),
-                )
-            })
-            .unwrap_or_default()
+            .and_then(|s| s.pending_history_scope.take())
     }
 
     pub(super) fn target_revision(&self, target: &SessionRef) -> Option<BindingRevision> {

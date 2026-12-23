@@ -52,7 +52,6 @@ pub(crate) struct TurnDelivery {
 pub struct Session {
     pub info: SessionInfo,
     pub pending_reconcile: Option<(HostIncarnation, OperationId)>,
-    pub pending_bootstrap_fit: Option<BootstrapFitPolicy>,
     pub pending_history_scope: Option<HistoryScope>,
     pub(crate) last_external_delivery: Option<TurnDelivery>,
     pub(super) binding_pending: bool,
@@ -205,7 +204,6 @@ impl Session {
                 .or_else(|| state.data.pending_reconcile_operation_id.clone())
                 .map(|id| (state.host_incarnation.clone(), id)),
             info_generation: 0,
-            pending_bootstrap_fit: None,
             pending_history_scope: None,
             last_external_delivery: None,
             binding_pending: false,
@@ -427,7 +425,6 @@ impl Session {
         self.state.data.binding_revision = revision;
         self.info.external_continuity = ExternalContinuity::None {};
         self.state.data.external_continuity = ExternalContinuity::None {};
-        self.pending_bootstrap_fit = None;
         self.pending_history_scope = None;
         self.branch = None;
         self.context = None;

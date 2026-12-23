@@ -6,6 +6,7 @@ use ratatui::style::Style;
 
 use super::{FooterItem, Sheet, Styles, agent_label, short_session_id};
 use crate::app::{App, overlay::AgentRebindOverlay};
+use crate::ui::blocks::plural;
 use crate::ui::panel::body_lines;
 use crate::ui::rails::indent;
 
@@ -79,23 +80,29 @@ pub(super) fn sheet(app: &App, state: &AgentRebindOverlay, styles: Styles, width
             if !pending && preview.blocking_reasons.is_empty() && preview.model_compatible {
                 footer.push(FooterItem::key("enter", "confirm"));
             }
+            let remote = session.and_then(|s| {
+                [
+                    &s.state.data.external_continuity,
+                    &s.info.external_continuity,
+                ]
+                .into_iter()
+                .find_map(|continuity| match continuity {
+                    ExternalContinuity::Confirmed {
+                        binding_revision,
+                        coverage,
+                        ..
+                    } if *binding_revision == preview.binding_revision => Some(*coverage),
+                    _ => None,
+                })
+            });
             let external =
                 preview.source_changed
-                    || session.is_some_and(|s| {
-                        s.info.config.source.is_external()
-                            || matches!(
-                                s.state.data.external_continuity,
-                                ExternalContinuity::Confirmed { .. }
-                            )
-                            || matches!(
-                                s.info.external_continuity,
-                                ExternalContinuity::Confirmed { .. }
-                            )
-                    })
+                    || remote.is_some()
+                    || session.is_some_and(|s| s.info.config.source.is_external())
                     || app.catalog.agents.iter().any(|agent| {
                         agent.id == state.target_agent_id && agent.source.is_external()
                     });
-            preview_facts(preview, external, styles, &mut fact);
+            preview_facts(preview, external, remote, styles, &mut fact);
         } else if state.error.is_none() {
             fact("Preview unavailable", styles.failure());
         }
@@ -137,6 +144,7 @@ pub(super) fn sheet(app: &App, state: &AgentRebindOverlay, styles: Styles, width
 fn preview_facts(
     p: &SessionRebindPreview,
     external: bool,
+    remote: Option<ExternalHistoryCoverage>,
     styles: Styles,
     fact: &mut impl FnMut(&str, Style),
 ) {
@@ -173,10 +181,24 @@ fn preview_facts(
             );
         }
         fact(
-            &format!("History · {}", coverage(p.history_coverage)),
+            &format!("Local history · {}", coverage(p.history_coverage)),
             styles.meta(),
         );
+        if let Some(remote) = remote {
+            fact(
+                &format!("Current remote handoff · {}", coverage(remote)),
+                styles.meta(),
+            );
+        }
         fact(&format!("Capacity · {}", capacity(p)), styles.meta());
+        fact(
+            "Estimates cover the original effective history. Host automatically builds a compact package for the first text handoff.",
+            styles.dim(),
+        );
+        fact(
+            "Targets with tool support can use find_history to look up original text.",
+            styles.dim(),
+        );
     }
     if p.effective_external_cwd_fallback {
         fact(
@@ -216,6 +238,14 @@ fn coverage(value: ExternalHistoryCoverage) -> String {
             format!("compacted route · {compacted_items} items compacted")
         }
         ExternalCompacted {} => "compacted by external adapter".into(),
+        CompactHandoff {
+            omitted_turns,
+            truncated_items,
+        } => format!(
+            "compact handoff · {} omitted · {} truncated",
+            plural(omitted_turns, "turn"),
+            plural(truncated_items, "item")
+        ),
         ExplicitTrimmed {
             omitted_turns,
             truncated_tool_outputs,

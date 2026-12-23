@@ -536,14 +536,18 @@ fn external_switch_shows_local_history_without_claiming_replay() {
         binding_revision: session.binding_revision(),
         route_generation: 1,
         confirmed_position_exclusive: 4,
-        coverage: ExternalHistoryCoverage::FullActiveRoute {},
+        coverage: ExternalHistoryCoverage::CompactHandoff {
+            omitted_turns: 2,
+            truncated_items: 1,
+        },
     };
     session.state.data.external_continuity = session.info.external_continuity.clone();
-    let screen = render(&mut app, 80, 20);
+    let screen = render(&mut app, 92, 20);
     for label in [
         "Model preserved · Same adapter",
         "Local history preserved",
-        "History · coverage unknown",
+        "Local history · coverage unknown",
+        "Current remote handoff · compact handoff · 2 turns omitted · 1 item truncated",
     ] {
         assert!(screen.contains(label), "{screen}");
     }
@@ -551,6 +555,21 @@ fn external_switch_shows_local_history_without_claiming_replay() {
         !screen.contains("reset") && !screen.contains("resend"),
         "{screen}"
     );
+    let session = app.resident.current_mut().unwrap();
+    let ExternalContinuity::Confirmed {
+        binding_revision, ..
+    } = &mut session.info.external_continuity
+    else {
+        unreachable!()
+    };
+    *binding_revision += 1;
+    session.state.data.external_continuity = session.info.external_continuity.clone();
+    let stale = render(&mut app, 80, 20);
+    assert!(
+        stale.contains("Local history · coverage unknown"),
+        "{stale}"
+    );
+    assert!(!stale.contains("Current remote handoff"), "{stale}");
 }
 
 #[test]
@@ -648,8 +667,10 @@ fn switch_preview_keeps_disclosure_and_actions_tied_to_host_facts() {
     let blocked = render(&mut app, 92, 32);
     for label in [
         "different backend",
-        "History · coverage unknown",
+        "Local history · coverage unknown",
         "Capacity · unknown",
+        "Estimates cover the original effective history",
+        "Targets with tool support can use find_history",
         "fallback directory",
         "Blocked",
         "t retire team",

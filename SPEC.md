@@ -1,7 +1,7 @@
 # UI and UX Specification
 
 > - **Purpose**: Visual, layout-grid, color-palette, chrome, and interaction contract for `minicore-tui` (single source of truth for UI/UX rules).
-> - **Baseline**: `0.26.10` · **Updated**: `2026-12-21`
+> - **Baseline**: `0.26.11` · **Updated**: `2026-12-22`
 > - **Update when**: Any visible layout, spacing, theme, sheet, view, wording, or interaction rule changes (update in the same change). Keep shortcuts, slash commands, and config schemas in [docs/guide.md](docs/guide.md).
 
 This is the visual and interaction contract for `minicore-tui`. New surfaces
@@ -187,6 +187,11 @@ and both Agents. Show the compact model-preserved, same-adapter summary
 only when the preview supports both facts. Otherwise show the
 effective or suggested model, history coverage and any cross-backend warning.
 An external adapter alone does not establish history replay.
+For compact handoffs show omitted Turn and truncated item counts separately.
+Keep earlier explicit trimming records labelled as trimmed. Explain that
+capacity estimates cover the original effective history and that Host packs
+the first text handoff automatically. Qualify original-text lookup through
+`find_history` with the target's tool support.
 Only a current, compatible, unblocked preview offers confirmation. Keep
 remote interruption and reconciliation notices separate from `F8`; historical
 execution labels use the Agent recorded for that Turn.

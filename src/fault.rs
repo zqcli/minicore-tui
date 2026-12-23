@@ -34,14 +34,8 @@ pub fn summary(fault: &Fault) -> String {
 
 pub(crate) fn send_rejection(error: &Fault) -> String {
     let mut text = summary(error);
-    match error.kind() {
-        Some(FaultKind::SessionHistoryCapacityExceeded) => {
-            text.push_str(" · /trim-next allows one explicit retry with trimmed history")
-        }
-        Some(FaultKind::SessionBindingConflict) => {
-            text.push_str(" · Session binding changed; review before sending again")
-        }
-        _ => {}
+    if let Some(FaultKind::SessionBindingConflict) = error.kind() {
+        text.push_str(" · Session binding changed; review before sending again");
     }
     text
 }

@@ -161,7 +161,7 @@ impl App {
         let binding = minicore_host_protocol::BindingExpectation::Revision {
             binding_revision: target.binding_revision,
         };
-        let (scope, fit) = self.take_send_options(&target);
+        let scope = self.take_send_options(&target);
         let draft_version = (!refresh_inbox && retry_of.is_none()).then(|| self.composer.version());
         self.dock.local_inputs.push_back(LocalInput {
             id,
@@ -178,7 +178,7 @@ impl App {
             Msg::LocalPushed(
                 id,
                 client
-                    .send_message(binding, message, scope, fit, super::tasks::options())
+                    .send_message(binding, message, scope, super::tasks::options())
                     .await,
             )
         });

@@ -149,11 +149,6 @@ pub const COMMANDS: &[Command<'static>] = &[
         description: "Close this session permanently (history stays readable)",
     },
     Command {
-        name: "trim-next",
-        args: "",
-        description: "Allow trimming tool outputs then oldest history for the next send only",
-    },
-    Command {
         name: "reconcile",
         args: "",
         description: "Resolve an uncertain Agent switch",
@@ -355,7 +350,6 @@ pub fn execute(name: &str, arg: &str) -> Option<Executed> {
         "agent-start" => Executed::Action(Action::StartAgent),
         "agent-stop" => Executed::Action(Action::StopAgent),
         "agent-delete" => Executed::Panel(super::Panel::AgentDelete),
-        "trim-next" => Executed::Action(Action::TrimNext),
         "reconcile" => Executed::Action(Action::ReconcileSession),
         "approval" => match arg {
             "" => Executed::Prefill("/approval ".into()),
@@ -788,7 +782,6 @@ mod tests {
         for (name, action) in [
             ("agent-start", Action::StartAgent),
             ("agent-stop", Action::StopAgent),
-            ("trim-next", Action::TrimNext),
             ("reconcile", Action::ReconcileSession),
             ("pause", Action::Pause),
             ("continue", Action::Resume),
