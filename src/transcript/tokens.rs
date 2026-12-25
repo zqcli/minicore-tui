@@ -70,7 +70,10 @@ impl RunUsage {
         }
         let prompt = self.prompt?;
         let read = self.cache_read?;
-        (prompt > 0 && read <= prompt).then(|| (read as f64 / prompt as f64) * 100.0)
+        if prompt == 0 || read > prompt {
+            return None;
+        }
+        Some((read as f64 / prompt as f64) * 100.0)
     }
 
     pub(super) fn add(self, other: Self) -> Self {

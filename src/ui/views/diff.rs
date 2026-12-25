@@ -433,10 +433,9 @@ fn render_file_list(
             .workspace
             .as_ref()
             .and_then(|root| std::path::Path::new(&file.path).strip_prefix(root).ok())
-            .map_or_else(
-                || std::borrow::Cow::Borrowed(file.path.as_str()),
-                |path| path.to_string_lossy(),
-            );
+            .map_or(std::borrow::Cow::Borrowed(file.path.as_str()), |path| {
+                path.to_string_lossy()
+            });
         let path = if diff.mode == DiffMode::Session {
             chrome::elide_path_left(&label, path_room)
         } else {

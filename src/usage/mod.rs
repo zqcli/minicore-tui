@@ -452,7 +452,8 @@ pub fn latest_response_speed_tok_s(
     }
     let timing = metrics.timing?;
     let gen_ms = timing.duration_ms?.checked_sub(timing.first_token_ms?)?;
-    (gen_ms > 0).then(|| generated as f64 / (gen_ms as f64 / 1_000.0))
+    let gen_ms = std::num::NonZeroU64::new(gen_ms)?;
+    Some(generated as f64 / (gen_ms.get() as f64 / 1_000.0))
 }
 
 /// Converts a Host `Timestamp` to a `jiff::Timestamp`.
