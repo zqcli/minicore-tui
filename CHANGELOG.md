@@ -1,10 +1,14 @@
 # Changelog
 
 > - **Purpose**: Versioned release history of user-visible changes in `minicore-tui`.
-> - **Baseline**: `0.26.12` · **Updated**: `2026-12-23`
+> - **Baseline**: `0.26.13` · **Updated**: `2026-12-25`
 > - **Update when**: Prepend a new version section before tagging or bumping `Cargo.toml`; never rewrite historical release entries.
 
 ## [Unreleased]
+
+## [0.26.13] - 2026-12-25
+
+- The embedded Host now closes the team, not its root Session, when its lead uses the agent tool to close the team. Explicit Session close is unchanged.
 
 ## [0.26.12] - 2026-12-23
 

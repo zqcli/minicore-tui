@@ -1,6 +1,6 @@
 [package]
 name = "minicore-tui"
-version = "0.26.12"
+version = "0.26.13"
 edition = "2024"
 description = "A pi-style coding agent TUI with an embedded MiniCore Host"
 license = "MIT OR Apache-2.0"
@@ -13,10 +13,10 @@ arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 base64 = "0.22"
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-minicore-host = { git = "https://github.com/zqcli/minicore-host", rev = "4e18d41953de25ac6a346737e04eeb1860c5f778", version = "0.26.12" }
-minicore-host-core = { git = "https://github.com/zqcli/minicore-host", rev = "4e18d41953de25ac6a346737e04eeb1860c5f778", version = "0.26.12" }
-minicore-host-protocol = { git = "https://github.com/zqcli/minicore-host", rev = "4e18d41953de25ac6a346737e04eeb1860c5f778", version = "0.26.12" }
-minicore-host-runtime = { git = "https://github.com/zqcli/minicore-host", rev = "4e18d41953de25ac6a346737e04eeb1860c5f778", version = "0.26.12" }
+minicore-host = { git = "https://github.com/zqcli/minicore-host", rev = "7d50611b6e57882d0601e6d4fb3464eececbb6f8", version = "0.26.13" }
+minicore-host-core = { git = "https://github.com/zqcli/minicore-host", rev = "7d50611b6e57882d0601e6d4fb3464eececbb6f8", version = "0.26.13" }
+minicore-host-protocol = { git = "https://github.com/zqcli/minicore-host", rev = "7d50611b6e57882d0601e6d4fb3464eececbb6f8", version = "0.26.13" }
+minicore-host-runtime = { git = "https://github.com/zqcli/minicore-host", rev = "7d50611b6e57882d0601e6d4fb3464eececbb6f8", version = "0.26.13" }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-platform"] }
 linkify = "0.11"
 open = "5.4.5"
@@ -41,7 +41,7 @@ portable-pty = "0.9.0"
 clipboard-win = "5"
 
 [dev-dependencies]
-minicore-host-provider = { git = "https://github.com/zqcli/minicore-host", rev = "4e18d41953de25ac6a346737e04eeb1860c5f778", version = "0.26.12" }
+minicore-host-provider = { git = "https://github.com/zqcli/minicore-host", rev = "7d50611b6e57882d0601e6d4fb3464eececbb6f8", version = "0.26.13" }
 tokio = { version = "1", features = ["test-util"] }
 
 [profile.dev]
